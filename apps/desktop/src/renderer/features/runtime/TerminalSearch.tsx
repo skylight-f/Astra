@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { isMacOSPlatform } from '../../platform.js';
-import { SearchAddon } from '@xterm/addon-search';
+import type { SearchAddon } from '@xterm/addon-search';
 import type { Terminal } from '@xterm/xterm';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
@@ -20,18 +20,31 @@ export function useTerminalSearch(activeId: string | null, visible: boolean, foc
 
   /** 每个分屏只安装一次插件，非活动分屏完成加载时不会改变焦点。 */
   const bind = useCallback((id: string, terminal: Terminal): (() => void) => {
-    const addon = new SearchAddon();
-    terminal.loadAddon(addon);
-    setBindings((current) => new Map(current).set(id, { terminal, addon }));
-    return () => {
-      addon.dispose();
-      setBindings((current) => {
-        if (current.get(id)?.addon !== addon) return current;
-        const next = new Map(current);
+    let disposed = false;
+    let addon: SearchAddon | null = null;
+    const dispose = () => {
+      disposed = true;
+      const current = addon;
+      if (!current) return;
+      addon = null;
+      current.dispose();
+      setBindings((existing) => {
+        if (existing.get(id)?.addon !== current) return existing;
+        const next = new Map(existing);
         next.delete(id);
         return next;
       });
     };
+    void import('@xterm/addon-search')
+      .then(({ SearchAddon: SearchAddonConstructor }) => {
+        if (disposed) return;
+        const created = new SearchAddonConstructor();
+        addon = created;
+        terminal.loadAddon(created);
+        setBindings((current) => new Map(current).set(id, { terminal, addon: created }));
+      })
+      .catch(() => undefined);
+    return dispose;
   }, []);
 
   const focus = useCallback(() => {

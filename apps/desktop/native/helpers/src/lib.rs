@@ -6,3 +6,4 @@
 pub mod askpass;
 pub mod browser_host;
 pub mod platform;
+pub mod source_helper;

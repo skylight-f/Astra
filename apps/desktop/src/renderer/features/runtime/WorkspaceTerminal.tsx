@@ -681,7 +681,7 @@ function TerminalViewport(props: {
       if (!disposed) onErrorRef.current(ioError);
     });
 
-    void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')])
+    void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('./xtermStyles.js')])
       .then(([{ Terminal }, { FitAddon }]) => {
         if (disposed || !hostRef.current) return;
         const terminal = new Terminal({
@@ -887,7 +887,7 @@ async function measureTerminalSize(container: HTMLElement | null, splitPosition?
   const bounds = container.getBoundingClientRect();
   if (bounds.width <= 0 || bounds.height <= 0) return interactiveTerminalInitialSize;
   await document.fonts.ready;
-  const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
+  const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('./xtermStyles.js')]);
   const host = document.createElement('div');
   host.className = 'astra-terminal-screen';
   host.style.position = 'fixed';

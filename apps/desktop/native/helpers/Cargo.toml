@@ -21,12 +21,22 @@ path = "src/bin/git_askpass.rs"
 name = "astra-browser-native-host"
 path = "src/bin/browser_native_host.rs"
 
+[[bin]]
+name = "astra-source-helper"
+path = "src/bin/source_helper.rs"
+
 [dependencies]
 # 浏览器桥会合文件使用结构化 JSON 解析。
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # 凭据锁与目标名称使用稳定 SHA-256 摘要。
 sha2 = "0.10"
+# 源码内容搜索使用与 Rust 正则引擎一致的 Unicode 边界匹配。
+regex = "1"
+# 工作区搜索沿用 ripgrep 的忽略规则与目录遍历实现。
+ignore = "0.4"
+# 文件名筛选沿用 glob 语义。
+globset = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # AppKit 原生对话框与文本框。

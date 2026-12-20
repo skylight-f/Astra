@@ -735,6 +735,8 @@ try {
       if (applicationId !== expectedBundleIdForDataRootProfile(activeDataRootProfile())) throw new Error('Astra 安装包产品身份与运行环境不符。');
     }
   }
+  /** 源码搜索与目录扫描助手由 Main、预览服务和执行宿主共用同一真实路径。 */
+  process.env.ASTRA_SOURCE_HELPER = nativeDesktopHelperPath(process.platform === 'win32' ? 'AstraSourceHelper.exe' : 'AstraSourceHelper');
   applyExplicitUserDataDirectory();
   if (process.platform === 'win32') {
     // 隔离配置跟随已核验的数据根，正式、验收与开发互不共用授权日志。

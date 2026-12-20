@@ -1,10 +1,11 @@
 import { knowledgeDocumentTextLimit, type KnowledgeDirectoryProgress, type KnowledgeDocumentInput } from '@astra/shared';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, opendir, realpath } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { open, realpath } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, parse } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { knowledgeFileFormat, parseKnowledgeFile } from './knowledgeFile.js';
+import { invokeSourceHelper } from './nativeSourceHelper.js';
 
 const ignoredDirectories = new Set(['node_modules', 'vendor', 'dist', 'build', 'coverage', '__pycache__', 'target']);
 const maxEntries = 20_000;
@@ -50,28 +51,32 @@ type DirectoryEntry = { input: KnowledgeDocumentInput; digest: string };
 
 async function listDirectoryFiles(root: string, signal: AbortSignal) {
   if ((await resolveKnowledgeDirectoryRoot(root)) !== root) throw directoryError('无法访问已选目录，请确认目录仍在原位置。');
+  let scanned: { files: Array<{ name: string; relativePath: string }> };
+  try {
+    scanned = await invokeSourceHelper<{ files: Array<{ name: string; relativePath: string }> }>(
+      {
+        operation: 'scan_files',
+        root,
+        ignoredDirectories: [...ignoredDirectories],
+        maxEntries,
+      },
+      { signal },
+    );
+  } catch (error) {
+    const failure = error as { code?: unknown; message?: unknown };
+    if (failure.code === 'ASTRA_KNOWLEDGE_DIRECTORY_LIMIT') throw directoryError('目录内容过多，请选择更具体的子目录。');
+    if (failure.code === 'ASTRA_KNOWLEDGE_DIRECTORY_INVALID') throw directoryError(typeof failure.message === 'string' && failure.message.trim() ? failure.message : '目录或其中的子目录无法读取。');
+    throw error;
+  }
   const documents: DirectoryFile[] = [];
   const scans: DirectoryFile[] = [];
-  const directories = [root];
-  let visited = 0;
-  for (const directory of directories) {
+  for (const file of scanned.files) {
     signal.throwIfAborted();
-    if ((await realpath(directory).catch(() => null)) !== directory) throw directoryError('目录结构已改变，请重新刷新。');
-    const entries = await opendir(directory).catch(() => {
-      throw directoryError('目录或其中的子目录无法读取。');
-    });
-    for await (const entry of entries) {
-      signal.throwIfAborted();
-      if (++visited > maxEntries) throw directoryError('目录内容过多，请选择更具体的子目录。');
-      if (entry.name.startsWith('.')) continue;
-      const path = join(directory, entry.name);
-      if (entry.isDirectory() && !ignoredDirectories.has(entry.name)) directories.push(path);
-      const format = knowledgeFileFormat(entry.name);
-      if (!entry.isFile() || !format) continue;
-      const name = relative(root, path).split(sep).join('/');
-      const group = format.scan ? scans : documents;
-      group.push({ path, name, format });
-    }
+    const format = knowledgeFileFormat(file.name);
+    if (!format) continue;
+    const path = join(root, ...file.relativePath.split('/'));
+    const group = format.scan ? scans : documents;
+    group.push({ path, name: file.relativePath, format });
   }
   return { documents, scans };
 }

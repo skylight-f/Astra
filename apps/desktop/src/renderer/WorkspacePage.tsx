@@ -1,4 +1,3 @@
-import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import './tooling/tools/base.css';
 import './session/session.css';

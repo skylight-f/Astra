@@ -164,6 +164,7 @@ async function buildRustHelpers() {
   for (const [binaryName, outputName] of [
     ['astra-git-askpass', 'AstraGitAskpass'],
     ['astra-browser-native-host', 'AstraBrowserNativeHost'],
+    ['astra-source-helper', 'AstraSourceHelper'],
   ]) {
     const outputPath = resolve(outputDirectory, `${outputName}${extension}`);
     await copyFile(resolve(releaseDirectory, `${binaryName}${extension}`), outputPath);

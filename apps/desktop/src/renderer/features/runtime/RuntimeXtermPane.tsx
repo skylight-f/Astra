@@ -12,7 +12,7 @@ export function RuntimeXtermPane(props: { logs: AiRuntimeLogEntry[]; enabled: bo
     let terminal: import('@xterm/xterm').Terminal | undefined;
     /** 日志终端与交互终端共用主题，退出时释放同一组监听。 */
     let disposeTheme: (() => void) | undefined;
-    void import('@xterm/xterm').then(({ Terminal }) => {
+    void Promise.all([import('@xterm/xterm'), import('./xtermStyles.js')]).then(([{ Terminal }]) => {
       if (disposed || !terminalRef.current) return;
       // xterm 只负责渲染已采集的真实 Runtime 日志；输入、resize、Ctrl-C 仍走后端受控 API。
       terminal = new Terminal({

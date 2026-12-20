@@ -7,9 +7,7 @@ import { notifyMainAppShellSettingsChanged, openAutomaticUpdateIndicatorInMain }
 import { readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities } from '../../session/sessionWorkspaceSupport.js';
 import { LazyConnectedSessionWorkspace, LazySessionWorkspace } from '../../session/lazySessionWorkspace.js';
 import type { NewConversationDraftStore } from '../../session/SessionWorkspace.js';
-import { AutomationConversationHeader } from '../automations/AutomationConversationHeader.js';
 import { ConversationWorkspaceCache } from '../../session/ConversationWorkspaceCache.js';
-import { TaskDigitalTeamProgress } from '../digital-teams/TaskDigitalTeamProgress.js';
 import { taskModelPushHasRealChoice } from '../../task/TaskModelPushPendingWorkspace.js';
 import { normalizeTaskTableColumnPreferences, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
 import { createSessionOperationId } from '../../sessionOperationIdentity.js';
@@ -56,6 +54,9 @@ import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 
 /** 任务详情包含 Markdown 编辑器和禅道组件，打开任务详情时再加载。 */
 const LazyTaskDetailPaneContent = lazy(() => import('../../task/TaskDetailPaneContent.js').then((module) => ({ default: module.TaskDetailPaneContent })));
+/** 自动化页眉与团队进展只在对应会话出现时加载。 */
+const LazyAutomationConversationHeader = lazy(() => import('../automations/AutomationConversationHeader.js').then((module) => ({ default: module.AutomationConversationHeader })));
+const LazyTaskDigitalTeamProgress = lazy(() => import('../digital-teams/TaskDigitalTeamProgress.js').then((module) => ({ default: module.TaskDigitalTeamProgress })));
 
 export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions: WorkspaceDomainActions) {
   const {
@@ -1572,23 +1573,25 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     if (selectedNativeConversation?.id.startsWith('conversation_automation_') && props.commandClient) {
       return retainWorkspace(
         <div className="task-conversation-with-team-progress">
-          <AutomationConversationHeader
-            key={selectedNativeConversation.id}
-            conversationId={selectedNativeConversation.id}
-            client={props.commandClient}
-            language={appShellSettings.appLanguage}
-            subscribe={props.onSubscribeRealtimeEvents}
-            onOpenTask={onOpenTaskDetail}
-            onOpenHistory={async (projectId, conversationId) => {
-              if (!props.nativeConversationClient) return;
-              try {
-                const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
-                await domainActions.selectNativeConversation(choice, 'page', 'history');
-              } catch (error) {
-                recordLocalError('automation-history-open', error);
-              }
-            }}
-          />
+          <Suspense fallback={null}>
+            <LazyAutomationConversationHeader
+              key={selectedNativeConversation.id}
+              conversationId={selectedNativeConversation.id}
+              client={props.commandClient}
+              language={appShellSettings.appLanguage}
+              subscribe={props.onSubscribeRealtimeEvents}
+              onOpenTask={onOpenTaskDetail}
+              onOpenHistory={async (projectId, conversationId) => {
+                if (!props.nativeConversationClient) return;
+                try {
+                  const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
+                  await domainActions.selectNativeConversation(choice, 'page', 'history');
+                } catch (error) {
+                  recordLocalError('automation-history-open', error);
+                }
+              }}
+            />
+          </Suspense>
           {workspace}
         </div>,
       );
@@ -1596,32 +1599,34 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     if (embeddedInTask || !nativeSessionTask || !selectedNativeConversation || !props.commandClient) return retainWorkspace(workspace);
     return retainWorkspace(
       <div className="task-conversation-with-team-progress">
-        <TaskDigitalTeamProgress
-          key={`${nativeSessionTask.id}:${selectedNativeConversation.id}`}
-          task={nativeSessionTask}
-          conversationId={selectedNativeConversation.id}
-          language={appShellSettings.appLanguage}
-          client={props.commandClient}
-          subscribe={props.onSubscribeRealtimeEvents}
-          onOpenRun={async (runId) => {
-            try {
-              /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
-              const task = snapshot.tasks.find((candidate) => candidate.id === nativeSessionTask.id) ?? (await props.commandClient!.loadTask(nativeSessionTask.id));
-              /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
-              requestWorkspaceLeave(() => {
-                /** 内嵌入口先关闭任务详情，不能让原弹层覆盖已打开的运行记录。 */
-                if (embeddedInTask) closeTaskDetail();
-                setDigitalTeamTask(task);
-                setDigitalTeamEntrySelection({ kind: 'run', runId });
-                setActiveNavTarget('digital-teams');
-                window.history.replaceState(null, '', '#digital-teams');
-                workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-              });
-            } catch (cause) {
-              recordLocalError('open-task-digital-team-run', cause);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyTaskDigitalTeamProgress
+            key={`${nativeSessionTask.id}:${selectedNativeConversation.id}`}
+            task={nativeSessionTask}
+            conversationId={selectedNativeConversation.id}
+            language={appShellSettings.appLanguage}
+            client={props.commandClient}
+            subscribe={props.onSubscribeRealtimeEvents}
+            onOpenRun={async (runId) => {
+              try {
+                /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
+                const task = snapshot.tasks.find((candidate) => candidate.id === nativeSessionTask.id) ?? (await props.commandClient!.loadTask(nativeSessionTask.id));
+                /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
+                requestWorkspaceLeave(() => {
+                  /** 内嵌入口先关闭任务详情，不能让原弹层覆盖已打开的运行记录。 */
+                  if (embeddedInTask) closeTaskDetail();
+                  setDigitalTeamTask(task);
+                  setDigitalTeamEntrySelection({ kind: 'run', runId });
+                  setActiveNavTarget('digital-teams');
+                  window.history.replaceState(null, '', '#digital-teams');
+                  workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                });
+              } catch (cause) {
+                recordLocalError('open-task-digital-team-run', cause);
+              }
+            }}
+          />
+        </Suspense>
         {workspace}
       </div>,
     );

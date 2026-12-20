@@ -3,7 +3,6 @@ import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } fro
 import { ProjectSourceWorktreeSelect } from '../../code/ProjectSourceWorktreeSelect.js';
 import { WorkspaceTerminal } from '../runtime/WorkspaceTerminal.js';
 import { useProjectTerminalVisibility } from '../runtime/useProjectTerminalVisibility.js';
-import { WorkspaceSearch } from '../../code/WorkspaceSearch.js';
 import { AccentColorContext } from '../../ui/accentColor.js';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { hasDesktopWindowsTitleBar, WindowsTitleBar } from '../../ui/WindowsTitleBar.js';
@@ -25,7 +24,6 @@ import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/di
 import type { Icon } from '@phosphor-icons/react';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/csr/SlidersHorizontal';
 import { FolderIcon } from '@phosphor-icons/react/dist/csr/Folder';
-import { ProjectSettingsPane } from '../../settings/ProjectSettingsPane.js';
 import { ChartBarIcon } from '@phosphor-icons/react/dist/csr/ChartBar';
 import { BrainIcon } from '@phosphor-icons/react/dist/csr/Brain';
 import { ListChecksIcon } from '@phosphor-icons/react/dist/csr/ListChecks';
@@ -44,9 +42,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord } from '../../apiClient.js';
 import { openThirdPartyTaskExternalInMain } from '../../appShellBridge.js';
-import { AutomaticUpdateDialog } from '../release/AutomaticUpdateDialog.js';
 import { conversationDisplayTitle } from '../../session/conversationDisplayTitle.js';
-import { ProjectMessageSearchDialog } from '../../session/ProjectMessageSearchDialog.js';
 import { resolveConversationTreeRuntimeState } from '../../session/ProjectConversationTree.js';
 import { NotificationCenter } from '../notifications/NotificationCenter.js';
 import { useNotifications } from '../notifications/useNotifications.js';
@@ -109,6 +105,10 @@ const LazyZentaoImportModal = lazy(() => import('../../task/ZentaoSyncModal.js')
 const LazyTaskGitReviewModal = lazy(() => import('../../task/TaskGitReviewModal.js').then((module) => ({ default: module.TaskGitReviewModal })));
 const LazyTaskGitMergeModal = lazy(() => import('../../task/TaskGitMergeModal.js').then((module) => ({ default: module.TaskGitMergeModal })));
 const PlanZentaoStoryImportModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanZentaoStoryImportModal })));
+const LazyWorkspaceSearch = lazy(() => import('../../code/WorkspaceSearch.js').then((module) => ({ default: module.WorkspaceSearch })));
+const LazyProjectMessageSearchDialog = lazy(() => import('../../session/ProjectMessageSearchDialog.js').then((module) => ({ default: module.ProjectMessageSearchDialog })));
+const LazyAutomaticUpdateDialog = lazy(() => import('../release/AutomaticUpdateDialog.js').then((module) => ({ default: module.AutomaticUpdateDialog })));
+const LazyProjectSettingsPane = lazy(() => import('../../settings/ProjectSettingsPane.js').then((module) => ({ default: module.ProjectSettingsPane })));
 
 /** 模型接入状态留在首页，设置和对话框只在打开时加载。 */
 const ModelSetupDialog = lazy(() => import('../../settings/ModelSetup.js').then((module) => ({ default: module.ModelSetupDialog })));
@@ -866,6 +866,15 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   }
   /** 侧栏按用户发言关键词检索当前项目，与右上角全局搜索相互独立。 */
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  /** 搜索弹窗首次打开后再加载，关闭后保持挂载以保留检索词。 */
+  const [workspaceSearchMounted, setWorkspaceSearchMounted] = useState(false);
+  const [messageSearchMounted, setMessageSearchMounted] = useState(false);
+  useEffect(() => {
+    if (searchOpen) setWorkspaceSearchMounted(true);
+  }, [searchOpen]);
+  useEffect(() => {
+    if (messageSearchOpen) setMessageSearchMounted(true);
+  }, [messageSearchOpen]);
   /** 所有项目源码搜索结果共用文件导航与未保存保护。 */
   function openSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void {
     if (activeSourceTarget?.project.id === project.id) {
@@ -1110,42 +1119,52 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       aria-label={uiCopy.shellAriaLabel}
       onPointerDown={handleWindowDragPointerDown}
     >
-      <WorkspaceSearch
-        sourceWorkspace={activeSourceTarget}
-        projects={orderedProjects}
-        tasks={snapshot.tasks}
-        conversationGroups={nativeConversationGroups}
-        loadTaskSearchPage={props.nativeConversationClient?.tasks.loadTaskSummaries}
-        searchConversationContent={props.nativeConversationClient?.conversations.searchConversationContent}
-        loadConversationGroups={props.nativeConversationClient?.conversations.loadProjectConversationChoiceGroups}
-        gitSnapshot={projectCodeGitSnapshot}
-        open={searchOpen}
-        language={appShellSettings.appLanguage}
-        onClose={() => setSearchOpen(false)}
-        onOpenProject={(project) => openProjectSection(project, 'sessions')}
-        onOpenTask={openSearchedTask}
-        onOpenConversation={(conversation) => selectNativeConversation(conversation)}
-        onOpenSourceMatch={openSourceMatch}
-      />
-      <ProjectMessageSearchDialog
-        open={messageSearchOpen}
-        project={selectedProject ?? null}
-        conversationGroups={nativeConversationGroups}
-        searchUserMessages={props.nativeConversationClient?.conversations.searchUserMessages}
-        language={appShellSettings.appLanguage}
-        onClose={() => setMessageSearchOpen(false)}
-        onOpenConversation={(conversation) => selectNativeConversation(conversation)}
-      />
+      {workspaceSearchMounted ? (
+        <Suspense fallback={null}>
+          <LazyWorkspaceSearch
+            sourceWorkspace={activeSourceTarget}
+            projects={orderedProjects}
+            tasks={snapshot.tasks}
+            conversationGroups={nativeConversationGroups}
+            loadTaskSearchPage={props.nativeConversationClient?.tasks.loadTaskSummaries}
+            searchConversationContent={props.nativeConversationClient?.conversations.searchConversationContent}
+            loadConversationGroups={props.nativeConversationClient?.conversations.loadProjectConversationChoiceGroups}
+            gitSnapshot={projectCodeGitSnapshot}
+            open={searchOpen}
+            language={appShellSettings.appLanguage}
+            onClose={() => setSearchOpen(false)}
+            onOpenProject={(project) => openProjectSection(project, 'sessions')}
+            onOpenTask={openSearchedTask}
+            onOpenConversation={(conversation) => selectNativeConversation(conversation)}
+            onOpenSourceMatch={openSourceMatch}
+          />
+        </Suspense>
+      ) : null}
+      {messageSearchMounted ? (
+        <Suspense fallback={null}>
+          <LazyProjectMessageSearchDialog
+            open={messageSearchOpen}
+            project={selectedProject ?? null}
+            conversationGroups={nativeConversationGroups}
+            searchUserMessages={props.nativeConversationClient?.conversations.searchUserMessages}
+            language={appShellSettings.appLanguage}
+            onClose={() => setMessageSearchOpen(false)}
+            onOpenConversation={(conversation) => selectNativeConversation(conversation)}
+          />
+        </Suspense>
+      ) : null}
       <MotionPresence>
         {automaticUpdateDialogOpen && automaticUpdateIndicator && automaticUpdateIndicator.phase !== 'idle' ? (
-          <AutomaticUpdateDialog
-            state={automaticUpdateIndicator}
-            language={appShellSettings.appLanguage}
-            releaseBaseUrl={astraReleaseBaseUrl}
-            releaseRepository={astraDistribution.repository}
-            releaseTagPrefix={astraDistribution.releaseTagPrefix}
-            onClose={() => setAutomaticUpdateDialogOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <LazyAutomaticUpdateDialog
+              state={automaticUpdateIndicator}
+              language={appShellSettings.appLanguage}
+              releaseBaseUrl={astraReleaseBaseUrl}
+              releaseRepository={astraDistribution.repository}
+              releaseTagPrefix={astraDistribution.releaseTagPrefix}
+              onClose={() => setAutomaticUpdateDialogOpen(false)}
+            />
+          </Suspense>
         ) : null}
       </MotionPresence>
       <MotionPresence>
@@ -2442,16 +2461,18 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                     <div className="settings-content-column">
                       {settingsCategory === 'general' ? <GeneralSettingsPane value={appShellSettings} client={props.nativeConversationClient?.settings ?? null} onChange={setAppShellSettings} /> : null}
                       {settingsCategory === 'projects' ? (
-                        <ProjectSettingsPane
-                          title={settingsWorkspaceCopy.categories.projects}
-                          zh={appShellSettings.appLanguage === 'zh-CN'}
-                          projects={orderedProjects.filter((project) => !isManagedWorkspaceId(project.id))}
-                          currentId={selectedProjectId}
-                          busy={creatingProjectBusy}
-                          onCreate={projectCreationReady ? openProjectCreateDialog : undefined}
-                          onRename={props.onUpdateProject ? renameProjectDisplayName : undefined}
-                          onDelete={props.onDeleteProject ? deleteProject : undefined}
-                        />
+                        <Suspense fallback={null}>
+                          <LazyProjectSettingsPane
+                            title={settingsWorkspaceCopy.categories.projects}
+                            zh={appShellSettings.appLanguage === 'zh-CN'}
+                            projects={orderedProjects.filter((project) => !isManagedWorkspaceId(project.id))}
+                            currentId={selectedProjectId}
+                            busy={creatingProjectBusy}
+                            onCreate={projectCreationReady ? openProjectCreateDialog : undefined}
+                            onRename={props.onUpdateProject ? renameProjectDisplayName : undefined}
+                            onDelete={props.onDeleteProject ? deleteProject : undefined}
+                          />
+                        </Suspense>
                       ) : null}
                       {settingsCategory === 'agents' ? (
                         <GlobalAgentSettingsPane

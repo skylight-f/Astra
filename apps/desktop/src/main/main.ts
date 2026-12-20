@@ -1542,6 +1542,7 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
   const categoryHash = `#settings-${category}`;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     if (settingsWindow.isMinimized()) settingsWindow.restore();
+    settingsWindow.setOpacity(1);
     if (!settingsWindow.isVisible()) settingsWindow.show();
     settingsWindow.moveTop();
     settingsWindow.focus();
@@ -1566,7 +1567,6 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
     modal: false,
     title: nativeText('设置', 'Settings'),
     show: false,
-    opacity: 0,
     ...systemWindowChrome(),
     resizable: true,
     minimizable: true,
@@ -1592,7 +1592,15 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
     event.preventDefault();
     window.setTitle(nativeText('设置', 'Settings'));
   });
-  window.once('ready-to-show', () => reveal());
+  window.once('ready-to-show', () => {
+    /** 首次显示恢复正常不透明度，避免历史透明窗口状态导致“打开了但看不见”。 */
+    if (!window.isDestroyed()) window.setOpacity(1);
+    reveal();
+    if (!window.isDestroyed()) {
+      window.moveTop();
+      window.focus();
+    }
+  });
   /** 关闭设置窗口回焦主窗口，并释放引用避免残留。 */
   window.on('closed', () => {
     browserHost?.unregisterWindow(window);
@@ -1606,7 +1614,10 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
   await window.loadURL(loadUrl);
   /** packaged file:// 下 ready-to-show 可能延迟，兜底显示避免只剩后台进程。 */
   setTimeout(() => {
-    if (!window.isDestroyed() && !window.isVisible()) reveal();
+    if (!window.isDestroyed() && !window.isVisible()) {
+      window.setOpacity(1);
+      reveal();
+    }
   }, 1200);
 }
 

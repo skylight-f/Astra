@@ -179,18 +179,19 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
           <GearSixIcon size={16} />
           {zh ? '设置' : 'Settings'}
         </Button>
-        <Button
-          size="compact"
-          disabled={!data?.settings.profile}
-          variant="primary"
-          onClick={() => {
-            setPrivateSource(null);
-            setStarting(true);
-          }}
-        >
-          <PlusIcon size={16} />
-          {zh ? '发起会话' : 'Start chat'}
-        </Button>
+        {data?.settings.profile ? (
+          <Button
+            size="compact"
+            variant="primary"
+            onClick={() => {
+              setPrivateSource(null);
+              setStarting(true);
+            }}
+          >
+            <PlusIcon size={16} />
+            {zh ? '发起会话' : 'Start chat'}
+          </Button>
+        ) : null}
       </header>
       {(!client || inbox.error) && (
         <div className="ma-warning" role="alert">
@@ -344,20 +345,27 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
                 <Button onClick={reset}>{zh ? '清除筛选' : 'Reset filters'}</Button>
               ) : (
                 <>
-                  <Button
-                    variant="primary"
-                    disabled={!data?.settings.profile}
-                    onClick={() => {
-                      setPrivateSource(null);
-                      setStarting(true);
-                    }}
-                  >
-                    {zh ? '发起会话' : 'Start chat'}
-                  </Button>
+                  {data?.settings.profile ? (
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        setPrivateSource(null);
+                        setStarting(true);
+                      }}
+                    >
+                      {zh ? '发起会话' : 'Start chat'}
+                    </Button>
+                  ) : (
+                    <Button variant="primary" disabled={!data} onClick={() => setSettings('account')}>
+                      {zh ? '连接钉钉账号' : 'Connect DingTalk account'}
+                    </Button>
+                  )}
                   <Button onClick={() => setAdding(true)}>{zh ? '粘贴消息 · 仅本机' : 'Paste message · local only'}</Button>
-                  <Button disabled={!data} onClick={() => setSettings('account')}>
-                    {zh ? '钉钉账号' : 'DingTalk account'}
-                  </Button>
+                  {data?.settings.profile ? (
+                    <Button disabled={!data} onClick={() => setSettings('account')}>
+                      {zh ? '钉钉账号' : 'DingTalk account'}
+                    </Button>
+                  ) : null}
                 </>
               )}
             </div>

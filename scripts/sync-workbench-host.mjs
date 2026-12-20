@@ -19,6 +19,29 @@ function unpack({ payload, signature }, key) {
   return JSON.parse(Buffer.from(payload, 'base64'));
 }
 
+const readIndex = () => unpack(JSON.parse(gh('api', '-H', 'Accept: application/vnd.github.raw+json', 'repos/skylight-f/AstraPlugins/contents/catalog/workbench-v2-auto.json?ref=main')), pinned.market);
+
+const waitTagIndex = process.argv.indexOf('--wait-for-tag');
+const waitTag = waitTagIndex === -1 ? null : process.argv[waitTagIndex + 1];
+
+if (waitTag !== null) {
+  // 官方市场按自身节奏签名目录；发行事件先等待目录收录对应后端，最多等待 25 分钟。
+  assert.match(waitTag ?? '', /^v0\.1\.\d+$/u);
+  const deadline = Date.now() + 25 * 60 * 1000;
+  while (Date.now() < deadline) {
+    try {
+      if (readIndex().host?.tag === waitTag) {
+        console.log(`签名目录已收录 ${waitTag}`);
+        process.exit(0);
+      }
+    } catch (error) {
+      console.warn(`读取签名目录失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30000));
+  }
+  throw new Error(`等待签名目录收录 ${waitTag} 超时。`);
+}
+
 if (process.argv.includes('--publish')) {
   assert.equal(process.env.GITHUB_REPOSITORY, 'skylight-f/Astra');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
@@ -43,7 +66,7 @@ if (process.argv.includes('--publish')) {
     );
   }
 } else {
-  const index = unpack(JSON.parse(gh('api', '-H', 'Accept: application/vnd.github.raw+json', 'repos/skylight-f/AstraPlugins/contents/catalog/workbench-v2-auto.json?ref=main')), pinned.market);
+  const index = readIndex();
   const release = unpack(index.release, pinned.publisher);
   assert.equal(release.repository, 'skylight-f/AstraGit');
   assert.equal(release.id, 'astra-git');

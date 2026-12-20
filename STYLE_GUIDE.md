@@ -29,8 +29,8 @@
 
 ## 字体、间距与圆角
 
-- 应用界面使用系统字体 `--astra-font-ui`。代码、命令与适合等宽对齐的值使用 `--astra-font-code`。紧凑操作文字以 `--astra-font-size-ui` 为基线（别名 `--astra-text-ui`，13 px），常规表单操作高度为 32 px。正文与提示文字不小于 10 px；同页并列的操作按钮只保留一个主按钮样式，列表行内的登录、安装、选择模型等动作使用次要样式。桌面端缩放入口保留在「显示」菜单，文案与图标操作使用统一的 Phosphor 图标集。
-- 字号统一用 `--astra-text-*` 阶梯（rem，挂在 `html` 的 100% 基准上；括号内为 16 px 基准下的等效值）：`caption` 10 px、`micro` 11 px、`small` 12 px、`ui` 13 px、`body` 14 px、`callout` 15 px、`title-3` 17 px、`title-2` 20 px、`title-1` 22 px，显示级 `display-sm` 24 px、`display-md` 28 px、`display-lg` 32 px。新增文字样式复用阶梯，不直接写 px；代码编辑器与冲突操作按钮等内联主题同样引用 token。缩放入口在「显示」菜单，rem 与 Electron 缩放同步生效。
+- 应用界面使用系统字体 `--astra-font-ui`。代码、命令与适合等宽对齐的值使用 `--astra-font-code`。紧凑操作文字以 `--astra-font-size-ui` 为基线（别名 `--astra-text-ui`，13 px），常规表单操作高度为 32 px。正文与提示文字不小于 11 px；同页并列的操作按钮只保留一个主按钮样式，列表行内的登录、安装、选择模型等动作使用次要样式。桌面端缩放入口保留在「显示」菜单，文案与图标操作使用统一的 Phosphor 图标集。
+- 字号统一用 `--astra-text-*` 阶梯（rem，挂在 `html` 的 100% 基准上；括号内为 16 px 基准下的等效值）：`caption` 11 px、`micro` 11 px、`small` 12 px、`ui` 13 px、`body` 14 px、`callout` 15 px、`title-3` 17 px、`title-2` 20 px、`title-1` 22 px，显示级 `display-sm` 24 px、`display-md` 28 px、`display-lg` 32 px。新增文字样式复用阶梯，不直接写 px；代码编辑器与冲突操作按钮等内联主题同样引用 token。缩放入口在「显示」菜单，rem 与 Electron 缩放同步生效。
 - 紧凑行内元素可用 8 px，表单分组可用 12 px，内容区块可用 16 px，页面主要分组可用 24 px。优先使用 `--astra-space-*`。空间有限时保留控件与关键状态的可见性，长名称按所在区域换行或截断。
 - 控件和标签页使用 8 px，分段轨 10 px，卡片 12 px，独立工作面 16 px，较大的浮层 18 px。圆形标记和胶囊使用 `--astra-radius-pill`。容器是否需要圆角由它在页面中的层级决定。
 

@@ -11,7 +11,7 @@
   --astra-font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --astra-font-code: 'SFMono-Regular', 'SF Mono', Consolas, 'Liberation Mono', Menlo, monospace;
   /* 字号阶梯：rem 挂在根字号上，数值等于 16px 基准下的历史像素值，保持视觉不变。 */
-  --astra-text-caption: 0.625rem;
+  --astra-text-caption: 0.6875rem;
   --astra-text-micro: 0.6875rem;
   --astra-text-small: 0.75rem;
   --astra-text-ui: 0.8125rem;

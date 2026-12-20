@@ -1,7 +1,7 @@
 name: 同步 AstraGit 宿主依赖
 on:
-  schedule:
-    - cron: '13,28,43,58 * * * *'
+  repository_dispatch:
+    types: [astragit-release]
   workflow_dispatch:
 permissions:
   contents: write
@@ -10,8 +10,30 @@ concurrency:
   group: sync-workbench
   cancel-in-progress: false
 jobs:
+  wait:
+    if: >-
+      github.repository == 'skylight-f/Astra' &&
+      vars.ASTRA_AUTO_RELEASE != 'false' &&
+      github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 等待签名目录收录新后端
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/sync-workbench-host.mjs --wait-for-tag "${{ github.event.client_payload.tag }}"
   update:
-    if: github.repository == 'skylight-f/Astra' && vars.ASTRA_AUTO_RELEASE != 'false'
+    needs: wait
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'skylight-f/Astra' &&
+      vars.ASTRA_AUTO_RELEASE != 'false' &&
+      (github.event_name != 'repository_dispatch' || needs.wait.result == 'success')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

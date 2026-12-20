@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { normalizeTaskModelPushCapabilities, reconcileTaskPushRepositories } from '../../task/TaskModelPushModal.js';
+import { normalizeTaskModelPushCapabilities, reconcileTaskPushRepositories } from '../../task/taskModelPushSupport.js';
 import { errorToLocalUiMessage, redactLocalUiErrorMessage } from './WorkspaceChrome.js';
 import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 

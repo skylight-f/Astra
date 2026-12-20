@@ -14,6 +14,9 @@ import type { PlanDialogControls } from './PlanDialogs.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { ZentaoRemoteExecutionSummary, ZentaoRemoteProjectSummary, ZentaoTaskSyncResult } from '../features/integrations/integrationContracts.js';
+import { createZentaoTaskDestination, isZentaoDestinationComplete, todayDate, type ZentaoTaskDestination } from './zentaoDestination.js';
+
+export { createZentaoTaskDestination, isZentaoDestinationComplete, todayDate, type ZentaoTaskDestination };
 
 const pageSize = 24;
 const zentaoDateFormat = 'YYYY-MM-DD';
@@ -326,34 +329,6 @@ export function ZentaoImportModal(props: ZentaoImportModalProps) {
       </section>
     </ModalPortal>
   );
-}
-
-/** 创建与手动同步共用的禅道目标草稿，工时单位为小时。 */
-export interface ZentaoTaskDestination {
-  /** 已验证的禅道实例。 */
-  instanceId: string;
-  /** 禅道项目编号。 */
-  projectId: string;
-  /** 禅道执行编号。 */
-  executionId: string;
-  /** 关联的禅道需求编号，空串表示不关联。 */
-  storyId: string;
-  /** 预计开始日期。 */
-  estStarted: string;
-  /** 预计结束日期。 */
-  deadline: string;
-  /** 空串表示不提交预计工时，不能隐式改成零。 */
-  estimate: string;
-}
-
-/** 每次新建均使用独立目标草稿，不继承复制来源的远端身份。 */
-export function createZentaoTaskDestination(instanceId = ''): ZentaoTaskDestination {
-  return { instanceId, projectId: '', executionId: '', storyId: '', estStarted: todayDate(), deadline: todayDate(), estimate: '' };
-}
-
-/** 提交前校验目标完整性，避免本地创建后才发现必填信息缺失。 */
-export function isZentaoDestinationComplete(value: ZentaoTaskDestination): boolean {
-  return Boolean(value.instanceId && value.projectId && value.executionId && value.estStarted && value.deadline && (value.estimate === '' || (Number.isFinite(Number(value.estimate)) && Number(value.estimate) >= 0)));
 }
 
 /** 创建与手动同步共享目标选择、日期和预计工时控件。 */
@@ -920,12 +895,6 @@ export function zentaoImportPriority(value: string): TaskPriority {
   const numeric = Number(normalized);
   if (Number.isInteger(numeric) && numeric >= 1 && numeric <= 5) return `p${numeric - 1}` as TaskPriority;
   return 'p2';
-}
-
-/** 使用当前用户日历日期，避免 UTC 在凌晨回退到前一天。 */
-export function todayDate(): string {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 function readError(reason: unknown, fallback: string): string {

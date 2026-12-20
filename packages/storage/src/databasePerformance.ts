@@ -4,6 +4,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 
 const defaultDatabasePerformanceCapacity = 4_096;
+const sqlIdentityCacheLimit = 1_024;
+const sqlIdentityCacheMaxSqlLength = 4_096;
 const databaseTraceIdPattern = /^[A-Za-z0-9_-]{8,80}$/u;
 const databasePerformanceTrace = new AsyncLocalStorage<{ traceId: string }>();
 
@@ -75,13 +77,19 @@ export interface DatabasePerformanceSnapshot {
  * 全表扫描由只读 EXPLAIN 门禁核对，禁止用返回行数伪装扫描行数。
  */
 export class DatabasePerformanceCollector {
-  private readonly samples: DatabasePerformanceSample[] = [];
+  /** 固定容量环形缓冲；写满后原位覆盖最旧样本，避免每次采样搬移整个数组。 */
+  private readonly samples: Array<DatabasePerformanceSample | undefined>;
+  private sampleCount = 0;
+  private nextSampleIndex = 0;
+  /** SQL 身份与指纹只由 SQL 文本决定；高频热查询只计算一次。 */
+  private readonly sqlIdentities = new Map<string, { kind: string; target: string | null; fingerprint: string }>();
 
   constructor(
     private readonly databasePath: string,
     private readonly capacity = defaultDatabasePerformanceCapacity,
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Database performance capacity must be a positive integer.');
+    this.samples = new Array(capacity);
   }
 
   measureSql<T>(operation: Extract<DatabasePerformanceOperation, 'select' | 'execute'>, sql: string, run: () => T, rowCount?: (result: T) => number | null): T {
@@ -94,7 +102,7 @@ export class DatabasePerformanceCollector {
       succeeded = true;
       return result;
     } finally {
-      const identity = sqlIdentity(sql);
+      const identity = this.cachedSqlIdentity(sql);
       let returnedOrChangedRows: number | null = null;
       if (succeeded && result !== undefined && rowCount) {
         try {
@@ -143,8 +151,9 @@ export class DatabasePerformanceCollector {
   }
 
   snapshot(sqlite: { pageCount: number; pageSizeBytes: number; freePageCount: number }, options: { recentLimit?: number } = {}): DatabasePerformanceSnapshot {
+    const samples = this.orderedSamples();
     const grouped = new Map<string, DatabasePerformanceSample[]>();
-    for (const sample of this.samples) {
+    for (const sample of samples) {
       const key = [sample.operation, sample.statementKind, sample.statementTarget ?? '-', sample.sqlFingerprint ?? '-'].join(':');
       const entries = grouped.get(key);
       if (entries) entries.push(sample);
@@ -166,10 +175,10 @@ export class DatabasePerformanceCollector {
     const recentLimit = clampInteger(options.recentLimit ?? 100, 0, 500);
     return {
       capacity: this.capacity,
-      capturedSampleCount: this.samples.length,
+      capturedSampleCount: this.sampleCount,
       generatedAt: new Date().toISOString(),
       operations,
-      recent: recentLimit === 0 ? [] : this.samples.slice(-recentLimit).reverse(),
+      recent: recentLimit === 0 ? [] : samples.slice(-recentLimit).reverse(),
       storage: {
         databaseFileBytes: fileSize(this.databasePath),
         walFileBytes: fileSize(`${this.databasePath}-wal`),
@@ -188,8 +197,28 @@ export class DatabasePerformanceCollector {
   }
 
   private append(sample: DatabasePerformanceSample): void {
-    this.samples.push(sample);
-    if (this.samples.length > this.capacity) this.samples.splice(0, this.samples.length - this.capacity);
+    this.samples[this.nextSampleIndex] = sample;
+    this.nextSampleIndex = (this.nextSampleIndex + 1) % this.capacity;
+    if (this.sampleCount < this.capacity) this.sampleCount += 1;
+  }
+
+  /** 按写入时间从旧到新返回当前保留的样本。 */
+  private orderedSamples(): DatabasePerformanceSample[] {
+    if (this.sampleCount < this.capacity) return this.samples.slice(0, this.sampleCount) as DatabasePerformanceSample[];
+    return [...this.samples.slice(this.nextSampleIndex), ...this.samples.slice(0, this.nextSampleIndex)] as DatabasePerformanceSample[];
+  }
+
+  private cachedSqlIdentity(sql: string): { kind: string; target: string | null; fingerprint: string } {
+    if (sql.length > sqlIdentityCacheMaxSqlLength) return sqlIdentity(sql);
+    const cached = this.sqlIdentities.get(sql);
+    if (cached) return cached;
+    const identity = sqlIdentity(sql);
+    if (this.sqlIdentities.size >= sqlIdentityCacheLimit) {
+      const oldest = this.sqlIdentities.keys().next().value;
+      if (oldest !== undefined) this.sqlIdentities.delete(oldest);
+    }
+    this.sqlIdentities.set(sql, identity);
+    return identity;
   }
 }
 

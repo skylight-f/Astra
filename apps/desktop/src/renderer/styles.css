@@ -27467,16 +27467,26 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   block-size: 12px;
 }
 
-/* 分组标签复用计划页的 tl-design 描边 Tag 语义色：需求蓝、任务/优化默认、缺陷红。 */
-.macos-ai-app .session-requirement-kind.tl-tag {
+/* 分组标签使用轻量描边样式，避免为侧栏单个标签在启动时加载整套组件库。 */
+.macos-ai-app .session-requirement-kind {
   flex: none;
   margin: 0;
   padding: 1px 5px;
+  border: 1px solid currentColor;
   border-radius: 4px;
   font-size: var(--astra-text-caption);
   font-weight: 700;
   line-height: 14px;
   letter-spacing: 0.04em;
+  color: var(--astra-product-text-muted, currentColor);
+}
+
+.macos-ai-app .session-requirement-kind[data-kind='requirement'] {
+  color: light-dark(#2563eb, #7aa7ff);
+}
+
+.macos-ai-app .session-requirement-kind[data-kind='defect'] {
+  color: light-dark(#dc2626, #ff8a8a);
 }
 
 .macos-ai-app .session-requirement-title {

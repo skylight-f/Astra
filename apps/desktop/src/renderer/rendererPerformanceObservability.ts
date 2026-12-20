@@ -77,7 +77,10 @@ export interface RendererLatencyPercentiles {
  * `snapshot()` 在隔离 Test 现场提取，不把诊断投影混入业务事实或长期 Memory。
  */
 export class RendererPerformanceCollector {
-  private readonly samples: RendererPerformanceSample[] = [];
+  /** 固定容量环形缓冲；React commit 与 API 采样高频写入，不能每次搬移整个数组。 */
+  private readonly samples: Array<RendererPerformanceSample | undefined> = new Array(rendererPerformanceCapacity);
+  private sampleCount = 0;
+  private nextSampleIndex = 0;
   private readonly observers: PerformanceObserver[] = [];
   private pendingConversationFrameTraceId: string | null = null;
   private firstContentFrameRecorded = false;
@@ -149,14 +152,15 @@ export class RendererPerformanceCollector {
   }
 
   snapshot(): RendererPerformanceSnapshot {
-    const conversationNavigationDurations = this.samples.flatMap((sample) => (sample.kind === 'conversation_first_frame' ? [sample.durationMs] : []));
+    const samples = this.orderedSamples();
+    const conversationNavigationDurations = samples.flatMap((sample) => (sample.kind === 'conversation_first_frame' ? [sample.durationMs] : []));
     return {
       capacity: rendererPerformanceCapacity,
-      sampleCount: this.samples.length,
+      sampleCount: this.sampleCount,
       generatedAt: new Date().toISOString(),
       conversationNavigationLatency: latencyPercentiles(conversationNavigationDurations),
-      observedInteractionLatency: latencyPercentiles(this.samples.flatMap((sample) => (sample.kind === 'interaction' ? [sample.durationMs] : []))),
-      samples: [...this.samples],
+      observedInteractionLatency: latencyPercentiles(samples.flatMap((sample) => (sample.kind === 'interaction' ? [sample.durationMs] : []))),
+      samples,
     };
   }
 
@@ -207,8 +211,15 @@ export class RendererPerformanceCollector {
   }
 
   private append(sample: RendererPerformanceSample): void {
-    this.samples.push(sample);
-    if (this.samples.length > rendererPerformanceCapacity) this.samples.splice(0, this.samples.length - rendererPerformanceCapacity);
+    this.samples[this.nextSampleIndex] = sample;
+    this.nextSampleIndex = (this.nextSampleIndex + 1) % rendererPerformanceCapacity;
+    if (this.sampleCount < rendererPerformanceCapacity) this.sampleCount += 1;
+  }
+
+  /** 按写入时间从旧到新返回当前保留的样本。 */
+  private orderedSamples(): RendererPerformanceSample[] {
+    if (this.sampleCount < rendererPerformanceCapacity) return this.samples.slice(0, this.sampleCount) as RendererPerformanceSample[];
+    return [...this.samples.slice(this.nextSampleIndex), ...this.samples.slice(0, this.nextSampleIndex)] as RendererPerformanceSample[];
   }
 
   private scheduleConversationFirstFrame(traceId: string): void {

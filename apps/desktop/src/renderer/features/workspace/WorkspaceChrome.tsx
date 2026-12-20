@@ -1,5 +1,7 @@
 import { SidebarSimpleIcon } from '@phosphor-icons/react/dist/csr/SidebarSimple';
 import { useOfficialWorkbench } from '../git/officialWorkbench.js';
+/** 删除确认依赖 tl-design 气泡组件，仅在打开项目菜单时加载。 */
+const LazyConfirmPopconfirm = lazy(() => import('../../ui/ConfirmPopconfirm.js').then((module) => ({ default: module.ConfirmPopconfirm })));
 import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, horizontalListSortingStrategy, SortableContext, useSortable } from '@dnd-kit/sortable';
 import { MotionPresence } from '../../ui/MotionPresence.js';
@@ -9,7 +11,7 @@ import { Collapsible } from '../../ui/Collapsible.js';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { FileTypeIcon } from '../../code/FileTypeIcon.js';
 import { handleSourceListKeyboardNavigation } from './workspaceSupport.js';
-import { type CSSProperties, type FormEvent, type ReactNode, type UIEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type FormEvent, type ReactNode, type UIEvent, lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { WarningIcon } from '@phosphor-icons/react/dist/csr/Warning';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
@@ -53,7 +55,6 @@ import { Button } from '../../ui/Button.js';
 import { AstraSelect } from '../../AstraSelect.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { formatVisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
-import { ConfirmPopconfirm } from '../../ui/ConfirmPopconfirm.js';
 import { MenuSurface } from '../../ui/MenuSurface.js';
 import { SourceListRow } from '../../ui/SourceListRow.js';
 import { useNewItemMotionIds } from '../../ui/useNewItemMotion.js';
@@ -1521,21 +1522,23 @@ export function SidebarNav(props: {
                         <span>{copy.renameProject}</span>
                       </Button>
                       <hr />
-                      <ConfirmPopconfirm
-                        title={zh ? `删除项目“${project.name}”？` : `Delete project “${project.name}”?`}
-                        description={copy.deleteProjectHint}
-                        okText={copy.deleteProject}
-                        cancelText={zh ? '取消' : 'Cancel'}
-                        onConfirm={() => {
-                          props.onConfirmProjectDelete(project.id);
-                          closeProjectContextMenu();
-                        }}
-                      >
-                        <Button unstyled type="button" role="menuitem" className="project-menu-confirm-remove-action" data-danger>
-                          <Trash aria-hidden="true" />
-                          <span>{copy.deleteProject}</span>
-                        </Button>
-                      </ConfirmPopconfirm>
+                      <Suspense fallback={null}>
+                        <LazyConfirmPopconfirm
+                          title={zh ? `删除项目“${project.name}”？` : `Delete project “${project.name}”?`}
+                          description={copy.deleteProjectHint}
+                          okText={copy.deleteProject}
+                          cancelText={zh ? '取消' : 'Cancel'}
+                          onConfirm={() => {
+                            props.onConfirmProjectDelete(project.id);
+                            closeProjectContextMenu();
+                          }}
+                        >
+                          <Button unstyled type="button" role="menuitem" className="project-menu-confirm-remove-action" data-danger>
+                            <Trash aria-hidden="true" />
+                            <span>{copy.deleteProject}</span>
+                          </Button>
+                        </LazyConfirmPopconfirm>
+                      </Suspense>
                     </MenuSurface>
                   ) : null;
                 return (

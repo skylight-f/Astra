@@ -15,8 +15,8 @@ import type {
   StartTaskModelPushRequest,
 } from '../session/sessionTypes.js';
 import { resolveModelCapability } from '../session/modelSelection.js';
-import { reconcileTokens, selectionFromTokens } from '../session/StructuredComposerInput.js';
-import type { TaskModelPushForm } from './TaskModelPushModal.js';
+import { reconcileTokens, selectionFromTokens } from '../session/composerTokens.js';
+import type { TaskModelPushForm } from './taskModelPushSupport.js';
 import { parseTaskAttachments } from './taskAttachments.js';
 
 export type TaskModelPushPendingStatus = 'submitting' | 'failed' | 'accepted';

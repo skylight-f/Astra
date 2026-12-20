@@ -32,9 +32,29 @@ export default defineConfig(({ command }) => ({
               priority: 100,
             },
             {
-              // 会话正文与文件预览共用同一 Markdown 运行时，保持其内部模块在同一代码包中。
+              // 启动路径共享的轻量主题辅助单独成块，避免与按需任务/组件库运行库合并后被首屏带入。
+              name: 'accent-color-runtime',
+              test: /src[\\/]renderer[\\/]ui[\\/]accentColor\.ts$/u,
+              priority: 106,
+            },
+            {
+              // 组件库与 Markdown 共用的浮层/样式/时间基础库独立成块，避免按需运行库互相拖入首屏。
+              name: 'ui-vendor-runtime',
+              test: /node_modules[\\/](?:@floating-ui[\\/][^\\/]+|clsx|stylis|dayjs)[\\/]/u,
+              priority: 105,
+              maxSize: 2 * 1024 * 1024,
+            },
+            {
+              // 会话资源解析与 Markdown 渲染共用的轻量解析器，不与完整 Markdown 渲染运行库合并。
+              name: 'markdown-parser',
+              test: /node_modules[\\/](?:markdown-it(?:-[^\\/]+)?|linkify-it|mdurl|uc\.micro|entities|punycode\.js)[\\/]/u,
+              priority: 98,
+              maxSize: 2 * 1024 * 1024,
+            },
+            {
+              // 会话正文与文件预览共用同一 Markdown 渲染运行时，保持其内部模块在同一代码包中。
               name: 'markdown-runtime',
-              test: /node_modules[\\/](?:markstream-react|markstream-core|stream-markdown-parser|markdown-it(?:-[^\\/]+)?|linkify-it|mdurl|uc\.micro|entities|punycode\.js|@floating-ui[\\/][^\\/]+|clsx)[\\/]/u,
+              test: /node_modules[\\/](?:markstream-react|markstream-core|stream-markdown-parser)[\\/]/u,
               priority: 95,
               maxSize: 2 * 1024 * 1024,
             },
@@ -56,11 +76,6 @@ export default defineConfig(({ command }) => ({
               maxSize: 8 * 1024 * 1024,
             },
             {
-              name: 'floating-ui-runtime',
-              test: /node_modules[\\/]@floating-ui[\\/]/u,
-              priority: 90,
-            },
-            {
               // 下拉、表格和弹层共用键盘与动效模块，避免按体积拆入业务块后形成初始化环。
               name: 'tl-design-runtime',
               test: /node_modules[\\/](?:@skylight-f[\\/]tl-design|@ant-design[\\/][^\\/]+|@rc-component[\\/][^\\/]+)[\\/]/u,
@@ -73,31 +88,9 @@ export default defineConfig(({ command }) => ({
               priority: 80,
             },
             {
-              name: 'session-workspace',
-              test: /src[\\/]renderer[\\/]session[\\/]/u,
-              priority: 60,
-            },
-            {
-              name: 'task-workspace',
-              test: /src[\\/]renderer[\\/]task[\\/]/u,
-              priority: 50,
-            },
-            {
-              name: 'settings-workspace',
-              test: /src[\\/]renderer[\\/](?:settings|release)[\\/]/u,
-              priority: 40,
-            },
-            {
               name: 'vendor-runtime',
               test: /node_modules[\\/]/u,
               priority: 20,
-            },
-            {
-              name: 'renderer-runtime',
-              // 源码预览与高亮重模块必须保留为动态入口；renderer-runtime 若吞入它们，Vite 会重新在首屏预加载全部语法解析器。
-              // 轻量启动入口也必须独立，否则业务模块初始化失败会发生在错误捕获之前。
-              test: /src[\\/]renderer[\\/](?!bootstrap\.ts$|code[\\/](?:CodeEditor|CodeDiffView|ConflictCodeEditor|SourceCodePreview|sourceLanguageRegistry)\.(?:ts|tsx)$)/u,
-              priority: 10,
             },
           ],
         },

@@ -24,13 +24,14 @@ import {
   taskRunStatusFromConversationTreeState,
   type ProjectConversationGroup,
 } from '../../session/ProjectConversationTree.js';
-import { createNativeConversationStartEnvelopeManager, createProjectConversationStartEnvelopeManager, preloadCodexConversationCapabilities, type SessionWorkspaceTask } from '../../session/SessionWorkspace.js';
+import { createNativeConversationStartEnvelopeManager, createProjectConversationStartEnvelopeManager, preloadCodexConversationCapabilities } from '../../session/sessionWorkspaceSupport.js';
+import type { SessionWorkspaceTask } from '../../session/SessionWorkspace.js';
 import { conversationStartClientCommandTypes, forgetConversationStartCommandRequest } from '../conversations/conversationStartCommandClient.js';
 import type { CodexConversationCapabilities, CodexTaskPushCapabilities, NativeConversationChoice, NativeSessionState, SessionConversationOwner, StartTaskModelPushRequest } from '../../session/sessionTypes.js';
 import { buildPersistedSessionViewCache, initialSessionHotCache, needsSessionHotStateMeasurement, refreshSessionHotState, rememberSessionHotState, type SessionHotCache } from '../../session/sessionHotCache.js';
 import { useConversationPreload } from '../../session/useConversationPreload.js';
 import { isLocalNetworkOffline } from '../../session/conversationSystemMessages.js';
-import { type TaskModelPushForm, type TaskModelPushModalStatus } from '../../task/TaskModelPushModal.js';
+import { type TaskModelPushForm, type TaskModelPushModalStatus } from '../../task/taskModelPushSupport.js';
 import { projectTaskModelPushConversationChoices } from '../../task/TaskModelPushPendingWorkspace.js';
 import { useConversationFeatureController } from '../conversations/useConversationFeatureController.js';
 import { useGitFeatureController } from '../git/useGitFeatureController.js';

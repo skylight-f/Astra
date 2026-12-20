@@ -1,13 +1,14 @@
 import { gitToolDisabled, sourceToolDisabled } from '../git/officialWorkbench.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
-import { useCallback, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useState, lazy, Suspense, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { isManagedWorkspaceId, cloneTaskManagementStatusConfig, type TaskManagementStatusConfig } from '@astra/shared';
 import { notifyMainAppShellSettingsChanged, openAutomaticUpdateIndicatorInMain } from '../../appShellBridge.js';
-import { ConnectedSessionWorkspace, SessionWorkspace, readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities, type NewConversationDraftStore } from '../../session/SessionWorkspace.js';
+import { readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities } from '../../session/sessionWorkspaceSupport.js';
+import { LazyConnectedSessionWorkspace, LazySessionWorkspace } from '../../session/lazySessionWorkspace.js';
+import type { NewConversationDraftStore } from '../../session/SessionWorkspace.js';
 import { AutomationConversationHeader } from '../automations/AutomationConversationHeader.js';
 import { ConversationWorkspaceCache } from '../../session/ConversationWorkspaceCache.js';
-import { TaskDetailPaneContent } from '../../task/TaskDetailPaneContent.js';
 import { TaskDigitalTeamProgress } from '../digital-teams/TaskDigitalTeamProgress.js';
 import { taskModelPushHasRealChoice } from '../../task/TaskModelPushPendingWorkspace.js';
 import { normalizeTaskTableColumnPreferences, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
@@ -52,6 +53,9 @@ import {
 } from './workspaceSupport.js';
 import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
+
+/** 任务详情包含 Markdown 编辑器和禅道组件，打开任务详情时再加载。 */
+const LazyTaskDetailPaneContent = lazy(() => import('../../task/TaskDetailPaneContent.js').then((module) => ({ default: module.TaskDetailPaneContent })));
 
 export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions: WorkspaceDomainActions) {
   const {
@@ -1637,195 +1641,201 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     if (selectedTaskModelPushOperation && (!taskModelPushHasRealChoice(selectedTaskModelPushOperation) || selectedTaskModelPushOperation.status !== 'accepted') && nativeSessionOwner && props.nativeConversationClient) {
       const pending = selectedTaskModelPushOperation;
       return (
-        <ConnectedSessionWorkspace
-          key={`${pending.choice.projectId}:${pending.navigationId}`}
-          language={appShellSettings.appLanguage}
-          client={props.nativeConversationClient}
-          controllerEnabled={false}
-          followUpBehavior={appShellSettings.followUpBehavior}
-          inputSuggestionSettings={appShellSettings.inputSuggestions}
-          localState={pending.session}
-          conversation={pending.choice}
-          task={nativeSessionTask}
-          requirementTask={nativeSessionRequirement}
-          owner={nativeSessionOwner}
-          choices={nativeSessionChoices}
-          initialOptimisticState={pending.session}
-          initialCapabilities={pending.capabilities}
-          stableConversationId={pending.navigationId}
-          embeddedInTask={embeddedInTask}
-          taskManagementStatusChangeBusy={updatingTaskBusy}
-          creationStatus={
-            pending.status === 'failed'
-              ? {
-                  state: 'failed',
-                  message: appShellSettings.appLanguage === 'zh-CN' ? '会话创建失败' : 'Conversation creation failed',
-                  error: pending.error,
-                  errorCause: pending.errorCause,
-                  retryLabel: pending.contextRefreshRequired ? (appShellSettings.appLanguage === 'zh-CN' ? '重新确认' : 'Review') : appShellSettings.appLanguage === 'zh-CN' ? '重试' : 'Retry',
-                  onRetry: pending.contextRefreshRequired || pending.canRetry ? () => retryTaskModelPush(pending.task.id) : undefined,
-                }
-              : pending.retryProgress
+        <Suspense fallback={null}>
+          <LazyConnectedSessionWorkspace
+            key={`${pending.choice.projectId}:${pending.navigationId}`}
+            language={appShellSettings.appLanguage}
+            client={props.nativeConversationClient}
+            controllerEnabled={false}
+            followUpBehavior={appShellSettings.followUpBehavior}
+            inputSuggestionSettings={appShellSettings.inputSuggestions}
+            localState={pending.session}
+            conversation={pending.choice}
+            task={nativeSessionTask}
+            requirementTask={nativeSessionRequirement}
+            owner={nativeSessionOwner}
+            choices={nativeSessionChoices}
+            initialOptimisticState={pending.session}
+            initialCapabilities={pending.capabilities}
+            stableConversationId={pending.navigationId}
+            embeddedInTask={embeddedInTask}
+            taskManagementStatusChangeBusy={updatingTaskBusy}
+            creationStatus={
+              pending.status === 'failed'
                 ? {
-                    state: 'retrying',
-                    message: appShellSettings.appLanguage === 'zh-CN' ? '正在重试' : 'Retrying',
-                    retryAttempt: pending.retryProgress.retryAttempt,
-                    maxRetries: pending.retryProgress.maxRetries,
+                    state: 'failed',
+                    message: appShellSettings.appLanguage === 'zh-CN' ? '会话创建失败' : 'Conversation creation failed',
+                    error: pending.error,
+                    errorCause: pending.errorCause,
+                    retryLabel: pending.contextRefreshRequired ? (appShellSettings.appLanguage === 'zh-CN' ? '重新确认' : 'Review') : appShellSettings.appLanguage === 'zh-CN' ? '重试' : 'Retry',
+                    onRetry: pending.contextRefreshRequired || pending.canRetry ? () => retryTaskModelPush(pending.task.id) : undefined,
                   }
-                : {
-                    state: 'creating',
-                    message: appShellSettings.appLanguage === 'zh-CN' ? '正在连接' : 'Connecting',
-                  }
-          }
-          localActions={taskModelPushWorkspaceActions(pending, onOpenTaskDetail)}
-          onStartConversation={startNativeConversation}
-          onStartProjectConversation={startProjectConversation}
-          onLoadSkills={props.nativeConversationClient.loadSkills}
-          onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
-          onOpenAiSettings={(section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          }}
-          onOpenComputerSettings={() => {
-            setSettingsCategory('browser');
-            handleMainNavigate('settings');
-          }}
-          onOpenTaskDetail={onOpenTaskDetail}
-          onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
-          gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
-          onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
-          onLatestContentVisibilityChange={setLatestConversationContentVisible}
-        />
+                : pending.retryProgress
+                  ? {
+                      state: 'retrying',
+                      message: appShellSettings.appLanguage === 'zh-CN' ? '正在重试' : 'Retrying',
+                      retryAttempt: pending.retryProgress.retryAttempt,
+                      maxRetries: pending.retryProgress.maxRetries,
+                    }
+                  : {
+                      state: 'creating',
+                      message: appShellSettings.appLanguage === 'zh-CN' ? '正在连接' : 'Connecting',
+                    }
+            }
+            localActions={taskModelPushWorkspaceActions(pending, onOpenTaskDetail)}
+            onStartConversation={startNativeConversation}
+            onStartProjectConversation={startProjectConversation}
+            onLoadSkills={props.nativeConversationClient.loadSkills}
+            onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
+            onOpenAiSettings={(section) => {
+              window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
+            }}
+            onOpenComputerSettings={() => {
+              setSettingsCategory('browser');
+              handleMainNavigate('settings');
+            }}
+            onOpenTaskDetail={onOpenTaskDetail}
+            onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+            gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
+            onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
+            onLatestContentVisibilityChange={setLatestConversationContentVisible}
+          />
+        </Suspense>
       );
     }
     if (selectedNativeConversation && props.nativeConversationClient && selectedNativeConversation.transportKind === 'codex_native' && nativeSessionOwner) {
       const targetWorkspace = (
-        <ConnectedSessionWorkspace
-          key={`${selectedNativeConversation.projectId}:${selectedTaskModelPushOperation?.navigationId ?? selectedNativeConversation.navigationId ?? selectedNativeConversation.id}`}
-          language={appShellSettings.appLanguage}
-          client={props.nativeConversationClient}
-          controllerEnabled={!selectedTaskModelPushOperation || (selectedTaskModelPushOperation.status === 'accepted' && taskModelPushHasRealChoice(selectedTaskModelPushOperation))}
-          followUpBehavior={appShellSettings.followUpBehavior}
-          inputSuggestionSettings={appShellSettings.inputSuggestions}
-          localState={selectedTaskModelPushOperation?.session}
-          localActions={selectedTaskModelPushOperation ? taskModelPushWorkspaceActions(selectedTaskModelPushOperation, onOpenTaskDetail) : undefined}
-          conversation={selectedNativeConversation}
-          historyOnly={selectedNativeConversationPresentation === 'history'}
-          task={nativeSessionTask}
-          requirementTask={nativeSessionRequirement}
-          owner={nativeSessionOwner}
-          projectPath={selectedProject?.id === selectedNativeConversation.projectId ? selectedProject.localPath : undefined}
-          projectTerminalAvailable={Boolean(props.commandClient && selectedProject && selectedProject.id === selectedNativeConversation.projectId && !isManagedWorkspaceId(selectedProject.id))}
-          choices={nativeSessionChoices}
-          initialCachedState={nativeConversationHotCacheRef.current.get(selectedNativeConversation.id)?.state}
-          initialOptimisticState={selectedTaskModelPushOptimisticState ?? (nativeConversationStartState?.conversationId === selectedNativeConversation.id ? nativeConversationStartState : undefined)}
-          initialCapabilities={selectedTaskModelPushOperation?.capabilities}
-          stableConversationId={selectedTaskModelPushOperation?.navigationId}
-          creationStatus={
-            selectedTaskModelPushOperation
-              ? selectedTaskModelPushOperation.retryProgress
-                ? {
-                    state: 'retrying',
-                    message: appShellSettings.appLanguage === 'zh-CN' ? '正在重试' : 'Retrying',
-                    retryAttempt: selectedTaskModelPushOperation.retryProgress.retryAttempt,
-                    maxRetries: selectedTaskModelPushOperation.retryProgress.maxRetries,
-                  }
-                : {
-                    state: 'creating',
-                    message: appShellSettings.appLanguage === 'zh-CN' ? '正在连接' : 'Connecting',
-                  }
-              : undefined
-          }
-          readOnlyGate={taskReadOnlyGate}
-          suppressComposer={selectedNativeConversation.readOnly}
-          embeddedInTask={embeddedInTask}
-          taskManagementStatusChangeBusy={updatingTaskBusy}
-          onChooseAttachments={props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined}
-          onStateChange={(conversationId, state) => {
-            recordNativeConversationRuntimeState(conversationId, state);
-          }}
-          onStartConversation={startNativeConversation}
-          onStartProjectConversation={startProjectConversation}
-          onLoadSkills={props.nativeConversationClient.loadSkills}
-          onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
-          onOpenAiSettings={(section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          }}
-          onOpenComputerSettings={() => {
-            setSettingsCategory('browser');
-            handleMainNavigate('settings');
-          }}
-          onOpenTaskDetail={onOpenTaskDetail}
-          onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
-          gitContext={props.commandClient && selectedProject && !isManagedWorkspaceId(selectedProject.id) ? { client: props.commandClient, project: selectedProject } : undefined}
-          onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
-          onLatestContentVisibilityChange={setLatestConversationContentVisible}
-        />
+        <Suspense fallback={null}>
+          <LazyConnectedSessionWorkspace
+            key={`${selectedNativeConversation.projectId}:${selectedTaskModelPushOperation?.navigationId ?? selectedNativeConversation.navigationId ?? selectedNativeConversation.id}`}
+            language={appShellSettings.appLanguage}
+            client={props.nativeConversationClient}
+            controllerEnabled={!selectedTaskModelPushOperation || (selectedTaskModelPushOperation.status === 'accepted' && taskModelPushHasRealChoice(selectedTaskModelPushOperation))}
+            followUpBehavior={appShellSettings.followUpBehavior}
+            inputSuggestionSettings={appShellSettings.inputSuggestions}
+            localState={selectedTaskModelPushOperation?.session}
+            localActions={selectedTaskModelPushOperation ? taskModelPushWorkspaceActions(selectedTaskModelPushOperation, onOpenTaskDetail) : undefined}
+            conversation={selectedNativeConversation}
+            historyOnly={selectedNativeConversationPresentation === 'history'}
+            task={nativeSessionTask}
+            requirementTask={nativeSessionRequirement}
+            owner={nativeSessionOwner}
+            projectPath={selectedProject?.id === selectedNativeConversation.projectId ? selectedProject.localPath : undefined}
+            projectTerminalAvailable={Boolean(props.commandClient && selectedProject && selectedProject.id === selectedNativeConversation.projectId && !isManagedWorkspaceId(selectedProject.id))}
+            choices={nativeSessionChoices}
+            initialCachedState={nativeConversationHotCacheRef.current.get(selectedNativeConversation.id)?.state}
+            initialOptimisticState={selectedTaskModelPushOptimisticState ?? (nativeConversationStartState?.conversationId === selectedNativeConversation.id ? nativeConversationStartState : undefined)}
+            initialCapabilities={selectedTaskModelPushOperation?.capabilities}
+            stableConversationId={selectedTaskModelPushOperation?.navigationId}
+            creationStatus={
+              selectedTaskModelPushOperation
+                ? selectedTaskModelPushOperation.retryProgress
+                  ? {
+                      state: 'retrying',
+                      message: appShellSettings.appLanguage === 'zh-CN' ? '正在重试' : 'Retrying',
+                      retryAttempt: selectedTaskModelPushOperation.retryProgress.retryAttempt,
+                      maxRetries: selectedTaskModelPushOperation.retryProgress.maxRetries,
+                    }
+                  : {
+                      state: 'creating',
+                      message: appShellSettings.appLanguage === 'zh-CN' ? '正在连接' : 'Connecting',
+                    }
+                : undefined
+            }
+            readOnlyGate={taskReadOnlyGate}
+            suppressComposer={selectedNativeConversation.readOnly}
+            embeddedInTask={embeddedInTask}
+            taskManagementStatusChangeBusy={updatingTaskBusy}
+            onChooseAttachments={props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined}
+            onStateChange={(conversationId, state) => {
+              recordNativeConversationRuntimeState(conversationId, state);
+            }}
+            onStartConversation={startNativeConversation}
+            onStartProjectConversation={startProjectConversation}
+            onLoadSkills={props.nativeConversationClient.loadSkills}
+            onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
+            onOpenAiSettings={(section) => {
+              window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
+            }}
+            onOpenComputerSettings={() => {
+              setSettingsCategory('browser');
+              handleMainNavigate('settings');
+            }}
+            onOpenTaskDetail={onOpenTaskDetail}
+            onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+            gitContext={props.commandClient && selectedProject && !isManagedWorkspaceId(selectedProject.id) ? { client: props.commandClient, project: selectedProject } : undefined}
+            onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
+            onLatestContentVisibilityChange={setLatestConversationContentVisible}
+          />
+        </Suspense>
       );
       return targetWorkspace;
     }
     return (
-      <SessionWorkspace
-        followUpBehavior={appShellSettings.followUpBehavior}
-        inputSuggestionSettings={appShellSettings.inputSuggestions}
-        onGenerateInputSuggestion={props.nativeConversationClient?.generateInputSuggestion}
-        newConversationDrafts={newConversationDrafts}
-        key={selectedNativeConversation ? `${selectedNativeConversation.projectId}:${selectedNativeConversation.navigationId ?? selectedNativeConversation.id}` : `new-conversation-${newConversationFocusRequest}`}
-        language={appShellSettings.appLanguage}
-        taskBranchPrefix={appShellSettings.taskBranchPrefix}
-        state={null}
-        conversation={selectedNativeConversation}
-        historyOnly={Boolean(selectedNativeConversation && selectedNativeConversationPresentation === 'history')}
-        task={nativeSessionTask}
-        requirementTask={nativeSessionRequirement}
-        owner={nativeSessionOwner}
-        projectTerminalAvailable={Boolean(props.commandClient && selectedProject && (!selectedNativeConversation || selectedProject.id === selectedNativeConversation.projectId) && !isManagedWorkspaceId(selectedProject.id))}
-        capabilities={props.nativeConversationClient && nativeSessionOwner ? readCachedCodexConversationCapabilities(props.nativeConversationClient, nativeSessionOwner.projectId) : null}
-        projects={snapshot.projects}
-        tasks={currentProjectTasks.map((task) => createSessionWorkspaceTask(task, appShellSettings, appShellSettings.appLanguage))}
-        choices={nativeSessionChoices}
-        suppressComposer={Boolean(taskReadOnlyGate)}
-        taskManagementStatusChangeBusy={updatingTaskBusy}
-        readOnlyGate={taskReadOnlyGate}
-        autoFocusNewConversation={conversationDraftOpen}
-        legacyMessages={nativeLegacyMessages}
-        choicesKnown={selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native' ? true : props.nativeConversationClient ? (nativeSessionChoiceTaskState?.choicesKnown ?? false) : true}
-        loadState={
-          selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native'
-            ? nativeLegacyMessageLoadState
-            : props.nativeConversationClient
-              ? nativeSessionChoiceTaskState?.status === 'ready' || nativeSessionChoiceTaskState?.offline
-                ? 'empty'
-                : (nativeSessionChoiceTaskState?.status ?? 'loading')
-              : 'empty'
-        }
-        loadError={selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native' ? nativeLegacyMessageError : nativeSessionChoiceTaskState?.error}
-        onLatestContentVisibilityChange={setLatestConversationContentVisible}
-        actions={{
-          onNewConversation: () => domainActions.prepareNewConversationDraft(),
-          onStartConversation: startNativeConversation,
-          onStartProjectConversation: startProjectConversation,
-          onOpenTaskDetail,
-          onTaskManagementStatusChange: (taskId, status) => updateTaskManagementStatus(taskId, status),
-          onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
-          onLoadSkills: props.nativeConversationClient?.loadSkills,
-          onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
-          onOpenAiSettings: (section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          },
-          onOpenComputerSettings: () => {
-            setSettingsCategory('browser');
-            handleMainNavigate('settings');
-          },
-          onSelectNewConversationProject: selectNewConversationProject,
-          newConversationProjectGitClient: props.nativeConversationClient,
-          onExecuteNewConversationProjectGit: props.nativeConversationClient ? executeNewConversationProjectGit : undefined,
-          onChooseStartAttachments: props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined,
-          onSelectTask: (task) => {
-            const selectedTask = snapshot.tasks.find((candidate) => candidate.id === task.id);
-            if (selectedTask) setTaskDetail(selectedTask);
-          },
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazySessionWorkspace
+          followUpBehavior={appShellSettings.followUpBehavior}
+          inputSuggestionSettings={appShellSettings.inputSuggestions}
+          onGenerateInputSuggestion={props.nativeConversationClient?.generateInputSuggestion}
+          newConversationDrafts={newConversationDrafts}
+          key={selectedNativeConversation ? `${selectedNativeConversation.projectId}:${selectedNativeConversation.navigationId ?? selectedNativeConversation.id}` : `new-conversation-${newConversationFocusRequest}`}
+          language={appShellSettings.appLanguage}
+          taskBranchPrefix={appShellSettings.taskBranchPrefix}
+          state={null}
+          conversation={selectedNativeConversation}
+          historyOnly={Boolean(selectedNativeConversation && selectedNativeConversationPresentation === 'history')}
+          task={nativeSessionTask}
+          requirementTask={nativeSessionRequirement}
+          owner={nativeSessionOwner}
+          projectTerminalAvailable={Boolean(props.commandClient && selectedProject && (!selectedNativeConversation || selectedProject.id === selectedNativeConversation.projectId) && !isManagedWorkspaceId(selectedProject.id))}
+          capabilities={props.nativeConversationClient && nativeSessionOwner ? readCachedCodexConversationCapabilities(props.nativeConversationClient, nativeSessionOwner.projectId) : null}
+          projects={snapshot.projects}
+          tasks={currentProjectTasks.map((task) => createSessionWorkspaceTask(task, appShellSettings, appShellSettings.appLanguage))}
+          choices={nativeSessionChoices}
+          suppressComposer={Boolean(taskReadOnlyGate)}
+          taskManagementStatusChangeBusy={updatingTaskBusy}
+          readOnlyGate={taskReadOnlyGate}
+          autoFocusNewConversation={conversationDraftOpen}
+          legacyMessages={nativeLegacyMessages}
+          choicesKnown={selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native' ? true : props.nativeConversationClient ? (nativeSessionChoiceTaskState?.choicesKnown ?? false) : true}
+          loadState={
+            selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native'
+              ? nativeLegacyMessageLoadState
+              : props.nativeConversationClient
+                ? nativeSessionChoiceTaskState?.status === 'ready' || nativeSessionChoiceTaskState?.offline
+                  ? 'empty'
+                  : (nativeSessionChoiceTaskState?.status ?? 'loading')
+                : 'empty'
+          }
+          loadError={selectedNativeConversation && selectedNativeConversation.transportKind !== 'codex_native' ? nativeLegacyMessageError : nativeSessionChoiceTaskState?.error}
+          onLatestContentVisibilityChange={setLatestConversationContentVisible}
+          actions={{
+            onNewConversation: () => domainActions.prepareNewConversationDraft(),
+            onStartConversation: startNativeConversation,
+            onStartProjectConversation: startProjectConversation,
+            onOpenTaskDetail,
+            onTaskManagementStatusChange: (taskId, status) => updateTaskManagementStatus(taskId, status),
+            onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
+            onLoadSkills: props.nativeConversationClient?.loadSkills,
+            onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
+            onOpenAiSettings: (section) => {
+              window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
+            },
+            onOpenComputerSettings: () => {
+              setSettingsCategory('browser');
+              handleMainNavigate('settings');
+            },
+            onSelectNewConversationProject: selectNewConversationProject,
+            newConversationProjectGitClient: props.nativeConversationClient,
+            onExecuteNewConversationProjectGit: props.nativeConversationClient ? executeNewConversationProjectGit : undefined,
+            onChooseStartAttachments: props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined,
+            onSelectTask: (task) => {
+              const selectedTask = snapshot.tasks.find((candidate) => candidate.id === task.id);
+              if (selectedTask) setTaskDetail(selectedTask);
+            },
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1840,47 +1850,49 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     /** 状态标识来自当前任务配置，工作和会话入口共用终态限制。 */
     const taskStatus = resolveTaskManagementStatus(taskDetailPaneTask);
     return (
-      <TaskDetailPaneContent
-        key={taskDetailPaneTask.id}
-        zentaoClient={props.commandClient}
-        deliverableClient={props.commandClient}
-        subscribeTaskWork={props.onSubscribeRealtimeEvents}
-        onZentaoTaskUpdated={mergeTaskRecord}
-        language={appShellSettings.appLanguage}
-        task={taskDetailPaneTask}
-        projects={snapshot.projects}
-        onCopyTask={openTaskCopyModal}
-        allTasks={currentProjectTasks}
-        events={taskEvents.filter((event) => event.taskId === taskDetailPaneTask.id)}
-        copy={taskWorkspaceCopy}
-        statusLabels={activeTaskManagementStatusLabels}
-        statusDefinitions={activeTaskManagementStatusConfig.statuses}
-        priorityOptions={taskWorkspaceCopy.taskCreatePriorityOptions}
-        busy={updatingTaskBusy}
-        pushState={state.taskModelPushTaskId === taskDetailPaneTask.id && (state.taskModelPushEntry === 'checking' || state.taskModelPushEntry === 'error') ? state.taskModelPushEntry : undefined}
-        terminalReadOnly={
-          Boolean(state.optimisticTerminalTaskStatuses[taskDetailPaneTask.id]) || taskStatus === activeTaskManagementStatusConfig.roles.completedStatusId || taskStatus === activeTaskManagementStatusConfig.roles.cancelledStatusId
-        }
-        onPushNewConversation={(taskId) => domainActions.startWorkItemConversation(taskId)}
-        conversations={state.nativeConversationChoicesByTask[taskDetailPaneTask.id]?.choices ?? []}
-        conversationsLoading={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.status === 'loading'}
-        conversationsError={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.error}
-        onOpenConversation={domainActions.openTaskConversation}
-        onReloadConversations={(taskId) => void domainActions.refreshNativeConversationChoices(taskId).catch((error: unknown) => recordLocalError('task-conversation-refresh', error))}
-        onOpenCodeDelivery={(taskId) => openTaskGitDelivery(taskId)}
-        onUpdateTaskContent={updateTaskContent}
-        onUpdateRelationships={updateTaskRelationships}
-        onCreateChild={(taskId) => openTaskCreateModal(taskId)}
-        onOpenRelatedTask={(taskId) => void domainActions.openTaskDetailPane(taskId, state.taskDetailPresentation)}
-        onDeleteTask={(taskId) => setTaskDeleteDialogTaskId(taskId)}
-        onManagementStatusChange={(taskId, status, expectedUpdatedAt) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt })}
-        onAuthorizeFiles={props.onAuthorizeTaskFiles}
-        onChooseAttachments={props.onChooseTaskAttachments}
-        onMaterializeResources={props.onMaterializeTaskResources}
-        onReadClipboardResources={props.onReadTaskClipboardResources}
-        onLoadAttachmentPreview={props.onLoadTaskAttachmentPreview}
-        onOpenAttachment={props.onOpenTaskAttachment}
-      />
+      <Suspense fallback={null}>
+        <LazyTaskDetailPaneContent
+          key={taskDetailPaneTask.id}
+          zentaoClient={props.commandClient}
+          deliverableClient={props.commandClient}
+          subscribeTaskWork={props.onSubscribeRealtimeEvents}
+          onZentaoTaskUpdated={mergeTaskRecord}
+          language={appShellSettings.appLanguage}
+          task={taskDetailPaneTask}
+          projects={snapshot.projects}
+          onCopyTask={openTaskCopyModal}
+          allTasks={currentProjectTasks}
+          events={taskEvents.filter((event) => event.taskId === taskDetailPaneTask.id)}
+          copy={taskWorkspaceCopy}
+          statusLabels={activeTaskManagementStatusLabels}
+          statusDefinitions={activeTaskManagementStatusConfig.statuses}
+          priorityOptions={taskWorkspaceCopy.taskCreatePriorityOptions}
+          busy={updatingTaskBusy}
+          pushState={state.taskModelPushTaskId === taskDetailPaneTask.id && (state.taskModelPushEntry === 'checking' || state.taskModelPushEntry === 'error') ? state.taskModelPushEntry : undefined}
+          terminalReadOnly={
+            Boolean(state.optimisticTerminalTaskStatuses[taskDetailPaneTask.id]) || taskStatus === activeTaskManagementStatusConfig.roles.completedStatusId || taskStatus === activeTaskManagementStatusConfig.roles.cancelledStatusId
+          }
+          onPushNewConversation={(taskId) => domainActions.startWorkItemConversation(taskId)}
+          conversations={state.nativeConversationChoicesByTask[taskDetailPaneTask.id]?.choices ?? []}
+          conversationsLoading={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.status === 'loading'}
+          conversationsError={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.error}
+          onOpenConversation={domainActions.openTaskConversation}
+          onReloadConversations={(taskId) => void domainActions.refreshNativeConversationChoices(taskId).catch((error: unknown) => recordLocalError('task-conversation-refresh', error))}
+          onOpenCodeDelivery={(taskId) => openTaskGitDelivery(taskId)}
+          onUpdateTaskContent={updateTaskContent}
+          onUpdateRelationships={updateTaskRelationships}
+          onCreateChild={(taskId) => openTaskCreateModal(taskId)}
+          onOpenRelatedTask={(taskId) => void domainActions.openTaskDetailPane(taskId, state.taskDetailPresentation)}
+          onDeleteTask={(taskId) => setTaskDeleteDialogTaskId(taskId)}
+          onManagementStatusChange={(taskId, status, expectedUpdatedAt) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt })}
+          onAuthorizeFiles={props.onAuthorizeTaskFiles}
+          onChooseAttachments={props.onChooseTaskAttachments}
+          onMaterializeResources={props.onMaterializeTaskResources}
+          onReadClipboardResources={props.onReadTaskClipboardResources}
+          onLoadAttachmentPreview={props.onLoadTaskAttachmentPreview}
+          onOpenAttachment={props.onOpenTaskAttachment}
+        />
+      </Suspense>
     );
   }
   return {

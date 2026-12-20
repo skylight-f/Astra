@@ -17,6 +17,7 @@ import type { NativeConversationAttachment, NativePendingRequest, NativePermissi
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { conversationAttachmentIdentity, ConversationComposerAttachments } from './ConversationComposerAttachments.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
+import { useSecondClock } from '../ui/secondClock.js';
 
 export interface RequestQuestionOption {
   label: string;
@@ -698,7 +699,9 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
   const [answerAttachments, setAnswerAttachments] = useState<Record<string, NativeConversationAttachment[]>>(restored.answerAttachments);
   const [resourceError, setResourceError] = useState<unknown>(null);
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [remainingMs, setRemainingMs] = useState(() => requestRemainingMs(props.request));
+  /** 询问到期倒计时与其他耗时展示共用秒级时钟；没有计划到期时不参与定时器。 */
+  const countdownNowMs = useSecondClock(Boolean(props.request.expiresAt) && props.request.autoResolutionState === 'scheduled');
+  const remainingMs = requestRemainingMs(props.request, countdownNowMs);
   const [locallyResponding, setLocallyResponding] = useState(false);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const freeformRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
@@ -773,14 +776,6 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
     window.astra?.notifySensitiveRequestDraft?.({ requestId: props.request.id, present: hasSensitiveDraft });
     return () => window.astra?.notifySensitiveRequestDraft?.({ requestId: props.request.id, present: false });
   }, [hasSensitiveDraft, props.request.id]);
-
-  useEffect(() => {
-    if (!props.request.expiresAt || props.request.autoResolutionState !== 'scheduled') return;
-    const update = () => setRemainingMs(requestRemainingMs(props.request));
-    update();
-    const timer = window.setInterval(update, 1_000);
-    return () => window.clearInterval(timer);
-  }, [props.request]);
 
   function snooze(): Promise<void> {
     if (snoozePromiseRef.current) return snoozePromiseRef.current;
@@ -1225,10 +1220,10 @@ function questionAnswerComplete(question: RequestQuestion, values: string[], oth
   return !values.includes(otherAnswerControlValue(question)) || Boolean(other?.trim()) || attachments.length > 0;
 }
 
-function requestRemainingMs(request: Pick<NativePendingRequest, 'expiresAt'>): number | null {
+function requestRemainingMs(request: Pick<NativePendingRequest, 'expiresAt'>, nowMs = Date.now()): number | null {
   if (!request.expiresAt) return null;
   const deadline = Date.parse(request.expiresAt);
-  return Number.isFinite(deadline) ? deadline - Date.now() : null;
+  return Number.isFinite(deadline) ? deadline - nowMs : null;
 }
 
 function ruiDraftStorageKey(requestId: string): string {

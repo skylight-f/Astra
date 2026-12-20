@@ -2,26 +2,16 @@ import { assertContextCapacitySupported, type PortableHistoryEntry, redactUserFa
 import { createModelConnectionDeadline, modelResponseRetryPolicy } from './modelResponseRetry.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { type Api, type AssistantMessageEvent, createProvider, envApiKeyAuth, InMemoryCredentialStore, type Model, type ProviderStreams, type StreamOptions, type TranscriptContext } from '@earendil-works/pi-ai';
 import { lazyStream } from '@earendil-works/pi-ai/api/lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
-import {
-  type AgentSession,
-  type AgentSessionEvent,
-  createAgentSession,
-  type CreateAgentSessionOptions,
-  defineTool,
-  estimateTokens,
-  ModelRuntime,
-  SessionManager,
-  SettingsManager,
-  type ToolDefinition,
-  VERSION,
-} from '@earendil-works/pi-coding-agent';
+import type { AgentSession, AgentSessionEvent, CreateAgentSessionOptions, ModelRuntime, SessionManager, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { type TSchema, Type } from 'typebox';
 import type {
   AcceptedAgentRun,
@@ -49,14 +39,43 @@ import type {
 import { type ConfiguredModelDefinition, type ModelAuthenticationScheme, type ModelConnectionRecord, modelConnectionRuntimeBaseUrl, modelProtocolApi, reasoningLevelMap, resolvePiThinkingLevel } from './modelConnectionCatalog.js';
 import { openAiImageGenerationApi } from './openAiImageGeneration.js';
 import { buildProviderCacheDiagnostic } from './providerCacheDiagnostics.js';
-import { PiHeadlessResourceLoader, type PiPluginSkillResource } from './piHeadlessResourceLoader.js';
+import type { PiHeadlessResourceLoader, PiPluginSkillResource } from './piHeadlessResourceLoader.js';
+
+type PiCodingAgentModule = typeof import('@earendil-works/pi-coding-agent');
+let piCodingAgentModule: Promise<PiCodingAgentModule> | null = null;
+
+/** 官方编码代理体积较大，只在真正创建或恢复 Pi 会话时加载，避免执行宿主启动时同步解析。 */
+function loadPiCodingAgent(): Promise<PiCodingAgentModule> {
+  piCodingAgentModule ??= import('@earendil-works/pi-coding-agent');
+  return piCodingAgentModule;
+}
+
+/** 官方 defineTool 只是恒等函数；本地保留同名声明避免为静态工具表提前加载 SDK。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyPiToolDefinition = ToolDefinition<any, any, any>;
+function defineTool<TParams extends TSchema, TDetails = unknown, TState = unknown>(tool: ToolDefinition<TParams, TDetails, TState>): ToolDefinition<TParams, TDetails, TState> & AnyPiToolDefinition {
+  return tool as ToolDefinition<TParams, TDetails, TState> & AnyPiToolDefinition;
+}
+
+function readPiCodingAgentVersion(): string {
+  try {
+    const entry = createRequire(import.meta.url).resolve('@earendil-works/pi-coding-agent');
+    const manifest = JSON.parse(readFileSync(join(dirname(entry), '..', 'package.json'), 'utf8')) as { version?: unknown };
+    if (typeof manifest.version === 'string' && manifest.version) return manifest.version;
+  } catch {
+    // 版本只用于诊断标识；读取失败不阻断运行。
+  }
+  return 'unknown';
+}
+
+const piSdkVersion = readPiCodingAgentVersion();
 
 export interface PiRuntimeConnection extends ModelConnectionRecord {
   apiKey?: string;
 }
 
 /** 运行身份直接取官方 SDK 版本，避免模型快照与实际依赖版本漂移。 */
-export const piSdkBinaryVersion = `pi-sdk-${VERSION}`;
+export const piSdkBinaryVersion = `pi-sdk-${piSdkVersion}`;
 
 export interface PiAstraToolRequest {
   requestId: string;
@@ -320,8 +339,9 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
     const revision = modelRuntimeRevision;
     modelRuntimePromise = (async () => {
       const connections = await options.loadConnections();
+      const { ModelRuntime: PiModelRuntime } = await loadPiCodingAgent();
       // 认证只由 Astra 注入，不读取用户独立安装的 Pi 全局认证文件。
-      const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false });
+      const runtime = await PiModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false });
       for (const connection of connections) {
         /** 连接目录里的每个模型都由 Astra 内核执行；没有模型时不注册空 Provider。 */
         const connectionModels = connection.models;
@@ -378,6 +398,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
       }
     }
     if (pending.length === 0) return context;
+    const { estimateTokens } = await loadPiCodingAgent();
     /** 复用官方图片估算，不复制上游常数；这不是模型实际计费量。 */
     const imageTokens = estimateTokens({ role: 'user', content: [{ type: 'image', data: '', mimeType: 'image/png' }], timestamp: 0 });
     /** 在实际网络写出前拒绝估算已超容量的请求。 */
@@ -445,9 +466,10 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
     assertOpen();
     await Promise.all([mkdir(options.agentDirectory, { recursive: true, mode: 0o700 }), mkdir(options.sessionDirectory, { recursive: true, mode: 0o700 })]);
     const { runtime, revision } = await loadModelRuntime();
+    const { SettingsManager: PiSettingsManager, createAgentSession } = await loadPiCodingAgent();
     const requestedModel = 'model' in input ? input.model : undefined;
     const model = requestedModel ? resolveModel(runtime, requestedModel) : undefined;
-    const settingsManager = SettingsManager.inMemory(
+    const settingsManager = PiSettingsManager.inMemory(
       {
         // 传输层（HTTP）重发继续禁止：Provider 写出后的超时或断连无法证明请求未被接纳，
         // 避免与 Astra 统一设置的会话恢复预算叠加。
@@ -465,6 +487,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
       },
       { projectTrusted: false },
     );
+    const { PiHeadlessResourceLoader } = await import('./piHeadlessResourceLoader.js');
     const resourceLoader = new PiHeadlessResourceLoader({
       cwd: input.cwd,
       agentDir: options.agentDirectory,
@@ -524,6 +547,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
     try {
       /** SDK 从同一个历史管理器恢复，原生 ID 与路径必须保持一致。 */
       const sessionOptions = { ...entry.sessionOptions, modelRuntime: loaded.runtime, model };
+      const { createAgentSession } = await loadPiCodingAgent();
       const { session } = await createAgentSession(sessionOptions);
       if (session.sessionId !== entry.identity.nativeSessionId || (session.sessionFile ?? null) !== entry.identity.nativeSessionPath) {
         session.dispose();
@@ -771,7 +795,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
           exact: false,
           source: null,
           checkedAt: probe.checkedAt,
-          reason: `Pi SDK ${VERSION} 没有对完整待发请求进行精确预检计数的公共端口；运行后的 usage 不能替代预检。`,
+          reason: `Pi SDK ${piSdkVersion} 没有对完整待发请求进行精确预检计数的公共端口；运行后的 usage 不能替代预检。`,
         },
         capabilities: Object.fromEntries(['session', 'streaming', 'steer', 'follow_up', 'interrupt', 'approval', 'user_input', 'model_catalog', 'usage', 'compaction'].map((id) => [id, { ...evidence }])),
       };
@@ -783,7 +807,8 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
     async resumeSession(input: ResumeAgentSessionInput): Promise<AgentSessionIdentity> {
       const path = input.nativeSessionPath?.trim();
       if (!path) throw runtimeError('ASTRA_PI_SESSION_PATH_REQUIRED', '恢复 Pi 会话需要持久化会话路径。');
-      const manager = SessionManager.open(path, options.sessionDirectory, input.cwd);
+      const { SessionManager: PiSessionManager } = await loadPiCodingAgent();
+      const manager = PiSessionManager.open(path, options.sessionDirectory, input.cwd);
       const entry = await createSession({ ...input, cwd: input.cwd ?? manager.getCwd() }, manager);
       if (entry.identity.nativeSessionId !== input.nativeSessionId) throw runtimeError('ASTRA_PI_SESSION_IDENTITY_MISMATCH', 'Pi 会话文件与持久化会话 ID 不一致。');
       return entry.identity;
@@ -926,7 +951,8 @@ async function createDurableSessionManager(cwd: string, sessionDirectory: string
   const timestamp = new Date().toISOString().replace(/[:.]/gu, '-');
   const sessionPath = join(sessionDirectory, `${timestamp}_astra_${randomUUID()}.jsonl`);
   await writeFile(sessionPath, '', { flag: 'wx', mode: 0o600 });
-  return SessionManager.open(sessionPath, sessionDirectory, cwd);
+  const { SessionManager: PiSessionManager } = await loadPiCodingAgent();
+  return PiSessionManager.open(sessionPath, sessionDirectory, cwd);
 }
 
 /** 能力查询读取实际内置工具注册，不创建会话或触发 Provider 登录。 */

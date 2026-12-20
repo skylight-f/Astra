@@ -20,22 +20,27 @@ import {
   type ThirdPartyTaskExtract,
   type ZentaoInstanceRecord,
 } from '@astra/shared';
-import { createZentaoTaskDestination, isZentaoDestinationComplete, type ZentaoTaskDestination, ZentaoTaskDestinationFields } from '../../task/ZentaoSyncModal.js';
+import { createZentaoTaskDestination, isZentaoDestinationComplete, type ZentaoTaskDestination } from '../../task/zentaoDestination.js';
 import { usePresenceOpen } from '../../ui/MotionPresence.js';
 import { retainInputFocus } from '../../ui/retainInputFocus.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
-import { type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import { type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { PENDING_RESOURCE_LONG_TEXT_THRESHOLD } from '../../ui/pendingResourcePolicy.js';
 import { clipboardNeedsResourceRead, clipboardTextAfterResources, dataTransferFiles, usePendingResourcePreviews } from '../../ui/usePendingResourcePreviews.js';
 import type { PendingResourceCardItem } from '../../ui/PendingResourceCards.js';
-import { TaskAttachmentPreviewList } from '../../task/TaskAttachmentPreviewList.js';
-import { type NativeConversationStartStorage, type SessionWorkspaceTask } from '../../session/SessionWorkspace.js';
+import type { NativeConversationStartStorage } from '../../session/sessionWorkspaceSupport.js';
+import type { SessionWorkspaceTask } from '../../session/SessionWorkspace.js';
 import type { NativeConversationChoice, NativeConversationChoicesSnapshot, NativeProjectConversationChoicesSnapshot } from '../../session/sessionTypes.js';
 import type { SessionControllerClient } from '../../session/useSessionController.js';
 import { type TaskModelPushPendingState } from '../../task/TaskModelPushPendingWorkspace.js';
 import { type AppLanguage, languageCopy } from './workspaceCopy.js';
+
+/** 禅道目标控件包含日期选择器等重组件，只在任务表单展开禅道选项时加载。 */
+const LazyZentaoTaskDestinationFields = lazy(() => import('../../task/ZentaoSyncModal.js').then((module) => ({ default: module.ZentaoTaskDestinationFields })));
+/** 附件预览包含文件预览对话框和代码预览，仅在存在附件时加载。 */
+const LazyTaskAttachmentPreviewList = lazy(() => import('../../task/TaskAttachmentPreviewList.js').then((module) => ({ default: module.TaskAttachmentPreviewList })));
 import {
   type TaskAttachmentCandidate,
   type TaskAttachmentRestoreTarget,
@@ -1614,29 +1619,31 @@ export function TaskCreateFieldAttachments(props: {
   if (attachments.length === 0 && !previews?.some((resource) => resource.pending)) return null;
   return (
     <div className="task-create-field-attachments">
-      <TaskAttachmentPreviewList
-        attachments={attachments}
-        pendingResources={previews}
-        mode="editable"
-        disabled={props.disabled}
-        onRemove={props.onRemove}
-        onLoadPreview={props.onLoadPreview}
-        onOpenAttachment={props.onOpenAttachment}
-        copy={{
-          imageLabel: props.copy.taskCreateImageAttachment,
-          fileLabel: props.copy.taskCreateFileAttachment,
-          openFileLabel: props.copy.taskCreateOpenAttachment,
-          removeLabel: props.copy.taskCreateRemoveAttachment,
-          openPreviewLabel: props.copy.taskCreatePreviewAttachment,
-          closePreviewLabel: props.copy.taskCreatePreviewClose,
-          previewLoading: props.copy.taskCreatePreviewLoading,
-          previewUnavailable: props.copy.taskCreatePreviewUnavailable,
-          previewLoadFailed: props.copy.taskCreatePreviewLoadFailed,
-          retryPreviewLabel: props.copy.taskCreatePreviewRetry,
-          localPathLabel: props.copy.taskCreateLocalPathLabel,
-          addedStatus: props.copy.taskCreateAttachmentAddedStatus,
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyTaskAttachmentPreviewList
+          attachments={attachments}
+          pendingResources={previews}
+          mode="editable"
+          disabled={props.disabled}
+          onRemove={props.onRemove}
+          onLoadPreview={props.onLoadPreview}
+          onOpenAttachment={props.onOpenAttachment}
+          copy={{
+            imageLabel: props.copy.taskCreateImageAttachment,
+            fileLabel: props.copy.taskCreateFileAttachment,
+            openFileLabel: props.copy.taskCreateOpenAttachment,
+            removeLabel: props.copy.taskCreateRemoveAttachment,
+            openPreviewLabel: props.copy.taskCreatePreviewAttachment,
+            closePreviewLabel: props.copy.taskCreatePreviewClose,
+            previewLoading: props.copy.taskCreatePreviewLoading,
+            previewUnavailable: props.copy.taskCreatePreviewUnavailable,
+            previewLoadFailed: props.copy.taskCreatePreviewLoadFailed,
+            retryPreviewLabel: props.copy.taskCreatePreviewRetry,
+            localPathLabel: props.copy.taskCreateLocalPathLabel,
+            addedStatus: props.copy.taskCreateAttachmentAddedStatus,
+          }}
+        />
+      </Suspense>
     </div>
   );
 }
@@ -2349,15 +2356,17 @@ export function TaskCreateModal(props: {
                   )
                 ) : null}
                 {props.form.zentao ? (
-                  <ZentaoTaskDestinationFields
-                    controls={props.controls}
-                    client={props.zentaoClient}
-                    instances={props.zentaoInstances ?? []}
-                    value={props.form.zentao}
-                    onChange={(value) => props.onZentaoChange?.(value, props.form.zentaoOnly)}
-                    zh={props.copy.taskCountPrefix !== 'Tasks'}
-                    disabled={interactionBusy}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyZentaoTaskDestinationFields
+                      controls={props.controls}
+                      client={props.zentaoClient}
+                      instances={props.zentaoInstances ?? []}
+                      value={props.form.zentao}
+                      onChange={(value) => props.onZentaoChange?.(value, props.form.zentaoOnly)}
+                      zh={props.copy.taskCountPrefix !== 'Tasks'}
+                      disabled={interactionBusy}
+                    />
+                  </Suspense>
                 ) : null}
               </section>
               {settingsOpen ? (

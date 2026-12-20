@@ -51,9 +51,7 @@ import { resolveConversationTreeRuntimeState } from '../../session/ProjectConver
 import { NotificationCenter } from '../notifications/NotificationCenter.js';
 import { useNotifications } from '../notifications/useNotifications.js';
 import type { NativeConversationChoice } from '../../session/sessionTypes.js';
-import { TaskGitReviewModal } from '../../task/TaskGitReviewModal.js';
-import { persistPendingConflictAiStart, TaskGitMergeModal } from '../../task/TaskGitMergeModal.js';
-import { ZentaoImportModal } from '../../task/ZentaoSyncModal.js';
+import { persistPendingConflictAiStart } from '../../task/pendingConflictAiStart.js';
 import { useZentaoInstances } from '../../task/useZentaoInstances.js';
 import { SettingsPagination, settingsPage, settingsPageSize } from '../../settings/SettingsPagination.js';
 import { defaultTaskTableEnumSortOrders, normalizeTaskTableEnumSortOrders } from '../../task/taskWorkspaceModel.js';
@@ -107,6 +105,9 @@ const PersonalScheduleWorkspace = lazy(() => import('../schedule/PersonalSchedul
 const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace.js').then((module) => ({ default: module.KnowledgeWorkspace })));
 const PlanTaskCreateModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanTaskCreateModal })));
 const PlanZentaoImportModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanZentaoImportModal })));
+const LazyZentaoImportModal = lazy(() => import('../../task/ZentaoSyncModal.js').then((module) => ({ default: module.ZentaoImportModal })));
+const LazyTaskGitReviewModal = lazy(() => import('../../task/TaskGitReviewModal.js').then((module) => ({ default: module.TaskGitReviewModal })));
+const LazyTaskGitMergeModal = lazy(() => import('../../task/TaskGitMergeModal.js').then((module) => ({ default: module.TaskGitMergeModal })));
 const PlanZentaoStoryImportModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanZentaoStoryImportModal })));
 
 /** 模型接入状态留在首页，设置和对话框只在打开时加载。 */
@@ -1189,24 +1190,26 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       </MotionPresence>
       <MotionPresence>
         {Boolean(taskGitMergeTaskId) && (snapshot.tasks.find((task) => task.id === taskGitMergeTaskId) ?? null) ? (
-          <TaskGitMergeModal
-            open={Boolean(taskGitMergeTaskId)}
-            language={appShellSettings.appLanguage}
-            task={snapshot.tasks.find((task) => task.id === taskGitMergeTaskId) ?? null}
-            projectName={snapshot.projects.find((project) => project.id === snapshot.tasks.find((task) => task.id === taskGitMergeTaskId)?.projectId)?.name}
-            currentConversationWorkspaceId={selectedNativeConversation?.workItemId === taskGitMergeTaskId ? selectedNativeConversation.workspaceId : null}
-            refreshRevision={taskGitDeliveryRevision}
-            client={props.nativeConversationClient ?? null}
-            executionReady={executionHostSupportsConversationSource(props.executionHostTransition, 'conflict_resolution')}
-            onQueueConflictAiStart={persistPendingConflictAiStart}
-            onChanged={() => (taskGitMergeTaskId ? Promise.all([refreshNativeConversationChoices(taskGitMergeTaskId), refreshOpenTaskEvents(taskGitMergeTaskId)]).then(() => undefined) : Promise.resolve())}
-            onOpenConversation={(taskId, conversationId) => openTaskConflictAiConversation(taskId, conversationId)}
-            onClose={() => {
-              // 关闭后再刷新共享快照，避免提交过程中重置交付弹窗的文件选择。
-              if (taskGitMergeTaskId) taskGitDeliveryChangedRef.current(taskGitMergeTaskId);
-              setTaskGitMergeTaskId(null);
-            }}
-          />
+          <Suspense fallback={null}>
+            <LazyTaskGitMergeModal
+              open={Boolean(taskGitMergeTaskId)}
+              language={appShellSettings.appLanguage}
+              task={snapshot.tasks.find((task) => task.id === taskGitMergeTaskId) ?? null}
+              projectName={snapshot.projects.find((project) => project.id === snapshot.tasks.find((task) => task.id === taskGitMergeTaskId)?.projectId)?.name}
+              currentConversationWorkspaceId={selectedNativeConversation?.workItemId === taskGitMergeTaskId ? selectedNativeConversation.workspaceId : null}
+              refreshRevision={taskGitDeliveryRevision}
+              client={props.nativeConversationClient ?? null}
+              executionReady={executionHostSupportsConversationSource(props.executionHostTransition, 'conflict_resolution')}
+              onQueueConflictAiStart={persistPendingConflictAiStart}
+              onChanged={() => (taskGitMergeTaskId ? Promise.all([refreshNativeConversationChoices(taskGitMergeTaskId), refreshOpenTaskEvents(taskGitMergeTaskId)]).then(() => undefined) : Promise.resolve())}
+              onOpenConversation={(taskId, conversationId) => openTaskConflictAiConversation(taskId, conversationId)}
+              onClose={() => {
+                // 关闭后再刷新共享快照，避免提交过程中重置交付弹窗的文件选择。
+                if (taskGitMergeTaskId) taskGitDeliveryChangedRef.current(taskGitMergeTaskId);
+                setTaskGitMergeTaskId(null);
+              }}
+            />
+          </Suspense>
         ) : null}
       </MotionPresence>
       <MotionPresence>
@@ -1871,7 +1874,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           />
                         )}
 
-                        <ZentaoImportModal
+                        <LazyZentaoImportModal
                           instances={zentaoInstances}
                           open={zentaoImportOpen && zentaoInstances.length > 0}
                           language={appShellSettings.appLanguage}
@@ -2360,16 +2363,18 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
               <MotionPresence>
                 {Boolean(taskGitReviewState) && (snapshot.tasks.find((task) => task.id === taskGitReviewState?.taskId) ?? null) ? (
-                  <TaskGitReviewModal
-                    open={Boolean(taskGitReviewState)}
-                    language={appShellSettings.appLanguage}
-                    task={snapshot.tasks.find((task) => task.id === taskGitReviewState?.taskId) ?? null}
-                    projectName={snapshot.projects.find((project) => project.id === snapshot.tasks.find((task) => task.id === taskGitReviewState?.taskId)?.projectId)?.name}
-                    client={props.nativeConversationClient ?? null}
-                    mode={taskGitReviewState?.mode ?? 'commit'}
-                    preferredWorkspaceId={taskGitReviewState?.workspaceId}
-                    onClose={closeTaskGitReview}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyTaskGitReviewModal
+                      open={Boolean(taskGitReviewState)}
+                      language={appShellSettings.appLanguage}
+                      task={snapshot.tasks.find((task) => task.id === taskGitReviewState?.taskId) ?? null}
+                      projectName={snapshot.projects.find((project) => project.id === snapshot.tasks.find((task) => task.id === taskGitReviewState?.taskId)?.projectId)?.name}
+                      client={props.nativeConversationClient ?? null}
+                      mode={taskGitReviewState?.mode ?? 'commit'}
+                      preferredWorkspaceId={taskGitReviewState?.workspaceId}
+                      onClose={closeTaskGitReview}
+                    />
+                  </Suspense>
                 ) : null}
               </MotionPresence>
 

@@ -41,7 +41,8 @@ import { ConfirmPopconfirm } from '../ui/ConfirmPopconfirm.js';
 import { Form } from '../ui/Form.js';
 
 export type SessionUiLanguage = 'zh-CN' | 'en-US';
-export type ThreadItemRole = 'user' | 'assistant' | 'commentary' | 'notice' | 'tool' | 'file' | 'image' | 'request' | 'error' | 'unknown';
+import { itemRole, type ThreadItemRole } from './sessionItemRole.js';
+export { itemRole, type ThreadItemRole };
 const STREAM_IDLE_FLUSH_MS = 32;
 const STREAM_MAX_FLUSH_MS = 64;
 const STREAM_MIN_BATCH_CHARACTERS = 4;
@@ -1009,24 +1010,6 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
     </article>
   );
 });
-
-export function itemRole(item: NativeSessionItemBuffer): ThreadItemRole {
-  const type = normalizeType(item.type);
-  if (type === 'servicetiernotice' || (type === 'systemmessage' && item.payload.kind === 'service_tier_downgrade')) return 'notice';
-  if (isAssistantDeliverableItem(item)) {
-    const deliverables = item.resources.filter((resource) => resource.delivery === 'assistant');
-    return deliverables.length > 0 && deliverables.every(isImageResource) ? 'image' : 'assistant';
-  }
-  if (type === 'usermessage' || type === 'user') return 'user';
-  if (type === 'agentmessage' || type === 'assistantmessage' || type === 'assistant' || type === 'message') return 'assistant';
-  if (type === 'reasoning' || type === 'plan' || type === 'commentary' || type === 'analysis' || type === 'contextupdate') return 'commentary';
-  if (type === 'filechange' || type === 'file') return 'file';
-  if (type === 'imagegeneration') return item.status === 'failed' ? 'error' : 'image';
-  if (['commandexecution', 'command', 'mcptoolcall', 'dynamictoolcall', 'websearch', 'imageview', 'toolcall', 'tool', 'providerevent', 'hookprompt', 'sleep', 'enteredreviewmode', 'exitedreviewmode'].includes(type)) return 'tool';
-  if (type.includes('request') || type.includes('approval')) return 'request';
-  if (type === 'error' || type.endsWith('error') || item.status === 'failed') return 'error';
-  return 'unknown';
-}
 
 /** 发送后的用户消息从展示文本恢复结构化标签，普通文本不受影响。 */
 function structuredMessageTokens(text: string): StructuredMessageToken[] {

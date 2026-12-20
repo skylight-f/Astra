@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { AstraRealtimeEvent } from '../apiClient.js';
-import { preloadConversationDiagram } from './ConversationMarkdown.js';
-import { isImageResource, preloadConversationImage } from './ConversationResources.js';
+import { preloadConversationDiagram } from './conversationDiagramPreload.js';
+import { isImageResource, preloadConversationImage } from './conversationResourceCache.js';
 import { attachV2ResourcesToSnapshot } from './conversationResourceProjection.js';
 import { adaptConversationSnapshotV2, updateConversationV2Paging } from './conversationSnapshotV2Adapter.js';
 import type { ProjectConversationGroup } from './ProjectConversationTree.js';

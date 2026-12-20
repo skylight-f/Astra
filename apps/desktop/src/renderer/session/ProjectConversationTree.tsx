@@ -25,7 +25,7 @@ import { selectConversationQueueIssue } from './sessionSelectors.js';
 import { compareConversationWorkStartedDesc, parseModelRef } from '@astra/shared';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { conversationDisplayTitle } from './conversationDisplayTitle.js';
-import { hasPendingAsyncQuestion } from './AsyncQuestionMessage.js';
+import { hasPendingAsyncQuestion } from './asyncQuestionState.js';
 import { useListReorderMotion } from '../ui/useListReorderMotion.js';
 import { useNewItemMotionIds } from '../ui/useNewItemMotion.js';
 import type { TaskAgentRunStatus } from '../apiClient.js';
@@ -34,8 +34,6 @@ import { beginConversationNavigationTrace } from '../performanceTraceContext.js'
 import { ConversationContextMenu, type ConversationContextMenuLanguage, type ConversationProjectOption, type ConversationWorkItemOption } from './ConversationContextMenu.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
-import { Tag } from '@skylight-f/tl-design';
-import { TLDesignScope } from '../ui/TLDesignScope.js';
 import type { AppShellSettings } from '../features/settings/settingsContracts.js';
 import { builtinModelProviderName, ModelProviderBadge, useModelProviderAppearances } from '../modelProviderAppearance.js';
 
@@ -482,153 +480,151 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   const contextMenuWorkItemId = contextMenuState ? contextMenuState.conversation.workItemId : null;
 
   return (
-    <TLDesignScope appearance={props.appearance}>
-      <>
-        <nav ref={conversationListRef} className="session-project-conversation-tree" aria-label={copy.aria} onKeyDown={handleListKeyDown}>
-          {selection && (
-            <div className="conversation-batch-bar" aria-busy={batchBusy}>
-              <Button unstyled type="button" disabled={batchBusy} onClick={toggleAll}>
-                {allSelected ? (zh ? '取消全选' : 'Clear') : zh ? '全选' : 'All'}
-              </Button>
-              <span aria-live="polite">{batchBusy ? (zh ? `处理中 · 剩余 ${selected.length}` : `${selected.length} left`) : zh ? `已选 ${selected.length}` : `${selected.length} selected`}</span>
-              <Button unstyled type="button" aria-label={copy.archive} data-icon-tooltip={copy.archive} disabled={!canArchive || batchBusy} onClick={() => submitBatch('archive')}>
-                <Archive size={16} />
-              </Button>
-              <Button unstyled type="button" aria-label={deleteTitle} data-icon-tooltip={zh ? '删除' : 'Delete'} disabled={!selected.length || batchBusy} onClick={() => setConfirmDelete(true)}>
-                <Trash size={16} />
-              </Button>
-              <Button unstyled type="button" disabled={batchBusy} onClick={() => setSelection(null)}>
-                {zh ? '取消' : 'Cancel'}
-              </Button>
-            </div>
-          )}
-          {flattenedGroups.map(({ project, conversations, visibleConversations }) => {
-            /** 当前项目视图把已关联工作项的会话按工作项成组，其余会话按时间平铺，两类按最近活跃混排。 */
-            const workItemLayout = props.compactProjectLabel && !normalizedQuery ? buildWorkItemConversationLayout(visibleConversations, workItemContext.workItems) : null;
-            return (
-              <section className="session-conversation-project-group" key={project.projectId} aria-label={project.projectName}>
-                {!props.compactProjectLabel && props.onStartConversation ? <ProjectConversationHeader project={project} language={props.language} onStartConversation={props.onStartConversation} /> : null}
-                {workItemLayout && workItemLayout.length > 0 ? (
-                  <ul className="session-conversation-project-items session-requirement-groups">
-                    {workItemLayout.map((item) => {
-                      if (item.kind === 'conversation') {
-                        return renderConversationItems([item.entry], { showDateGroups: false, preferConversationTitle: true });
-                      }
-                      const group = item.group;
-                      const collapsed = collapsedRequirements.has(group.id);
-                      const groupConversations = group.conversations;
-                      const toggleLabel = collapsed
-                        ? props.language === 'zh-CN'
-                          ? `展开工作项：${group.title}`
-                          : `Expand work item: ${group.title}`
-                        : props.language === 'zh-CN'
-                          ? `折叠工作项：${group.title}`
-                          : `Collapse work item: ${group.title}`;
-                      return (
-                        <li key={group.id} className="session-requirement-group">
-                          <div className="session-requirement-group-header">
+    <>
+      <nav ref={conversationListRef} className="session-project-conversation-tree" aria-label={copy.aria} onKeyDown={handleListKeyDown}>
+        {selection && (
+          <div className="conversation-batch-bar" aria-busy={batchBusy}>
+            <Button unstyled type="button" disabled={batchBusy} onClick={toggleAll}>
+              {allSelected ? (zh ? '取消全选' : 'Clear') : zh ? '全选' : 'All'}
+            </Button>
+            <span aria-live="polite">{batchBusy ? (zh ? `处理中 · 剩余 ${selected.length}` : `${selected.length} left`) : zh ? `已选 ${selected.length}` : `${selected.length} selected`}</span>
+            <Button unstyled type="button" aria-label={copy.archive} data-icon-tooltip={copy.archive} disabled={!canArchive || batchBusy} onClick={() => submitBatch('archive')}>
+              <Archive size={16} />
+            </Button>
+            <Button unstyled type="button" aria-label={deleteTitle} data-icon-tooltip={zh ? '删除' : 'Delete'} disabled={!selected.length || batchBusy} onClick={() => setConfirmDelete(true)}>
+              <Trash size={16} />
+            </Button>
+            <Button unstyled type="button" disabled={batchBusy} onClick={() => setSelection(null)}>
+              {zh ? '取消' : 'Cancel'}
+            </Button>
+          </div>
+        )}
+        {flattenedGroups.map(({ project, conversations, visibleConversations }) => {
+          /** 当前项目视图把已关联工作项的会话按工作项成组，其余会话按时间平铺，两类按最近活跃混排。 */
+          const workItemLayout = props.compactProjectLabel && !normalizedQuery ? buildWorkItemConversationLayout(visibleConversations, workItemContext.workItems) : null;
+          return (
+            <section className="session-conversation-project-group" key={project.projectId} aria-label={project.projectName}>
+              {!props.compactProjectLabel && props.onStartConversation ? <ProjectConversationHeader project={project} language={props.language} onStartConversation={props.onStartConversation} /> : null}
+              {workItemLayout && workItemLayout.length > 0 ? (
+                <ul className="session-conversation-project-items session-requirement-groups">
+                  {workItemLayout.map((item) => {
+                    if (item.kind === 'conversation') {
+                      return renderConversationItems([item.entry], { showDateGroups: false, preferConversationTitle: true });
+                    }
+                    const group = item.group;
+                    const collapsed = collapsedRequirements.has(group.id);
+                    const groupConversations = group.conversations;
+                    const toggleLabel = collapsed
+                      ? props.language === 'zh-CN'
+                        ? `展开工作项：${group.title}`
+                        : `Expand work item: ${group.title}`
+                      : props.language === 'zh-CN'
+                        ? `折叠工作项：${group.title}`
+                        : `Collapse work item: ${group.title}`;
+                    return (
+                      <li key={group.id} className="session-requirement-group">
+                        <div className="session-requirement-group-header">
+                          <Button
+                            unstyled
+                            type="button"
+                            className="session-requirement-toggle"
+                            aria-expanded={!collapsed}
+                            aria-label={toggleLabel}
+                            onClick={() =>
+                              setCollapsedRequirements((current) => {
+                                const next = new Set(current);
+                                if (!next.delete(group.id)) next.add(group.id);
+                                return next;
+                              })
+                            }
+                          >
+                            {collapsed ? <CaretRight aria-hidden="true" /> : <CaretDown aria-hidden="true" />}
+                            <span className="session-requirement-kind" data-kind={group.kind}>
+                              {workItemKindLabel(group.kind, props.language)}
+                            </span>
+                            <span className="session-requirement-title" data-icon-tooltip={group.title}>
+                              {group.title}
+                            </span>
+                            {group.statusLabel ? (
+                              <span className="session-requirement-status" data-status={group.statusId}>
+                                {group.statusLabel}
+                              </span>
+                            ) : null}
+                            <span className="session-requirement-count">{groupConversations.length}</span>
+                          </Button>
+                          {props.onStartWorkItemConversation ? (
                             <Button
                               unstyled
                               type="button"
-                              className="session-requirement-toggle"
-                              aria-expanded={!collapsed}
-                              aria-label={toggleLabel}
-                              onClick={() =>
-                                setCollapsedRequirements((current) => {
-                                  const next = new Set(current);
-                                  if (!next.delete(group.id)) next.add(group.id);
-                                  return next;
-                                })
-                              }
+                              className="session-requirement-new"
+                              aria-label={props.language === 'zh-CN' ? `在工作项下新建会话：${group.title}` : `Start conversation for work item: ${group.title}`}
+                              data-icon-tooltip={props.language === 'zh-CN' ? '在工作项下新建会话' : 'New conversation for work item'}
+                              onClick={() => props.onStartWorkItemConversation?.(group.id)}
                             >
-                              {collapsed ? <CaretRight aria-hidden="true" /> : <CaretDown aria-hidden="true" />}
-                              <Tag variant="outlined" color={group.kind === 'requirement' ? 'blue' : group.kind === 'defect' ? 'error' : undefined} className="session-requirement-kind">
-                                {workItemKindLabel(group.kind, props.language)}
-                              </Tag>
-                              <span className="session-requirement-title" data-icon-tooltip={group.title}>
-                                {group.title}
-                              </span>
-                              {group.statusLabel ? (
-                                <span className="session-requirement-status" data-status={group.statusId}>
-                                  {group.statusLabel}
-                                </span>
-                              ) : null}
-                              <span className="session-requirement-count">{groupConversations.length}</span>
+                              <Plus aria-hidden="true" />
                             </Button>
-                            {props.onStartWorkItemConversation ? (
-                              <Button
-                                unstyled
-                                type="button"
-                                className="session-requirement-new"
-                                aria-label={props.language === 'zh-CN' ? `在工作项下新建会话：${group.title}` : `Start conversation for work item: ${group.title}`}
-                                data-icon-tooltip={props.language === 'zh-CN' ? '在工作项下新建会话' : 'New conversation for work item'}
-                                onClick={() => props.onStartWorkItemConversation?.(group.id)}
-                              >
-                                <Plus aria-hidden="true" />
-                              </Button>
-                            ) : null}
-                          </div>
-                          {!collapsed ? <ul className="session-requirement-conversations">{renderConversationItems(groupConversations, { showDateGroups: false, preferConversationTitle: true })}</ul> : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <ul className="session-conversation-project-items">{renderConversationItems(visibleConversations)}</ul>
-                )}
-                {visibleConversations.length === 0 && props.showEmptyState !== false ? <p className="session-conversation-project-empty">{props.emptyState ?? copy.empty}</p> : null}
-                {!normalizedQuery && props.onShowMore && visibleConversations.length < conversations.length ? (
-                  <Button unstyled type="button" className="session-conversation-show-more" onClick={props.onShowMore}>
-                    {copy.showMore}
-                  </Button>
-                ) : null}
-              </section>
-            );
-          })}
-        </nav>
-        {confirmDelete && selection && (
-          <ModalPortal rootClassName="conversation-rename-dialog-portal-root" backdropClassName="conversation-rename-dialog-backdrop" onDismiss={() => setConfirmDelete(false)} role="alertdialog" aria-label={deleteTitle}>
-            <div className="conversation-rename-dialog astra-solid-form-surface">
-              <header className="conversation-rename-dialog-header">
-                <strong>{deleteTitle}</strong>
-              </header>
-              <div className="conversation-rename-dialog-body">
-                <p>
-                  {zh
-                    ? '这些会话及 Astra 保存的本地内容（附件、图片、工具结果、Skill 快照与变更记录）将被永久删除，无法恢复。源目录文件和用量记录会保留。关联的 Codex 线程会归档，仍可在 Codex 中恢复。'
-                    : 'These conversations and their local Astra data (attachments, images, tool results, skill snapshots and change records) will be permanently deleted. Source project files and usage records are kept. Linked Codex threads are archived and can be restored in Codex.'}
-                </p>
-              </div>
-              <footer className="conversation-rename-dialog-footer">
-                <Button variant="secondary" onClick={() => setConfirmDelete(false)}>
-                  {zh ? '取消' : 'Cancel'}
+                          ) : null}
+                        </div>
+                        {!collapsed ? <ul className="session-requirement-conversations">{renderConversationItems(groupConversations, { showDateGroups: false, preferConversationTitle: true })}</ul> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <ul className="session-conversation-project-items">{renderConversationItems(visibleConversations)}</ul>
+              )}
+              {visibleConversations.length === 0 && props.showEmptyState !== false ? <p className="session-conversation-project-empty">{props.emptyState ?? copy.empty}</p> : null}
+              {!normalizedQuery && props.onShowMore && visibleConversations.length < conversations.length ? (
+                <Button unstyled type="button" className="session-conversation-show-more" onClick={props.onShowMore}>
+                  {copy.showMore}
                 </Button>
-                <Button variant="danger" onClick={() => submitBatch('delete')}>
-                  {zh ? '确认删除' : 'Delete'}
-                </Button>
-              </footer>
+              ) : null}
+            </section>
+          );
+        })}
+      </nav>
+      {confirmDelete && selection && (
+        <ModalPortal rootClassName="conversation-rename-dialog-portal-root" backdropClassName="conversation-rename-dialog-backdrop" onDismiss={() => setConfirmDelete(false)} role="alertdialog" aria-label={deleteTitle}>
+          <div className="conversation-rename-dialog astra-solid-form-surface">
+            <header className="conversation-rename-dialog-header">
+              <strong>{deleteTitle}</strong>
+            </header>
+            <div className="conversation-rename-dialog-body">
+              <p>
+                {zh
+                  ? '这些会话及 Astra 保存的本地内容（附件、图片、工具结果、Skill 快照与变更记录）将被永久删除，无法恢复。源目录文件和用量记录会保留。关联的 Codex 线程会归档，仍可在 Codex 中恢复。'
+                  : 'These conversations and their local Astra data (attachments, images, tool results, skill snapshots and change records) will be permanently deleted. Source project files and usage records are kept. Linked Codex threads are archived and can be restored in Codex.'}
+              </p>
             </div>
-          </ModalPortal>
-        )}
-        {/* 右键菜单 */}
-        <ConversationContextMenu
-          conversation={contextMenuState?.conversation ?? ({} as NativeConversationChoice)}
-          open={contextMenuState !== null}
-          position={contextMenuState?.position ?? { x: 0, y: 0 }}
-          onClose={handleCloseContextMenu}
-          language={props.language as ConversationContextMenuLanguage}
-          onBatch={props.onBatchConversations && contextMenuState && !pendingRowAction && !contextMenuState.conversation.archived ? () => setSelection(new Set([conversationNavigationId(contextMenuState.conversation)])) : undefined}
-          onArchive={props.onArchiveConversation && contextMenuState && resolveConversationTreeRuntimeState(contextMenuState.conversation, props.conversationStates) !== 'legacy_readonly' ? archiveConversation : undefined}
-          onRename={props.onRenameConversation}
-          onDelete={props.onDeleteConversation ? deleteConversation : undefined}
-          onAssignWorkItem={props.onAssignWorkItem}
-          workItems={workItemContext.options}
-          currentWorkItemId={contextMenuWorkItemId}
-          onMoveConversationToProject={props.onMoveConversationToProject}
-          projects={props.projects}
-        />
-      </>
-    </TLDesignScope>
+            <footer className="conversation-rename-dialog-footer">
+              <Button variant="secondary" onClick={() => setConfirmDelete(false)}>
+                {zh ? '取消' : 'Cancel'}
+              </Button>
+              <Button variant="danger" onClick={() => submitBatch('delete')}>
+                {zh ? '确认删除' : 'Delete'}
+              </Button>
+            </footer>
+          </div>
+        </ModalPortal>
+      )}
+      {/* 右键菜单 */}
+      <ConversationContextMenu
+        conversation={contextMenuState?.conversation ?? ({} as NativeConversationChoice)}
+        open={contextMenuState !== null}
+        position={contextMenuState?.position ?? { x: 0, y: 0 }}
+        onClose={handleCloseContextMenu}
+        language={props.language as ConversationContextMenuLanguage}
+        onBatch={props.onBatchConversations && contextMenuState && !pendingRowAction && !contextMenuState.conversation.archived ? () => setSelection(new Set([conversationNavigationId(contextMenuState.conversation)])) : undefined}
+        onArchive={props.onArchiveConversation && contextMenuState && resolveConversationTreeRuntimeState(contextMenuState.conversation, props.conversationStates) !== 'legacy_readonly' ? archiveConversation : undefined}
+        onRename={props.onRenameConversation}
+        onDelete={props.onDeleteConversation ? deleteConversation : undefined}
+        onAssignWorkItem={props.onAssignWorkItem}
+        workItems={workItemContext.options}
+        currentWorkItemId={contextMenuWorkItemId}
+        onMoveConversationToProject={props.onMoveConversationToProject}
+        projects={props.projects}
+      />
+    </>
   );
 }
 

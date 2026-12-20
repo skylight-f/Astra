@@ -63,9 +63,16 @@ export interface LocalApiPerformanceSummary {
 export class LocalApiPerformanceCollector {
   private readonly active = new WeakMap<FastifyRequest, ActiveRequestTrace>();
   private readonly activeTraceIds = new Set<string>();
-  private readonly samples: LocalApiPerformanceSample[] = [];
+  /** 固定容量环形缓冲；写满后原位覆盖最旧样本，避免每次请求或派发采样搬移整个数组。 */
+  private readonly samples: Array<LocalApiPerformanceSample | undefined>;
+  private sampleCount = 0;
+  private nextSampleIndex = 0;
   /** 与 API 采样共用容量上限，诊断数据不进入业务账本。 */
-  private readonly dispatchSamples: ConversationDispatchPerformanceSample[] = [];
+  private readonly dispatchSamples: Array<ConversationDispatchPerformanceSample | undefined>;
+  private dispatchSampleCount = 0;
+  private nextDispatchSampleIndex = 0;
+  /** 同一提交的首次正文首响只登记一次；有界集合随样本容量淘汰。 */
+  private readonly firstTextSubmissionIds = new Set<string>();
   private readonly eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
   /** 细粒度采样只在明确请求的有界诊断窗口内启用。 */
   private delayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -77,6 +84,8 @@ export class LocalApiPerformanceCollector {
 
   constructor(private readonly capacity = defaultSampleCapacity) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Performance sample capacity must be a positive integer.');
+    this.samples = new Array(capacity);
+    this.dispatchSamples = new Array(capacity);
   }
 
   begin(request: FastifyRequest, reply: FastifyReply): string {
@@ -126,19 +135,29 @@ export class LocalApiPerformanceCollector {
       responseBytes: trace.responseBytes,
       completedAt: new Date().toISOString(),
     };
-    this.samples.push(sample);
-    if (this.samples.length > this.capacity) this.samples.splice(0, this.samples.length - this.capacity);
+    this.samples[this.nextSampleIndex] = sample;
+    this.nextSampleIndex = (this.nextSampleIndex + 1) % this.capacity;
+    if (this.sampleCount < this.capacity) this.sampleCount += 1;
   }
 
   /** 同一提交只记录最早的正文首响；后续模型请求不重置发送到首响的口径。 */
   recordConversationDispatch(sample: ConversationDispatchPerformanceSample): void {
-    if (sample.phase === 'first_text' && this.dispatchSamples.some((entry) => entry.phase === 'first_text' && entry.submissionId === sample.submissionId)) return;
-    this.dispatchSamples.push({ ...sample, durationMs: roundMetric(Math.max(0, sample.durationMs)) });
-    if (this.dispatchSamples.length > this.capacity) this.dispatchSamples.splice(0, this.dispatchSamples.length - this.capacity);
+    if (sample.phase === 'first_text') {
+      if (this.firstTextSubmissionIds.has(sample.submissionId)) return;
+      if (this.firstTextSubmissionIds.size >= this.capacity) {
+        const oldest = this.firstTextSubmissionIds.values().next().value;
+        if (oldest !== undefined) this.firstTextSubmissionIds.delete(oldest);
+      }
+      this.firstTextSubmissionIds.add(sample.submissionId);
+    }
+    this.dispatchSamples[this.nextDispatchSampleIndex] = { ...sample, durationMs: roundMetric(Math.max(0, sample.durationMs)) };
+    this.nextDispatchSampleIndex = (this.nextDispatchSampleIndex + 1) % this.capacity;
+    if (this.dispatchSampleCount < this.capacity) this.dispatchSampleCount += 1;
   }
 
   snapshot(options: { route?: string; recentLimit?: number } = {}): LocalApiPerformanceSummary {
-    const filtered = options.route ? this.samples.filter((sample) => sample.route === options.route) : [...this.samples];
+    const samples = this.orderedSamples();
+    const filtered = options.route ? samples.filter((sample) => sample.route === options.route) : samples;
     const grouped = new Map<string, LocalApiPerformanceSample[]>();
     for (const sample of filtered) {
       const operation = `${sample.method} ${sample.route}`;
@@ -165,7 +184,7 @@ export class LocalApiPerformanceCollector {
       generatedAt: new Date().toISOString(),
       operations,
       recent: recentLimit === 0 ? [] : filtered.slice(-recentLimit).reverse(),
-      conversationDispatch: recentLimit === 0 ? [] : this.dispatchSamples.slice(-recentLimit).reverse(),
+      conversationDispatch: recentLimit === 0 ? [] : this.orderedDispatchSamples().slice(-recentLimit).reverse(),
       coreRuntime: this.coreRuntimeSnapshot(),
     };
   }
@@ -191,6 +210,7 @@ export class LocalApiPerformanceCollector {
 
   close(): void {
     this.activeTraceIds.clear();
+    this.firstTextSubmissionIds.clear();
     this.stopEventLoopCapture();
   }
 
@@ -205,6 +225,17 @@ export class LocalApiPerformanceCollector {
     this.active.delete(request);
     this.activeTraceIds.delete(trace.traceId);
     trace.disposeLifecycle();
+  }
+
+  /** 按写入时间从旧到新返回当前保留的请求样本。 */
+  private orderedSamples(): LocalApiPerformanceSample[] {
+    if (this.sampleCount < this.capacity) return this.samples.slice(0, this.sampleCount) as LocalApiPerformanceSample[];
+    return [...this.samples.slice(this.nextSampleIndex), ...this.samples.slice(0, this.nextSampleIndex)] as LocalApiPerformanceSample[];
+  }
+
+  private orderedDispatchSamples(): ConversationDispatchPerformanceSample[] {
+    if (this.dispatchSampleCount < this.capacity) return this.dispatchSamples.slice(0, this.dispatchSampleCount) as ConversationDispatchPerformanceSample[];
+    return [...this.dispatchSamples.slice(this.nextDispatchSampleIndex), ...this.dispatchSamples.slice(0, this.nextDispatchSampleIndex)] as ConversationDispatchPerformanceSample[];
   }
 
   private coreRuntimeSnapshot(): LocalApiPerformanceSummary['coreRuntime'] {

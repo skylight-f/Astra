@@ -1,10 +1,12 @@
-import { CopilotClient, RuntimeConnection, type CopilotSession, type ModelInfo, type ResumeSessionConfig, type SessionConfig, type SessionEvent } from '@github/copilot-sdk';
+import type { CopilotClient, CopilotSession, ModelInfo, ResumeSessionConfig, RuntimeConnection, SessionConfig, SessionEvent } from '@github/copilot-sdk';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
+type CopilotSdkModule = typeof import('@github/copilot-sdk');
+
 /** Electron 的 spawn 不能执行 ASAR 虚拟路径；开发和显式指定程序时沿用 SDK 解析。 */
-function packagedCopilotConnection(): RuntimeConnection | undefined {
+function packagedCopilotConnection(sdk: CopilotSdkModule): RuntimeConnection | undefined {
   /** 从 SDK 所属依赖树解析平台包，避免依赖应用工作目录或 pnpm 的提升布局。 */
   const sdkEntry = createRequire(import.meta.url).resolve('@github/copilot-sdk');
   if (!/\.asar[\\/]/u.test(sdkEntry) || process.env.COPILOT_CLI_PATH) return undefined;
@@ -12,7 +14,7 @@ function packagedCopilotConnection(): RuntimeConnection | undefined {
   const platform = `${process.platform}-${process.arch}`;
   /** 整个平台包已经解包，程序及相邻原生库必须使用同一个物理目录。 */
   const runtimeDirectory = dirname(createRequire(sdkEntry).resolve(`@github/copilot-sdk-${platform}/package.json`)).replace(/\.asar(?=[\\/])/u, '.asar.unpacked');
-  return RuntimeConnection.forStdio({ path: join(runtimeDirectory, 'prebuilds', platform, process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime') });
+  return sdk.RuntimeConnection.forStdio({ path: join(runtimeDirectory, 'prebuilds', platform, process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime') });
 }
 
 /** 模型目录字段由 GitHub 官方 SDK 定义，Core 不维护静态模型副本。 */
@@ -110,7 +112,9 @@ export class CopilotRuntimeManager {
   async ensureReady(): Promise<CopilotClient> {
     if (this.client) return this.client;
     if (this.starting) return this.starting;
-    const client = new CopilotClient({ connection: packagedCopilotConnection(), baseDirectory: this.baseDirectory, workingDirectory: this.workingDirectory, mode: 'empty', logLevel: 'warning' });
+    /** 只有显式使用 Copilot 时才加载官方 SDK，避免执行宿主启动承担其解析成本。 */
+    const sdk = await import('@github/copilot-sdk');
+    const client = new sdk.CopilotClient({ connection: packagedCopilotConnection(sdk), baseDirectory: this.baseDirectory, workingDirectory: this.workingDirectory, mode: 'empty', logLevel: 'warning' });
     const starting = client
       .start()
       .then(() => {

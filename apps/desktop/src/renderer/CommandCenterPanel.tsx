@@ -20,6 +20,7 @@ import { formatAstraDateTime, commandKinds, commandNeedsHighRiskConfirmation, co
 import { AstraSelect } from './AstraSelect.js';
 import { projectTerminalOutput } from '@astra/shared';
 import { FileTypeIcon } from './code/FileTypeIcon.js';
+import { useSecondClock } from './ui/secondClock.js';
 import {
   isLikelyLocalServerConnectionError,
   AstraApiError,
@@ -139,14 +140,7 @@ interface CommandRunHistoryState {
 
 function CommandRunDurationValue(props: { run: CommandRun; zh: boolean }) {
   const shouldTick = props.run.status === 'running' && Boolean(props.run.startedAt) && !props.run.endedAt;
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!shouldTick) return undefined;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [shouldTick, props.run.startedAt]);
-
+  const nowMs = useSecondClock(shouldTick);
   return <span className="command-run-duration">{formatRunDuration(props.run, nowMs, props.zh)}</span>;
 }
 

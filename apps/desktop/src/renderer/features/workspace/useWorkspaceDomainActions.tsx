@@ -5,7 +5,7 @@ import { useBackgroundInputSuggestions } from '../../session/useBackgroundInputS
 import { isLocalNetworkOffline } from '../../session/conversationSystemMessages.js';
 import { notifyProjectGitChanged } from '../../git/projectGitWorkbenchState.js';
 import { forgetRemovedSourceWorktree } from '../../code/projectSourceTreeCache.js';
-import { isZentaoDestinationComplete, type ZentaoTaskDestination } from '../../task/ZentaoSyncModal.js';
+import { isZentaoDestinationComplete, type ZentaoTaskDestination } from '../../task/zentaoDestination.js';
 import { modelCatalogGeneration } from '../integrations/modelCatalogEvents.js';
 import type { ProjectRecord } from '../../apiClient.js';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
@@ -49,17 +49,13 @@ import {
   cacheCodexConversationCapabilities,
   loadLegacyConversationDetail,
   nativeConversationChoiceFromAcceptance,
-  type NativeConversationStartFailure,
-  type NativeConversationStartPreparation,
   preloadCodexConversationCapabilities,
-  type ProjectSessionWorkspaceStartInput,
   readCachedCodexConversationCapabilities,
   refreshCodexConversationCapabilities,
-  type SessionWorkspaceActions,
-  type SessionWorkspaceStartInput,
   startNativeConversationWithDurableAcceptance,
   startProjectConversationWithDurableAcceptance,
-} from '../../session/SessionWorkspace.js';
+} from '../../session/sessionWorkspaceSupport.js';
+import type { NativeConversationStartFailure, NativeConversationStartPreparation, ProjectSessionWorkspaceStartInput, SessionWorkspaceActions, SessionWorkspaceStartInput } from '../../session/SessionWorkspace.js';
 import type {
   CodexTaskPushCapabilities,
   NativeConversationAttachment,
@@ -87,7 +83,7 @@ import {
   taskPushSupplementalLayoutAttachments,
   taskPushSupplementalRequestAttachments,
   writeTaskModelPushPreferences,
-} from '../../task/TaskModelPushModal.js';
+} from '../../task/taskModelPushSupport.js';
 import {
   acceptTaskModelPushPendingState,
   attachTaskModelPushChoice,

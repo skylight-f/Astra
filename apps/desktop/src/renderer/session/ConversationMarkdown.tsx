@@ -11,6 +11,7 @@ import './conversationMermaid.css';
 import 'katex/dist/katex.min.css';
 import { memo, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ConversationInlineResource, ConversationMarkdownImage, ConversationResourceCard, ConversationResourceVideo, isImageResource, isVideoResource } from './ConversationResources.js';
+import { ensureMermaidRuntime } from './conversationDiagramPreload.js';
 import { MessageCheckIcon } from './SessionMessageIcons.js';
 import { MarkdownDocumentOutline } from './MarkdownDocumentOutline.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
@@ -497,20 +498,6 @@ function SecureCodeBlockNode(props: NodeComponentProps<MarkstreamNode>) {
       {codeTruncated ? <small className="session-markdown-code-truncated">{languageLabels.codeTruncated}</small> : null}
     </div>
   );
-}
-
-/** 图表运行库按需加载并复用，用于在上游静默回退之前说明加载或语法错误。 */
-let mermaidRuntimeProbe: Promise<(typeof import('mermaid'))['default'] | null> | null = null;
-/** 返回实际运行库，完成态直接用其解析接口核对语法，不依赖图标或等待时长判断成功。 */
-function ensureMermaidRuntime(): NonNullable<typeof mermaidRuntimeProbe> {
-  mermaidRuntimeProbe ??= import('mermaid').then((module) => module.default).catch(() => null);
-  return mermaidRuntimeProbe;
-}
-
-/** 预载首屏闭合图表的运行库与语法模块，绘制沿用主题感知的共享图表组件。 */
-export async function preloadConversationDiagram(text: string): Promise<void> {
-  const source = /^ {0,3}(`{3,}|~{3,})[ \t]*mermaid[ \t]*\r?\n([\s\S]*?)^ {0,3}\1[ \t]*\r?$/imu.exec(text)?.[2];
-  if (source) await (await ensureMermaidRuntime())?.parse(source, { suppressErrors: true });
 }
 
 /** 用单像素画布把 CSS 实色转换为 sRGB，无法解析的颜色保留为透明像素。 */

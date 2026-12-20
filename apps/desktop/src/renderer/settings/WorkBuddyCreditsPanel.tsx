@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WorkBuddyAccountItem, WorkBuddyAccountSnapshot, WorkBuddyCheckInStatus, WorkBuddyCredits } from '@astra/ai-runtime';
+import { codexCapabilitiesChangedEvent } from '../features/integrations/modelCatalogEvents.js';
 import type { NativeConversationAppClient } from '../features/workspace/workspaceSupport.js';
 import { Button } from '../ui/Button.js';
 
@@ -138,9 +139,66 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
     }
   }
 
+  /** 凭据失效的 CodeBuddy 账号重新走官方浏览器授权，完成后刷新积分与签到状态。 */
+  async function reauthorize(accountId: string, accountName: string): Promise<void> {
+    if (!client || busyKey !== null) return;
+    const current = ++revision.current;
+    setBusyKey(`reauth:${accountId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      let catalog = await client.startCodeBuddyLogin({ accountId });
+      if (revision.current !== current) return;
+      window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+      if (catalog.status !== 'installing' && catalog.status !== 'signing_in' && catalog.status !== 'checking') {
+        setError(catalog.message ?? (zh ? `${accountName} 暂时无法开始重新授权，请结束正在运行的会话后重试。` : `${accountName} cannot start re-authorization right now; finish any running session and try again.`));
+        return;
+      }
+      setNotice(zh ? `${accountName}：请在浏览器完成授权，完成后会自动刷新积分与签到状态。` : `${accountName}: finish sign-in in your browser; credits and check-in status refresh automatically when done.`);
+      while (catalog.status === 'installing' || catalog.status === 'signing_in' || catalog.status === 'checking') {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        if (revision.current !== current) return;
+        catalog = await client.loadCodeBuddyAccount();
+        if (revision.current !== current) return;
+      }
+      window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+      if (catalog.status === 'ready') {
+        const value = await client.loadWorkBuddyAccount();
+        if (revision.current !== current) return;
+        setSnapshot(value);
+        setNotice(zh ? `${accountName} 重新授权成功。` : `${accountName} was re-authorized.`);
+      } else {
+        setError(catalog.message ?? (zh ? `${accountName} 重新授权未完成。` : `${accountName} re-authorization did not complete.`));
+      }
+    } catch (cause) {
+      if (revision.current === current) setError(errorMessage(cause));
+    } finally {
+      if (revision.current === current) setBusyKey(null);
+    }
+  }
+
+  async function cancelReauthorize(accountId: string): Promise<void> {
+    if (!client || busyKey !== `reauth:${accountId}`) return;
+    const current = ++revision.current;
+    setBusyKey(`reauth-cancel:${accountId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await client.cancelCodeBuddyLogin();
+      if (revision.current !== current) return;
+      window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+      setNotice(zh ? '已取消重新授权。' : 'Re-authorization cancelled.');
+    } catch (cause) {
+      if (revision.current === current) setError(errorMessage(cause));
+    } finally {
+      if (revision.current === current) setBusyKey(null);
+    }
+  }
+
   const accounts = snapshot?.accounts ?? [];
   const readyCount = accounts.filter(isReadyAccount).length;
   const busy = busyKey !== null;
+  const reauthorizingId = busyKey?.startsWith('reauth:') ? busyKey.slice('reauth:'.length) : busyKey?.startsWith('reauth-cancel:') ? busyKey.slice('reauth-cancel:'.length) : null;
   const headingStatus =
     snapshot?.status === 'ready'
       ? zh
@@ -211,7 +269,7 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
                         ) : null}
                       </span>
                       <Button
-                        variant="secondary"
+                        variant="primary"
                         size="compact"
                         busy={busyKey === `checkin:${account.id}`}
                         disabled={!client || busy || !account.checkIn.active || account.checkIn.todayCheckedIn}
@@ -221,7 +279,25 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
                       </Button>
                     </>
                   ) : (
-                    <span className="workbuddy-account-message">{account.message ?? (zh ? '该账号暂不可用。' : 'This account is temporarily unavailable.')}</span>
+                    <>
+                      <span className="workbuddy-account-message">{account.message ?? (zh ? '该账号暂不可用。' : 'This account is temporarily unavailable.')}</span>
+                      {account.source === 'codebuddy' && account.status === 'signed_out' ? (
+                        reauthorizingId === account.id ? (
+                          <>
+                            <Button variant="secondary" size="compact" busy disabled>
+                              {zh ? '等待浏览器授权…' : 'Waiting for browser sign-in…'}
+                            </Button>
+                            <Button variant="secondary" size="compact" busy={busyKey === `reauth-cancel:${account.id}`} disabled={!client || busyKey === `reauth-cancel:${account.id}`} onClick={() => void cancelReauthorize(account.id)}>
+                              {zh ? '取消' : 'Cancel'}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button variant="secondary" size="compact" busy={busyKey === `reauth:${account.id}`} disabled={!client || busy} onClick={() => void reauthorize(account.id, account.name)}>
+                            {zh ? '重新授权' : 'Re-authorize'}
+                          </Button>
+                        )
+                      ) : null}
+                    </>
                   )}
                 </div>
               </div>

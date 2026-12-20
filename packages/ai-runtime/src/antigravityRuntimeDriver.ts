@@ -369,7 +369,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   /** CodeBuddy 账号档案保存在 Astra 数据根，默认账号沿用本机全局登录。 */
   private codeBuddyAccounts: CodeBuddyAccountStore = { activeId: defaultCodeBuddyAccountId, accounts: [] };
   /** 正在进行的 CodeBuddy 登录目标，用于取消或失败时恢复原账号。 */
-  private codeBuddyLogin: { accountId: string; newAccount: boolean; methodId?: string; previousCatalog: AntigravityAccountCatalog } | null = null;
+  private codeBuddyLogin: { accountId: string; newAccount: boolean; preserveActive?: boolean; methodId?: string; previousCatalog: AntigravityAccountCatalog } | null = null;
   /** 豆包扫码登录进程与二维码状态，取消或完成时清理。 */
   private doubaoLogin: { child: ChildProcess; qrPath: string | null; cancelled: boolean } | null = null;
   /** 豆包账号档案；每个账号拥有独立隔离的 CLI 用户目录。 */
@@ -442,8 +442,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     return this.checkAccount(false);
   }
 
-  /** 在后台推进官方浏览器授权，界面可以取消。 */
-  beginLogin(options: { newAccount?: boolean; methodId?: string } = {}): AntigravityAccountCatalog {
+  /** 在后台推进官方浏览器授权，界面可以取消；可指定已有账号单独重新授权。 */
+  beginLogin(options: { newAccount?: boolean; methodId?: string; accountId?: string } = {}): AntigravityAccountCatalog {
     if (this.accountOperation || [...this.sessions.values()].some((session) => session.run)) return this.readAccount();
     if (this.kind === 'doubao') {
       const newAccount = options.newAccount === true || !this.doubaoAccounts.activeId;
@@ -454,11 +454,14 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       return this.readAccount();
     }
     if (this.kind === 'codebuddy') {
-      const newAccount = options.newAccount === true;
-      const accountId = newAccount ? randomUUID() : this.codeBuddyAccounts.activeId;
+      /** 指定已有账号时只刷新该账号凭据；非当前账号不改变活动账号。 */
+      const requestedId = options.accountId && this.codeBuddyAccounts.accounts.some((account) => account.id === options.accountId) ? options.accountId : undefined;
+      const newAccount = options.newAccount === true && !requestedId;
+      const accountId = requestedId ?? (newAccount ? randomUUID() : this.codeBuddyAccounts.activeId);
       this.codeBuddyLogin = {
         accountId,
         newAccount,
+        ...(requestedId && requestedId !== this.codeBuddyAccounts.activeId ? { preserveActive: true } : {}),
         ...(options.methodId ? { methodId: options.methodId } : {}),
         previousCatalog: this.readAccount(),
       };
@@ -534,8 +537,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       if (this.kind === 'codebuddy' && this.codeBuddyLogin) {
         const login = this.codeBuddyLogin;
         this.codeBuddyLogin = null;
-        if (login.newAccount) {
-          if (login.accountId !== defaultCodeBuddyAccountId) cleanupCodeBuddyAccountFiles(this.probeDirectory, login.accountId);
+        if (login.newAccount || login.preserveActive) {
+          if (login.newAccount && login.accountId !== defaultCodeBuddyAccountId) cleanupCodeBuddyAccountFiles(this.probeDirectory, login.accountId);
           this.closeConnections();
           if (login.previousCatalog.status === 'ready') {
             this.setAccountCatalog({ status: 'checking', models: [] });
@@ -1116,8 +1119,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       } catch (error) {
         const verification = login || this.googleAccountSelected ? await connection?.readVerification() : null;
         if (revision === this.accountRevision) {
-          if (this.kind === 'codebuddy' && this.codeBuddyLogin?.newAccount) {
-            /** 添加新账号失败时保留原账号，不改变当前可用状态。 */
+          if (this.kind === 'codebuddy' && (this.codeBuddyLogin?.newAccount || this.codeBuddyLogin?.preserveActive)) {
+            /** 添加新账号或重新授权非当前账号失败时保留原账号，不改变当前可用状态。 */
             const login = this.clearPendingCodeBuddyLogin();
             const previous = login?.previousCatalog ?? this.readAccount();
             this.setAccountCatalog({ ...previous, message: error instanceof Error ? error.message : previous.message });
@@ -1310,11 +1313,10 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     return this.kind === 'codebuddy' ? codeBuddyAccountAuthPath(this.probeDirectory, this.codeBuddyAccounts.activeId) : undefined;
   }
 
-  /** 登录需要写入的凭据文件；添加新账号时它属于尚未保存的临时档案。 */
+  /** 登录需要写入的凭据文件；添加新账号时它属于尚未保存的临时档案，重新授权时属于目标账号。 */
   private codeBuddyLoginAuthFile(): string | undefined {
     if (this.kind !== 'codebuddy') return undefined;
-    const login = this.codeBuddyLogin;
-    const accountId = login?.newAccount ? login.accountId : this.codeBuddyAccounts.activeId;
+    const accountId = this.codeBuddyLogin?.accountId ?? this.codeBuddyAccounts.activeId;
     return codeBuddyAccountAuthPath(this.probeDirectory, accountId);
   }
 
@@ -1339,7 +1341,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   private completeCodeBuddyLogin(info: CodeBuddyUserInfo, methodId: string): void {
     const store = this.codeBuddyAccounts;
     const pending = this.codeBuddyLogin;
-    const originalId = pending?.newAccount ? pending.accountId : store.activeId;
+    const originalId = pending?.accountId ?? store.activeId;
     let targetId = originalId;
     let account = store.accounts.find((item) => item.id === originalId);
     if (pending?.newAccount && info.key) {
@@ -1367,7 +1369,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       ...(info.enterpriseName ? { enterpriseName: info.enterpriseName } : {}),
       loginMethod: methodId,
     });
-    store.activeId = account.id;
+    store.activeId = pending?.preserveActive ? store.activeId : account.id;
     store.preferredLoginMethod = methodId;
     this.codeBuddyLogin = null;
     if (originalId !== targetId) cleanupCodeBuddyAccountFiles(this.probeDirectory, originalId);

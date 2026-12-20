@@ -2222,12 +2222,12 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     }
     return catalog ?? { status: 'unavailable', models: [] };
   });
-  /** 用官方 CLI 浏览器授权登录；可向当前账号重新授权或添加新账号。 */
+  /** 用官方 CLI 浏览器授权登录；可向当前或指定账号重新授权，或添加新账号。 */
   server.post('/api/codebuddy/account/login', async (request) => {
     const driver = codeBuddyNativeCoordinator.antigravityDriver;
     if (!driver) return { status: 'unavailable', models: [] };
     const input = readCodeBuddyAccountInput(request.body);
-    const catalog = driver.beginLogin({ ...(input.newAccount ? { newAccount: true } : {}), ...(input.methodId ? { methodId: input.methodId } : {}) });
+    const catalog = driver.beginLogin({ ...(input.newAccount ? { newAccount: true } : {}), ...(input.accountId ? { accountId: input.accountId } : {}), ...(input.methodId ? { methodId: input.methodId } : {}) });
     void driver
       .refreshAccount()
       .then(rememberCodeBuddyConnection)

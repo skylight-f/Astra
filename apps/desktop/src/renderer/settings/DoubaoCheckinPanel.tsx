@@ -304,7 +304,7 @@ export function DoubaoCheckinPanel({ client, language, refreshSignal = 0 }: { cl
                     </strong>
                     {streak && streak > 0 ? <small>{zh ? `连签 ${streak} 天` : `${streak}d streak`}</small> : null}
                   </span>
-                  <Button variant="secondary" size="compact" busy={busyKey === `checkin:${account.id}`} disabled={!client || busy || !hasCookie || !active || checked} onClick={() => void checkIn(account.id, account.name)}>
+                  <Button variant="primary" size="compact" busy={busyKey === `checkin:${account.id}`} disabled={!client || busy || !hasCookie || !active || checked} onClick={() => void checkIn(account.id, account.name)}>
                     {checked ? (zh ? '已签到' : 'Checked in') : zh ? (reward ? `签到 +${reward}` : '签到') : reward ? `Check in +${reward}` : 'Check in'}
                   </Button>
                   <Button variant="secondary" size="compact" busy={busyKey === `weblogin:${account.id}`} disabled={!client || busy || webLogin?.accountId === account.id} onClick={() => void startWebLogin(account.id)}>

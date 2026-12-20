@@ -125,8 +125,8 @@ export interface CodexApiClient {
   cancelDoubaoLogin: () => Promise<AntigravityAccountCatalog>;
   logoutDoubaoAccount: () => Promise<AntigravityAccountCatalog>;
   refreshCodeBuddyAccount: () => Promise<AntigravityAccountCatalog>;
-  /** 通过官方 CLI 浏览器授权登录当前或新账号。 */
-  startCodeBuddyLogin: (input?: { newAccount?: boolean; methodId?: string }) => Promise<AntigravityAccountCatalog>;
+  /** 通过官方 CLI 浏览器授权登录当前、指定或新账号。 */
+  startCodeBuddyLogin: (input?: { newAccount?: boolean; methodId?: string; accountId?: string }) => Promise<AntigravityAccountCatalog>;
   /** 在已保存的 CodeBuddy 账号之间快速切换。 */
   switchCodeBuddyAccount: (accountId: string) => Promise<AntigravityAccountCatalog>;
   /** 停止当前受管 CLI 准备或账号检查。 */

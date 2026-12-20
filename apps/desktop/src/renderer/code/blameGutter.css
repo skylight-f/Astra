@@ -35,7 +35,7 @@
     system-ui,
     -apple-system,
     sans-serif;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -55,7 +55,7 @@
   overflow: hidden;
   font-family: ui-sans-serif, system-ui, sans-serif;
   /* 源码编辑与预览的正文字号不同，作者栏仍使用同一字号和主题颜色。 */
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--session-text, #1f2937);
   font-variant-numeric: tabular-nums;
 }

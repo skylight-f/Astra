@@ -90,7 +90,7 @@
   background: transparent;
   box-shadow: none;
   color: var(--astra-product-muted);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 20px;
   font-weight: 500;
 }

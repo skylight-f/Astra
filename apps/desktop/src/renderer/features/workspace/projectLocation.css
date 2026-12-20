@@ -9,7 +9,7 @@
   border: 1px solid color-mix(in srgb, #d88a15 36%, transparent);
   background: color-mix(in srgb, #d88a15 8%, var(--astra-product-panel));
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.55;
   overflow-wrap: anywhere;
   text-align: start;

@@ -12,7 +12,7 @@
   background: transparent;
   text-align: left;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 :is(.project-source-tree-scroll button, .file-tree-row):hover:not(:disabled):not([aria-disabled='true']) {
@@ -53,7 +53,7 @@
 }
 :is(.project-source-tree-scroll button, .file-tree-row) small {
   color: var(--astra-control-muted-text);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
 }
 .file-tree-row-disclosure {
   width: 10px;
@@ -68,7 +68,7 @@
   margin-block: 0;
   padding-block: 2px;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 20px;
   background: transparent !important;
   border: 0 !important;

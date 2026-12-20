@@ -112,6 +112,10 @@ export function buildAppShellMenuTemplate(actions: AppShellMenuActions): AppShel
       label: zh ? '显示' : 'View',
       submenu: [
         ...(actions.toggleMenuBarUsage ? [{ label: zh ? '菜单栏用量' : 'Menu Bar Usage', click: actions.toggleMenuBarUsage }] : []),
+        { role: 'zoomIn', label: zh ? '放大' : 'Zoom In' },
+        { role: 'zoomOut', label: zh ? '缩小' : 'Zoom Out' },
+        { role: 'resetZoom', label: zh ? '实际大小' : 'Actual Size' },
+        { type: 'separator' },
         { role: 'reload', label: zh ? '重新加载页面' : 'Reload Page' },
         {
           // 交给 Electron 定位当前菜单所属窗口，避免多窗口时误操作最后创建的窗口。

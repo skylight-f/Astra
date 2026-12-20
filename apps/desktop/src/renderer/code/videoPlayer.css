@@ -24,8 +24,7 @@
   --astra-focus-line: #c5bbff;
   --astra-field-focus-line: var(--astra-focus-line);
   align-items: center;
-  backdrop-filter: blur(12px);
-  background: rgb(26 27 34 / 91%);
+  background: rgb(26 27 34);
   border: 1px solid rgb(255 255 255 / 16%);
   border-radius: 18px;
   box-shadow: 0 2px 8px rgb(8 9 19 / 13%);
@@ -38,7 +37,9 @@
   max-inline-size: calc(100% - 20px);
   min-block-size: 36px;
   position: absolute;
-  transition: opacity 140ms ease, translate 140ms ease;
+  transition:
+    opacity 140ms ease,
+    translate 140ms ease;
 }
 
 /* 在宽度允许时为画面中央留出空间，拖动滑杆时保持展开。 */
@@ -98,7 +99,7 @@
 .astra-video-duration,
 .astra-video-time {
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--astra-text-small);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: 0.02em;

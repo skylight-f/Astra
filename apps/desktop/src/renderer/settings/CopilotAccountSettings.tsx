@@ -233,12 +233,12 @@ export function CopilotAccountSettings(props: { client: NativeConversationAppCli
             {zh ? '退出登录' : 'Sign out'}
           </Button>
         ) : (
-          <Button variant="primary" aria-label={zh ? '登录 GitHub Copilot' : 'Sign in to GitHub Copilot'} busy={busy && !accountLoading} disabled={busy || !props.client || Boolean(loginId)} onClick={() => beginLogin()}>
+          <Button variant="secondary" aria-label={zh ? '登录 GitHub Copilot' : 'Sign in to GitHub Copilot'} busy={busy && !accountLoading} disabled={busy || !props.client || Boolean(loginId)} onClick={() => beginLogin()}>
             {props.onChooseModel ? (zh ? '登录 GitHub Copilot' : 'Sign in to GitHub Copilot') : zh ? '登录' : 'Sign in'}
           </Button>
         )}
         {catalog?.account?.authenticated && props.onChooseModel ? (
-          <Button variant="primary" disabled={busy} busy={props.choosingModel} onClick={props.onChooseModel}>
+          <Button variant="secondary" disabled={busy} busy={props.choosingModel} onClick={props.onChooseModel}>
             {zh ? '选择模型' : 'Choose a model'}
           </Button>
         ) : null}

@@ -209,13 +209,13 @@ export function CodeBuddyAccountSettings({ client, language, choosingModel, onCh
                 ))}
               </select>
             ) : null}
-            <Button variant="primary" busy={busyAction === 'login'} disabled={!client || busy || checking} onClick={() => void changeAccount('login')}>
+            <Button variant="secondary" busy={busyAction === 'login'} disabled={!client || busy || checking} onClick={() => void changeAccount('login')}>
               {catalog.status === 'missing_cli' ? (zh ? '安装并登录' : 'Install and sign in') : catalog.status === 'sign_in_required' || catalog.status === 'unavailable' ? (zh ? '重新登录' : 'Sign in again') : zh ? '登录' : 'Sign in'}
             </Button>
           </>
         ) : null}
         {ready && onChooseModel ? (
-          <Button variant="primary" disabled={busy} busy={choosingModel} onClick={() => void onChooseModel()}>
+          <Button variant="secondary" disabled={busy} busy={choosingModel} onClick={() => void onChooseModel()}>
             {zh ? '选择模型' : 'Choose model'}
           </Button>
         ) : null}

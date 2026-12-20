@@ -72,21 +72,25 @@ export function CodexAccountSettings({ controller }: { controller: ModelSetupCon
               ? zh
                 ? `已登录${account.planType ? ` · ${account.planType}` : ''}`
                 : `Signed in${account.planType ? ` · ${account.planType}` : ''}`
-              : controller.operation === 'checking' && !controller.accountChecked
+              : installationMissing
                 ? zh
-                  ? '正在读取账号状态…'
-                  : 'Loading account status…'
-                : controller.accountChecked
+                  ? '尚未安装'
+                  : 'Not installed'
+                : controller.operation === 'checking' && !controller.accountChecked
                   ? zh
-                    ? '未登录订阅账号'
-                    : 'Subscription account is not signed in'
-                  : controller.error
+                    ? '正在读取账号状态…'
+                    : 'Loading account status…'
+                  : controller.accountChecked
                     ? zh
-                      ? '暂时无法读取账号状态'
-                      : 'Account status is temporarily unavailable'
-                    : zh
-                      ? '账号状态尚未检查'
-                      : 'Account status not checked'}
+                      ? '未登录订阅账号'
+                      : 'Subscription account is not signed in'
+                    : controller.error
+                      ? zh
+                        ? '暂时无法读取账号状态'
+                        : 'Account status is temporarily unavailable'
+                      : zh
+                        ? '账号状态尚未检查'
+                        : 'Account status not checked'}
       </ModelProviderIdentity>
       <div className="model-setup-actions">
         {showUpdate ? (
@@ -135,25 +139,27 @@ export function CodexAccountSettings({ controller }: { controller: ModelSetupCon
         ) : null}
       </div>
       {controller.operation === 'updating' || (controller.installingCodex && controller.step === null) ? <ManagedCliProgress program="Codex CLI" zh={zh} {...controller.updateProgress} /> : null}
-      <ModelProviderAvailableModels
-        provider="codex"
-        zh={zh}
-        models={controller.modelsChecked ? controller.models : null}
-        message={
-          controller.modelsChecked
-            ? zh
-              ? '当前运行时没有返回可用的 Codex 模型。'
-              : 'The current runtime returned no available Codex models.'
-            : controller.error
+      {signedIn ? (
+        <ModelProviderAvailableModels
+          provider="codex"
+          zh={zh}
+          models={controller.modelsChecked ? controller.models : null}
+          message={
+            controller.modelsChecked
               ? zh
-                ? '暂时无法读取当前账号的模型目录。'
-                : 'The current account model catalog is temporarily unavailable.'
-              : zh
-                ? '正在读取当前账号的模型目录…'
-                : 'Loading the current account model catalog…'
-        }
-      />
-      {!controller.step && controller.error ? (
+                ? '当前运行时没有返回可用的 Codex 模型。'
+                : 'The current runtime returned no available Codex models.'
+              : controller.error
+                ? zh
+                  ? '暂时无法读取当前账号的模型目录。'
+                  : 'The current account model catalog is temporarily unavailable.'
+                : zh
+                  ? '正在读取当前账号的模型目录…'
+                  : 'Loading the current account model catalog…'
+          }
+        />
+      ) : null}
+      {!controller.step && controller.error && !installationMissing ? (
         <p role="status">
           <VisibleApplicationError error={controller.error} language={zh ? 'zh-CN' : 'en'} />
         </p>

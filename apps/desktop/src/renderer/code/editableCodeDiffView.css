@@ -100,7 +100,7 @@
 }
 .diff-edit-status {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   white-space: nowrap;
 }
 .diff-edit-save {

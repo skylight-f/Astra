@@ -1,5 +1,9 @@
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { useEffect, useRef, useState } from 'react';
+import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowUpIcon } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { DotsSixVerticalIcon } from '@phosphor-icons/react/dist/csr/DotsSixVertical';
+import { TrashIcon } from '@phosphor-icons/react/dist/csr/Trash';
 import type { TaskManagementStatusConfig, TaskManagementStatusDefinition } from '@astra/shared';
 import { newTaskManagementStatusLabels, normalizeTaskManagementStatusConfig } from '@astra/shared';
 import { Button } from '../ui/Button.js';
@@ -183,7 +187,7 @@ export function TaskManagementStatusEditor(props: TaskManagementStatusEditorProp
               }}
               onDragEnd={() => setDraggedStatusId(null)}
             >
-              <span aria-hidden="true">⋮⋮</span>
+              <DotsSixVerticalIcon aria-hidden="true" size={16} />
             </Button>
             <span className="task-status-config-rank" aria-hidden="true">
               {index + 1}
@@ -221,7 +225,7 @@ export function TaskManagementStatusEditor(props: TaskManagementStatusEditorProp
                 disabled={index === 0}
                 onClick={() => props.onChange(moveStatus(props.config, status.id, index - 1))}
               >
-                ↑
+                <ArrowUpIcon aria-hidden="true" size={15} />
               </Button>
               <Button
                 unstyled
@@ -231,17 +235,18 @@ export function TaskManagementStatusEditor(props: TaskManagementStatusEditorProp
                 disabled={index === props.config.statuses.length - 1}
                 onClick={() => props.onChange(moveStatus(props.config, status.id, index + 1))}
               >
-                ↓
+                <ArrowDownIcon aria-hidden="true" size={15} />
               </Button>
               <Button
                 unstyled
                 type="button"
                 className="task-status-config-delete"
+                data-icon-tooltip={zh ? `删除 ${props.labelForStatus(status)}` : `Delete ${props.labelForStatus(status)}`}
                 aria-label={zh ? `删除 ${props.labelForStatus(status)}` : `Delete ${props.labelForStatus(status)}`}
                 disabled={props.config.statuses.length <= 1}
                 onClick={() => requestDelete(status)}
               >
-                ×
+                <TrashIcon aria-hidden="true" size={15} />
               </Button>
             </span>
           </li>

@@ -182,7 +182,7 @@
 
 .project-terminal-resizer:hover,
 .project-terminal-resizer:focus-visible {
-  background: var(--astra-control-focus);
+  background: var(--astra-brand-text);
   outline: none;
 }
 
@@ -202,7 +202,7 @@
   gap: 6px;
   margin: 4px 10px;
   color: var(--astra-control-muted-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .project-terminal-content > p.project-terminal-message {
@@ -217,7 +217,7 @@
   color: var(--astra-control-text);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   padding: 2px 8px;
 }
 
@@ -268,7 +268,7 @@
   border-radius: 999px;
   color: var(--astra-control-muted-text);
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 600;
   padding: 3px 8px;
   white-space: nowrap;
@@ -298,7 +298,7 @@
 }
 
 .command-definition-title strong {
-  font-size: 14px;
+  font-size: var(--astra-text-body);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -309,7 +309,7 @@
 .command-definition-title small {
   color: var(--astra-control-muted-text);
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   white-space: nowrap;
 }
 
@@ -389,14 +389,14 @@
 
 .command-definition-icon-action[data-danger='true'],
 .command-definition-icon-action[data-confirm='true'] {
-  color: var(--astra-danger-accent);
+  color: var(--astra-control-danger-text);
 }
 
 /* 说明和配置只在展开后显示，仍可读取完整脚本与别名。 */
 .command-definition-details {
   color: var(--astra-control-muted-text);
   display: grid;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   gap: 10px;
   line-height: 1.55;
   min-width: 0;
@@ -409,7 +409,7 @@
 
 .command-definition-details > code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -485,14 +485,14 @@
 }
 
 .command-run-context strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 
 .command-run-context code {
   color: var(--astra-control-muted-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .command-run-running-count {
@@ -500,7 +500,7 @@
   border-radius: 999px;
   color: var(--astra-brand-text);
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 600;
   padding: 3px 8px;
   white-space: nowrap;
@@ -580,11 +580,11 @@
 
 .command-run-list small {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .command-run-list strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -654,13 +654,13 @@
 
 .command-run-summary dt {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.4;
   white-space: nowrap;
 }
 
 .command-run-summary dd {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1.4;
@@ -713,7 +713,7 @@
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   gap: 7px;
   padding: 6px 14px;
   width: 100%;
@@ -737,7 +737,7 @@
   align-items: center;
   display: inline-flex;
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   gap: 4px;
 }
 
@@ -795,7 +795,7 @@
 .command-run-log-toolbar > strong {
   align-items: center;
   display: flex;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
   gap: 7px;
 }
@@ -813,7 +813,7 @@
   display: flex;
   flex: 1 1 auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   gap: 5px;
   min-width: 0;
 }
@@ -851,7 +851,7 @@
   display: inline-flex;
   flex: 0 0 auto;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   gap: 6px;
   justify-content: center;
   min-block-size: 28px;
@@ -908,7 +908,7 @@
   color: inherit;
   flex: 1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.55;
   margin: 0;
   min-height: 0;
@@ -932,7 +932,7 @@
   box-sizing: border-box;
   box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
   color: var(--astra-control-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   padding: 5px;
   pointer-events: auto;
   position: fixed;
@@ -980,7 +980,7 @@
 }
 
 .command-run-file-menu strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -989,12 +989,12 @@
 
 .command-run-file-menu small {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .command-run-file-menu > p {
   color: var(--astra-control-danger-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   padding: 7px 9px;
 }
 
@@ -1109,7 +1109,7 @@
 
 .command-editor-switches-label {
   color: var(--astra-control-muted-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 
@@ -1148,7 +1148,7 @@
 .command-run-context > span {
   flex: 1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1157,7 +1157,7 @@
 
 .command-run-context > small {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   white-space: nowrap;
 }
 
@@ -1182,7 +1182,7 @@
 
 .macos-ai-app .astra-form-dialog .command-run-parameter-heading > label {
   display: block;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 500;
   padding-top: 3px;
 }
@@ -1194,7 +1194,7 @@
 /* 必填参数的业务说明直接跟随字段，长内容在当前列换行。 */
 .command-parameter-help {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.5;
   overflow-wrap: anywhere;
   margin: 3px 0 0;
@@ -1244,7 +1244,7 @@
 
 .command-run-jenkins-parse-hint {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.5;
 }
 
@@ -1267,14 +1267,14 @@
 }
 
 .command-run-jenkins-parameters > header strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 
 .command-run-jenkins-parameters > header small {
   color: var(--astra-control-muted-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .command-run-details > summary {
@@ -1282,7 +1282,7 @@
   color: var(--astra-control-muted-text);
   cursor: pointer;
   display: flex;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   gap: 7px;
   list-style: none;
 }
@@ -1290,9 +1290,9 @@
 /* 风险范围始终可见，不重复等级卡片和授权说明。 */
 .command-run-risk {
   align-items: flex-start;
-  color: var(--astra-danger-accent);
+  color: var(--astra-control-danger-text);
   display: flex;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   gap: 7px;
   line-height: 1.5;
   margin: 0;

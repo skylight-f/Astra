@@ -211,7 +211,7 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
                         ) : null}
                       </span>
                       <Button
-                        variant="primary"
+                        variant="secondary"
                         size="compact"
                         busy={busyKey === `checkin:${account.id}`}
                         disabled={!client || busy || !account.checkIn.active || account.checkIn.todayCheckedIn}

@@ -26,7 +26,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
 }
 .project-code-search-close,
 .project-code-search-field button {
@@ -83,7 +83,7 @@
   color: inherit;
   background: transparent;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 .project-code-search-options {
   display: flex;
@@ -91,7 +91,7 @@
   align-items: center;
   gap: 10px 16px;
   margin-top: 12px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-code-search-options label {
   display: inline-flex;
@@ -118,7 +118,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 /* 内容分类和项目范围在同一行，窄窗口自动换行而不挤压输入框。 */
@@ -140,7 +140,7 @@
   background: transparent;
   color: var(--astra-product-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   padding: 5px 10px;
   cursor: pointer;
 }
@@ -158,7 +158,7 @@
 .workspace-search-group {
   padding: 12px 20px 6px;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 600;
 }
 .project-code-search-match.workspace-search-item {
@@ -172,12 +172,12 @@
   white-space: nowrap;
 }
 .workspace-search-item > strong {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 500;
 }
 .workspace-search-item > small {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 /* 路径分组与命中行使用已有主题颜色，命中内容按服务端偏移高亮。 */
@@ -185,7 +185,7 @@
 .project-code-search-error {
   margin: 0;
   padding: 10px 20px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-code-search-results {
   flex: 1;
@@ -198,7 +198,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px 20px 6px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 .project-code-search-file span {
@@ -227,7 +227,7 @@
   flex: 0 0 64px;
   color: var(--astra-product-muted);
   text-align: right;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-variant-numeric: tabular-nums;
 }
 .project-code-search-match code {
@@ -235,7 +235,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-code-search-match mark {
   color: inherit;
@@ -248,7 +248,7 @@
   justify-content: space-between;
   gap: 6px 16px;
   padding: 12px 20px;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   color: var(--astra-product-muted);
 }
 .project-code-search-footer p {

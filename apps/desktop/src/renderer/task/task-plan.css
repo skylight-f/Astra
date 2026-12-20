@@ -15,7 +15,7 @@
   block-size: 100%;
   min-inline-size: 0;
   min-block-size: 0;
-  padding: 20px clamp(14px, 1.5vw, 26px) 16px;
+  padding: 24px clamp(20px, 2.4vw, 32px) 20px;
   box-sizing: border-box;
   overflow: hidden;
   background: var(--plan-surface);
@@ -58,7 +58,7 @@
 .task-plan-heading h1 {
   flex: none;
   margin: 0;
-  font-size: 22px;
+  font-size: var(--astra-text-title-1);
   font-weight: 680;
   line-height: 1.35;
 }
@@ -112,7 +112,7 @@
 
 .task-plan-zentao-message {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .task-plan-zentao-message[role='alert'] {
@@ -244,7 +244,7 @@
   border-radius: 8px;
   background: transparent;
   color: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 630;
   text-align: start;
   cursor: pointer;
@@ -310,7 +310,7 @@
   box-sizing: border-box;
   border-radius: 5px;
   background: var(--plan-hover);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-variant-numeric: tabular-nums;
 }
 
@@ -318,7 +318,7 @@
   block-size: 36px;
   padding-block: 0;
   padding-inline-start: 40px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .task-plan .task-plan-list .task-plan-item-title {
@@ -467,7 +467,7 @@
 
 .task-plan-day .task-plan-month {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .task-plan-day small {
@@ -475,7 +475,7 @@
   border-radius: 4px;
   background: var(--astra-accent);
   color: var(--astra-button-primary-text, white);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
   font-weight: 640;
 }
 
@@ -534,7 +534,7 @@
   flex: none;
   max-inline-size: 94px;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-variant-numeric: tabular-nums;
 }
 
@@ -558,7 +558,7 @@
 .zentao-story-preview p {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   overflow-wrap: anywhere;
 }
 
@@ -601,7 +601,7 @@
 }
 
 .task-plan-delete-action:hover {
-  color: var(--astra-danger-accent);
+  color: var(--astra-control-danger-text);
   text-decoration: none;
 }
 
@@ -641,7 +641,7 @@
   background: color-mix(in srgb, var(--plan-bar-color) 21%, var(--plan-surface));
   color: var(--astra-product-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   text-align: start;
   touch-action: none;
   user-select: none;
@@ -714,7 +714,7 @@
   border-block-end: 1px solid var(--plan-line);
   background: var(--plan-subtle);
   color: var(--astra-product-muted);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 
 .task-plan-empty-chart {
@@ -775,7 +775,7 @@
 
 .task-plan-details h2 {
   margin: 3px 0 0;
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
   font-weight: 650;
   overflow-wrap: anywhere;
 }
@@ -794,7 +794,7 @@
   display: grid;
   gap: 4px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .task-plan .task-plan-date-picker {
@@ -860,7 +860,7 @@
   align-items: center;
   justify-content: space-between;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 
@@ -905,13 +905,13 @@
 .task-plan-conversation-item > small {
   flex: none;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .task-plan-conversation-empty {
   margin: 0;
   color: var(--astra-product-subtle);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 18px;
 }
 
@@ -919,7 +919,7 @@
   flex: none;
   margin-inline-start: 4px;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   white-space: nowrap;
 }
 

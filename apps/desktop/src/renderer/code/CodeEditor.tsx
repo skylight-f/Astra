@@ -82,7 +82,7 @@ export interface CodeEditorProps {
 export const codeEditorTheme = EditorView.theme({
   /** 外置查找栏也带有主题类，只有编辑器容器需要占满正文区域。 */
   '&.cm-editor': { height: '100%', minHeight: '0', backgroundColor: 'var(--astra-code-editor-bg, var(--astra-product-panel))' },
-  '.cm-scroller': { overflow: 'auto', fontFamily: "'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace", fontSize: '12px', lineHeight: '20px' },
+  '.cm-scroller': { overflow: 'auto', fontFamily: "'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace", fontSize: 'var(--astra-text-small)', lineHeight: '20px' },
   '.cm-content': { caretColor: 'var(--astra-control-accent)', paddingBlock: '10px 32px' },
   '.cm-gutters': { backgroundColor: 'var(--astra-code-editor-gutter, var(--astra-product-panel-muted))', border: '0', color: 'var(--astra-product-muted)' },
   '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--astra-code-editor-active-line)' },

@@ -6,7 +6,7 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: 20px clamp(14px, 2vw, 26px) 16px;
+  padding: 24px clamp(20px, 2.4vw, 32px) 20px;
   background: var(--astra-product-canvas);
   color: var(--astra-product-text);
 }
@@ -61,7 +61,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, currentColor 9%, transparent);
   color: var(--astra-product-text-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
@@ -104,7 +104,7 @@
 
 .personal-schedule-heading h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: var(--astra-text-title-1);
   font-weight: 680;
 }
 
@@ -129,7 +129,7 @@
   background: transparent;
   color: var(--astra-product-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 550;
   white-space: nowrap;
   cursor: pointer;
@@ -155,7 +155,7 @@
 .personal-schedule-last-sync,
 .personal-schedule-event-status {
   color: var(--astra-product-text-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule-source {
@@ -166,7 +166,7 @@
   padding: 8px 12px;
   border: 1px solid var(--astra-product-line-soft);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 
 .personal-schedule-content {
@@ -210,7 +210,7 @@
   justify-content: space-between;
   gap: 8px;
   margin: 2px 2px 11px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 650;
 }
 
@@ -231,7 +231,7 @@
 .personal-schedule-lane-cards > p {
   margin: 4px 2px;
   color: var(--astra-product-text-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule button.personal-schedule-card {
@@ -262,7 +262,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
   line-height: 1.35;
 }
@@ -285,7 +285,7 @@
 
 .personal-schedule-card > span {
   color: var(--astra-product-text-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule-calendar-scroll {
@@ -329,7 +329,7 @@
   padding-inline: 8px;
   background: var(--astra-product-canvas);
   color: var(--astra-product-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 
@@ -352,7 +352,7 @@
 
 .personal-schedule-day-label > span {
   color: var(--schedule-calendar-secondary);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .personal-schedule-day-label > span[data-holiday-kind='festival'] {
@@ -378,7 +378,7 @@
   place-items: center;
   min-width: 24px;
   height: 26px;
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
@@ -409,7 +409,7 @@
   background: transparent;
   color: var(--astra-product-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.35;
   text-align: start;
   cursor: pointer;
@@ -464,7 +464,7 @@
   align-items: center;
   gap: 5px;
   color: var(--astra-product-text-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
   white-space: nowrap;
 }
@@ -525,7 +525,7 @@
 
 .personal-schedule-view-note {
   color: var(--astra-product-text-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule button[data-event-status='missing'] {
@@ -591,12 +591,12 @@
   margin: 10px 0;
   padding-inline-start: 9px;
   border-inline-start: 3px solid var(--astra-accent);
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
 }
 
 .personal-schedule-detail p,
 .personal-schedule-detail label {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule-detail label {
@@ -609,7 +609,7 @@
   display: grid;
   gap: 8px;
   margin: 14px 0 10px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule-response-status {
@@ -633,7 +633,7 @@
 .personal-schedule-hint {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .personal-schedule .personal-schedule-detail {
@@ -657,7 +657,7 @@
 
 .personal-schedule-detail > header {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 @position-try --personal-schedule-detail-corner {
@@ -699,13 +699,13 @@
 
 .personal-schedule-danger-zone strong {
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
 }
 
 .personal-schedule-danger-zone p {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.55;
 }

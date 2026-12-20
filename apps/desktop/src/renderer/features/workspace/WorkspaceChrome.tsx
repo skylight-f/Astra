@@ -136,10 +136,26 @@ export function ProjectStartGuide(props: { language: AppLanguage; busy: boolean;
       </div>
       <h1 id="project-start-title">{zh ? '让想法，从这里开始' : 'Your ideas start here'}</h1>
       <p className="project-start-description">
-        {zh
-          ? '本地优先的 AI 研发工作台。项目、任务、代码和 AI 团队在同一个空间协作，数据始终留在你的电脑上。'
-          : 'A local-first AI workbench. Projects, tasks, code and your AI team work together in one space — your data stays on your machine.'}
+        {zh ? (
+          <>
+            <span>本地优先的 AI 研发工作台。项目、任务、代码和 AI 团队</span>
+            <span>在同一个空间协作，数据始终留在你的电脑上。</span>
+          </>
+        ) : (
+          <>
+            <span>A local-first AI workbench. Projects, tasks, code and your AI team</span>
+            <span>work together in one space — your data stays on your machine.</span>
+          </>
+        )}
       </p>
+      {/* 主入口紧跟标题与定位说明；能力清单放在其后，作为可读的补充信息。 */}
+      <div className="project-start-action">
+        <Button variant="primary" size="regular" onClick={props.onChooseFolder} disabled={props.busy || !props.available} busy={props.busy}>
+          <FolderPlus size={18} aria-hidden="true" />
+          {zh ? '选择工作文件夹' : 'Choose working folder'}
+        </Button>
+      </div>
+      <p className="project-start-note">{zh ? '项目与任务保存在本机 · 高风险操作需二次确认 · 模型可稍后接入' : 'Projects stay on this computer · Confirm high-risk actions · Connect a model later'}</p>
       <div className="project-start-vision">
         <h2 className="project-start-vision-title">{zh ? '能为你做什么' : 'What Astra can do'}</h2>
         <ul className="project-start-vision-grid">
@@ -154,13 +170,6 @@ export function ProjectStartGuide(props: { language: AppLanguage; busy: boolean;
           ))}
         </ul>
       </div>
-      <div className="project-start-action">
-        <Button variant="primary" size="regular" onClick={props.onChooseFolder} disabled={props.busy || !props.available} busy={props.busy}>
-          <FolderPlus size={18} aria-hidden="true" />
-          {zh ? '选择工作文件夹' : 'Choose working folder'}
-        </Button>
-      </div>
-      <p className="project-start-note">{zh ? '项目与任务保存在本机 · 高风险操作需二次确认 · 模型可稍后接入' : 'Projects stay on your Mac · Confirm high-risk actions · Connect a model later'}</p>
     </section>
   );
 }
@@ -918,7 +927,18 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
           className={props.activeNavTarget === 'settings' ? 'is-active' : ''}
           aria-label={zh ? '设置' : 'Settings'}
           aria-current={props.activeNavTarget === 'settings' ? 'page' : undefined}
-          onClick={() => props.onNavigate('settings')}
+          onClick={() => {
+            const openSettings = window.astra?.openSettings;
+            if (!openSettings) {
+              props.onNavigate('settings');
+              return;
+            }
+            void openSettings()
+              .then((result) => {
+                if (!result?.opened) props.onNavigate('settings');
+              })
+              .catch(() => props.onNavigate('settings'));
+          }}
         >
           <span className="project-workspace-mode-icon" aria-hidden="true">
             <GearSix size={20} weight="duotone" />

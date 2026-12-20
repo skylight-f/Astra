@@ -392,6 +392,8 @@ export function createDesktopApi(transport: DesktopTransport) {
     showMainWindowFromMenuBarUsage: () => transport.invoke('astra:menu-bar-usage:show-main'),
     /** 从菜单栏用量窗口打开设置。 */
     openMenuBarUsageSettings: (category: 'usage' | 'runtime') => transport.invoke('astra:menu-bar-usage:open-settings', category),
+    /** 打开或唤回独立设置窗口。 */
+    openSettings: () => transport.invoke('astra:app-settings:open'),
     /** 查询和选择项目的源码工作树。 */
     listProjectSourceWorktrees: (projectId: string) => transport.invoke('astra:project-source:list-worktrees', projectId),
     /** 返回当前窗口已授权身份中，磁盘上已消失的根目录。 */

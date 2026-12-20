@@ -86,7 +86,7 @@
 .file-review-stats {
   display: inline-flex;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-variant-numeric: tabular-nums;
 }
 .file-review-stats > .is-addition {
@@ -206,7 +206,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
 }
 .file-preview-dialog-header .file-preview-close {
@@ -252,7 +252,7 @@
   padding: 6px 12px;
   border-top: 1px solid var(--astra-product-line-soft, var(--astra-product-line));
   background: var(--astra-product-panel, #fff);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .file-preview-image-compact > .file-preview-toolbar > span {
   margin-right: auto;
@@ -307,7 +307,7 @@
   padding: 2px 12px;
   border-top: 1px solid var(--astra-control-border);
   color: var(--session-text-muted, var(--astra-control-muted-text));
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .file-preview-statusbar > small {
   min-width: 0;
@@ -365,7 +365,7 @@
 .spreadsheet-preview-toolbar > span {
   flex: 0 0 auto;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   color: var(--astra-control-muted-text);
 }
 .spreadsheet-preview-toolbar .astra-select {
@@ -378,7 +378,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 0 12px 8px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .spreadsheet-preview-cell > span {
   min-width: 36px;

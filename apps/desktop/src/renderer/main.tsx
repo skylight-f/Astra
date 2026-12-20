@@ -102,7 +102,7 @@ async function renderWithClient(
             background: 'rgba(255, 247, 224, 0.96)',
             color: '#68430b',
             boxShadow: '0 6px 22px rgba(48, 32, 8, 0.14)',
-            fontSize: 12,
+            fontSize: 'var(--astra-text-small)',
             fontWeight: 650,
             lineHeight: 1.4,
             pointerEvents: 'none',

@@ -178,7 +178,7 @@
 }
 /* 区块范围是辅助信息，正文继续保持固定行高与完整补丁文本。 */
 .code-diff-line.is-header {
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 500;
 }
 .code-diff-annotation {
@@ -277,7 +277,7 @@
 }
 .diff-review-position {
   min-width: 4ch;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   color: var(--astra-product-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -405,7 +405,7 @@
   padding: 2px 10px;
   border-block: 1px solid var(--astra-product-line);
   background: color-mix(in oklch, var(--astra-product-panel) 88%, var(--astra-product-muted) 12%);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .code-diff-hunk-actions.is-spacer {
   visibility: hidden;

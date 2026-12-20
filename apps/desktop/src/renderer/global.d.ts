@@ -253,6 +253,8 @@ declare global {
       onMenuBarUsageSettingsChanged: (listener: (settings: { language: 'zh-CN' | 'en-US'; appearance: 'light' | 'dark' | 'system' }) => void) => () => void;
       showMainWindowFromMenuBarUsage: () => Promise<{ shown: boolean }>;
       openMenuBarUsageSettings: (category: 'usage' | 'runtime') => Promise<{ opened: boolean; category: 'usage' | 'runtime' }>;
+      /** 打开或唤回独立设置窗口。 */
+      openSettings: () => Promise<{ opened: boolean }>;
       /** 只读取项目已有的 worktree，切换结果复用源码工作区身份。 */
       listProjectSourceWorktrees: (projectId: string) => Promise<import('@astra/shared').ProjectSourceWorktree[]>;
       /** 查询本窗口已有工作树身份中确认消失的根目录。 */

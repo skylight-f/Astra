@@ -9,11 +9,6 @@ export const languageCopy = {
       'zh-CN': '简体中文',
       'en-US': '英语',
     },
-    appearance: {
-      system: '跟随系统',
-      light: '浅色',
-      dark: '深色',
-    },
     workModes: {
       plan: '规划',
       develop: '开发',
@@ -877,8 +872,6 @@ export const languageCopy = {
       generalPaneTitle: '通用设置',
       appLanguageTitle: '应用语言',
       appLanguageDescription: '选择 Astra 使用的界面语言',
-      appearanceTitle: '深色/浅色模式',
-      appearanceDescription: '界面跟随系统，或固定为浅色、深色',
       desktopNotificationsTitle: '桌面通知',
       desktopNotificationsDescription: '任务与 AI 处理状态变化时提醒。',
       desktopNotificationsSwitchAria: '桌面通知开关',
@@ -1212,11 +1205,6 @@ export const languageCopy = {
     languages: {
       'zh-CN': 'Simplified Chinese',
       'en-US': 'English',
-    },
-    appearance: {
-      system: 'Follow system',
-      light: 'Light',
-      dark: 'Dark',
     },
     workModes: {
       plan: 'Plan',
@@ -2081,8 +2069,6 @@ export const languageCopy = {
       generalPaneTitle: 'General settings',
       appLanguageTitle: 'App language',
       appLanguageDescription: 'Choose the interface language Astra uses',
-      appearanceTitle: 'Appearance',
-      appearanceDescription: 'Follow system, light, or dark',
       desktopNotificationsTitle: 'Desktop notifications',
       desktopNotificationsDescription: 'Notify me when tasks or AI work change status.',
       desktopNotificationsSwitchAria: 'Desktop notifications switch',

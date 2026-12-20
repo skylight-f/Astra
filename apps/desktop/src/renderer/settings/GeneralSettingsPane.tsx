@@ -105,7 +105,8 @@ export function GeneralSettingsPane(props: {
     /** 请求仅包含通用偏好，保留其余设置的服务端当前值。 */
     const input: GeneralPreferences = {
       appLanguage: next.appLanguage,
-      appearance: next.appearance,
+      /* 外观不提供应用内开关，始终跟随系统。 */
+      appearance: 'system',
       accentColor: next.accentColor,
       taskBranchPrefix: next.taskBranchPrefix,
       desktopNotificationsEnabled: next.desktopNotificationsEnabled,
@@ -158,19 +159,6 @@ export function GeneralSettingsPane(props: {
               options={[
                 { value: 'zh-CN', label: '简体中文' },
                 { value: 'en-US', label: 'English' },
-              ]}
-            />
-          </NativeControlRow>
-          <NativeControlRow title={zh ? '外观' : 'Appearance'}>
-            <AstraSelect
-              size="regular"
-              ariaLabel={zh ? '外观' : 'Appearance'}
-              value={props.value.appearance}
-              onChange={(appearance) => save({ appearance })}
-              options={[
-                { value: 'system', label: zh ? '跟随系统' : 'System' },
-                { value: 'light', label: zh ? '浅色' : 'Light' },
-                { value: 'dark', label: zh ? '深色' : 'Dark' },
               ]}
             />
           </NativeControlRow>

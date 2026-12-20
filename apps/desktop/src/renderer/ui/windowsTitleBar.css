@@ -10,7 +10,7 @@
   color: light-dark(#1f1f1f, #ebebeb);
   display: flex;
   font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 400;
   inset: 0 0 auto 0;
   line-height: 1;

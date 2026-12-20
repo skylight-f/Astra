@@ -119,7 +119,7 @@
 
 .memory-record dt {
   color: var(--text-secondary, #69707b);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .memory-record dd {

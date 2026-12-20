@@ -64,7 +64,7 @@
 }
 
 .knowledge-heading h1 {
-  font-size: 17px;
+  font-size: var(--astra-text-title-3);
 }
 
 .knowledge-tree {
@@ -113,7 +113,7 @@ button.knowledge-citation {
   padding: 6px 8px;
   text-align: start;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 18px;
 }
 
@@ -178,7 +178,7 @@ button.knowledge-citation {
 .knowledge-path,
 .knowledge-hint {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .knowledge-main {
@@ -221,7 +221,7 @@ button.knowledge-citation {
 
 .knowledge-reader-title h2 {
   margin: 0;
-  font-size: 25px;
+  font-size: var(--astra-text-display-sm);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -229,7 +229,7 @@ button.knowledge-citation {
 .knowledge-reader .knowledge-preview-content {
   flex: 1;
   padding-inline-end: 8px;
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
   line-height: 1.75;
 }
 
@@ -237,13 +237,13 @@ button.knowledge-citation {
   margin-block: 4px 22px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--astra-product-line-soft);
-  font-size: 14px;
+  font-size: var(--astra-text-body);
   overflow-wrap: anywhere;
 }
 
 .knowledge-note-properties h3 {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
 }
 
 .knowledge-note-properties dl {
@@ -329,7 +329,7 @@ button.knowledge-citation {
   padding-inline: 12px;
   border-radius: 6px;
   color: var(--astra-product-muted);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
 }
 
@@ -368,7 +368,7 @@ button.knowledge-citation {
 .knowledge-filter-count {
   margin-inline-start: auto;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   white-space: nowrap;
 }
 
@@ -380,7 +380,7 @@ button.knowledge-citation {
 .knowledge-sidebar .knowledge-filters > select {
   flex: 1 1 0;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .knowledge-empty > svg {
@@ -393,7 +393,7 @@ button.knowledge-citation {
   border: 1px solid var(--astra-product-line-soft);
   border-radius: 8px;
   color: var(--astra-danger-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 
 .knowledge-directory-status {
@@ -431,12 +431,23 @@ button.knowledge-citation {
 
 .knowledge-empty h2 {
   color: var(--astra-product-text);
-  font-size: 17px;
+  font-size: var(--astra-text-title-3);
 }
 
 .knowledge-empty p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
+}
+
+.knowledge-empty-page {
+  flex: 1 1 0;
+  min-height: 0;
+  gap: 10px;
+  background: transparent;
+}
+
+.knowledge-empty-page > .astra-button {
+  margin-block-start: 6px;
 }
 
 .knowledge-query-row > input {
@@ -457,7 +468,7 @@ button.knowledge-citation {
 
 .knowledge-scope {
   margin-block: 9px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .knowledge-results article,
@@ -470,7 +481,7 @@ button.knowledge-citation {
 
 .knowledge-results h3 {
   margin: 14px 0 8px;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 
 .knowledge-workspace button.knowledge-result-title {
@@ -487,7 +498,7 @@ button.knowledge-citation {
   gap: 4px 12px;
   margin-block-start: 4px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   overflow-wrap: anywhere;
 }
 
@@ -498,7 +509,7 @@ button.knowledge-citation {
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .knowledge-text {
@@ -643,7 +654,7 @@ button.knowledge-citation {
 
 .knowledge-relations p {
   margin: 5px 0;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   color: var(--astra-product-muted);
 }
 

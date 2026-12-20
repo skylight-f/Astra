@@ -11,7 +11,7 @@
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
@@ -20,7 +20,7 @@
 }
 .ps small {
   display: block;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ps-muted);
   font-weight: 400;
 }
@@ -79,7 +79,7 @@
   flex-wrap: wrap;
 }
 .ps-nav strong {
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
 }
 .ps-nav [aria-pressed='true'] {
   color: var(--ps-accent);
@@ -159,7 +159,7 @@
 }
 .ps-head > div:first-child b {
   display: block;
-  font-size: 18px;
+  font-size: var(--astra-text-title-3);
   margin: 4px 0;
 }
 .ps .ps-head button.ps-day {
@@ -170,7 +170,7 @@
   border-left: 1px solid var(--plan-line);
   border-bottom: 1px solid var(--plan-line);
   background: var(--plan-surface);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ps-muted);
 }
 .ps .ps-head button.ps-day[data-weekend] {
@@ -184,7 +184,7 @@
 .ps .ps-queue-head .ps-reset {
   flex: none;
   color: var(--ps-accent);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ps-day b {
   display: inline-flex;
@@ -193,7 +193,7 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
   color: var(--astra-product-text);
 }
 .ps-day[data-today] b {
@@ -237,7 +237,7 @@
   color: var(--ps-muted);
   margin-inline-end: 10px;
   padding: 3px 7px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   flex: none;
 }
 .ps-name {
@@ -263,7 +263,7 @@
   margin-top: 4px;
 }
 .ps .ps-name .ps-link {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ps-accent);
   padding: 3px;
   flex: none;
@@ -298,7 +298,7 @@
   height: 100%;
   justify-content: center;
   opacity: 0;
-  font-size: 18px;
+  font-size: var(--astra-text-title-3);
 }
 .ps .ps-cell button:hover,
 .ps .ps-cell button:focus-visible {
@@ -320,7 +320,7 @@
   background: var(--plan-surface);
   padding: 0 3px;
   color: var(--astra-danger, #c66324);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   display: flex;
   gap: 2px;
   align-items: center;
@@ -366,7 +366,7 @@
   justify-content: center;
   height: 100%;
   width: 100%;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
   touch-action: none;
   cursor: grab;
@@ -409,7 +409,7 @@
   z-index: 1;
 }
 .ps-queue-head strong {
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
 }
 .ps-queue-head .ps-presets {
   margin: 10px 0 7px;
@@ -430,7 +430,7 @@
 .ps .ps-card .ps-assign {
   flex: none;
   color: var(--ps-accent);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   padding: 3px 4px;
 }
 .ps-queue-row {
@@ -464,7 +464,7 @@
 .ps .ps-queue-row .ps-quick {
   flex: none;
   color: var(--ps-accent);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   padding: 5px 8px;
   background: var(--astra-accent-soft);
 }
@@ -485,7 +485,7 @@
 }
 .ps .ps-bar-body span {
   pointer-events: none;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ps .ps-summary .ps-bar-body:hover {
   color: white;
@@ -520,7 +520,7 @@
 }
 .ps-key {
   padding-top: 10px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ps-muted);
   flex-wrap: wrap;
 }
@@ -584,7 +584,7 @@
   margin: 0;
 }
 .ps-modal h2 {
-  font-size: 18px;
+  font-size: var(--astra-text-title-3);
 }
 .ps-modal p {
   color: var(--ps-muted);

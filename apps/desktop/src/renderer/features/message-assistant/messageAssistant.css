@@ -5,7 +5,7 @@
   --ma-soft: color-mix(in srgb, var(--astra-product-text) 4%, var(--astra-product-canvas));
   --ma-selected: color-mix(in srgb, var(--astra-accent) 10%, var(--astra-product-canvas));
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .ma-workspace {
   container: messages / inline-size;
@@ -25,7 +25,7 @@
   margin: 0;
   color: inherit;
   line-height: 1.4;
-  font-size: 17px;
+  font-size: var(--astra-text-title-3);
   font-weight: 620;
 }
 .ma-row,
@@ -50,7 +50,7 @@
   flex: 1;
 }
 .ma-header {
-  padding: 16px 20px;
+  padding: 24px clamp(20px, 2.4vw, 32px) 16px;
   border-bottom: 1px solid var(--ma-line);
 }
 .ma-header .ma-source {
@@ -61,7 +61,7 @@
   color: var(--ma-muted);
   padding: 5px 9px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-header .ma-source:hover {
   color: var(--astra-accent);
@@ -149,7 +149,7 @@
   flex: 1 0 auto;
   text-align: center;
   padding: 5px 3px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-segments button[aria-pressed='true'] {
   background: var(--astra-product-canvas);
@@ -210,7 +210,7 @@
   background: oklch(var(--ma-avatar-bg-l) var(--ma-avatar-bg-c) var(--ma-avatar-hue));
   color: oklch(var(--ma-avatar-fg-l) var(--ma-avatar-fg-c) var(--ma-avatar-hue));
   box-shadow: inset 0 0 0 1px oklch(var(--ma-avatar-fg-l) var(--ma-avatar-fg-c) var(--ma-avatar-hue) / 0.12);
-  font-size: 14.5px;
+  font-size: var(--astra-text-callout);
   font-weight: 650;
   line-height: 1;
   letter-spacing: 0;
@@ -219,12 +219,12 @@
 .ma-avatar[data-size='sm'] {
   width: 28px;
   height: 28px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-avatar[data-size='lg'] {
   width: 44px;
   height: 44px;
-  font-size: 17px;
+  font-size: var(--astra-text-title-3);
 }
 .theme-dark .ma-avatar {
   --ma-avatar-bg-l: 31%;
@@ -278,7 +278,7 @@
 .ma-inbox footer,
 .ma-hint,
 .ma-options p {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ma-muted);
   line-height: 1.65;
 }
@@ -309,7 +309,7 @@
   margin-bottom: 6px;
 }
 .ma-welcome h2 {
-  font-size: 19px;
+  font-size: var(--astra-text-title-2);
   color: var(--astra-product-text);
 }
 .ma-welcome p {
@@ -319,7 +319,7 @@
 }
 .ma-no-results {
   margin: 52px auto 0;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-detail {
   flex: 1;
@@ -353,7 +353,7 @@
   background: transparent;
   color: var(--astra-accent);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.65;
   cursor: pointer;
 }
@@ -369,7 +369,7 @@
   text-decoration: none;
 }
 .ma-from h2 {
-  font-size: 15px;
+  font-size: var(--astra-text-callout);
 }
 .ma-timeline,
 .ma-reply-area {
@@ -391,7 +391,7 @@
 .ma-detail blockquote {
   margin-block: 0 24px;
   padding: 16px 18px;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
   line-height: 1.8;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -420,7 +420,7 @@
   padding: 5px 3px;
   color: var(--ma-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   cursor: pointer;
 }
 .ma-tabs button[aria-expanded='true'],
@@ -446,7 +446,7 @@
   padding: 2px 4px 12px;
 }
 .ma-reply-editor {
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 .ma-draft-images {
   display: flex;
@@ -473,7 +473,7 @@
 .ma-draft-image-placeholder {
   padding: 4px;
   color: var(--ma-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -586,7 +586,7 @@
   gap: 6px;
   flex: none;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .macos-ai-app .ma-dialog .ma-cooldown-field input[type='number'] {
   width: 88px;
@@ -610,7 +610,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .ma-auto-rules-title > strong {
   font-weight: 650;
@@ -619,13 +619,13 @@
 }
 .ma-auto-rules-count {
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   white-space: nowrap;
 }
 .ma-auto-rules-problem {
   margin: 0;
   color: var(--astra-control-danger-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -716,7 +716,7 @@
   gap: 6px;
   min-width: 0;
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.4;
 }
 .ma-dialog .ma-auto-rule-title strong {
@@ -735,7 +735,7 @@
   border-radius: 999px;
   background: var(--astra-control-danger-bg);
   color: var(--astra-control-danger-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
@@ -745,7 +745,7 @@
   gap: 1px;
   min-width: 0;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 .ma-dialog .ma-auto-rule-meta > span {
@@ -770,7 +770,7 @@
   margin: 0;
   padding: 0 4px 0 2px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -802,7 +802,7 @@
 }
 .ma-dialog button.ma-rule-icon.ma-rule-delete:hover:not(:disabled) {
   background: var(--astra-control-danger-bg);
-  color: var(--astra-danger-accent);
+  color: var(--astra-control-danger-text);
 }
 .ma-dialog button.ma-rule-icon:disabled {
   opacity: 0.35;
@@ -818,7 +818,7 @@
   border-top: 1px solid var(--ma-line);
   background: var(--ma-soft);
   color: var(--astra-product-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 .ma-dialog .ma-rule-confirm > span {
@@ -843,12 +843,12 @@
   gap: 5px;
   margin: 0;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-dialog .ma-auto-rule-body label.ma-rule-field > :is(input, select, textarea) {
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .macos-ai-app .ma-dialog .ma-auto-rule-body textarea {
   margin-bottom: 0;
@@ -875,17 +875,17 @@
   border-radius: 8px;
   background: var(--astra-control-danger-bg);
   color: var(--astra-control-danger-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 .ma-dialog .ma-rule-field-hint {
   color: var(--ma-muted);
-  font-size: 11.5px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-dialog .ma-rule-field-error {
   color: var(--astra-control-danger-text);
-  font-size: 11.5px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-dialog .ma-rule-time-field {
@@ -893,7 +893,7 @@
   flex-direction: column;
   gap: 6px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-rule-time-toggle {
@@ -912,7 +912,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-dialog .ma-rule-time-range input[type='time'] {
   padding: 7px 9px;
@@ -943,7 +943,7 @@
   flex-direction: column;
   gap: 6px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 :is(.ma-dialog, .ma-workspace) select,
@@ -1141,7 +1141,7 @@
   border-radius: 8px;
   background: var(--ma-soft);
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.55;
 }
 .ma-message-analysis[data-need='todo'] {
@@ -1158,7 +1158,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--astra-product-text) 7%, transparent);
   color: var(--ma-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 550;
   line-height: 1.75;
   white-space: nowrap;
@@ -1273,7 +1273,7 @@
   border-radius: 8px;
   background: var(--ma-selected);
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-reply-quote > span {
   min-width: 0;
@@ -1350,7 +1350,7 @@
 .ma-message-image summary {
   color: var(--ma-muted);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .ma-message-image p {
   max-height: 24vh;
@@ -1430,7 +1430,7 @@
 }
 .ma-directory-tree .tl-tree {
   background: transparent;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .macos-ai-app .ma-dialog .astra-form-fields .ma-directory-tree .tl-tree svg {
   block-size: 12px;
@@ -1446,7 +1446,7 @@
 .ma-tree-member .ma-avatar {
   width: 22px;
   height: 22px;
-  font-size: 10.5px;
+  font-size: var(--astra-text-micro);
 }
 .ma-tree-member strong {
   font-weight: 550;
@@ -1456,7 +1456,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ma-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .ma-directory .ma-contact-list {
   max-height: 240px;
@@ -1489,7 +1489,7 @@
   gap: 5px;
   margin: 0;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-table-action {
@@ -1507,7 +1507,7 @@
   min-width: 0;
   gap: 5px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-table-target .astra-select {
   min-width: 0;
@@ -1519,7 +1519,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ma-muted);
 }
 .ma-table-fields {
@@ -1535,7 +1535,7 @@
   gap: 8px;
   padding: 8px 10px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-table-fields > p {
   padding: 0 10px 8px;
@@ -1568,7 +1568,7 @@
 }
 .ma-table-field-head small {
   color: var(--ma-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .ma-table-field > .astra-select {
   width: 100%;
@@ -1627,7 +1627,7 @@
   border-radius: 7px;
   background: var(--ma-soft);
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-outgoing .ma-message-automation {
@@ -1657,7 +1657,7 @@
 .ma-dialog .ma-rule-field-title {
   display: block;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 .ma-preset {
@@ -1669,7 +1669,7 @@
   background: var(--ma-soft);
   border: 1px solid var(--ma-line);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .ma-preset > div {
   flex: 1 1 230px;
@@ -1679,7 +1679,7 @@
 .ma-step-options {
   border-top: 1px solid var(--ma-line);
   padding-top: 8px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--ma-muted);
 }
 .ma-step-options summary {
@@ -1704,13 +1704,13 @@
   gap: 8px;
   margin: 0;
   color: var(--astra-product-text);
-  font-size: 12.5px;
+  font-size: var(--astra-text-ui);
   font-weight: 550;
 }
 .ma-rule-action-empty {
   margin: 0;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
 }
 
@@ -1751,12 +1751,12 @@
   background: var(--ma-selected);
 }
 .ma-action-option strong {
-  font-size: 12.5px;
+  font-size: var(--astra-text-ui);
   font-weight: 550;
 }
 .ma-action-option small {
   color: var(--ma-muted);
-  font-size: 11.5px;
+  font-size: var(--astra-text-small);
   line-height: 1.4;
 }
 
@@ -1782,7 +1782,7 @@
   --ma-soft: color-mix(in srgb, var(--astra-product-text) 4%, var(--astra-product-canvas));
   --ma-selected: color-mix(in srgb, var(--astra-accent) 10%, var(--astra-product-canvas));
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .ma-history-fields {
   display: flex;
@@ -1807,7 +1807,7 @@
 .ma-history-summary {
   min-height: 18px;
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-history-list {
   display: flex;
@@ -1832,7 +1832,7 @@
   align-items: center;
   gap: 6px 10px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-history-head time {
   color: var(--ma-muted);
@@ -1869,7 +1869,7 @@
   gap: 4px 8px;
   min-width: 0;
   color: var(--ma-muted);
-  font-size: 12.5px;
+  font-size: var(--astra-text-ui);
   line-height: 1.5;
 }
 .ma-history-message strong {
@@ -1883,13 +1883,13 @@
 }
 .ma-history-error {
   color: var(--astra-control-danger-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .ma-history-details {
   color: var(--ma-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .ma-history-details summary {
   cursor: pointer;
@@ -1910,7 +1910,7 @@
   border-radius: 6px;
   background: var(--astra-product-canvas);
   color: var(--astra-product-text);
-  font-size: 11.5px;
+  font-size: var(--astra-text-small);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1931,7 +1931,7 @@
   box-sizing: border-box;
 }
 .ma-extraction-output {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   overflow-wrap: anywhere;
 }
 .ma-extraction-output:empty {

@@ -25,7 +25,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
 }
 .project-message-search-heading small {
   min-width: 0;
@@ -33,7 +33,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-message-search-close,
 .project-message-search-field button {
@@ -91,7 +91,7 @@
   color: inherit;
   background: transparent;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 .project-message-search-spinner {
   animation: project-message-search-spin 1s linear infinite;
@@ -105,7 +105,7 @@
 .project-message-search-status {
   margin: 0;
   padding: 12px 20px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   color: var(--astra-product-muted);
 }
 
@@ -137,14 +137,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 500;
 }
 .project-message-search-preview {
   display: -webkit-box;
   overflow: hidden;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -162,7 +162,7 @@
   justify-content: space-between;
   gap: 6px 16px;
   padding: 12px 20px;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   color: var(--astra-product-muted);
 }
 .project-message-search-footer p {

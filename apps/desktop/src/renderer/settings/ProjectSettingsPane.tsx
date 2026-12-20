@@ -55,27 +55,32 @@ export function ProjectSettingsPane(props: {
           <MagnifyingGlassIcon aria-hidden="true" />
           <input className="settings-query-control" type="search" aria-label={search} placeholder={search} value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
         </span>
-        <NativeSettingsPane label={zh ? '项目列表' : 'Projects'}>
-          {matches.map((project) => (
-            <NativeControlRow key={project.id} title={project.id === props.currentId ? `${project.name} ${zh ? '（当前项目）' : '(Current)'}` : project.name} description={project.localPath}>
-              <Button
-                size="compact"
-                disabled={busy || !props.onRename}
-                aria-label={`${renameLabel} ${project.name}`}
-                onClick={() => {
-                  setName(project.name);
-                  setDialog({ id: project.id, action: 'rename' });
-                }}
-              >
-                {renameLabel}
-              </Button>
-              <Button size="compact" disabled={busy || !props.onDelete} aria-label={`${deleteLabel} ${project.name}`} onClick={() => setDialog({ id: project.id, action: 'delete' })}>
-                {deleteLabel}
-              </Button>
-            </NativeControlRow>
-          ))}
-          {!matches.length && <p role="status">{term ? (zh ? '没有匹配的项目' : 'No matching projects') : zh ? '暂无项目' : 'No projects yet'}</p>}
-        </NativeSettingsPane>
+        {matches.length ? (
+          <NativeSettingsPane label={zh ? '项目列表' : 'Projects'}>
+            {matches.map((project) => (
+              <NativeControlRow key={project.id} title={project.id === props.currentId ? `${project.name} ${zh ? '（当前项目）' : '(Current)'}` : project.name} description={project.localPath}>
+                <Button
+                  size="compact"
+                  disabled={busy || !props.onRename}
+                  aria-label={`${renameLabel} ${project.name}`}
+                  onClick={() => {
+                    setName(project.name);
+                    setDialog({ id: project.id, action: 'rename' });
+                  }}
+                >
+                  {renameLabel}
+                </Button>
+                <Button size="compact" disabled={busy || !props.onDelete} aria-label={`${deleteLabel} ${project.name}`} onClick={() => setDialog({ id: project.id, action: 'delete' })}>
+                  {deleteLabel}
+                </Button>
+              </NativeControlRow>
+            ))}
+          </NativeSettingsPane>
+        ) : (
+          <p className="settings-projects-empty" role="status">
+            {term ? (zh ? '没有匹配的项目' : 'No matching projects') : zh ? '暂无项目。点击“添加项目”把本地文件夹加入 Astra。' : 'No projects yet. Use “Add project” to add a local folder.'}
+          </p>
+        )}
       </section>
       {target && (
         <FormDialog

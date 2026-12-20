@@ -101,7 +101,7 @@
   min-block-size: 34px;
   padding: 2px 4px;
   font-family: system-ui, sans-serif;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .source-git-preview-label {

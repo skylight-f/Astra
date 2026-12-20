@@ -13,7 +13,7 @@
 
 .workspace-drawer-portal-root.macos-ai-app[data-astra-primitive='drawer'] .task-detail-floating-drawer .workspace-drawer-chrome strong {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 500;
   letter-spacing: 0.02em;
 }
@@ -52,7 +52,7 @@
 
 .macos-ai-app .task-detail-title .task-inline-edit-trigger strong,
 .macos-ai-app .task-detail-title .task-inline-edit-control {
-  font-size: 22px;
+  font-size: var(--astra-text-title-1);
   font-weight: 650;
   line-height: 1.4;
   letter-spacing: -0.02em;
@@ -79,7 +79,7 @@
   padding: 3px 6px;
   gap: 6px;
   color: var(--astra-product-text-subtle);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 450;
 }
 
@@ -103,7 +103,7 @@
   border-color: transparent;
   box-shadow: none;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 450;
 }
 
@@ -142,13 +142,13 @@
   min-block-size: 42px;
   padding-block: 3px;
   box-sizing: border-box;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 
 .macos-ai-app .task-detail-attribute-label,
 .macos-ai-app .task-detail-provenance dt {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 
@@ -174,7 +174,7 @@
   box-shadow: none;
   min-block-size: 28px;
   block-size: 28px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .macos-ai-app .task-detail-attributes .task-deadline-reminder {
@@ -191,7 +191,7 @@
 .macos-ai-app .task-detail-labels .task-inline-edit-trigger {
   inline-size: auto;
   min-inline-size: 64px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 22px;
 }
 
@@ -242,14 +242,14 @@
 .macos-ai-app .task-detail-attributes-title,
 .macos-ai-app .task-detail-relations-heading h2 {
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
   line-height: 1.5;
 }
 
 .macos-ai-app .task-detail-requirements .task-detail-request-text {
   color: var(--astra-product-text-subtle);
-  font-size: 14px;
+  font-size: var(--astra-text-body);
   font-weight: 400;
   line-height: 1.85;
 }
@@ -263,7 +263,7 @@
 
 .task-note-section .task-note-input {
   box-shadow: none;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 
 .task-note-section .task-note-input:is(:focus-within, [data-resource-dragging='true']) {
@@ -333,7 +333,7 @@
 .macos-ai-app .task-detail-parent > small,
 .macos-ai-app .task-detail-linked-group h3 {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 400;
 }
 
@@ -375,7 +375,7 @@
   background: transparent;
   color: var(--astra-product-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   text-align: start;
   cursor: pointer;
 }
@@ -383,7 +383,7 @@
 .macos-ai-app .task-detail-linked-task > small {
   flex-shrink: 0;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .macos-ai-app .task-detail-linked-task > span {
@@ -470,7 +470,7 @@
 .macos-ai-app .task-detail-activity .task-detail-event-row strong {
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 450;
   line-height: 1.6;
 }
@@ -478,7 +478,7 @@
 .macos-ai-app .task-detail-activity .task-detail-event-row time {
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 400;
   line-height: 1.5;
 }
@@ -527,7 +527,7 @@
     grid-column: 1 / -1;
   }
   .macos-ai-app .task-detail-title .task-inline-edit-trigger strong {
-    font-size: 18px;
+    font-size: var(--astra-text-title-3);
   }
   .macos-ai-app .task-detail-body,
   .macos-ai-app .task-detail-activity {

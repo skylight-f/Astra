@@ -95,6 +95,11 @@ import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 import type { WorkspaceOperations } from './useWorkspaceOperations.js';
 import type { TaskRecord } from '../tasks/taskContracts.js';
 
+/** 设置由独立窗口打开时，返回按钮关闭该窗口并回焦主窗口，而非在工作区内跳转。 */
+function isStandaloneSettingsWindow(): boolean {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('settingsWindow') === '1';
+}
+
 const TaskWorkspace = lazy(() => import('../../task/TaskWorkspace.js').then((module) => ({ default: module.TaskWorkspace })));
 const TaskPlanWorkspace = lazy(() => import('../../task/TaskPlanWorkspace.js').then((module) => ({ default: module.TaskPlanWorkspace })));
 const MessageAssistantWorkspace = lazy(() => import('../message-assistant/MessageAssistantWorkspace.js').then((module) => ({ default: module.MessageAssistantWorkspace })));
@@ -1094,7 +1099,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 会话与停靠侧栏中的命令详情共用工作台弹窗。 */
   const workspace = (
     <main
-      className={`astra-shell ai-native-shell macos-ai-app${isMacOSPlatform() ? '' : ' astra-platform-windows'}${customWindowsTitleBar ? ' astra-windows-custom-titlebar' : ''} codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${activeNavTarget === 'digital-teams' ? ' digital-teams-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''} project-navigation-rail-shell`}
+      className={`astra-shell ai-native-shell macos-ai-app${isMacOSPlatform() ? '' : ' astra-platform-windows'}${customWindowsTitleBar ? ' astra-windows-custom-titlebar' : ''} codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'settings' && isStandaloneSettingsWindow() ? ' settings-standalone-window' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${activeNavTarget === 'digital-teams' ? ' digital-teams-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''} project-navigation-rail-shell`}
       data-theme={appShellSettings.appearance}
       data-language={appShellSettings.appLanguage}
       data-project-tools-visible="true"
@@ -2371,7 +2376,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               {activeNavTarget === 'settings' ? (
                 <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
                   <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria}>
-                    <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate('projects')}>
+                    <Button unstyled type="button" className="settings-return-button" onClick={() => (isStandaloneSettingsWindow() ? window.close() : handleMainNavigate('projects'))}>
                       <span aria-hidden="true">←</span>
                       <span>{settingsWorkspaceCopy.returnToApp}</span>
                     </Button>

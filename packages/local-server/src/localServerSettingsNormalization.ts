@@ -526,7 +526,8 @@ export function normalizeImportedRuntimeSettings(value: RuntimeSettingsSnapshot 
 }
 
 export function normalizeAppShellSettings(value: AppShellSettingsSnapshot | undefined, fallbackLogDirectory: string, fallbackConfigPath: string, identities: SettingsIdentityCatalog): AppShellSettingsSnapshot {
-  const appearance: AppAppearance = value?.appearance === 'light' || value?.appearance === 'dark' || value?.appearance === 'system' ? value.appearance : 'system';
+  /* 外观不提供应用内开关，归一化时一律回到跟随系统。 */
+  const appearance: AppAppearance = 'system';
   const appLanguage: AppLanguage = value?.appLanguage === 'en-US' ? 'en-US' : 'zh-CN';
   const taskManagementStatusTemplate = normalizeTaskManagementStatusConfig(value?.taskManagementStatusTemplate, defaultTaskManagementStatusConfig);
   return {

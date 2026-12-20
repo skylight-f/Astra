@@ -46,7 +46,7 @@
   color: var(--astra-product-text);
   box-shadow: 0 12px 36px rgb(0 0 0 / 18%);
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.5;
   -webkit-app-region: no-drag;
 }
@@ -80,7 +80,7 @@
 .automation-notification-header-actions > span,
 .automation-notification-time {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .automation-notification-list {
   min-height: 0;
@@ -142,7 +142,7 @@
 .automation-notification-description {
   margin: 4px 0 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   white-space: pre-wrap;
 }
 /* 待审批是待办状态，用品牌色提示而非次要灰色。 */
@@ -155,7 +155,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--astra-brand-primary) 12%, transparent);
   color: var(--astra-brand-primary);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 550;
   line-height: 1.4;
   white-space: nowrap;
@@ -196,6 +196,13 @@
   background: transparent;
   color: var(--astra-product-muted);
   opacity: 0;
+  position: relative;
+}
+/* 视觉保持 24px，透明伪元素把命中区扩到 28×28px。 */
+.macos-ai-app.astra-shell .automation-notification-read.astra-button[data-button-size='compact']::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
 }
 .macos-ai-app.astra-shell .automation-notification-item:hover .automation-notification-read.astra-button,
 .macos-ai-app.astra-shell .automation-notification-item:focus-within .automation-notification-read.astra-button,

@@ -24,7 +24,7 @@
 .macos-ai-app.digital-teams-dedicated-shell .workspace.ai-workspace {
   min-inline-size: 0;
   overflow: hidden;
-  padding: 0;
+  padding: 8px;
 }
 
 /* 数字团队主页面沿用应用主题变量，不创建独立主题。 */
@@ -36,7 +36,7 @@
   min-inline-size: 0;
   color: var(--astra-product-text);
   background: var(--astra-product-canvas);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.45;
 }
 
@@ -75,8 +75,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-block-size: 58px;
-  padding: 10px 18px;
+  min-block-size: 60px;
+  padding: 16px clamp(20px, 2.4vw, 32px);
   border-block-end: 1px solid var(--astra-product-line);
   background: var(--astra-product-panel);
 }
@@ -89,13 +89,13 @@
 
 .digital-team-header h1 {
   margin-block-start: 2px;
-  font-size: 18px;
+  font-size: var(--astra-text-title-3);
   line-height: 1.15;
 }
 
 .digital-team-header p {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .digital-team-header-actions,
@@ -169,7 +169,7 @@
   padding: 3px 20px;
   color: var(--astra-product-muted);
   background: var(--astra-product-panel);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .digital-team-message.is-error {
@@ -186,7 +186,7 @@
   border-block-end: 1px solid var(--astra-product-border);
   color: var(--astra-product-text);
   background: var(--astra-product-panel);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 
@@ -280,7 +280,7 @@
 }
 
 .digital-team-section-heading h2 {
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 
 .digital-team-section-heading > span {
@@ -288,7 +288,7 @@
   border-radius: 999px;
   color: var(--astra-product-muted);
   background: var(--astra-product-panel-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .digital-team-template-actions {
@@ -430,7 +430,7 @@
 .digital-team-inspector-content label > span,
 .digital-team-readonly-field > span {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 600;
 }
 
@@ -483,7 +483,7 @@
   padding: 8px 14px;
   border-block-end: 1px solid var(--astra-product-line);
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .digital-team-save-actions {
@@ -570,7 +570,7 @@
   border-radius: 999px;
   color: var(--astra-product-muted);
   background: var(--astra-product-panel-muted);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
   font-weight: 650;
 }
 
@@ -593,7 +593,7 @@
 
 .digital-team-node-error {
   color: var(--astra-control-danger-text);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
 }
 
 /* 校验区固定在画布下方，草稿错误不会遮挡编辑。 */
@@ -608,7 +608,7 @@
   border-block-start: 1px solid var(--astra-product-line);
   color: var(--astra-product-muted);
   background: var(--astra-product-panel);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .digital-team-validation.has-issues > strong {
@@ -752,7 +752,7 @@
   border-radius: 9px;
   color: var(--astra-control-danger-text);
   background: var(--astra-control-danger-bg);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .digital-team-inspector-content dl {
@@ -823,7 +823,7 @@
 
 .digital-team-run-toolbar span {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .digital-team-run-empty {
@@ -928,11 +928,11 @@
   background: var(--astra-interaction-hover);
 }
 .digital-team-palette-card strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 .digital-team-palette-card small {
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .digital-team-node-kind {
   padding: 0;
@@ -966,7 +966,7 @@
 /* 空检查器与其余栏标题保持一致，不继承浏览器的大标题字号。 */
 .digital-team-inspector-empty h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 
 /* 未选择节点时把配置栏空间还给画布，减少默认缩放下的拥挤。 */
@@ -1005,6 +1005,11 @@
 .digital-team-save-actions {
   flex: 1 1 360px;
 }
+.digital-team-workspace .digital-team-header-actions > .astra-select {
+  /* 覆盖检查器字段的 100% 宽度限制，让运行项目选择器保持紧凑。 */
+  max-inline-size: min(250px, 100%);
+}
+
 .digital-team-workspace .astra-button,
 .digital-team-validation button {
   flex-shrink: 0;
@@ -1050,7 +1055,7 @@
 }
 .digital-team-execution-settings h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .digital-team-field-error {
   color: var(--astra-control-danger-text);

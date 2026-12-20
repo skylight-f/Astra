@@ -10,7 +10,7 @@
   border: 1px solid var(--astra-product-line);
   border-radius: 12px;
   box-shadow: 0 24px 70px #0003;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 /* 标题居中，关闭按钮不占用仓库工作面。 */
 .git-push-heading {
@@ -136,7 +136,7 @@
 .git-push-count,
 .git-push-commit > small {
   color: var(--astra-product-muted);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
   font-variant-numeric: tabular-nums;
 }
 /* 提交列表保持紧凑缩进和整行选中，长说明通过标题查看完整内容。 */
@@ -245,7 +245,7 @@
   margin: 0;
   padding: 8px 12px;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.5;
 }
 .git-push-empty {
@@ -372,7 +372,7 @@
   overflow: auto;
 }
 .git-push-targets-editor h3 {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   margin: 16px 0 10px;
 }
 .git-push-targets-editor fieldset {

@@ -47,7 +47,7 @@
   --settings-card-radius: 18px;
   --settings-card-padding: 20px;
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   line-height: 1.5;
 
   &,
@@ -63,13 +63,13 @@
     margin: 0;
   }
   :where(h3, h4) {
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
     font-weight: 650;
     line-height: 1.5;
   }
   :where(small) {
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     line-height: 1.5;
   }
   :where(input, button, select, textarea) {
@@ -148,7 +148,7 @@
   .settings-sidebar-group-title {
     padding: 0 10px 4px;
     color: var(--astra-product-muted);
-    font-size: 11px;
+    font-size: var(--astra-text-micro);
     font-weight: 550;
   }
   .settings-sidebar-nav .settings-section-button {
@@ -227,7 +227,7 @@
   .global-agent-settings-info {
     display: grid;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .global-agent-settings-info p {
     margin: 0;
@@ -311,7 +311,7 @@
   .memory-settings-header h2,
   .command-center-header h2 {
     color: var(--astra-product-text);
-    font-size: 28px;
+    font-size: var(--astra-text-display-md);
     line-height: 1.35;
     font-weight: 650;
     letter-spacing: -0.025em;
@@ -331,7 +331,7 @@
   }
   :where(.settings-page-heading, .memory-settings-header, .command-center-header) p {
     color: var(--astra-product-muted);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     line-height: 1.6;
   }
   .settings-section-heading {
@@ -340,11 +340,11 @@
     margin: 0;
   }
   .settings-section-heading > strong {
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
   }
   .settings-section-heading > span {
     color: var(--astra-product-muted);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .model-connections-heading {
     display: flex;
@@ -355,7 +355,7 @@
   }
   .model-connections-heading strong {
     color: var(--astra-product-text);
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
   }
 
   /* 原生按钮与已有 Button 共用尺寸；图标按钮和整行选择在下方声明对应布局。 */
@@ -374,7 +374,7 @@
     box-shadow: none;
     background: var(--astra-card-background);
     color: var(--astra-product-text);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 550;
     line-height: 20px;
     text-decoration: none;
@@ -401,7 +401,7 @@
   }
   .settings-content-column [data-button-variant='danger'],
   .settings-content-column button.is-danger {
-    color: var(--astra-danger-accent);
+    color: var(--astra-control-danger-text);
     border-color: color-mix(in srgb, var(--astra-danger-accent) 25%, transparent);
     background: transparent;
   }
@@ -422,7 +422,7 @@
     border-radius: 10px;
     background: var(--astra-control-bg);
     color: var(--astra-product-text);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 400;
     line-height: 20px;
     box-shadow: none;
@@ -520,12 +520,12 @@
     overflow-wrap: anywhere;
   }
   :where(.native-control-copy, .settings-row-copy, .release-update-copy) > strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 600;
   }
   .native-control-description {
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     line-height: 1.6;
   }
   .native-control-slot {
@@ -546,7 +546,7 @@
   .settings-accent-name {
     margin-inline-end: 8px;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .settings-accent-option {
     position: relative;
@@ -612,14 +612,14 @@
   }
   .network-runtime-summary span {
     color: var(--astra-product-muted);
-    font-size: 11px;
+    font-size: var(--astra-text-micro);
     font-weight: 650;
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
   .network-runtime-summary strong {
     overflow-wrap: anywhere;
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 620;
   }
   /* 网络配置和两类诊断各自成组，卡片间留白表示不同操作。 */
@@ -638,13 +638,13 @@
   .network-settings-group-heading h3 {
     margin: 1px 0 3px;
     color: var(--astra-product-text);
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
     line-height: 1.35;
   }
   .network-settings-group-heading p {
     margin: 0;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     line-height: 1.55;
   }
   .network-settings-group .native-control-row {
@@ -704,7 +704,7 @@
     gap: 0;
     margin: 0;
     border-block: 1px solid var(--astra-product-border);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .network-proxy-results > div {
     display: grid;
@@ -764,12 +764,12 @@
     border-inline-start: 1px solid var(--astra-product-border);
   }
   .network-model-connection-results strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 600;
   }
   .network-model-connection-results :where(small, span) {
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     overflow-wrap: anywhere;
   }
   .network-model-result {
@@ -826,14 +826,14 @@
   .settings-state-row > em {
     font-style: normal;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .settings-action-meta {
     border: 0;
     padding: 0;
     background: transparent;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .settings-save-status {
     display: inline-flex;
@@ -841,14 +841,14 @@
     gap: 8px;
     min-block-size: 34px;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   :where(.settings-save-status[data-state='failed'], .settings-field-error) {
     color: var(--astra-danger-text);
   }
   .settings-field-note {
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
 
   /* 诊断明细按需查阅，页面主体始终完整展示。 */
@@ -859,14 +859,14 @@
   }
   .settings-disclosure > summary {
     padding: 16px 0;
-    font-size: 14px;
+    font-size: var(--astra-text-body);
     font-weight: 600;
     cursor: pointer;
   }
   .settings-disclosure > p {
     margin-block-end: 16px;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .settings-disclosure > :last-child:not(summary) {
     margin-block-end: 16px;
@@ -912,7 +912,7 @@
     background: var(--astra-product-selected);
   }
   .model-connection-list > button strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -944,10 +944,10 @@
     flex: 1 0 100%;
     margin: 0;
     color: var(--astra-product-danger, #b4232d);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .model-connection-list > button em {
-    font-size: 11px;
+    font-size: var(--astra-text-micro);
     font-style: normal;
   }
   .model-connection-editor {
@@ -971,7 +971,7 @@
     min-inline-size: 0;
   }
   .model-connection-field-grid label > span:first-child {
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     font-weight: 550;
   }
   .model-connection-wide-field {
@@ -983,7 +983,7 @@
   }
   .model-setup-advanced > summary {
     padding: 10px 0;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     color: var(--astra-product-muted);
     cursor: pointer;
   }
@@ -999,7 +999,7 @@
     min-inline-size: 0;
   }
   .model-connection-pricing-field > label {
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     font-weight: 550;
   }
   .model-connection-pricing-input,
@@ -1024,7 +1024,7 @@
   }
   .model-connection-pricing-status {
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     overflow-wrap: anywhere;
   }
   /* 费率浮层贴近按钮，可滚动阅读完整目录。 */
@@ -1053,7 +1053,7 @@
   .model-connection-rate-table {
     border-spacing: 0;
     inline-size: 100%;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     font-variant-numeric: tabular-nums;
   }
   .model-connection-rate-table :is(th, td) {
@@ -1122,7 +1122,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .model-definition-section {
     display: grid;
@@ -1180,13 +1180,13 @@
   }
   .model-enable-picker > span:first-child {
     color: var(--astra-product-text);
-    font-size: 11.5px;
+    font-size: var(--astra-text-small);
     line-height: 16px;
   }
   .model-enable-picker > small {
     flex-basis: 100%;
     color: var(--astra-product-muted);
-    font-size: 10.5px;
+    font-size: var(--astra-text-micro);
     line-height: 15px;
   }
   .model-definition-enabled-state {
@@ -1196,7 +1196,7 @@
     border: 1px solid var(--astra-product-line-soft);
     border-radius: 999px;
     color: var(--astra-product-muted);
-    font-size: 10.5px;
+    font-size: var(--astra-text-micro);
     line-height: 16px;
     text-align: center;
     white-space: nowrap;
@@ -1246,11 +1246,11 @@
   .model-definition-identity strong {
     overflow-wrap: anywhere;
     white-space: normal;
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .model-definition-identity small {
     overflow-wrap: anywhere;
-    font-size: 11px;
+    font-size: var(--astra-text-micro);
   }
   .model-definition-header .model-definition-remove {
     min-inline-size: 28px;
@@ -1308,7 +1308,7 @@
     border-block-end: 1px solid var(--settings-border, #e5e7eb);
   }
   .model-reasoning-table th {
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     color: var(--settings-muted, #6b7280);
   }
   .model-reasoning-table input[type='text'],
@@ -1365,7 +1365,7 @@
   .model-provider-accounts > .model-setup-account > p {
     grid-column: 1 / -1;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .model-provider-accounts .model-provider-account-detail {
     grid-column: 1 / -1;
@@ -1373,7 +1373,7 @@
     gap: 4px;
     padding-inline-start: 55px;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .model-provider-accounts .model-provider-account-detail > p {
     margin: 0;
@@ -1426,7 +1426,7 @@
   .model-connection-list-error > p {
     margin: 0;
     color: var(--astra-product-muted);
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     overflow-wrap: anywhere;
   }
   .model-provider-accounts .codex-update-row {
@@ -1460,7 +1460,7 @@
     padding-block-start: 10px;
   }
   .codex-available-models > strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .codex-available-models > small {
     color: var(--astra-product-muted);
@@ -1497,7 +1497,7 @@
     align-items: start;
   }
   .codex-usage-section > header strong {
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
   }
   .codex-usage-local-tabs-header {
     align-items: flex-end;
@@ -1522,7 +1522,7 @@
     background: transparent;
     box-shadow: none;
     color: var(--astra-product-muted);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     font-weight: 560;
     white-space: nowrap;
   }
@@ -1558,10 +1558,10 @@
     background: transparent;
   }
   .codex-usage-metric-grid dt {
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .codex-usage-metric-grid dd {
-    font-size: 20px;
+    font-size: var(--astra-text-title-2);
     font-weight: 650;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -1584,7 +1584,7 @@
     gap: 3px;
   }
   .codex-usage-official-summary > .codex-usage-metric-grid dd {
-    font-size: 18px;
+    font-size: var(--astra-text-title-3);
     line-height: 1.3;
   }
   .codex-usage-filters {
@@ -1639,7 +1639,7 @@
     inline-size: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     font-variant-numeric: tabular-nums;
   }
   .codex-usage-table-wrap :where(th, td) {
@@ -1663,7 +1663,7 @@
     padding-block: 7px;
     border-block: 1px solid var(--astra-card-border);
     color: var(--astra-product-muted);
-    font-size: 11px;
+    font-size: var(--astra-text-micro);
     font-weight: 600;
   }
   .codex-usage-table-wrap thead th:not(:first-child) {
@@ -1711,7 +1711,7 @@
     margin-block: 3px 4px;
     font-weight: 500;
     color: var(--astra-product-muted);
-    font-size: 10px;
+    font-size: var(--astra-text-caption);
     line-height: 16px;
   }
   .usage-provider {
@@ -1868,7 +1868,7 @@
     min-inline-size: 0;
   }
   .settings-archived-conversation-copy strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     overflow-wrap: anywhere;
   }
   .settings-archived-conversation-item > button {
@@ -1881,7 +1881,7 @@
     gap: 8px;
   }
   .settings-archive-actions-output {
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     color: var(--astra-product-muted);
   }
   .settings-archived-conversation-check {
@@ -1899,12 +1899,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     color: var(--astra-product-muted);
     cursor: pointer;
   }
   .settings-archive-delete-button {
-    color: var(--astra-danger-accent);
+    color: var(--astra-control-danger-text);
   }
   .settings-content-column .command-center {
     padding: 0;
@@ -1926,7 +1926,7 @@
   .command-scope-heading {
     margin: 0;
     padding: 18px 0 0;
-    font-size: 14px;
+    font-size: var(--astra-text-body);
     overflow-wrap: anywhere;
   }
   .command-definition-row + .command-scope-heading {
@@ -1956,7 +1956,7 @@
     gap: 5px;
     min-inline-size: 0;
     overflow-wrap: anywhere;
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .release-update-command-rail > a {
     display: inline-flex;
@@ -1968,7 +1968,7 @@
     border: 1px solid var(--astra-control-border);
     border-radius: 5px;
     color: var(--astra-product-text);
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
     line-height: 20px;
     text-decoration: none;
   }
@@ -1977,7 +1977,7 @@
     gap: 16px;
   }
   .legacy-import-heading h2 {
-    font-size: 15px;
+    font-size: var(--astra-text-callout);
   }
   .settings-runtime-advanced-field-list {
     display: grid;
@@ -2154,7 +2154,7 @@
   gap: 12px;
   padding-block: 12px 4px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .macos-ai-app .settings-pagination > div {
   display: flex;
@@ -2163,7 +2163,7 @@
 }
 .macos-ai-app .settings-pagination :where(button, select) {
   min-block-size: 32px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .macos-ai-app .settings-pagination select {
   inline-size: auto;
@@ -2331,7 +2331,7 @@
     box-shadow: none;
   }
   .digital-employee-list-row strong {
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .digital-employee-avatar {
     display: block;
@@ -2389,7 +2389,7 @@
     grid-column: 2;
     grid-row: 1 / 3;
     align-self: center;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
     color: var(--astra-product-muted);
     white-space: nowrap;
   }
@@ -2431,7 +2431,7 @@
   }
   .remote-host-details code {
     overflow-wrap: anywhere;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .remote-host-details > small {
     grid-column: 1 / -1;
@@ -2458,7 +2458,7 @@
     padding: 0;
     background: transparent;
     border: 0;
-    font-size: 12px;
+    font-size: var(--astra-text-small);
   }
   .legacy-import-settings {
     display: grid;
@@ -2496,7 +2496,7 @@
   }
   .legacy-import-history strong {
     overflow-wrap: anywhere;
-    font-size: 13px;
+    font-size: var(--astra-text-ui);
   }
   .legacy-import-command-row {
     display: flex;
@@ -2639,6 +2639,43 @@
   margin: 0;
 }
 
+/* 独立设置窗口去掉项目标签栏、返回入口和外层卡片，呈现完整的系统设置式双栏。 */
+.macos-ai-app.astra-shell.ai-native-shell.settings-standalone-window.settings-dedicated-shell.project-navigation-rail-shell {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.macos-ai-app.astra-shell.settings-standalone-window > .project-workspace-project-switcher {
+  display: none;
+}
+
+.macos-ai-app.astra-shell.ai-native-shell.settings-standalone-window.settings-dedicated-shell.project-navigation-rail-shell > .ai-workspace {
+  grid-row: 1;
+  padding: 0 !important;
+}
+
+.macos-ai-app.astra-shell.settings-standalone-window .settings-return-button {
+  display: none !important;
+}
+
+.macos-ai-app.astra-shell.settings-standalone-window.settings-dedicated-shell.project-navigation-rail-shell > .ai-workspace > .project-tools-layout > .project-main-content > .settings-reference-shell {
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+.macos-ai-app.astra-shell.settings-standalone-window .settings-sidebar-shell {
+  padding-inline: 16px !important;
+  border-inline-end: 1px solid var(--astra-card-border) !important;
+}
+
+/* Windows 自定义标题栏已经占据顶部 35px，设置侧栏不再需要 macOS 红绿灯安全区。 */
+.macos-ai-app.astra-shell.astra-platform-windows.settings-standalone-window .settings-sidebar-shell {
+  padding-block-start: 20px !important;
+}
+
+.macos-ai-app.astra-shell.settings-standalone-window .project-workspace-search-rail {
+  display: none;
+}
+
 /* 设置页和接入弹窗共用供应商品牌及账号布局。 */
 .model-provider-identity {
   display: flex;
@@ -2653,7 +2690,7 @@
   overflow-wrap: anywhere;
 }
 .model-provider-identity-copy strong {
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
   font-weight: 620;
   letter-spacing: -0.012em;
   line-height: 1.2;
@@ -2705,7 +2742,7 @@
   align-items: center;
   gap: 12px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .doubao-login-qr img {
   inline-size: 132px;
@@ -2727,7 +2764,7 @@
   align-items: center;
   gap: 6px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.35;
 }
 .model-provider-identity .account-sign-in-state::before {
@@ -2765,7 +2802,7 @@
   border-radius: 10px;
   background: var(--astra-control-bg);
   color: var(--astra-product-text);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .macos-ai-app :is(.model-provider-accounts, .model-setup-subscription) .model-setup-actions {
   display: flex;
@@ -2827,7 +2864,7 @@
   justify-content: space-between;
   gap: 4px 16px;
   color: var(--astra-product-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 560;
   overflow-wrap: anywhere;
 }
@@ -2910,7 +2947,7 @@
   box-shadow: var(--astra-popover-shadow);
 }
 .settings-archive-delete-dialog-header strong {
-  font-size: 16px;
+  font-size: var(--astra-text-title-3);
   font-weight: 610;
 }
 .settings-archive-delete-dialog-body p {
@@ -2961,7 +2998,7 @@
   padding-inline-start: 0;
   border-block-start: 1px solid var(--astra-product-line-soft);
   color: var(--astra-product-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .model-setup-account .workbuddy-credits-panel p {
   margin: 0;
@@ -2988,14 +3025,14 @@
   flex: 1 1 220px;
 }
 .workbuddy-credits-heading strong {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
 }
 .workbuddy-credits-heading small,
 .workbuddy-checkin-copy small,
 .workbuddy-auto-copy small {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
 }
 .workbuddy-credits-summary {
@@ -3010,17 +3047,17 @@
   gap: 6px;
 }
 .workbuddy-credits-total strong {
-  font-size: 18px;
+  font-size: var(--astra-text-title-3);
   font-variant-numeric: tabular-nums;
   line-height: 1.05;
 }
 .workbuddy-credits-total small {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .workbuddy-credits-plan {
   padding: 1px 7px;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   border: 1px solid var(--astra-product-line-soft);
   border-radius: var(--astra-radius-pill);
   background: var(--astra-product-panel-muted);
@@ -3057,7 +3094,7 @@
   flex: 1 1 180px;
 }
 .workbuddy-auto-copy strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 .workbuddy-auto-checkin {
@@ -3100,7 +3137,7 @@
   min-inline-size: 0;
 }
 .model-setup-account .workbuddy-account-identity > strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 .model-setup-account .workbuddy-account-tags {
@@ -3113,7 +3150,7 @@
   min-inline-size: 0;
   overflow: hidden;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3126,17 +3163,17 @@
   flex: 0 0 auto;
 }
 .model-setup-account .workbuddy-account-checkin strong {
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 600;
 }
 .model-setup-account .workbuddy-account-checkin small {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
 }
 .model-setup-account .workbuddy-account-message {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
 }
 
@@ -3164,24 +3201,24 @@
   min-inline-size: 0;
 }
 .settings-storage-analysis .settings-row-copy strong {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
 }
 .settings-storage-analysis .settings-row-copy small {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.4;
 }
 .settings-storage-root {
   color: var(--astra-product-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   overflow-wrap: anywhere;
 }
 .settings-storage-table {
   inline-size: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .settings-storage-table th,
 .settings-storage-table td {
@@ -3191,7 +3228,7 @@
 }
 .settings-storage-table th {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 500;
 }
 .settings-storage-table td:not(:first-child),
@@ -3205,7 +3242,7 @@
   border: 1px solid var(--astra-product-line);
   border-radius: 6px;
   color: var(--astra-product-danger);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .settings-storage-analysis-result {
   color: var(--astra-product-accent);
@@ -3216,10 +3253,17 @@
   justify-content: space-between;
   gap: 12px;
 }
+.settings-projects-empty {
+  margin: 0;
+  padding: 2px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
 .settings-storage-empty {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .settings-storage-release {
   display: inline-flex;
@@ -3234,7 +3278,7 @@
   gap: 6px 12px;
   margin: 4px 0 0;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.5;
 }
 .settings-storage-db-note > span:first-child {
@@ -3258,11 +3302,11 @@
   grid-template-columns: auto 140px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .settings-storage-candidates code {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3277,7 +3321,7 @@
   flex-wrap: wrap;
   gap: 8px 16px;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .settings-storage-cleanup-dialog {
   box-sizing: border-box;
@@ -3292,13 +3336,13 @@
   box-shadow: var(--astra-popover-shadow);
 }
 .settings-storage-cleanup-dialog-header strong {
-  font-size: 14px;
+  font-size: var(--astra-text-body);
   font-weight: 600;
 }
 .settings-storage-cleanup-dialog-body p {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 .settings-storage-cleanup-dialog-footer {
@@ -3313,7 +3357,7 @@
   max-inline-size: 1120px;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .settings-page-title {
-  font-size: 24px;
+  font-size: var(--astra-text-display-sm);
   line-height: 1.25;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-instance-section {
@@ -3325,7 +3369,7 @@
   align-items: center;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-heading strong {
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-layout {
   grid-template-columns: 148px minmax(0, 1fr);
@@ -3360,13 +3404,13 @@
   gap: 3px;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-field-grid small {
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-instance-empty {
   margin: 0;
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.4;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-actions {
@@ -3376,7 +3420,7 @@
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-save-hint {
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 1.35;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-save-hint[data-state='saved'] {

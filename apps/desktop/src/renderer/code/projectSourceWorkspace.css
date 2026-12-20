@@ -40,11 +40,11 @@
 }
 
 .project-source-project-identity strong {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .project-source-project-identity small {
   color: var(--astra-control-muted-text);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 
 .project-source-toolbar-actions {
@@ -132,7 +132,7 @@
 .project-source-conflict-columns h3 {
   margin: 0;
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   background: color-mix(in srgb, #249b83 18%, transparent);
 }
 .project-source-conflict-columns > section + section h3 {
@@ -162,7 +162,7 @@
   height: auto;
   min-height: var(--source-module-header-height);
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 20px;
 }
 .project-source-module-header > .project-source-worktree-slot {
@@ -254,7 +254,7 @@
   color: var(--astra-control-text);
   background: var(--astra-control-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 
 .project-source-tree-scroll {
@@ -267,7 +267,7 @@
 .project-source-empty {
   margin: 12px 8px;
   color: var(--astra-control-muted-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 1.5;
 }
 
@@ -322,18 +322,18 @@
 .project-source-tabs i {
   color: var(--astra-brand-text);
   font-style: normal;
-  font-size: 9px;
+  font-size: var(--astra-text-caption);
 }
 .project-source-tabs i.external {
   color: var(--astra-control-danger-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-weight: 700;
 }
 .session-source-breadcrumbs.project-source-breadcrumbs {
   min-height: 30px;
   gap: 4px;
   padding: 4px 12px;
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
 }
 .session-source-breadcrumbs.project-source-breadcrumbs > span {
   gap: 4px;
@@ -358,7 +358,7 @@
   border-top: 0;
   color: var(--astra-control-muted-text);
   background: var(--astra-product-panel-muted);
-  font-size: 10px;
+  font-size: var(--astra-text-caption);
 }
 /* 恢复按钮随现有状态栏换行，窄窗口仍可操作。 */
 .project-source-status-actions {
@@ -405,7 +405,7 @@
 .project-source-readonly strong,
 .project-source-editor-empty strong {
   color: var(--astra-control-text);
-  font-size: 14px;
+  font-size: var(--astra-text-body);
 }
 .project-source-readonly p {
   max-width: 520px;
@@ -475,7 +475,7 @@
   display: grid;
   gap: 6px;
   color: var(--astra-control-muted-text);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-source-operation-modal input {
   height: 34px;
@@ -665,7 +665,7 @@
 .project-source-preview-message {
   margin: 0;
   padding: 20px 44px 20px 20px;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-source-markdown-preview {
   box-sizing: border-box;
@@ -699,6 +699,6 @@
 }
 .project-source-worktree-control > [role='alert'] {
   white-space: normal;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   overflow-wrap: anywhere;
 }

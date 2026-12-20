@@ -295,7 +295,12 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                 <Button unstyled type="button" className="automation-row-main" disabled={Boolean(busyId)} onClick={() => startEdit(task)}>
                   <span className="automation-status-dot" aria-hidden="true" />
                   <span>
-                    <strong>{task.name}</strong>
+                    <span className="automation-row-heading">
+                      <strong>{task.name}</strong>
+                      <span className="automation-status-label" data-status={task.status}>
+                        {task.status === 'paused' ? (zh ? '已暂停' : 'Paused') : zh ? '运行中' : 'Active'}
+                      </span>
+                    </span>
                     <small>
                       {projectNames(task.projectIds, props.projects, zh)} ·{' '}
                       {task.action.kind === 'conversation' ? (zh ? '自动化会话' : 'Conversation') : task.action.kind === 'employee_work' ? (zh ? '员工工作' : 'Employee work') : zh ? '处理项目任务' : 'Project tasks'}

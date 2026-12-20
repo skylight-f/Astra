@@ -55,7 +55,7 @@ export function sourceConflictExtensions(zh: boolean, onCompare: (current: strin
         background: 'transparent',
         color: 'var(--astra-product-muted)',
         font: 'inherit',
-        fontSize: '12px',
+        fontSize: 'var(--astra-text-small)',
         fontWeight: '500',
         lineHeight: '20px',
         padding: '2px 7px',

@@ -5,7 +5,7 @@
   gap: 10px;
   min-inline-size: 0;
   color: var(--astra-product-muted, #74747d);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   font-weight: 400;
   line-height: 16px;
 }
@@ -69,7 +69,7 @@
   min-inline-size: 0;
   color: var(--astra-product-muted);
   text-align: start;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   line-height: 20px;
   overflow-wrap: anywhere;
 }
@@ -174,7 +174,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--astra-status-warning-text, #98620d) 5%, var(--astra-product-panel));
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 16px;
 }
 .git-delivery-command-error > strong {
@@ -197,7 +197,7 @@
 .git-delivery-progress-step-error {
   display: block;
   color: var(--astra-product-muted);
-  font-size: 11px;
+  font-size: var(--astra-text-micro);
   line-height: 16px;
   white-space: pre-line;
 }

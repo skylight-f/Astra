@@ -184,7 +184,7 @@ export function DoubaoAccountSettings({ client, language, choosingModel, onChoos
             {zh ? '取消登录' : 'Cancel sign-in'}
           </Button>
         ) : catalog && catalog.status !== 'ready' ? (
-          <Button variant="primary" busy={busyAction === 'login'} disabled={!client || busy || checking} onClick={() => void changeAccount('login')}>
+          <Button variant="secondary" busy={busyAction === 'login'} disabled={!client || busy || checking} onClick={() => void changeAccount('login')}>
             {catalog.status === 'missing_cli' ? (zh ? '安装并登录' : 'Install and sign in') : catalog.status === 'sign_in_required' || catalog.status === 'unavailable' ? (zh ? '重新扫码登录' : 'Sign in again') : zh ? '扫码登录' : 'Sign in'}
           </Button>
         ) : null}
@@ -199,7 +199,7 @@ export function DoubaoAccountSettings({ client, language, choosingModel, onChoos
           </Button>
         ) : null}
         {ready && onChooseModel ? (
-          <Button variant="primary" disabled={busy} busy={choosingModel} onClick={() => void onChooseModel()}>
+          <Button variant="secondary" disabled={busy} busy={choosingModel} onClick={() => void onChooseModel()}>
             {zh ? '选择模型' : 'Choose model'}
           </Button>
         ) : null}

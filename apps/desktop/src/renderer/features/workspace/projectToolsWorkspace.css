@@ -74,7 +74,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
 }
 .project-tools-header button {
   display: inline-flex;
@@ -112,7 +112,7 @@
 .project-tool-content > [role='status'] {
   margin: 0;
   padding: 16px;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   color: var(--astra-product-muted);
 }
 .project-tools-layout > [hidden],

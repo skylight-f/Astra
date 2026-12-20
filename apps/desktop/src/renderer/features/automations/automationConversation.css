@@ -1,7 +1,7 @@
 .automation-conversation-header {
   flex: 0 0 auto;
   border-block-end: 1px solid var(--astra-product-line-soft);
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 .automation-conversation-header summary {
   padding: 10px 18px;

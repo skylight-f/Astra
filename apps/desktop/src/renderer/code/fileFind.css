@@ -60,7 +60,7 @@
 }
 .file-find-query output {
   color: var(--astra-product-muted);
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   font-variant-numeric: tabular-nums;
   padding-inline-start: 6px;
   white-space: nowrap;
@@ -79,7 +79,7 @@
   border-radius: 4px;
   color: inherit;
   display: inline-flex;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   justify-content: center;
   min-block-size: 26px;
   min-inline-size: 26px;
@@ -105,7 +105,7 @@
   border-radius: 4px;
   color: var(--astra-control-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--astra-text-small);
   min-block-size: 26px;
   min-inline-size: 0;
   padding: 0 4px;

@@ -225,7 +225,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
           <Button variant="secondary" size="compact" busy={loadState === 'loading'} disabled={busy} onClick={() => loadTemplates()}>
             {zh ? '刷新' : 'Refresh'}
           </Button>
-          <Button variant="primary" size="compact" disabled={busy || loadState !== 'ready'} onClick={beginCreate}>
+          <Button variant="primary" size="compact" disabled={busy || loadState !== 'ready'} onClick={beginCreate} hidden={loadState === 'ready' && employees.length === 0}>
             {zh ? '新增' : 'Add'}
           </Button>
         </span>
@@ -310,160 +310,169 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
         </p>
       ) : null}
 
-      <div className="digital-employee-master-detail">
-        <section className="digital-employee-list-pane" aria-label={zh ? '已创建的数字员工' : 'Created digital employees'}>
-          <input
-            className="digital-employee-list-search"
-            type="search"
-            aria-label={zh ? '搜索数字员工' : 'Search digital employees'}
-            placeholder={zh ? '搜索姓名或岗位' : 'Search name, role, or domain'}
-            value={employeeSearch}
-            onChange={(event) => setEmployeeSearch(event.currentTarget.value)}
-          />
-          {loadState === 'loading' && employees.length === 0 ? (
-            <p className="digital-employee-empty" role="status">
-              {zh ? '正在读取数字员工…' : 'Loading digital employees…'}
-            </p>
-          ) : null}
-          {loadState === 'failed' && employees.length === 0 ? (
-            <Button variant="secondary" size="compact" onClick={() => loadTemplates()}>
-              {zh ? '重试' : 'Retry'}
-            </Button>
-          ) : null}
-          {loadState === 'ready' && employees.length === 0 ? <p className="digital-employee-empty">{zh ? '尚未创建数字员工。' : 'No digital employees yet.'}</p> : null}
-          {loadState === 'ready' && employees.length > 0 && visibleEmployees.length === 0 ? <p className="digital-employee-empty">{zh ? '没有匹配的数字员工。' : 'No matching digital employees.'}</p> : null}
-          {visibleEmployees.map((employee) => (
-            <Button
-              unstyled
-              key={employee.id}
-              type="button"
-              className={`digital-employee-list-row ${editorTarget?.kind === 'employee' && editorTarget.record.id === employee.id ? 'is-selected' : ''}`}
-              aria-pressed={editorTarget?.kind === 'employee' && editorTarget.record.id === employee.id}
-              disabled={busy}
-              onClick={() => beginInspect(employee)}
-            >
-              <DigitalEmployeeAvatar {...employee} />
-              <span>
-                <strong>{employee.name}</strong>
-                <small>{employee.role}</small>
-              </span>
-            </Button>
-          ))}
-        </section>
+      {loadState === 'ready' && employees.length === 0 ? (
+        <div className="digital-employee-empty-state digital-employee-empty-page">
+          <strong>{zh ? '还没有数字员工' : 'No digital employees yet'}</strong>
+          <p>{zh ? '从空白或模板创建一名数字员工，配置它的职责与工具。' : 'Create a digital employee from scratch or a template, then configure its role and tools.'}</p>
+          <Button variant="primary" size="regular" disabled={busy} onClick={beginCreate}>
+            {zh ? '新增数字员工' : 'Add digital employee'}
+          </Button>
+        </div>
+      ) : (
+        <div className="digital-employee-master-detail">
+          <section className="digital-employee-list-pane" aria-label={zh ? '已创建的数字员工' : 'Created digital employees'}>
+            <input
+              className="digital-employee-list-search"
+              type="search"
+              aria-label={zh ? '搜索数字员工' : 'Search digital employees'}
+              placeholder={zh ? '搜索姓名或岗位' : 'Search name, role, or domain'}
+              value={employeeSearch}
+              onChange={(event) => setEmployeeSearch(event.currentTarget.value)}
+            />
+            {loadState === 'loading' && employees.length === 0 ? (
+              <p className="digital-employee-empty" role="status">
+                {zh ? '正在读取数字员工…' : 'Loading digital employees…'}
+              </p>
+            ) : null}
+            {loadState === 'failed' && employees.length === 0 ? (
+              <Button variant="secondary" size="compact" onClick={() => loadTemplates()}>
+                {zh ? '重试' : 'Retry'}
+              </Button>
+            ) : null}
+            {loadState === 'ready' && employees.length > 0 && visibleEmployees.length === 0 ? <p className="digital-employee-empty">{zh ? '没有匹配的数字员工。' : 'No matching digital employees.'}</p> : null}
+            {visibleEmployees.map((employee) => (
+              <Button
+                unstyled
+                key={employee.id}
+                type="button"
+                className={`digital-employee-list-row ${editorTarget?.kind === 'employee' && editorTarget.record.id === employee.id ? 'is-selected' : ''}`}
+                aria-pressed={editorTarget?.kind === 'employee' && editorTarget.record.id === employee.id}
+                disabled={busy}
+                onClick={() => beginInspect(employee)}
+              >
+                <DigitalEmployeeAvatar {...employee} />
+                <span>
+                  <strong>{employee.name}</strong>
+                  <small>{employee.role}</small>
+                </span>
+              </Button>
+            ))}
+          </section>
 
-        <section className="digital-employee-editor-pane" aria-label={zh ? '数字员工详情' : 'Digital employee details'}>
-          {!editorTarget ? (
-            <div className="digital-employee-empty-state">
-              <strong>{employees.length === 0 ? (zh ? '还没有数字员工' : 'No digital employees yet') : zh ? '选择数字员工查看配置' : 'Select a digital employee to inspect'}</strong>
-            </div>
-          ) : (
-            <>
-              <div className="employee-identity-heading">
-                <DigitalEmployeeAvatar {...draft} />
-                <div>
-                  <h3>{draft.name || (zh ? '新建数字员工' : 'New employee')}</h3>
-                  {editorTarget.kind === 'employee' ? (
-                    <div className="digital-employee-save-state">
-                      <small role={error ? 'alert' : 'status'}>
-                        {busy
-                          ? lastAction === 'delete'
-                            ? zh
-                              ? '正在删除…'
-                              : 'Deleting…'
-                            : zh
-                              ? '正在保存…'
-                              : 'Saving…'
-                          : error
-                            ? zh
-                              ? '操作未完成，请重试'
-                              : 'Action failed. Retry.'
-                            : savedName
-                              ? zh
-                                ? '已保存'
-                                : 'Saved'
-                              : zh
-                                ? '修改后自动保存'
-                                : 'Changes save automatically'}
-                      </small>
-                      {error ? (
-                        <Button size="compact" disabled={busy} onClick={() => (lastAction === 'delete' ? setPendingDelete(editorTarget.record) : saveEmployee())}>
-                          {lastAction === 'delete' ? (zh ? '重试删除' : 'Retry delete') : zh ? '重试保存' : 'Retry save'}
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <details className="digital-employee-disclosure">
-                    <summary>{zh ? '更换头像' : 'Change portrait'}</summary>
-                    <EmployeeAvatarPicker
-                      {...draft}
-                      disabled={busy}
-                      language={props.language}
-                      onChange={(avatarId) => {
-                        const next = { ...draft, avatarId };
-                        setDraft(next);
-                        setSavedName(null);
-                        if (editorTarget.kind === 'employee') return saveEmployee(next);
-                      }}
-                    />
-                  </details>
-                </div>
-                {editorTarget.kind === 'employee' ? (
-                  <Button variant="danger" size="compact" busy={busy} disabled={loadState === 'loading'} style={{ marginLeft: 'auto' }} onClick={() => setPendingDelete(editorTarget.record)}>
-                    {zh ? '删除员工' : 'Delete employee'}
-                  </Button>
-                ) : null}
+          <section className="digital-employee-editor-pane" aria-label={zh ? '数字员工详情' : 'Digital employee details'}>
+            {!editorTarget ? (
+              <div className="digital-employee-empty-state">
+                <strong>{employees.length === 0 ? (zh ? '还没有数字员工' : 'No digital employees yet') : zh ? '选择数字员工查看配置' : 'Select a digital employee to inspect'}</strong>
               </div>
-              <nav className="employee-settings-navigation" aria-label={zh ? '员工设置内容' : 'Employee settings sections'}>
-                {(['work', 'memory', 'history'] as const).map((section) => (
-                  <Button
-                    key={section}
-                    size="compact"
-                    variant="secondary"
-                    aria-pressed={editorSection === section}
-                    disabled={section !== 'work' && editorTarget.kind === 'new'}
-                    title={section !== 'work' && editorTarget.kind === 'new' ? (zh ? '请先创建员工' : 'Create the employee first') : undefined}
-                    onClick={() => setEditorSection(section)}
-                  >
-                    {{ work: zh ? '工作设置' : 'Work settings', memory: zh ? '员工记忆' : 'Employee memory', history: zh ? '使用记录' : 'Usage history' }[section]}
+            ) : (
+              <>
+                <div className="employee-identity-heading">
+                  <DigitalEmployeeAvatar {...draft} />
+                  <div>
+                    <h3>{draft.name || (zh ? '新建数字员工' : 'New employee')}</h3>
+                    {editorTarget.kind === 'employee' ? (
+                      <div className="digital-employee-save-state">
+                        <small role={error ? 'alert' : 'status'}>
+                          {busy
+                            ? lastAction === 'delete'
+                              ? zh
+                                ? '正在删除…'
+                                : 'Deleting…'
+                              : zh
+                                ? '正在保存…'
+                                : 'Saving…'
+                            : error
+                              ? zh
+                                ? '操作未完成，请重试'
+                                : 'Action failed. Retry.'
+                              : savedName
+                                ? zh
+                                  ? '已保存'
+                                  : 'Saved'
+                                : zh
+                                  ? '修改后自动保存'
+                                  : 'Changes save automatically'}
+                        </small>
+                        {error ? (
+                          <Button size="compact" disabled={busy} onClick={() => (lastAction === 'delete' ? setPendingDelete(editorTarget.record) : saveEmployee())}>
+                            {lastAction === 'delete' ? (zh ? '重试删除' : 'Retry delete') : zh ? '重试保存' : 'Retry save'}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <details className="digital-employee-disclosure">
+                      <summary>{zh ? '更换头像' : 'Change portrait'}</summary>
+                      <EmployeeAvatarPicker
+                        {...draft}
+                        disabled={busy}
+                        language={props.language}
+                        onChange={(avatarId) => {
+                          const next = { ...draft, avatarId };
+                          setDraft(next);
+                          setSavedName(null);
+                          if (editorTarget.kind === 'employee') return saveEmployee(next);
+                        }}
+                      />
+                    </details>
+                  </div>
+                  {editorTarget.kind === 'employee' ? (
+                    <Button variant="danger" size="compact" busy={busy} disabled={loadState === 'loading'} style={{ marginLeft: 'auto' }} onClick={() => setPendingDelete(editorTarget.record)}>
+                      {zh ? '删除员工' : 'Delete employee'}
+                    </Button>
+                  ) : null}
+                </div>
+                <nav className="employee-settings-navigation" aria-label={zh ? '员工设置内容' : 'Employee settings sections'}>
+                  {(['work', 'memory', 'history'] as const).map((section) => (
+                    <Button
+                      key={section}
+                      size="compact"
+                      variant="secondary"
+                      aria-pressed={editorSection === section}
+                      disabled={section !== 'work' && editorTarget.kind === 'new'}
+                      title={section !== 'work' && editorTarget.kind === 'new' ? (zh ? '请先创建员工' : 'Create the employee first') : undefined}
+                      onClick={() => setEditorSection(section)}
+                    >
+                      {{ work: zh ? '工作设置' : 'Work settings', memory: zh ? '员工记忆' : 'Employee memory', history: zh ? '使用记录' : 'Usage history' }[section]}
+                    </Button>
+                  ))}
+                </nav>
+                {editorSection === 'work' ? (
+                  <DigitalEmployeeProfileEditor
+                    client={props.client}
+                    skillClient={props.skillClient}
+                    draft={draft}
+                    language={props.language}
+                    disabled={busy}
+                    onCommit={() => {
+                      if (editorTarget.kind === 'employee') return saveEmployee();
+                    }}
+                    onChange={(next, commit) => {
+                      setDraft(next);
+                      setSavedName(null);
+                      if (commit && editorTarget.kind === 'employee') return saveEmployee(next);
+                    }}
+                  />
+                ) : null}
+                {editorSection !== 'work' && editorTarget.kind === 'employee' && props.client ? (
+                  <EmployeeMemoryPanel key={editorTarget.record.id} client={props.client} employeeId={editorTarget.record.id} language={props.language} view={editorSection} />
+                ) : null}
+              </>
+            )}
+            {editorTarget?.kind === 'new' ? (
+              <footer className="digital-employee-editor-actions">
+                <span className="digital-employee-actions">
+                  <Button variant="secondary" size="compact" disabled={busy} onClick={cancelEditing}>
+                    {zh ? '取消' : 'Cancel'}
                   </Button>
-                ))}
-              </nav>
-              {editorSection === 'work' ? (
-                <DigitalEmployeeProfileEditor
-                  client={props.client}
-                  skillClient={props.skillClient}
-                  draft={draft}
-                  language={props.language}
-                  disabled={busy}
-                  onCommit={() => {
-                    if (editorTarget.kind === 'employee') return saveEmployee();
-                  }}
-                  onChange={(next, commit) => {
-                    setDraft(next);
-                    setSavedName(null);
-                    if (commit && editorTarget.kind === 'employee') return saveEmployee(next);
-                  }}
-                />
-              ) : null}
-              {editorSection !== 'work' && editorTarget.kind === 'employee' && props.client ? (
-                <EmployeeMemoryPanel key={editorTarget.record.id} client={props.client} employeeId={editorTarget.record.id} language={props.language} view={editorSection} />
-              ) : null}
-            </>
-          )}
-          {editorTarget?.kind === 'new' ? (
-            <footer className="digital-employee-editor-actions">
-              <span className="digital-employee-actions">
-                <Button variant="secondary" size="compact" disabled={busy} onClick={cancelEditing}>
-                  {zh ? '取消' : 'Cancel'}
-                </Button>
-                <Button variant="primary" size="compact" busy={busy} disabled={loadState === 'loading'} onClick={() => saveEmployee()}>
-                  {zh ? '创建数字员工' : 'Create digital employee'}
-                </Button>
-              </span>
-            </footer>
-          ) : null}
-        </section>
-      </div>
+                  <Button variant="primary" size="compact" busy={busy} disabled={loadState === 'loading'} onClick={() => saveEmployee()}>
+                    {zh ? '创建数字员工' : 'Create digital employee'}
+                  </Button>
+                </span>
+              </footer>
+            ) : null}
+          </section>
+        </div>
+      )}
     </section>
   );
 }

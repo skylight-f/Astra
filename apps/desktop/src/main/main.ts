@@ -140,6 +140,8 @@ const computerUseTargetDisplayId = process.env.ASTRA_COMPUTER_TARGET_DISPLAY_ID 
 delete process.env.ASTRA_COMPUTER_BACKGROUND_LAUNCH;
 delete process.env.ASTRA_COMPUTER_TARGET_DISPLAY_ID;
 let mainWindow: BrowserWindow | undefined;
+/** 设置独立窗口：复用完整 app 的 hash 路由，单实例且与主窗口可同时存在。 */
+let settingsWindow: BrowserWindow | undefined;
 const windows = new Set<BrowserWindow>();
 /** 独立故障监控不依赖任何业务窗口的 Renderer。 */
 let desktopFaultMonitor: ReturnType<typeof startFaultMonitor> | undefined;
@@ -1390,7 +1392,8 @@ async function createWindow(): Promise<void> {
     terminalActivityByWindow.delete(window.id);
     appCloseLayerActivityByWindow.delete(window.id);
     windows.delete(window);
-    if (mainWindow === window) mainWindow = [...windows].at(-1);
+    /** 设置窗口不是主工作区，关闭主窗口时不把它提升为新的主窗口。 */
+    if (mainWindow === window) mainWindow = [...windows].find((candidate) => candidate !== settingsWindow);
     if (
       windows.size === 0 &&
       shouldQuitWhenAllWindowsClosed({
@@ -1520,7 +1523,7 @@ function closeFocusedWindowOrContextTab(): void {
 }
 
 function isTrustedAstraRendererWindow(window: BrowserWindow): boolean {
-  return windows.has(window) || fileSourceWorkspaces.has(window) || taskGitDeliveryTargetByWindowId.has(window.id) || projectGitDiffWindows.has(window) || menuBarUsageWindow === window;
+  return windows.has(window) || fileSourceWorkspaces.has(window) || taskGitDeliveryTargetByWindowId.has(window.id) || projectGitDiffWindows.has(window) || menuBarUsageWindow === window || settingsWindow === window;
 }
 
 /** Cmd+N 是会话级动作：恢复主窗口并通知 Renderer 打开新会话草稿，不再创建额外窗口。 */
@@ -1530,19 +1533,92 @@ async function startNewConversationFromMenu(): Promise<void> {
   mainWindow?.webContents.send('astra:native-new-conversation');
 }
 
-/** 从 macOS 原生 Settings 菜单进入设置区域；只跳转页面锚点，不伪造任何设置状态。 */
-async function openSettingsFromMenu(): Promise<void> {
-  await requestMainWindow();
+/**
+ * 设置使用独立窗口：加载完整 app 并定位到设置锚点，主窗口的研发上下文不被覆盖。
+ * 单实例复用，已存在时只唤回并切换分类；不复制用量或账户配置流程。
+ */
+async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Promise<void> {
   if (fatalStartup) return;
-  await mainWindow?.webContents.executeJavaScript('globalThis.location.hash = "#settings-general";', true).catch(() => undefined);
+  const categoryHash = `#settings-${category}`;
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    if (settingsWindow.isMinimized()) settingsWindow.restore();
+    if (!settingsWindow.isVisible()) settingsWindow.show();
+    settingsWindow.moveTop();
+    settingsWindow.focus();
+    await settingsWindow.webContents.executeJavaScript(`globalThis.location.hash = ${JSON.stringify(categoryHash)};`, true).catch(() => undefined);
+    return;
+  }
+  /** 不传 surface：启动完整 app，由 App.tsx 的 hash 路由进入设置；settingsWindow=1 供渲染层识别返回按钮。 */
+  const rendererUrl = rendererEntryUrl(undefined, { settingsWindow: '1' });
+  const loadUrl = `${rendererUrl}${categoryHash}`;
+  /** 首次打开在所属显示器居中，历史尺寸/位置由持久窗口状态恢复。 */
+  const area = screen.getDisplayMatching(mainWindow?.getBounds() ?? screen.getPrimaryDisplay().bounds).workArea;
+  const width = Math.min(920, area.width);
+  const height = Math.min(680, area.height);
+  const { window, reveal } = createPersistentWindow('settings-window-state.json', {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+    minWidth: 720,
+    minHeight: 520,
+    parent: mainWindow,
+    modal: false,
+    title: nativeText('设置', 'Settings'),
+    show: false,
+    opacity: 0,
+    ...systemWindowChrome(),
+    resizable: true,
+    minimizable: true,
+    maximizable: true,
+    fullscreenable: true,
+    webPreferences: {
+      preload: join(desktopRoot(), 'dist/preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+  settingsWindow = window;
+  /** 设置窗口运行完整 app，加入信任集合以通过普通工作窗口共用的 IPC 校验。 */
+  windows.add(window);
+  trackSystemWindowAppearance(window);
+  configureWindowSecurity(window, rendererUrl);
+  browserHost?.registerWindow(window);
+  /** 完整 app 会设置文档标题，固定为设置窗口名，不随分类变化。 */
+  window.webContents.on('page-title-updated', (event) => {
+    event.preventDefault();
+    window.setTitle(nativeText('设置', 'Settings'));
+  });
+  window.once('ready-to-show', () => reveal());
+  /** 关闭设置窗口回焦主窗口，并释放引用避免残留。 */
+  window.on('closed', () => {
+    browserHost?.unregisterWindow(window);
+    windows.delete(window);
+    if (settingsWindow === window) settingsWindow = undefined;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+  await window.loadURL(loadUrl);
+  /** packaged file:// 下 ready-to-show 可能延迟，兜底显示避免只剩后台进程。 */
+  setTimeout(() => {
+    if (!window.isDestroyed() && !window.isVisible()) reveal();
+  }, 1200);
+}
+
+/** 从 macOS 原生 Settings 菜单进入独立设置窗口。 */
+async function openSettingsFromMenu(): Promise<void> {
+  await openSettingsWindow('general');
 }
 
 /** 菜单栏浮窗只能跳转到已存在的设置页，不复制用量或账户配置流程。 */
 async function openSettingsFromMenuBarUsage(category: 'usage' | 'runtime'): Promise<void> {
   hideMenuBarUsageWindow();
-  await requestMainWindow();
-  if (fatalStartup) return;
-  await mainWindow?.webContents.executeJavaScript(`globalThis.location.hash = "#settings-${category}";`, true).catch(() => undefined);
+  await openSettingsWindow(category);
 }
 
 /** 更新弹窗只能触发既有更新动作，不接受任意命令或参数。 */
@@ -2398,6 +2474,15 @@ function setupIpc(): void {
     if (category !== 'usage' && category !== 'runtime') throw new TypeError('菜单栏用量浮窗设置目标无效。');
     await openSettingsFromMenuBarUsage(category);
     return { opened: !fatalStartup, category };
+  });
+  /** 主窗口设置入口与原生菜单共用独立设置窗口，不从渲染层接收任意目标。 */
+  ipcMain.handle('astra:app-settings:open', async (event) => {
+    const requestingWindow = BrowserWindow.fromWebContents(event.sender);
+    if (!requestingWindow || requestingWindow.isDestroyed() || !isTrustedAstraRendererWindow(requestingWindow) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('设置窗口请求来自不受信任的 Astra 窗口。');
+    }
+    await openSettingsWindow('general');
+    return { opened: !fatalStartup };
   });
   /** 工作树清单来自实际 Git 登记；只允许主窗口使用项目源码入口。 */
   ipcMain.handle('astra:project-source:list-worktrees', async (event, projectId: unknown) => {
@@ -3361,8 +3446,8 @@ function setupIpc(): void {
       openAtLoginEnabled: typeof settings.openAtLoginEnabled === 'boolean' ? settings.openAtLoginEnabled : appShellSettings.openAtLoginEnabled,
     };
     browserHost?.syncPageLanguage();
-    /** 同步原生主题，让后续窗口的加载页立即沿用应用选择。 */
-    const deliveryAppearance = settings.appearance === 'light' || settings.appearance === 'dark' ? settings.appearance : 'system';
+    /** 同步原生主题，外观不提供应用内开关，始终跟随系统。 */
+    const deliveryAppearance = 'system';
     nativeTheme.themeSource = deliveryAppearance;
     /** 差异窗口保留当前文件和滚动位置，只更新主题。 */
     if (menuBarUsageWindow && !menuBarUsageWindow.isDestroyed()) updateMenuBarPopoverAppearance(menuBarUsageWindow);
@@ -4102,9 +4187,8 @@ function applyStartupAppearance(): void {
     /** 启动外观只读一条设置，不建库、不迁移、不修改业务数据。 */
     const database = new DatabaseSync(databasePath, { readOnly: true });
     try {
-      /** 只接受明确的外观枚举；首次使用、缺失或无效设置均跟随系统。 */
-      const setting = database.prepare("SELECT json_extract(value_json, '$.appearance') AS appearance FROM settings WHERE key = ?").get('app.shell.settings');
-      nativeTheme.themeSource = setting?.appearance === 'light' || setting?.appearance === 'dark' ? setting.appearance : 'system';
+      /** 外观不提供应用内开关，启动始终跟随系统。 */
+      nativeTheme.themeSource = 'system';
     } finally {
       database.close();
     }
@@ -5093,8 +5177,8 @@ async function loadMainAppShellSettings(config: { baseUrl: string; apiToken: str
   try {
     const body = await loadStartupSettings(config);
     if (!body) return appShellSettings;
-    // 设置就绪后同步原生主题，后续窗口的首屏 CSS 无需再等待页面设置请求。
-    nativeTheme.themeSource = body.appearance === 'light' || body.appearance === 'dark' ? body.appearance : 'system';
+    // 设置就绪后同步原生主题，外观不提供应用内开关，始终跟随系统。
+    nativeTheme.themeSource = 'system';
     return {
       appLanguage: body.appLanguage === 'en-US' ? 'en-US' : 'zh-CN',
       webviewDebugEnabled: body.webviewDebugEnabled === true,

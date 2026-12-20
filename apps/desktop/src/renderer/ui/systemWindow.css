@@ -14,7 +14,7 @@ body:is([data-surface='system-window'], [data-surface='task-git-delivery'], [dat
   color: var(--astra-product-text);
   display: grid;
   flex: none;
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
   font-weight: 600;
   grid-template-columns: minmax(0, 1fr);
   min-block-size: var(--astra-system-titlebar-height);
@@ -93,7 +93,7 @@ body[data-system-window='git-commit'] .project-git-commit-dialog > main {
 }
 /* 更新弹窗沿用产品配色，正文和操作使用紧凑尺寸。 */
 body[data-system-window='git-update'] .project-git-update-dialog {
-  font-size: 13px;
+  font-size: var(--astra-text-ui);
 }
 body[data-system-window='git-update'] .project-git-update-dialog > main {
   min-block-size: 0;

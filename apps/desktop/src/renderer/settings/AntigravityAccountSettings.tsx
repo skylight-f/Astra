@@ -215,22 +215,17 @@ export function AntigravityAccountSettings({
           </Button>
         ) : null}
         {catalog?.status === 'verification_required' && catalog.verificationAvailable ? (
-          <Button variant="primary" busy={busyAction === 'verify'} disabled={!client || busy} onClick={() => void openVerification()}>
+          <Button variant="secondary" busy={busyAction === 'verify'} disabled={!client || busy} onClick={() => void openVerification()}>
             {zh ? '验证账号' : 'Verify account'}
           </Button>
         ) : null}
         {catalog?.status !== 'ready' && catalog?.status !== 'verification_required' ? (
-          <Button
-            variant={connecting ? 'secondary' : 'primary'}
-            aria-label={connecting ? undefined : zh ? '登录 Google' : 'Sign in with Google'}
-            disabled={!client || busy || checking || !catalog}
-            onClick={() => void changeAccount(connecting ? 'cancel' : 'login')}
-          >
+          <Button variant="secondary" aria-label={connecting ? undefined : zh ? '登录 Google' : 'Sign in with Google'} disabled={!client || busy || checking || !catalog} onClick={() => void changeAccount(connecting ? 'cancel' : 'login')}>
             {connecting ? (zh ? '取消登录' : 'Cancel sign-in') : onChooseModel ? (zh ? '登录 Google' : 'Sign in with Google') : zh ? '登录' : 'Sign in'}
           </Button>
         ) : null}
         {catalog?.status === 'ready' && onChooseModel && catalog.models.length > 0 ? (
-          <Button variant="primary" disabled={busy} busy={choosingModel} onClick={onChooseModel}>
+          <Button variant="secondary" disabled={busy} busy={choosingModel} onClick={onChooseModel}>
             {zh ? '选择模型' : 'Choose model'}
           </Button>
         ) : null}

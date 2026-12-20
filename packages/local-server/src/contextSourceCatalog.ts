@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { lstat, open, opendir, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, open, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ContextFragment } from './contextCompiler.js';
+import { invokeSourceHelper } from './nativeSourceHelper.js';
 
 export const defaultProjectDocumentPageBytes = 64 * 1024;
 export const maximumProjectDocumentPageBytes = 256 * 1024;
@@ -241,7 +242,17 @@ export class ContextSourceCatalog {
     if (projectRoot) {
       /** 只有真实项目根参与子目录索引，全局规则目录不充当项目目录。 */
       const projectPath = await canonicalRoot(projectRoot);
-      await collectAgentRulePaths(projectPath, projectPath, 0, indexed);
+      const scanned = await invokeSourceHelper<{ files: Array<{ relativePath: string; byteLength: number; modifiedAtMs: number }> }>({
+        operation: 'scan_agent_rules',
+        root: projectPath,
+        fileName: agentRulesFileName,
+        maxDepth: maximumAgentRuleScanDepth,
+        maxEntries: maximumAgentRuleScanEntries,
+        ignoredDirectories: [...ignoredAgentRuleDirectories],
+      });
+      for (const file of scanned.files) {
+        indexed.push({ relativePath: file.relativePath, byteLength: file.byteLength, modifiedAt: new Date(file.modifiedAtMs).toISOString(), sha256: null });
+      }
     }
     indexed.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
     if (!globalFile && !projectFile && indexed.length === 0) return { fragment: null, globalFile: null, projectFile: null, indexedRuleCount: 0 };
@@ -321,30 +332,6 @@ async function readRuleFile(root: ContextSourceRoot, relativePath: string): Prom
   const text = content.replace(/^\uFEFF/u, '').trim();
   if (text.length === 0) return null;
   return { relativePath, byteLength: after.size, modifiedAt: after.mtime.toISOString(), sha256: createHash('sha256').update(text, 'utf8').digest('hex'), content: text };
-}
-
-/** 递归收集更深层级的规则文件路径；只记录路径与时间，不读取正文。 */
-async function collectAgentRulePaths(rootPath: string, directory: string, nesting: number, output: AgentRuleFileSummary[]): Promise<void> {
-  if (output.length >= maximumAgentRuleScanEntries) return;
-  const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
-    if (errorCode(error) === 'ENOENT') return [];
-    throw error;
-  });
-  for (const entry of [...entries].sort((left, right) => left.name.localeCompare(right.name))) {
-    if (output.length >= maximumAgentRuleScanEntries) return;
-    if (entry.isSymbolicLink()) continue;
-    const absolute = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (nesting + 1 > maximumAgentRuleScanDepth || entry.name.startsWith('.') || ignoredAgentRuleDirectories.has(entry.name)) continue;
-      await collectAgentRulePaths(rootPath, absolute, nesting + 1, output);
-      continue;
-    }
-    // 根目录自己的规则文件已整份注入，索引只列更深层级，避免同一份内容出现两次。
-    if (nesting === 0) continue;
-    if (!entry.isFile() || entry.name !== agentRulesFileName) continue;
-    const status = await stat(absolute);
-    output.push({ relativePath: toPosixRelative(rootPath, absolute), byteLength: status.size, modifiedAt: status.mtime.toISOString(), sha256: null });
-  }
 }
 
 const supplementalDocumentPattern = /(?:^|_)(?:设计图|方案图|原型|可视化|截图|附录|补充)(?:_|\.|$)/iu;

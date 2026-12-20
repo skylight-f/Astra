@@ -60,6 +60,14 @@ enum Request {
         ignored_directories: Vec<String>,
         max_entries: usize,
     },
+    ScanAgentRules {
+        root: String,
+        file_name: String,
+        max_depth: usize,
+        max_entries: usize,
+        #[serde(default)]
+        ignored_directories: Vec<String>,
+    },
     SearchWorkspace {
         cwd: String,
         path: String,
@@ -103,6 +111,14 @@ struct ContentMatch {
 struct ScannedFile {
     name: String,
     relative_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRuleFile {
+    relative_path: String,
+    byte_length: u64,
+    modified_at_ms: f64,
 }
 
 struct HelperError {
@@ -258,6 +274,28 @@ fn execute(request: Request) -> Result<Value, HelperError> {
         } => {
             let root = canonical_root(&root)?;
             scan_files(&root, &ignored_directories, max_entries)
+        }
+        Request::ScanAgentRules {
+            root,
+            file_name,
+            max_depth,
+            max_entries,
+            ignored_directories,
+        } => {
+            let root = canonical_root(&root)?;
+            let ignored: HashSet<&str> = ignored_directories.iter().map(String::as_str).collect();
+            let mut files = Vec::new();
+            scan_agent_rules(
+                &root,
+                &root,
+                0,
+                max_depth,
+                max_entries,
+                &file_name,
+                &ignored,
+                &mut files,
+            )?;
+            Ok(json!({ "files": files }))
         }
         Request::SearchWorkspace {
             cwd,
@@ -917,6 +955,108 @@ fn scan_files(
         }
     }
     Ok(json!({ "files": files }))
+}
+
+fn scan_agent_rules(
+    root: &Path,
+    directory: &Path,
+    nesting: usize,
+    max_depth: usize,
+    max_entries: usize,
+    file_name: &str,
+    ignored: &HashSet<&str>,
+    output: &mut Vec<AgentRuleFile>,
+) -> Result<(), HelperError> {
+    if output.len() >= max_entries {
+        return Ok(());
+    }
+    let canonical = fs::canonicalize(directory).map_err(|error| {
+        HelperError::new(
+            "ASTRA_CONTEXT_SOURCE_ROOT_NOT_FOUND",
+            format!("目录不可读取：{error}"),
+        )
+    })?;
+    if !path_within(&canonical, root, true) {
+        return Err(HelperError::new(
+            "ASTRA_CONTEXT_SOURCE_PATH_INVALID",
+            "目录解析到了项目目录之外。",
+        ));
+    }
+    let mut entries: Vec<_> = fs::read_dir(&canonical)
+        .map_err(|error| {
+            HelperError::new(
+                "ASTRA_CONTEXT_SOURCE_ROOT_NOT_FOUND",
+                format!("目录不可读取：{error}"),
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            HelperError::new(
+                "ASTRA_CONTEXT_SOURCE_ROOT_NOT_FOUND",
+                format!("目录不可读取：{error}"),
+            )
+        })?;
+    entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+    for entry in entries {
+        if output.len() >= max_entries {
+            return Ok(());
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let file_type = entry.file_type().map_err(|error| {
+            HelperError::new(
+                "ASTRA_CONTEXT_SOURCE_ROOT_NOT_FOUND",
+                format!("无法读取文件信息：{error}"),
+            )
+        })?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let absolute = entry.path();
+        if file_type.is_dir() {
+            if nesting + 1 > max_depth || name.starts_with('.') || ignored.contains(name.as_str()) {
+                continue;
+            }
+            scan_agent_rules(
+                root,
+                &absolute,
+                nesting + 1,
+                max_depth,
+                max_entries,
+                file_name,
+                ignored,
+                output,
+            )?;
+            continue;
+        }
+        if nesting == 0 || !file_type.is_file() || name != file_name {
+            continue;
+        }
+        let metadata = fs::metadata(&absolute).map_err(|error| {
+            HelperError::new(
+                "ASTRA_CONTEXT_SOURCE_ROOT_NOT_FOUND",
+                format!("无法读取文件信息：{error}"),
+            )
+        })?;
+        let relative_path = absolute
+            .strip_prefix(root)
+            .map(|value| value.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| absolute.to_string_lossy().replace('\\', "/"));
+        let modified_at_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| {
+                duration.as_secs() as f64 * 1000.0
+                    + f64::from(duration.subsec_nanos()) / 1_000_000.0
+            })
+            .unwrap_or(0.0);
+        output.push(AgentRuleFile {
+            relative_path,
+            byte_length: metadata.len(),
+            modified_at_ms,
+        });
+    }
+    Ok(())
 }
 
 fn search_workspace(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { isInteractiveShellSession, interactiveTerminalInitialSize } from '@astra/shared';
 import type { AiRuntimeSession, AiRuntimeSessionStatus, AiRuntimeTerminalSnapshot, AstraRealtimeConnectionState, AstraRealtimeEvent, DashboardClient, ProjectRecord, StartRuntimeSessionRequest } from '../../apiClient.js';
@@ -11,13 +11,13 @@ import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { Button } from '../../ui/Button.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { TerminalPanes, useTerminalSplit } from './TerminalPanes.js';
-import { ProjectTerminalPaneList, TerminalTabs } from './TerminalTabs.js';
 import { observeTerminalTheme, terminalDisplayOptions } from './terminalPresentation.js';
 import { TerminalSearchBar, TerminalSearchButton, useTerminalSearch } from './TerminalSearch.js';
-import '../../commandCenter.css';
 
 /** 终端面板状态持久化存储键前缀。 */
 const TERMINAL_STATE_STORAGE_KEY_PREFIX = 'astra.terminal-panel-state.';
+const LazyTerminalTabs = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.TerminalTabs })));
+const LazyProjectTerminalPaneList = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.ProjectTerminalPaneList })));
 const maximumTerminalTabs = 8;
 const minimumTerminalHeightShare = 25;
 const maximumTerminalHeightShare = 70;
@@ -515,28 +515,30 @@ export function WorkspaceTerminal(props: {
                 }}
               />
               <header className="astra-terminal-toolbar">
-                <TerminalTabs
-                  sessions={sessions}
-                  activeId={selectedId}
-                  panelId={panelId}
-                  language={props.language}
-                  visible={open}
-                  starting={started && !closingId && !selected}
-                  newDisabled={newDisabled}
-                  closingId={closingId}
-                  closeDisabled={closeDisabled}
-                  groups={split.groups}
-                  group={split.group}
-                  onSplit={() => selected && void start(selected.id)}
-                  onDetach={() => {
-                    if (selected) split.separate(selected.id);
-                    search.focus();
-                  }}
-                  onFocusTerminal={search.focus}
-                  onSelect={setSelectedId}
-                  onNew={() => void start()}
-                  onClose={closeTab}
-                />
+                <Suspense fallback={null}>
+                  <LazyTerminalTabs
+                    sessions={sessions}
+                    activeId={selectedId}
+                    panelId={panelId}
+                    language={props.language}
+                    visible={open}
+                    starting={started && !closingId && !selected}
+                    newDisabled={newDisabled}
+                    closingId={closingId}
+                    closeDisabled={closeDisabled}
+                    groups={split.groups}
+                    group={split.group}
+                    onSplit={() => selected && void start(selected.id)}
+                    onDetach={() => {
+                      if (selected) split.separate(selected.id);
+                      search.focus();
+                    }}
+                    onFocusTerminal={search.focus}
+                    onSelect={setSelectedId}
+                    onNew={() => void start()}
+                    onClose={closeTab}
+                  />
+                </Suspense>
                 <TerminalSearchButton search={search} language={props.language} />
                 {selected ? (
                   <>
@@ -595,16 +597,18 @@ export function WorkspaceTerminal(props: {
                       )}
                     </TerminalPanes>
                     {split.group && (
-                      <ProjectTerminalPaneList
-                        sessions={split.panes}
-                        activeId={selectedId}
-                        language={props.language}
-                        closingId={closingId}
-                        closeDisabled={closeDisabled}
-                        onSelect={setSelectedId}
-                        onFocusTerminal={search.focus}
-                        onClose={closeTab}
-                      />
+                      <Suspense fallback={null}>
+                        <LazyProjectTerminalPaneList
+                          sessions={split.panes}
+                          activeId={selectedId}
+                          language={props.language}
+                          closingId={closingId}
+                          closeDisabled={closeDisabled}
+                          onSelect={setSelectedId}
+                          onFocusTerminal={search.focus}
+                          onClose={closeTab}
+                        />
+                      </Suspense>
                     )}
                   </div>
                 ) : (

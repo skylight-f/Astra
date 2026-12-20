@@ -8,6 +8,7 @@ import { TerminalIcon as TerminalGlyph } from '@phosphor-icons/react/dist/csr/Te
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import type { AiRuntimeSession } from '../../apiClient.js';
 import './terminal.css';
+import '../../commandCenter.css';
 import { Button } from '../../ui/Button.js';
 
 /** 标签只呈现真实会话状态，生命周期和权限由调用入口管理。 */

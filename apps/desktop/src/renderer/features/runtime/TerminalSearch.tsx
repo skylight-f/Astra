@@ -6,7 +6,6 @@ import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/di
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ArrowDownIcon as ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
-import './terminal.css';
 import { Button } from '../../ui/Button.js';
 
 /** 终端面板复用搜索状态，绑定和释放只针对现有 xterm 实例。 */

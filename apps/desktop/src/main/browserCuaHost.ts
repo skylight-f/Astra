@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ToolResult } from '@trycua/cua-driver';
-import { isBrowserCuaPointerMethod, type BrowserAutomationToolCall, type BrowserAutomationToolResult } from '@astra/local-server';
+import { isBrowserCuaPointerMethod } from '@astra/local-server/browser-automation';
+import type { BrowserAutomationToolCall, BrowserAutomationToolResult } from '@astra/local-server/browser-automation';
 import { BrowserCuaBridge, type BrowserCuaSurface } from './browserCuaBridge.js';
 import type { ComputerHost } from './computerHost.js';
 

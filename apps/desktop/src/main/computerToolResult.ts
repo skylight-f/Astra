@@ -1,5 +1,5 @@
 import type { ToolResult } from '@trycua/cua-driver';
-import type { BrowserAutomationContentItem } from '@astra/local-server';
+import type { BrowserAutomationContentItem } from '@astra/local-server/browser-automation';
 
 /** 保留原生结果与成功判定，只精简重复树并按 Astra 后台边界给出下一步。 */
 export function projectComputerToolResult(result: ToolResult): { contentItems: BrowserAutomationContentItem[]; success: boolean } {

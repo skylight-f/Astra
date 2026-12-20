@@ -1,7 +1,7 @@
 import { app, net, session } from 'electron';
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { applyNetworkProxyEnvironment } from '@astra/local-server';
+import { applyNetworkProxyEnvironment } from '@astra/local-server/network-proxy-runtime';
 import { networkProxyEnvironment, networkProxyFailureHeader, type NetworkProxyConnectionResult } from '@astra/shared';
 
 /** 单条网络请求及原生代理设置的最长等待时间，单位毫秒。 */

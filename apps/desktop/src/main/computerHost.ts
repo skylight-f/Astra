@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { ToolResult } from '@trycua/cua-driver';
-import type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server';
+import type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
 import type { AstraComputerPreview, AstraComputerSettings } from '@astra/shared';
 import type { MainCommandLedger, MainCommandRequest } from './mainCommandLedger.js';
 import { ComputerDriverProxy, type ComputerDriver, type ComputerControlEvent } from './computerDriverProxy.js';

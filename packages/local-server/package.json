@@ -168,6 +168,50 @@
     "./astra-data-layout": {
       "types": "./dist/astraDataLayout.d.ts",
       "import": "./dist/astraDataLayout.js"
+    },
+    "./browser-automation": {
+      "types": "./dist/browserAutomation.d.ts",
+      "import": "./dist/browserAutomation.js"
+    },
+    "./browser-automation-flow": {
+      "types": "./dist/browserAutomationFlow.d.ts",
+      "import": "./dist/browserAutomationFlow.js"
+    },
+    "./browser-frozen-contract": {
+      "types": "./dist/browserFrozenContract.d.ts",
+      "import": "./dist/browserFrozenContract.js"
+    },
+    "./conversation-resources": {
+      "types": "./dist/conversationResources.d.ts",
+      "import": "./dist/conversationResources.js"
+    },
+    "./conversation-store-migration": {
+      "types": "./dist/conversationStoreMigration.d.ts",
+      "import": "./dist/conversationStoreMigration.js"
+    },
+    "./input-suggestion-diagnostics": {
+      "types": "./dist/inputSuggestionDiagnostics.d.ts",
+      "import": "./dist/inputSuggestionDiagnostics.js"
+    },
+    "./model-pricing-document": {
+      "types": "./dist/modelPricingDocument.d.ts",
+      "import": "./dist/modelPricingDocument.js"
+    },
+    "./network-proxy-runtime": {
+      "types": "./dist/networkProxyRuntime.d.ts",
+      "import": "./dist/networkProxyRuntime.js"
+    },
+    "./read-only-validation": {
+      "types": "./dist/readOnlyValidation.d.ts",
+      "import": "./dist/readOnlyValidation.js"
+    },
+    "./security-core": {
+      "types": "./dist/securityCore.d.ts",
+      "import": "./dist/securityCore.js"
+    },
+    "./codex-finalization-ownership": {
+      "types": "./dist/codexFinalizationOwnership.d.ts",
+      "import": "./dist/codexFinalizationOwnership.js"
     }
   },
   "scripts": {

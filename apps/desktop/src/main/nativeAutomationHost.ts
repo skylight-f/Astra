@@ -1,6 +1,6 @@
 import { readPublicPricingPage } from './pricingPageReader.js';
-import type { BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server';
-import { createBrowserAutomationFlow, remainingBrowserAutomationTime } from '@astra/local-server';
+import type { BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
+import { createBrowserAutomationFlow, remainingBrowserAutomationTime } from '@astra/local-server/browser-automation-flow';
 
 interface NativeAutomationHostOptions {
   browser: BrowserAutomationPort;

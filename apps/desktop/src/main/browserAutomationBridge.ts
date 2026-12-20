@@ -1,9 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server';
+import type { BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
 import { closeLocalHttpServer } from './closeLocalHttpServer.js';
-import { browserAutomationDeadline, remainingBrowserAutomationTime } from '@astra/local-server';
+import { browserAutomationDeadline, remainingBrowserAutomationTime } from '@astra/local-server/browser-automation-flow';
 import { codexRemoteControlBootstrapTimeoutMs } from '@astra/ai-runtime';
 
 export interface DesktopBrowserAutomationBridge {

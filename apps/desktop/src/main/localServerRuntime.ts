@@ -7,16 +7,12 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createCodexRuntimeGenerationManager, inspectWindowsRuntimeIdentity, spawnDetachedWindowsRuntime, stopWindowsRuntimeIdentity } from '@astra/ai-runtime';
-import {
-  type BrowserAutomationPort,
-  createAstraDataLayout,
-  hasCodexFinalizationOwnershipClaim,
-  prepareUnifiedConversationStoreMigration,
-  type RunningAstraLocalServer,
-  startAstraLocalServer,
-  verifyReadOnlyValidationDescriptor,
-  type AstraDataLayout,
-} from '@astra/local-server';
+import type { BrowserAutomationPort } from '@astra/local-server/browser-automation';
+import { hasCodexFinalizationOwnershipClaim } from '@astra/local-server/codex-finalization-ownership';
+import { prepareUnifiedConversationStoreMigration } from '@astra/local-server/conversation-store-migration';
+import { verifyReadOnlyValidationDescriptor } from '@astra/local-server/read-only-validation';
+import { createAstraDataLayout, type AstraDataLayout } from '@astra/local-server/astra-data-layout';
+import type { RunningAstraLocalServer } from '@astra/local-server';
 import { type ReadOnlyValidationDescriptor, readOnlyValidationIdentity, type ReadOnlyValidationIdentity, redactUserFacingErrorDetails, sameReadOnlyValidationIdentity } from '@astra/shared';
 import { startDesktopBrowserAutomationBridge } from './browserAutomationBridge.js';
 import { createExecutionHostStopActiveCommandRequest } from './executionHostStopCommand.js';
@@ -677,6 +673,7 @@ export async function startOwnedDesktopLocalServer(options: StartDesktopLocalSer
   };
 
   async function launchServer(): Promise<RunningAstraLocalServer> {
+    const { startAstraLocalServer } = await import('@astra/local-server');
     const server = await startAstraLocalServer({
       distribution: astraDistribution,
       dbPath,

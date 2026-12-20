@@ -51,12 +51,10 @@ import {
   browserFrozenContractEntry,
   browserFrozenContractVersion,
   browserFrozenUnsupportedSurfaceKinds,
-  isConversationBrowserFileAllowed,
-  type BrowserAutomationContentItem,
-  type BrowserAutomationPort,
-  type BrowserAutomationToolCall,
   type BrowserFrozenContractEntry,
-} from '@astra/local-server';
+} from '@astra/local-server/browser-frozen-contract';
+import { isConversationBrowserFileAllowed } from '@astra/local-server/conversation-resources';
+import type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
 import { googleWorkspaceExportRequest, sanitizeBrowserArtifactName } from './browserArtifactExport.js';
 import { createSystemMainCommandEnvelope, type MainCommandLedger, type MainCommandRequest } from './mainCommandLedger.js';
 import { BrowserPasswordStore, browserPasswordOrigin } from './browserPasswords.js';

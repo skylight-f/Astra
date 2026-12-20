@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { ensurePrivatePathSync, openRegularFileNoFollow, publishFile, readPrivateFileSync } from '@astra/storage/platform-security';
-import type { SecretStore } from '@astra/local-server';
+import type { SecretStore } from '@astra/local-server/security-core';
 import type { AstraBrowserPasswordAccount, AstraBrowserPasswordImportPreview, AstraBrowserPasswordImportResult } from '@astra/shared';
 
 /** 沿用平台私有文件读取器的 4 MiB 上限，拒绝超限而不截断密码。 */

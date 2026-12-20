@@ -10,18 +10,9 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import {
-  browserFrozenContractEntries,
-  browserFrozenArgumentSchema,
-  browserFrozenContractEntry,
-  browserFrozenContractVersion,
-  browserFrozenUnsupportedSurfaceKinds,
-  browserAutomationDeadline,
-  remainingBrowserAutomationTime,
-  type BrowserAutomationContentItem,
-  type BrowserAutomationPort,
-  type BrowserAutomationToolCall,
-} from '@astra/local-server';
+import { browserFrozenContractEntries, browserFrozenArgumentSchema, browserFrozenContractEntry, browserFrozenContractVersion, browserFrozenUnsupportedSurfaceKinds } from '@astra/local-server/browser-frozen-contract';
+import { browserAutomationDeadline, remainingBrowserAutomationTime } from '@astra/local-server/browser-automation-flow';
+import type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
 import type { AstraBrowserSettings } from '@astra/shared';
 import { closeLocalHttpServer } from './closeLocalHttpServer.js';
 import { readClipboardEntries, readClipboardText, writeClipboardEntries, writeClipboardText } from './clipboardAccess.js';

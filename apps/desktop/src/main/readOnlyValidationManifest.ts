@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { inspectReadOnlyValidationManifest, verifyReadOnlyValidationDescriptor } from '@astra/local-server';
+import { inspectReadOnlyValidationManifest, verifyReadOnlyValidationDescriptor } from '@astra/local-server/read-only-validation';
 import type { ReadOnlyValidationDescriptor } from '@astra/shared';
 import { assertPrivatePathSync, windowsSecurityRequest } from '@astra/storage/platform-security';
 

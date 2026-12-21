@@ -829,7 +829,9 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
       invalidateCommandDefinitions(props.client);
       /** 迁移到其他项目后，当前项目目录不再保留该命令。 */
       const visibleInCurrentList = settings || saved.scope === 'global' || saved.projectId === props.project?.id;
-      definitionsQuery.set(visibleInCurrentList ? [saved, ...(definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id)] : (definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id));
+      definitionsQuery.set(
+        visibleInCurrentList ? [saved, ...(definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id)] : (definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id),
+      );
       void reloadCommands().catch(() => undefined);
       if (currentDefinitionsQuery.current !== definitionsQuery) return;
       setEditing(null);

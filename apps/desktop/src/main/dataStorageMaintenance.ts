@@ -592,7 +592,14 @@ export function runPendingDatabaseCompaction(layout: AstraDataLayout): Compactio
       const after = Number((database.prepare('PRAGMA freelist_count').get() as { freelist_count: number } | undefined)?.freelist_count ?? 0);
       const quick = (database.prepare('PRAGMA quick_check').get() as { quick_check: string } | undefined)?.quick_check;
       if (quick !== 'ok') throw new Error(`整理后数据库完整性检查失败：${quick ?? 'unknown'}`);
-      value = { state: 'completed', requestedAt, completedAt: new Date().toISOString(), freedBytes: Math.max(0, beforeBytes - Number(lstatSync(layout.database).size)), message: `freelist ${freelistCount} → ${after}`, ...(trigger ? { trigger } : {}) };
+      value = {
+        state: 'completed',
+        requestedAt,
+        completedAt: new Date().toISOString(),
+        freedBytes: Math.max(0, beforeBytes - Number(lstatSync(layout.database).size)),
+        message: `freelist ${freelistCount} → ${after}`,
+        ...(trigger ? { trigger } : {}),
+      };
     } finally {
       database.close();
     }

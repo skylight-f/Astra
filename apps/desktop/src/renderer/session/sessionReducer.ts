@@ -787,10 +787,7 @@ function summarizeTurnChangeSet(changeSet: TurnChangeSet): TurnChangeSet {
 }
 
 /** 按最近访问顺序裁剪变更集全文，保留列表与统计字段；摘要项仍可通过既有按需读取恢复全文。 */
-function boundChangeSetContent(
-  changeSets: Record<string, TurnChangeSet>,
-  accessOrder: readonly string[] | undefined,
-): { changeSets: Record<string, TurnChangeSet>; accessOrder: string[] } {
+function boundChangeSetContent(changeSets: Record<string, TurnChangeSet>, accessOrder: readonly string[] | undefined): { changeSets: Record<string, TurnChangeSet>; accessOrder: string[] } {
   const keys = Object.keys(changeSets);
   if (keys.length === 0) return { changeSets, accessOrder: [] };
   const known = (accessOrder ?? []).filter((key) => Object.hasOwn(changeSets, key));

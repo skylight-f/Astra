@@ -3491,11 +3491,7 @@ async function loadProjectGitRepositorySnapshot(cwd: string, includePatches: boo
     // porcelain 的首列空格是文件状态，不能 trim。
     runGit(context.topLevel, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all']).then((result) => result.stdout),
     // 一次读取同时取得汇总与暂存/未暂存分项，不再为摘要重复执行两份全量 diff。
-    includePatches
-      ? computeGitDiff(context.topLevel).catch(
-          (): GitDiffComputation => ({ summary: { isRepository: false, files: [], diffText: '', fileDiffs: [] }, unstagedDiffText: '', stagedDiffText: '' }),
-        )
-      : Promise.resolve(null),
+    includePatches ? computeGitDiff(context.topLevel).catch((): GitDiffComputation => ({ summary: { isRepository: false, files: [], diffText: '', fileDiffs: [] }, unstagedDiffText: '', stagedDiffText: '' })) : Promise.resolve(null),
     readGitStdout(context.topLevel, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']),
     readGitStdout(context.topLevel, ['tag', '--sort=-creatordate']),
     readGitStdout(context.topLevel, ['tag', '--points-at', 'HEAD', '--sort=-creatordate']),
@@ -4963,10 +4959,7 @@ function requireStashRef(value: string): string {
 /** 只读获取指定目录此刻所在的 Git 分支，供会话界面展示真实执行现场。 */
 export async function getGitWorkingContext(cwd: string): Promise<GitWorkingContext> {
   try {
-    const [, branchResult] = await Promise.all([
-      execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd }),
-      execFileAsync('git', ['branch', '--show-current'], { cwd }),
-    ]);
+    const [, branchResult] = await Promise.all([execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd }), execFileAsync('git', ['branch', '--show-current'], { cwd })]);
     const branch = branchResult.stdout.trim();
     return { isRepository: true, branch: branch || 'detached' };
   } catch {

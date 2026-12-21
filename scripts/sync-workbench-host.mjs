@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, verify } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { prepareAutomaticCandidate } from './prepare-automatic-release.mjs';
 
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 const git = (...args) => run('git', ...args);
@@ -45,26 +44,22 @@ if (waitTag !== null) {
 if (process.argv.includes('--publish')) {
   assert.equal(process.env.GITHUB_REPOSITORY, 'skylight-f/Astra');
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
-  const releases = JSON.parse(gh('api', 'repos/skylight-f/Astra/releases?per_page=100', '--paginate', '--slurp')).flat();
-  const result = prepareAutomaticCandidate({ root: process.cwd(), sourceSha: git('rev-parse', 'HEAD'), releases });
-  if (result.ready) {
-    git('push', 'origin', result.commit_sha + ':refs/heads/main');
-    gh(
-      'workflow',
-      'run',
-      'release.yml',
-      '--ref',
-      'develop',
-      '-f',
-      'publish_release=true',
-      '-f',
-      'commit_sha=' + result.commit_sha,
-      '-f',
-      'tag=' + result.tag,
-      '-f',
-      'require_apple_distribution=' + (process.env.REQUIRE_APPLE_DISTRIBUTION === 'true'),
-    );
-  }
+  // 由串行发行工作流统一准备候选，后端同步不提前写回版本。
+  gh(
+    'workflow',
+    'run',
+    'release.yml',
+    '--ref',
+    'develop',
+    '-f',
+    'publish_release=true',
+    '-f',
+    'prepare_version=true',
+    '-f',
+    'commit_sha=' + git('rev-parse', 'HEAD'),
+    '-f',
+    'require_apple_distribution=' + (process.env.REQUIRE_APPLE_DISTRIBUTION === 'true'),
+  );
 } else {
   const index = readIndex();
   const release = unpack(index.release, pinned.publisher);

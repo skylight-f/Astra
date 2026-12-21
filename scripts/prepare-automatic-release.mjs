@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { astraDistribution as distribution, releaseVersionPaths, releaseTag, versionFromReleaseTag } from './desktop-distribution.mjs';
-import { parseBoolean, requiredVersion, validateReleaseNotes } from './release-script-utils.mjs';
+import { parseBoolean, readReleaseIndex, requiredVersion, validateReleaseNotes } from './release-script-utils.mjs';
 
 const repositoryRoot = resolve(import.meta.dirname, '..');
 const sourceTrailer = 'Astra-Release-Source:';
@@ -17,21 +17,13 @@ function compareVersions(left, right) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
-/** 沿用 v 标签的版本序列；失败候选占用的版本也不能被新提交覆盖。 */
-export function selectAutomaticVersion(currentVersion, tags, notesExist) {
-  let version = requiredVersion(currentVersion);
-  const versions = tags.map(versionFromReleaseTag).filter(Boolean).sort(compareVersions);
-  const highest = versions.at(-1);
-  if (highest && compareVersions(version, highest) <= 0) {
-    const parts = highest.split('.').map(Number);
-    version = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
-  }
-  // 高于当前发行版本的手写说明用于下一次候选；当前及历史版本说明不覆盖。
-  while (compareVersions(version, requiredVersion(currentVersion)) <= 0 && notesExist(releaseTag(version))) {
-    const parts = version.split('.').map(Number);
-    version = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
-  }
-  return version;
+/** 只有远端标签和发行记录占用版本，未发布候选的说明文件不占号。 */
+export function selectAutomaticVersion(currentVersion, tags) {
+  const version = requiredVersion(currentVersion);
+  const highest = tags.map(versionFromReleaseTag).filter(Boolean).sort(compareVersions).at(-1);
+  if (!highest || compareVersions(version, highest) > 0) return version;
+  const [major, minor, patch] = highest.split('.').map(Number);
+  return `${major}.${minor}.${patch + 1}`;
 }
 
 export function automaticReleaseNotes(version, previousTag, changes = []) {
@@ -140,7 +132,7 @@ export function prepareAutomaticCandidate({ root, sourceSha, releases }) {
     return { ready: true, publish: true, ...candidate };
   }
   const reservedTags = [...tags.keys(), ...releases.map((release) => release.tag_name)];
-  const version = selectAutomaticVersion(packageVersion(root), reservedTags, (tag) => existsSync(resolve(root, 'releases', `${tag}.md`)));
+  const version = selectAutomaticVersion(packageVersion(root), reservedTags);
   const tag = releaseTag(version);
   const published = releases.filter((release) => !release.draft && !release.prerelease && versionFromReleaseTag(release.tag_name));
   published.sort((left, right) => compareVersions(versionFromReleaseTag(right.tag_name), versionFromReleaseTag(left.tag_name)));
@@ -159,15 +151,19 @@ export function prepareAutomaticCandidate({ root, sourceSha, releases }) {
   git(root, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com');
   git(root, 'add', '--', ...releaseVersionPaths, notesPath);
   git(root, 'diff', '--cached', '--check');
+  // 旧流程留下的未发布版本或手写版本已准备齐全时，直接构建当前提交。
+  if (!git(root, 'diff', '--cached', '--name-only')) return { ready: true, publish: true, commit_sha: sourceSha, tag };
   git(root, 'commit', '-m', `chore(release): ${tag}`, '-m', `${sourceTrailer} ${sourceSha}`);
   const commit = git(root, 'rev-parse', 'HEAD');
-  try {
-    git(root, 'push', 'origin', `HEAD:refs/heads/${distribution.releaseBranch}`);
-  } catch (error) {
-    const actual = git(root, 'ls-remote', 'origin', `refs/heads/${distribution.releaseBranch}`).split(/\s+/u)[0];
-    if (actual !== commit) throw new Error(`版本提交推送失败：${distribution.releaseBranch} 可能已更新，或分支规则不允许 Actions 写入；未强推。`, { cause: error });
-  }
-  return { ready: true, publish: true, commit_sha: commit, tag, source: sourceSha };
+  // 跨平台作业需要可检出的固定提交。只推本次运行的候选分支，打包成功后再快进发行分支。
+  const candidateRef = `refs/heads/astra-candidates/${commit}`;
+  git(root, 'push', 'origin', `HEAD:${candidateRef}`);
+  return { ready: true, publish: true, commit_sha: commit, tag, base_sha: sourceSha };
+}
+
+function prepareFromSource(sourceSha) {
+  const releases = readReleaseIndex((args) => execFileSync('gh', args, { encoding: 'utf8' }));
+  return prepareAutomaticCandidate({ root: repositoryRoot, sourceSha, releases });
 }
 
 function main() {
@@ -180,8 +176,7 @@ function main() {
     const origin = git(repositoryRoot, 'remote', 'get-url', 'origin');
     if (![`https://github.com/${distribution.repository}`, `https://github.com/${distribution.repository}.git`, `git@github.com:${distribution.repository}.git`].includes(origin)) throw new Error('origin 与发行仓库不一致。');
     if (process.env.ASTRA_AUTO_RELEASE === 'true') {
-      const releases = JSON.parse(execFileSync('gh', ['api', `repos/${distribution.repository}/releases?per_page=100`, '--paginate', '--slurp'], { encoding: 'utf8' })).flat();
-      result = prepareAutomaticCandidate({ root: repositoryRoot, sourceSha: event.after, releases });
+      result = prepareFromSource(event.after);
     } else {
       // 普通 develop 推送只构建原始提交，不递增版本、不写入分支、不创建公开发行。
       const commit = git(repositoryRoot, 'rev-parse', 'HEAD');
@@ -192,17 +187,22 @@ function main() {
     const publish = parseBoolean('publish_release', String(event.inputs?.publish_release ?? 'false'), false);
     const commit = git(repositoryRoot, 'rev-parse', 'HEAD');
     // 候选构建可在贡献者 fork 运行；公开发布仍要求显式绑定候选提交和标签。
+    const automatic = event.inputs?.prepare_version === 'true';
+    if (automatic && (!publish || process.env.GITHUB_REF !== `refs/heads/${distribution.releaseBranch}` || process.env.ASTRA_AUTO_RELEASE !== 'true' || event.inputs.tag))
+      throw new Error('自动准备版本仅接受发行分支上未指定标签的正式发布。');
     if (publish) {
       if (process.env.GITHUB_REPOSITORY !== distribution.repository) throw new Error('公开发布仓库与发行配置不一致。');
       if (!/^[a-f0-9]{40}$/u.test(event.inputs?.commit_sha ?? '') || event.inputs.commit_sha !== commit) throw new Error('公开发布要求显式填写与检出代码一致的 40 位提交。');
-      if (!event.inputs?.tag) throw new Error('公开发布要求显式填写目标标签。');
+      if (!automatic && !event.inputs?.tag) throw new Error('公开发布要求显式填写目标标签。');
     }
-    result = {
-      ready: true,
-      publish,
-      commit_sha: commit,
-      tag: event.inputs?.tag || releaseTag(packageVersion(repositoryRoot)),
-    };
+    result = automatic
+      ? prepareFromSource(commit)
+      : {
+          ready: true,
+          publish,
+          commit_sha: commit,
+          tag: event.inputs?.tag || releaseTag(packageVersion(repositoryRoot)),
+        };
   } else throw new Error('不支持的发布触发事件。');
   if (result.tag && !versionFromReleaseTag(result.tag)) throw new Error('发行标签格式不正确。');
   result.require_apple_distribution = parseBoolean('REQUIRE_APPLE_DISTRIBUTION', process.env.REQUIRE_APPLE_DISTRIBUTION, false);

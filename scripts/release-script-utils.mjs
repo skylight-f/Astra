@@ -114,3 +114,12 @@ export function sha256File(path) {
     stream.on('end', () => resolve(hash.digest('hex')));
   });
 }
+
+/** 按页只取发行决策需要的字段，避免历史附件和正文撑满子进程输出缓冲区。 */
+export function readReleaseIndex(runGh) {
+  const output = runGh(['api', `repos/${astraDistribution.repository}/releases?per_page=100`, '--paginate', '--jq', 'map({tag_name,draft,prerelease,published_at,html_url}) | @json']);
+  return output
+    .trim()
+    .split(/\r?\n/u)
+    .flatMap((page) => JSON.parse(page));
+}

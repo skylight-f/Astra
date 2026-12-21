@@ -13,6 +13,11 @@ on:
         description: 目标 Git tag；检查和打包通过后才创建
         required: false
         default: ''
+      prepare_version:
+        description: 从 develop 的固定源码提交自动准备版本，供后端同步使用
+        required: false
+        type: boolean
+        default: false
       publish_release:
         description: 发布 GitHub Release 并同步 Homebrew Tap
         required: true
@@ -65,6 +70,7 @@ jobs:
       ready: ${{ steps.candidate.outputs.ready }}
       publish: ${{ steps.candidate.outputs.publish }}
       commit_sha: ${{ steps.candidate.outputs.commit_sha }}
+      base_sha: ${{ steps.candidate.outputs.base_sha }}
       tag: ${{ steps.candidate.outputs.tag }}
       require_apple_distribution: ${{ steps.candidate.outputs.require_apple_distribution }}
     steps:
@@ -85,9 +91,9 @@ jobs:
         run: node scripts/prepare-automatic-release.mjs
 
   backup-main:
-    # 版本提交由 Actions 写回，不会再次触发 push。读取此刻的 develop，普通推送只允许快进。
-    needs: candidate
-    if: ${{ !cancelled() && github.event_name == 'push' && github.repository == 'skylight-f/Astra' && !github.event.deleted }}
+    # 打包失败时仅备份源码，成功时包含已写回的版本提交。
+    needs: publish
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.prepare_version) && github.repository == 'skylight-f/Astra' && !github.event.deleted }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +111,7 @@ jobs:
     outputs:
       publish: ${{ needs.candidate.outputs.publish }}
       commit_sha: ${{ needs.candidate.outputs.commit_sha }}
+      base_sha: ${{ needs.candidate.outputs.base_sha }}
       tag: ${{ needs.candidate.outputs.tag }}
       require_apple_distribution: ${{ needs.candidate.outputs.require_apple_distribution }}
       release_branch: ${{ steps.distribution.outputs.release_branch }}
@@ -129,6 +136,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ needs.candidate.outputs.commit_sha }}
+          RELEASE_BASE: ${{ needs.candidate.outputs.base_sha }}
           RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
           REQUIRE_APPLE_DISTRIBUTION: ${{ needs.candidate.outputs.require_apple_distribution }}
           CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
@@ -149,8 +157,12 @@ jobs:
             echo "检出提交与候选提交不一致：expected=$RELEASE_COMMIT actual=$(git rev-parse HEAD)" >&2
             exit 1
           fi
-          if [ "$(git ls-remote origin refs/heads/${{ steps.distribution.outputs.release_branch }} | awk '{print $1}')" != "$RELEASE_COMMIT" ]; then
-            echo '公开发布候选必须精确等于发行分支，拒绝发布漂移或未推送提交。' >&2
+          if [ -n "$RELEASE_BASE" ] && [ "$(git show -s --format=%P HEAD)" != "$RELEASE_BASE" ]; then
+            echo '自动候选必须是源码提交的直接后继。' >&2
+            exit 1
+          fi
+          if [ "$(git ls-remote origin refs/heads/${{ steps.distribution.outputs.release_branch }} | awk '{print $1}')" != "${RELEASE_BASE:-$RELEASE_COMMIT}" ]; then
+            echo '发行分支与固定源码或手动候选不一致。' >&2
             exit 1
           fi
           node scripts/distribution-config.mjs --check-version
@@ -358,6 +370,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       RELEASE_COMMIT: ${{ needs.preflight.outputs.commit_sha }}
+      RELEASE_BASE: ${{ needs.preflight.outputs.base_sha }}
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
     steps:
       - name: 检出固定发布候选
@@ -391,7 +404,8 @@ jobs:
           node scripts/distribution-config.mjs --manifest dist/astra-release-manifest.json --check-version
           node scripts/assemble-windows-release.mjs dist
           node scripts/publish-release-assets.mjs dist --check-only
-          if [ "$(git ls-remote origin refs/heads/${{ needs.preflight.outputs.release_branch }} | awk '{print $1}')" != "$RELEASE_COMMIT" ]; then
+          remote_head="$(git ls-remote origin refs/heads/${{ needs.preflight.outputs.release_branch }} | awk '{print $1}')"
+          if [ "$remote_head" != "${RELEASE_BASE:-$RELEASE_COMMIT}" ] && [ "$remote_head" != "$RELEASE_COMMIT" ]; then
             echo '构建期间发行分支已变化，请重新选择发布候选。' >&2
             exit 1
           fi
@@ -412,7 +426,12 @@ jobs:
           git config user.name 'Astra Release Bot'
           git config user.email 'actions@users.noreply.github.com'
           git tag -a "$RELEASE_TAG" "$RELEASE_COMMIT" -m "$APP_NAME $RELEASE_TAG"
-          git push origin "refs/tags/$RELEASE_TAG"
+          if [ -n "$RELEASE_BASE" ]; then
+            # 分支已前进或标签被占用时，两者都不写入。
+            git push --atomic origin "$RELEASE_COMMIT:refs/heads/${{ needs.preflight.outputs.release_branch }}" "refs/tags/$RELEASE_TAG"
+          else
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
       - name: 发布或核对 GitHub Release
         run: |
           version="$(node -p "require('./package.json').version")"
@@ -454,3 +473,20 @@ jobs:
           git add "Casks/$HOMEBREW_CASK.rb"
           git commit -m "更新 $APP_NAME $(ruby -ne 'puts $1 if $_ =~ /version \"([^\"]+)\"/' "Casks/$HOMEBREW_CASK.rb") Cask"
           git push origin HEAD:main
+
+  cleanup-candidate:
+    needs: [candidate, preflight, verify, package-mac, package-windows, publish]
+    if: ${{ always() && needs.candidate.outputs.base_sha != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 仅清理本次自动生成的候选分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.candidate.outputs.commit_sha }}
+        run: |
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          ref="heads/astra-candidates/$COMMIT"
+          actual="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/$ref" --jq '.[].object.sha')"
+          if [ "$actual" = "$COMMIT" ]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/$ref"
+          fi

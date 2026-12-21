@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { commandFailureDetail, commandResultSucceeded, releaseRemoteReadAttempts, releaseRemoteReadTimeoutMs, runRemoteReadWithRetrySync } from './release-remote-read.mjs';
 import { ReleasePublicationUnconfirmedError, releasePublicationUnconfirmedExitCode, releaseWorkflowQueueWaitLimitMs } from './release-workflow-wait-policy.mjs';
-import { parseBoolean } from './release-script-utils.mjs';
+import { parseBoolean, readReleaseIndex } from './release-script-utils.mjs';
 
 const repositoryRoot = resolve(import.meta.dirname, '..');
 const repository = astraDistribution.repository;
@@ -370,8 +370,7 @@ function assertGitHubAuthentication() {
 }
 
 function readLatestStableRelease() {
-  const pages = JSON.parse(gh(['api', `repos/${repository}/releases?per_page=100`, '--paginate', '--slurp']));
-  const releases = pages.flat().filter((release) => !release.draft && !release.prerelease && versionFromReleaseTag(release.tag_name));
+  const releases = readReleaseIndex(gh).filter((release) => !release.draft && !release.prerelease && versionFromReleaseTag(release.tag_name));
   releases.sort((left, right) => {
     const a = versionFromReleaseTag(left.tag_name).split('.').map(Number);
     const b = versionFromReleaseTag(right.tag_name).split('.').map(Number);

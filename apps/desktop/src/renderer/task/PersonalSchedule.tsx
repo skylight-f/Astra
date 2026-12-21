@@ -58,8 +58,8 @@ const daysWidth = (from: number, to: number) => {
 const tint = (index: number) => ({ '--ps-color': ['var(--astra-accent)', '#16877c', '#8155cc', '#bc7026', '#3378b9'][index % 5] }) as CSSProperties;
 function difference(data: ScheduleData, item: ScheduleItem, work: Work[]): ScheduleData {
   const entries = { ...data.entries };
-  if (!entries[item.id]?.manual && work.length === 1 && !work[0].project && !hasPlannedWork(work[0])) delete entries[item.id];
-  else entries[item.id] = { ...entries[item.id], item, work };
+  if (!item.remotePlan && !entries[item.id]?.manual && work.length === 1 && !work[0].project && !hasPlannedWork(work[0])) delete entries[item.id];
+  else entries[item.id] = { ...entries[item.id], item, work, cleared: !work.some(hasPlannedWork) };
   return { ...data, entries };
 }
 export function PersonalSchedule({ zh, items, projects, schedule, directory, identity, scopeFields, loading }: Props) {
@@ -292,6 +292,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
       Object.keys(work.hours)
         .map(Number)
         .sort((a, b) => a - b)[0] ??
+      work.start ??
       (today >= weekStart && today <= weekEnd ? today : weekStart);
     setDialog({ type: 'edit', item, work, day });
   }
@@ -383,13 +384,17 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     const warn = warnings(item, work);
     setPreview({ next: difference(data, item, work), left: event.clientX, top, label: dateLabel(range.start) + ' – ' + dateLabel(range.end) + (warn.length ? ' · ' + warn[0] : ''), warn: !!warn.length });
   }
+  function estimateLabel(item: ScheduleItem) {
+    return item.estimate == null ? '' : (zh ? '预计 ' : 'Est. ') + formatHours(item.estimate);
+  }
   function bar(item: ScheduleItem, works: Work[], summary: boolean) {
     const range = span(works);
     if (!range || range.end < dateRange.start || range.start > dateRange.end) return null;
     const { start, end } = range;
     const name = summary || !works[0].project ? item.title : workName(works[0], projects, zh);
     const total = works.reduce((sum, w) => sum + Object.values(w.hours).reduce((a, b) => a + b, 0), 0);
-    const label = name + ' · ' + dateLabel(start) + ' – ' + dateLabel(end) + ' · ' + formatHours(total);
+    const estimate = summary || !works[0].project ? estimateLabel(item) : '';
+    const label = [name, dateLabel(start) + ' – ' + dateLabel(end), estimate, total > 0 && formatHours(total)].filter(Boolean).join(' · ');
     const handle = (mode: 'start' | 'end') => {
       if (!days.includes(range[mode]) && !(gesture.current?.mode === mode && gesture.current.item.id === item.id)) return null;
       const text = mode === 'start' ? (zh ? '开始日期' : 'Start date') : zh ? '结束日期' : 'End date';
@@ -427,7 +432,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
             if (!suppress.current || !e.detail) edit(item, works[0], e.detail ? dayAt(e.clientX) : undefined);
           }}
         >
-          {total > 0 && <span>{formatHours(total)}</span>}
+          {total > 0 ? <span>{formatHours(total)}</span> : estimate && <span>{estimate}</span>}
         </button>
         {handle('start')}
         {handle('end')}
@@ -443,6 +448,10 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     const planned = works.filter(hasPlannedWork).length;
     const progress = !planned ? (zh ? '尚未排期' : 'Unscheduled') : planned === works.length ? (zh ? '全部已排期' : 'Fully scheduled') : (zh ? '已排期 ' : 'Scheduled ') + planned + '/' + works.length;
     const dates = w.start == null ? (item.complete ? (zh ? '已完成' : 'Completed') : zh ? '待安排' : 'Pending') : dateLabel(w.start) + (w.end !== w.start && w.end != null ? ' – ' + dateLabel(w.end) : '');
+    const details = item.remotePlan
+      ? [item.code, estimateLabel(item), dateLabel(item.start!) + ' – ' + dateLabel(item.end!), item.complete ? (zh ? '已完成' : 'Completed') : progress, item.priority]
+      : [item.code, estimateLabel(item), item.priority, item.complete ? (zh ? '已完成' : 'Completed') : progress, item.end != null ? (zh ? '截止 ' : 'Due ') + dateLabel(item.end) : ''];
+    const description = details.filter(Boolean).join(' · ');
     const color = child
       ? w.project === sharedWork
         ? 2
@@ -461,7 +470,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
               {child ? (
                 <small>{w.project ? dates : (zh ? '归属待确认 · ' : 'Review assignment · ') + dates}</small>
               ) : (
-                <small>{[item.code, item.priority, item.complete ? (zh ? '已完成' : 'Completed') : progress, item.end != null ? (zh ? '截止 ' : 'Due ') + dateLabel(item.end) : ''].filter(Boolean).join(' · ')}</small>
+                <small title={description}>{description}</small>
               )}
             </span>
           </button>
@@ -577,7 +586,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
         <div
           className="ps-board"
           ref={board}
-          style={{ '--ps-columns': gridTemplate } as CSSProperties}
+          style={{ '--ps-columns': gridTemplate, '--ps-days-width': days.length * weekdayWidth + 'px' } as CSSProperties}
           onScroll={handleBoardScroll}
           onPointerMove={(e) => movement(e, false)}
           onPointerUp={(e) => movement(e, true)}

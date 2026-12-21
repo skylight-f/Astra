@@ -599,7 +599,7 @@ function normalizePlanItems(kind: ZentaoLinkKind, rows: Record<string, unknown>[
     const storyId = kind === 'story' ? undefined : nestedIdentity(row, ['story', 'storyID', 'storyId']).id;
     const endDate = firstText(row, ['deadline'])?.slice(0, 10);
     const deadline = normalizeTaskSchedule({ startDate: endDate, endDate })?.endDate;
-    const start = firstText(row, ['estStarted'])?.slice(0, 10);
+    const start = firstText(row, kind === 'task' ? ['estStarted', 'estStart', 'started'] : ['estStarted'])?.slice(0, 10);
     const startDate = normalizeTaskSchedule({ startDate: start, endDate: start })?.startDate;
     const schedule = normalizeTaskSchedule({ startDate, endDate: deadline });
     items.set(item.objectId, {
@@ -612,6 +612,7 @@ function normalizePlanItems(kind: ZentaoLinkKind, rows: Record<string, unknown>[
       storyTitle: kind === 'story' ? undefined : (firstText(row, ['storyTitle']) ?? undefined),
       startDate,
       deadline,
+      estimate: kind === 'task' ? remoteHours(row.estimate) : undefined,
       schedule: schedule ?? undefined,
     });
   }

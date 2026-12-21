@@ -12,13 +12,15 @@ export type ScheduleItem = {
   groupName: string;
   start?: number;
   end?: number;
+  estimate?: number;
+  remotePlan?: boolean;
   complete: boolean;
   priority: string;
   codeProject?: string;
   relatedProjects?: string[];
 };
 export type Work = { project: string; hours: Record<number, number>; start?: number; end?: number };
-export type Allocation = { item: ScheduleItem; work: Work[]; manual?: boolean };
+export type Allocation = { item: ScheduleItem; work: Work[]; manual?: boolean; cleared?: boolean };
 export type ScheduleData = { limit: number; ignored: Record<string, string>; entries: Record<string, Allocation> };
 export const sharedWork = ':integration';
 const key = 'astra:personal-schedule:v1';
@@ -189,6 +191,10 @@ export function workFor(item: ScheduleItem, data: ScheduleData): Work[] {
   }
   const work = [...projects].map((project) => assigned.find((w) => w.project === project) ?? { project, hours: {} });
   const original = rows.find((w) => !w.project);
+  // 禅道只给出任务总预计，不能据此推断每天或每个项目的个人投入。
+  if (item.remotePlan && !item.complete && !saved?.cleared && !rows.some(hasPlannedWork) && work.length <= 1) {
+    return [{ project: work[0]?.project ?? '', start: item.start, end: item.end, hours: {} }];
+  }
   if (!work.length) return [original ?? { project: '', hours: {} }];
   if (original && hasPlannedWork(original)) {
     // 旧数据仅在唯一代码项目没有独立投入时继承，其他情况等待显式归属。
@@ -299,6 +305,8 @@ export function buildScheduleItems(
       kind: r.kind === 'story' ? 'requirement' : r.kind === 'bug' ? 'defect' : 'task',
       title: existing?.title ?? r.title,
       priority: existing?.priority || r.priority,
+      estimate: r.estimate,
+      remotePlan: r.kind === 'task' && !!r.schedule,
       start: day(r.startDate ?? r.schedule?.startDate) ?? existing?.start,
       end: day(r.deadline ?? r.schedule?.endDate) ?? existing?.end,
       complete: ['closed', 'done', 'cancel', 'resolved'].includes(r.status) || Boolean(existing?.complete),

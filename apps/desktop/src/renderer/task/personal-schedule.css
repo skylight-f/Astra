@@ -204,8 +204,7 @@
   color: var(--astra-danger, #d76835);
 }
 .ps-lane {
-  width: max-content;
-  min-width: 100%;
+  min-width: max(100%, calc(var(--label) + var(--ps-days-width)));
 }
 .ps-board {
   container-type: inline-size;

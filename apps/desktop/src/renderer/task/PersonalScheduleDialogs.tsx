@@ -208,7 +208,7 @@ export function PersonalScheduleDialog(p: Props) {
     );
   const target = taskScheduleDay(date);
   const existing = work.hours[day];
-  const next = target == null ? [] : all.map((w) => (w === work ? setHours(w, target, Number(hours), day) : w));
+  const next = target == null ? [] : all.map((w) => (w === work ? setHours(w, target, Number(hours), existing == null ? undefined : day) : w));
   const valid = target != null && Number(hours) > 0 && validHours(next);
   return (
     <Panel

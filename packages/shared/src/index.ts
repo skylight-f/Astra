@@ -829,6 +829,7 @@ export interface ZentaoPlanItem extends ZentaoRemoteItemSummary<ZentaoLinkKind> 
   statusLabel?: string;
   storyId?: string;
   storyTitle?: string;
+  estimate?: number;
   startDate?: string;
   deadline?: string;
   schedule?: import('./taskSchedule.js').TaskSchedule;

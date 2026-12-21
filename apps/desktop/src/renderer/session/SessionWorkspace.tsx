@@ -138,7 +138,7 @@ import { SessionQuickActionsCard } from './SessionQuickActionsCard.js';
 import type { SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
 import { conversationDisplayTitle } from './conversationDisplayTitle.js';
 import { conversationRuntimePreferenceKind, readConversationRuntimePreferences, writeConversationRuntimePreferences } from './conversationRuntimePreferences.js';
-import { readProjectModelPreferences, singleConversationSkill, writeProjectConversationPreferences, writeProjectModelPreferences } from './projectModelPreferences.js';
+import { readProjectModelPreferences, readProjectPermissionMode, singleConversationSkill, writeProjectConversationPreferences, writeProjectModelPreferences } from './projectModelPreferences.js';
 import { readProjectConversationCreationPreferences, writeProjectConversationCreationPreferences, type ProjectConversationCreationPreferences } from './projectConversationCreationPreferences.js';
 import { contextCapacitySelectionAllowed } from './contextCapacitySelection.js';
 import { hasAvailableConversationModel, inputSuggestionModelRef, resolveModelCapability } from './modelSelection.js';
@@ -3690,7 +3690,8 @@ export function NewConversationComposer(props: {
     const remembered = readProjectModelPreferences(browserConversationStorage(), projectId);
     setSelectedModelId(remembered?.model ?? '');
     setSelectedEffort(remembered?.effort ?? '');
-    setPermissionMode(remembered?.permissionMode ?? 'auto');
+    /** 权限跟随项目最近一次使用，与模型无关。 */
+    setPermissionMode(readProjectPermissionMode(browserConversationStorage(), projectId) ?? 'auto');
     setCollaborationMode(remembered?.workMode ?? 'default');
     setServiceTierSelection(remembered?.serviceTier ?? { type: 'standard' });
     setContextCapacityTokens(remembered?.contextCapacityTokens ?? null);
@@ -3784,7 +3785,7 @@ export function NewConversationComposer(props: {
     }
   }, [contextCapacityTokens, props.language, props.owner?.projectId, runtimeProjectId, selectedEffort, selectedModel, selectedModelId, setLocalError]);
 
-  /** 切换模型时恢复该项目中此模型的执行选项。 */
+  /** 切换模型时恢复该项目中此模型的执行选项；权限跟随项目，不随模型切换改变。 */
   function changeNewConversationModel(value: string, models: ReadonlyArray<CodexConversationCapabilities['models'][number]> = modelPresentation.models): void {
     /** 目录提供模型完整身份及其可用能力。 */
     const nextModel = resolveModelCapability(models, value);
@@ -3802,7 +3803,7 @@ export function NewConversationComposer(props: {
     setSelectedEffort(remembered && nextModel?.supportedReasoningEfforts.includes(remembered.effort) ? remembered.effort : (nextModel?.defaultReasoningEffort ?? nextModel?.supportedReasoningEfforts[0] ?? ''));
     setServiceTierSelection(normalizeServiceTierSelection(remembered?.serviceTier ?? { type: 'standard' }, nextModel).selection);
     setContextCapacityTokens(remembered?.contextCapacityTokens ?? null);
-    setPermissionMode(remembered?.permissionMode ?? 'auto');
+    // 权限跟随项目而不是模型，切换模型只恢复推理强度、速度、容量和协作模式，不改写用户当前的权限选择。
     setCollaborationMode(remembered?.workMode ?? 'default');
   }
 
@@ -3983,16 +3984,21 @@ export function NewConversationComposer(props: {
           const storage = browserConversationStorage();
           /** 同模型的推送工作区与对话配置使用同一条记录。 */
           const remembered = readProjectModelPreferences(storage, props.owner.projectId, selectedModel.id);
-          writeProjectModelPreferences(storage, props.owner.projectId, {
-            model: selectedModel.id,
-            effort: selectedEffort,
-            serviceTier: serviceTierSelection,
-            contextCapacityTokens,
-            workMode: collaborationMode,
+          /** 本次使用的权限记为项目最近使用的权限，供该项目之后的会话和推送恢复。 */
+          writeProjectModelPreferences(
+            storage,
+            props.owner.projectId,
+            {
+              model: selectedModel.id,
+              effort: selectedEffort,
+              serviceTier: serviceTierSelection,
+              contextCapacityTokens,
+              workMode: collaborationMode,
+              skillId: singleConversationSkill({ skillReferences, pluginReferences }) ?? remembered?.skillId ?? '',
+              ...(remembered?.workspaceMode ? { workspaceMode: remembered.workspaceMode } : {}),
+            },
             permissionMode,
-            skillId: singleConversationSkill({ skillReferences, pluginReferences }) ?? remembered?.skillId ?? '',
-            ...(remembered?.workspaceMode ? { workspaceMode: remembered.workspaceMode } : {}),
-          });
+          );
         } catch (error) {
           recordSystemMessage(systemScope, error, 'conversation_start', '会话已创建，但配置记忆保存失败。');
         }

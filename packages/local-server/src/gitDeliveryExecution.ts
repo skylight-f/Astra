@@ -46,7 +46,7 @@ import {
 import {
   discoverGitRepositories,
   executeProjectGitAction,
-  getProjectGitRepositorySnapshot,
+  getProjectGitRepositorySnapshotFresh,
   getGitBranchHead,
   getGitRepositoryContext,
   getGitCommonDirectory,
@@ -937,8 +937,8 @@ export class GitDeliveryExecution {
       }
       /** 核对当前 Git 事实并保存观察，不把状态干净误认为原写入成功。 */
       const observed = context
-        ? await getProjectGitRepositorySnapshot(context.path)
-            .catch(() => getProjectGitRepositorySnapshot(context.repositoryPath ?? context.path))
+        ? await getProjectGitRepositorySnapshotFresh(context.path)
+            .catch(() => getProjectGitRepositorySnapshotFresh(context.repositoryPath ?? context.path))
             .then((current) => ({ branch: current.branch, headSha: current.headSha, clean: current.clean, conflictFiles: current.conflictFiles }))
             .catch(() => null)
         : null;
@@ -1006,7 +1006,7 @@ export class GitDeliveryExecution {
           })
         : null;
     const actualPath = taskSnapshot?.worktreePath && !['merged', 'reclaimed'].includes(taskSnapshot.state) ? taskSnapshot.worktreePath : taskSnapshot ? context.repositoryPath! : context.path;
-    const actual = await getProjectGitRepositorySnapshot(actualPath);
+    const actual = await getProjectGitRepositorySnapshotFresh(actualPath);
     const snapshot = taskSnapshot
       ? {
           ...actual,

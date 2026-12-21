@@ -431,6 +431,8 @@ function OpenProjectSlots(props: ProjectWorkspaceNavigationProps & { project: Pr
   );
   /** 顶部允许并列打开多个项目槽位；点击标签直接切换项目。 */
   const projectSlotSequenceRef = useRef(1);
+  /** 关闭当前槽位时等待切换完成再移除，避免同步补槽逻辑把刚关闭的项目又加回。 */
+  const pendingCloseSlotRef = useRef<{ slotId: string; projectId: string; replacementProjectId: string } | null>(null);
   const slotListRef = useRef<HTMLElement>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const projectStatuses = useMemo(() => summarizeProjectConversationStatuses(props.conversationGroups, props.conversationStates, props.language), [props.conversationGroups, props.conversationStates, props.language]);
@@ -504,12 +506,25 @@ function OpenProjectSlots(props: ProjectWorkspaceNavigationProps & { project: Pr
     const closingSlot = closingIndex >= 0 ? projectSlots[closingIndex] : undefined;
     if (!closingSlot) return;
     const nextSlots = projectSlots.filter((slot) => slot.id !== slotId);
-    setProjectSlots(nextSlots);
-    if (closingSlot.projectId !== props.project.id) return;
+    if (closingSlot.projectId !== props.project.id) {
+      setProjectSlots(nextSlots);
+      return;
+    }
     const replacementSlot = nextSlots[closingIndex] ?? nextSlots[closingIndex - 1];
     const replacementProject = replacementSlot ? props.projects.find((project) => project.id === replacementSlot.projectId) : undefined;
-    if (replacementProject) props.onSelectProject(replacementProject);
+    if (!replacementProject) return;
+    /** 切换项目可能是异步读取会话；等当前项目真正变化后再移除旧槽位。 */
+    pendingCloseSlotRef.current = { slotId, projectId: closingSlot.projectId, replacementProjectId: replacementProject.id };
+    props.onSelectProject(replacementProject);
   };
+  /** 当前项目切换离开后，完成此前请求的当前槽位关闭。 */
+  useEffect(() => {
+    const pending = pendingCloseSlotRef.current;
+    if (!pending || props.project.id === pending.projectId) return;
+    pendingCloseSlotRef.current = null;
+    if (props.project.id !== pending.replacementProjectId) return;
+    setProjectSlots((current) => current.filter((slot) => slot.id !== pending.slotId));
+  }, [props.project.id]);
   const moveSlot = (id: string, targetId: string) => {
     setProjectSlots((current) => {
       const from = current.findIndex((slot) => slot.id === id);

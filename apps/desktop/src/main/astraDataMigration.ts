@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createLegacyFlatAstraDataLayout, createAstraDataLayout, type AstraDataLayout } from '@astra/local-server/astra-data-layout';
 import { prepareAstraDataRootIdentity, withAstraDataRootPreparationLock, type ExpectedAstraDataRootIdentity, type AstraDataRootIdentityMarker } from './dataRootIdentity.js';
 import { canonicalizeAstraDataRootPath } from './astraDataRootPath.js';
-import { pruneStaleUpdateDownloads, runPendingDatabaseCompaction } from './dataStorageMaintenance.js';
+import { pruneStaleUpdateDownloads, requestDatabaseCompactionWhenReclaimable, runPendingDatabaseCompaction } from './dataStorageMaintenance.js';
 
 export type AstraDataPreparationStatus = 'initialized' | 'already-layered' | 'migrated' | 'legacy-host-active';
 
@@ -161,6 +161,12 @@ function prepareAstraDataRootWithoutLock(root: string, legacyRoots: readonly str
       runPendingDatabaseCompaction(layered);
     } catch (error) {
       console.warn('Astra 数据库整理状态写入失败。', error);
+    }
+    // 空闲页超过阈值时自动登记下次启动的整理，不再依赖用户手动触发；失败不阻断启动。
+    try {
+      requestDatabaseCompactionWhenReclaimable(layered);
+    } catch (error) {
+      console.warn('Astra 数据库整理自动登记未执行。', error);
     }
     // 正常分层目录已经完成过迁移校验；每次启动再全库 quick_check 会随历史数据线性变慢。
     // SQLite 打开、迁移和业务读写仍会显式报错，完整校验保留给迁移、维护与正式发布验证。

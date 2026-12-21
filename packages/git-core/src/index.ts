@@ -3428,17 +3428,74 @@ export async function getGitStatus(cwd: string): Promise<GitStatusSummary> {
 }
 
 /** 读取本机仓库状态；交付列表可省略补丁，正文按选中文件另读。 */
-export async function getProjectGitRepositorySnapshot(cwd: string, includePatches = true, repositoryContext?: GitRepositoryContext): Promise<ProjectGitRepositorySnapshot> {
+interface ProjectGitSnapshotCacheEntry {
+  expiresAt: number;
+  value: ProjectGitRepositorySnapshot;
+}
+
+/** 工作台按目录监听刷新时合并短时间内的重复快照读取。 */
+const projectGitSnapshotCacheTtlMs = 3_000;
+const projectGitSnapshotCacheLimit = 16;
+const projectGitSnapshotCache = new Map<string, ProjectGitSnapshotCacheEntry>();
+const projectGitSnapshotInFlight = new Map<string, Promise<ProjectGitRepositorySnapshot>>();
+
+function rememberProjectGitSnapshot(cacheKey: string, value: ProjectGitRepositorySnapshot): void {
+  const now = Date.now();
+  // 快照可能携带大补丁正文，先清理过期项并限制总量，避免缓存本身常驻内存。
+  for (const [key, entry] of projectGitSnapshotCache) {
+    if (entry.expiresAt <= now) projectGitSnapshotCache.delete(key);
+  }
+  if (!projectGitSnapshotCache.has(cacheKey) && projectGitSnapshotCache.size >= projectGitSnapshotCacheLimit) {
+    const oldest = projectGitSnapshotCache.keys().next().value;
+    if (oldest !== undefined) projectGitSnapshotCache.delete(oldest);
+  }
+  projectGitSnapshotCache.set(cacheKey, { expiresAt: now + projectGitSnapshotCacheTtlMs, value });
+}
+
+/** 读取最新仓库快照；默认复用 3 秒内结果并合并并发请求，fresh 绕过缓存。 */
+export async function getProjectGitRepositorySnapshot(cwd: string, includePatches = true, repositoryContext?: GitRepositoryContext, options?: { fresh?: boolean }): Promise<ProjectGitRepositorySnapshot> {
+  const cacheKey = `${canonicalFilesystemPath(cwd)}:${includePatches ? 'patches' : 'manifest'}`;
+  const fresh = options?.fresh === true;
+  if (fresh) {
+    projectGitSnapshotCache.delete(cacheKey);
+  } else {
+    const cached = projectGitSnapshotCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    if (cached) projectGitSnapshotCache.delete(cacheKey);
+    const inFlight = projectGitSnapshotInFlight.get(cacheKey);
+    if (inFlight) return inFlight;
+  }
+  const request = loadProjectGitRepositorySnapshot(cwd, includePatches, repositoryContext)
+    .then((value) => {
+      rememberProjectGitSnapshot(cacheKey, value);
+      return value;
+    })
+    .finally(() => {
+      if (projectGitSnapshotInFlight.get(cacheKey) === request) projectGitSnapshotInFlight.delete(cacheKey);
+    });
+  if (!fresh) projectGitSnapshotInFlight.set(cacheKey, request);
+  return request;
+}
+
+/** 交付验收与写后核对必须读取新事实，绕过并刷新共享快照缓存。 */
+export async function getProjectGitRepositorySnapshotFresh(cwd: string, includePatches = true, repositoryContext?: GitRepositoryContext): Promise<ProjectGitRepositorySnapshot> {
+  return getProjectGitRepositorySnapshot(cwd, includePatches, repositoryContext, { fresh: true });
+}
+
+async function loadProjectGitRepositorySnapshot(cwd: string, includePatches: boolean, repositoryContext?: GitRepositoryContext): Promise<ProjectGitRepositorySnapshot> {
   /** 同一次仓库发现已取得的身份可复用，避免重复枚举分支和 worktree。 */
   const context = repositoryContext ?? (await getGitRepositoryContext(cwd));
   if (!context.isRepository) throw gitCoreError('ASTRA_GIT_REPOSITORY_REQUIRED', 'The selected directory is not a Git repository.');
-  const [sourceHeadSha, porcelain, diff, stagedDiffText, unstagedDiffText, upstreamText, tagsText, headTagsText, reflogText, stashText, recentText, remoteDetails, branchTracking, integrationState, submodules, rawModes] = await Promise.all([
+  const [sourceHeadSha, porcelain, gitDiff, upstreamText, tagsText, headTagsText, reflogText, stashText, recentText, remoteDetails, branchTracking, integrationState, submodules, rawModes] = await Promise.all([
     context.detached || !context.headSha ? Promise.resolve(null) : readGitBranchSourceHead(context.topLevel, context.branch),
     // porcelain 的首列空格是文件状态，不能 trim。
     runGit(context.topLevel, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all']).then((result) => result.stdout),
-    includePatches ? getGitDiff(context.topLevel) : Promise.resolve(null),
-    includePatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--cached', '--', '.']) : Promise.resolve(''),
-    includePatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--', '.']) : Promise.resolve(''),
+    // 一次读取同时取得汇总与暂存/未暂存分项，不再为摘要重复执行两份全量 diff。
+    includePatches
+      ? computeGitDiff(context.topLevel).catch(
+          (): GitDiffComputation => ({ summary: { isRepository: false, files: [], diffText: '', fileDiffs: [] }, unstagedDiffText: '', stagedDiffText: '' }),
+        )
+      : Promise.resolve(null),
     readGitStdout(context.topLevel, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']),
     readGitStdout(context.topLevel, ['tag', '--sort=-creatordate']),
     readGitStdout(context.topLevel, ['tag', '--points-at', 'HEAD', '--sort=-creatordate']),
@@ -3470,6 +3527,9 @@ export async function getProjectGitRepositorySnapshot(cwd: string, includePatche
     // 清单模式只补读原始类型，不扫描所有文件的文本差异。
     includePatches ? Promise.resolve('') : runGit(context.topLevel, ['diff', '--raw', '--no-ext-diff', ...(context.headSha ? ['HEAD'] : ['--cached']), '-z', '--', '.']).then((result) => result.stdout),
   ]);
+  const diff = gitDiff?.summary ?? null;
+  const stagedDiffText = gitDiff?.stagedDiffText ?? '';
+  const unstagedDiffText = gitDiff?.unstagedDiffText ?? '';
   /** 文件状态只解析一次，不重复读取状态接口的分支及最近提交。 */
   const status = parseGitPorcelainStatus(porcelain);
   const upstream = upstreamText || null;
@@ -4903,8 +4963,11 @@ function requireStashRef(value: string): string {
 /** 只读获取指定目录此刻所在的 Git 分支，供会话界面展示真实执行现场。 */
 export async function getGitWorkingContext(cwd: string): Promise<GitWorkingContext> {
   try {
-    await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd });
-    const branch = (await execFileAsync('git', ['branch', '--show-current'], { cwd })).stdout.trim();
+    const [, branchResult] = await Promise.all([
+      execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd }),
+      execFileAsync('git', ['branch', '--show-current'], { cwd }),
+    ]);
+    const branch = branchResult.stdout.trim();
     return { isRepository: true, branch: branch || 'detached' };
   } catch {
     return { isRepository: false, branch: null };
@@ -5008,50 +5071,66 @@ function emptyGitStatus(): GitStatusSummary {
   };
 }
 
-/** 只读获取当前工作区 diff；不执行 add、commit、checkout、stash 等写操作。 */
-export async function getGitDiff(cwd: string, path?: string): Promise<GitDiffSummary> {
+interface GitDiffComputation {
+  summary: GitDiffSummary;
+  /** 未暂存工作区差异；仓库快照直接复用，避免重复执行全量 diff。 */
+  unstagedDiffText: string;
+  /** 已暂存差异。 */
+  stagedDiffText: string;
+}
+
+async function computeGitDiff(cwd: string, path?: string): Promise<GitDiffComputation> {
   /** 交付预览只读取当前文件；其他调用继续读取完整仓库。 */
   const paths = path === undefined ? ['.'] : [`:(literal)${requireSafeWorkspacePath(path)}`];
-  try {
-    /** 单文件名称直接取补丁；状态与基准互不依赖，避免逐条等待 Git 子进程。 */
-    const [names, stagedNames, porcelain, headSha] = await Promise.all([
-      path === undefined ? execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--', ...paths], { cwd }).then((result) => result.stdout) : Promise.resolve(''),
-      path === undefined ? execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--cached', '--name-only', '-z', '--', ...paths], { cwd }).then((result) => result.stdout) : Promise.resolve(''),
-      // 禁止只读状态查询写回索引，避免触发重复目录刷新。
-      execFileAsync('git', ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--', ...paths], { cwd }).then((result) => result.stdout),
-      path === undefined ? Promise.resolve('') : readGitStdout(cwd, ['rev-parse', '--verify', 'HEAD']),
-    ]);
-    /** 同一份状态同时确定未跟踪文件和重命名来源。 */
-    const status = parseGitPorcelainStatus(porcelain);
-    const untrackedPaths = status.fileStatuses.filter((file) => file.indexStatus === '?').map((file) => file.path);
-    /** 单文件预览与正文使用相同的 HEAD → 工作区范围；空仓库使用只计算、不写入的空树。 */
-    const baseline = path === undefined ? null : headSha || (await runGit(cwd, ['hash-object', '-t', 'tree', '--stdin'], '')).stdout.trim();
-    /** 重命名的两端共同参与路径限定，避免新路径被误报为新增。 */
-    const originalPath = path === undefined ? undefined : status.fileStatuses.find((file) => file.path === path)?.originalPath;
-    if (originalPath) paths.push(`:(literal)${originalPath}`);
-    /** 补丁、暂存补丁和未跟踪文件互不依赖，共同完成后只解析一次。 */
-    const [diffText, stagedDiffText, untrackedDiffs] = await Promise.all([
-      execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', ...(baseline ? [baseline] : []), '--', ...paths], {
-        cwd,
-        maxBuffer: 10 * 1024 * 1024,
-      }).then((result) => result.stdout),
-      path !== undefined
-        ? Promise.resolve('')
-        : execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--', ...paths], {
-            cwd,
-            maxBuffer: 10 * 1024 * 1024,
-          }).then((result) => result.stdout),
-      mapWithConcurrency(untrackedPaths.slice(0, 200), 4, (path) => readGitDiffAllowChanges(cwd, ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-index', '--', '/dev/null', path])),
-    ]);
-    const combinedDiffText = [diffText, stagedDiffText, ...untrackedDiffs].filter(Boolean).join('\n');
-    /** HEAD 到工作区的单文件补丁同时包含暂存和未暂存变化。 */
-    const fileDiffs = parseGitUnifiedDiff(combinedDiffText);
-    return {
+  /** 单文件名称直接取补丁；状态与基准互不依赖，避免逐条等待 Git 子进程。 */
+  const [names, stagedNames, porcelain, headSha] = await Promise.all([
+    path === undefined ? execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--', ...paths], { cwd }).then((result) => result.stdout) : Promise.resolve(''),
+    path === undefined ? execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--cached', '--name-only', '-z', '--', ...paths], { cwd }).then((result) => result.stdout) : Promise.resolve(''),
+    // 禁止只读状态查询写回索引，避免触发重复目录刷新。
+    execFileAsync('git', ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--', ...paths], { cwd }).then((result) => result.stdout),
+    path === undefined ? Promise.resolve('') : readGitStdout(cwd, ['rev-parse', '--verify', 'HEAD']),
+  ]);
+  /** 同一份状态同时确定未跟踪文件和重命名来源。 */
+  const status = parseGitPorcelainStatus(porcelain);
+  const untrackedPaths = status.fileStatuses.filter((file) => file.indexStatus === '?').map((file) => file.path);
+  /** 单文件预览与正文使用相同的 HEAD → 工作区范围；空仓库使用只计算、不写入的空树。 */
+  const baseline = path === undefined ? null : headSha || (await runGit(cwd, ['hash-object', '-t', 'tree', '--stdin'], '')).stdout.trim();
+  /** 重命名的两端共同参与路径限定，避免新路径被误报为新增。 */
+  const originalPath = path === undefined ? undefined : status.fileStatuses.find((file) => file.path === path)?.originalPath;
+  if (originalPath) paths.push(`:(literal)${originalPath}`);
+  /** 补丁、暂存补丁和未跟踪文件互不依赖，共同完成后只解析一次。 */
+  const [unstagedDiffText, stagedDiffText, untrackedDiffs] = await Promise.all([
+    execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', ...(baseline ? [baseline] : []), '--', ...paths], {
+      cwd,
+      maxBuffer: 10 * 1024 * 1024,
+    }).then((result) => result.stdout),
+    path !== undefined
+      ? Promise.resolve('')
+      : execFileAsync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--', ...paths], {
+          cwd,
+          maxBuffer: 10 * 1024 * 1024,
+        }).then((result) => result.stdout),
+    mapWithConcurrency(untrackedPaths.slice(0, 200), 4, (path) => readGitDiffAllowChanges(cwd, ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-index', '--', '/dev/null', path])),
+  ]);
+  const combinedDiffText = [unstagedDiffText, stagedDiffText, ...untrackedDiffs].filter(Boolean).join('\n');
+  /** HEAD 到工作区的单文件补丁同时包含暂存和未暂存变化。 */
+  const fileDiffs = parseGitUnifiedDiff(combinedDiffText);
+  return {
+    summary: {
       isRepository: true,
       files: path === undefined ? Array.from(new Set([...splitNullRecords(names), ...splitNullRecords(stagedNames), ...untrackedPaths])) : Array.from(new Set([...fileDiffs.map((file) => file.newPath || file.oldPath), ...untrackedPaths])),
       diffText: combinedDiffText,
       fileDiffs,
-    };
+    },
+    unstagedDiffText,
+    stagedDiffText,
+  };
+}
+
+/** 只读获取当前工作区 diff；不执行 add、commit、checkout、stash 等写操作。 */
+export async function getGitDiff(cwd: string, path?: string): Promise<GitDiffSummary> {
+  try {
+    return (await computeGitDiff(cwd, path)).summary;
   } catch (error) {
     if (path !== undefined) throw error;
     return { isRepository: false, files: [], diffText: '', fileDiffs: [] };

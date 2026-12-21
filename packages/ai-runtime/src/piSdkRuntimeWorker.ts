@@ -144,6 +144,13 @@ async function handleRequest(request: PiRuntimeWorkerRequest): Promise<unknown |
       return runtime.respondToInteraction(request.payload as Parameters<PiSdkRuntimeDriver['respondToInteraction']>[0]);
     case 'readSession':
       return runtime.readSession(request.payload as Parameters<PiSdkRuntimeDriver['readSession']>[0]);
+    case 'releaseSession': {
+      const sessionId = asRecord(request.payload).nativeSessionId;
+      if (typeof sessionId !== 'string' || !sessionId) throw workerError('ASTRA_PI_WORKER_RELEASE_SESSION_INVALID', 'Pi Worker 释放会话缺少有效身份。');
+      runtime.releaseSession?.(sessionId);
+      runCallbacks.delete(sessionId);
+      return undefined;
+    }
     case 'recover':
       return runtime.recover();
     case 'reviewPermission':
@@ -152,6 +159,7 @@ async function handleRequest(request: PiRuntimeWorkerRequest): Promise<unknown |
       return runtime.invalidateModelRuntime();
     case 'close':
       closing = true;
+      flushPendingDeltaEvents();
       await closeDriver();
       return undefined;
     default:
@@ -206,9 +214,47 @@ async function reverseToolRequest(request: PiAstraToolRequest): Promise<PiAstraT
   return (await reverseRequest('tool_execute', serializable, signal)) as PiAstraToolResult;
 }
 
+/** 文本增量事件的攒批上限；其余事件到达时立即先冲刷，保证跨进程事件全序。 */
+const eventBatchWindowMs = 40;
+let pendingDeltaEvents: AgentRuntimeEvent[] = [];
+let pendingDeltaTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPendingDeltaEvents(): void {
+  if (pendingDeltaTimer) {
+    clearTimeout(pendingDeltaTimer);
+    pendingDeltaTimer = null;
+  }
+  if (pendingDeltaEvents.length === 0) return;
+  const events = pendingDeltaEvents;
+  pendingDeltaEvents = [];
+  if (events.length === 1) {
+    send({ kind: 'event', protocolVersion: piRuntimeWorkerProtocolVersion, generationId, event: events[0]! });
+    return;
+  }
+  send({ kind: 'event_batch', protocolVersion: piRuntimeWorkerProtocolVersion, generationId, events });
+}
+
+/** 只合并流式文本、思考与工具参数增量；生命周期与工具事件必须保持即时下发。 */
+function isBatchableDeltaEvent(event: AgentRuntimeEvent): boolean {
+  if (event.type !== 'message_update') return false;
+  const messageEvent = asRecord(asRecord(event.payload).assistantMessageEvent);
+  return messageEvent.type === 'text_delta' || messageEvent.type === 'thinking_delta' || messageEvent.type === 'toolcall_delta';
+}
+
 function forwardRuntimeEvent(event: AgentRuntimeEvent): void {
   const forwardedEvent = event.type === 'runtime_error' ? { ...event, payload: sanitizeRuntimeErrorPayload(event.payload) } : event;
-  send({ kind: 'event', protocolVersion: piRuntimeWorkerProtocolVersion, generationId, event: forwardedEvent });
+  if (isBatchableDeltaEvent(forwardedEvent)) {
+    pendingDeltaEvents.push(forwardedEvent);
+    pendingDeltaTimer ??= setTimeout(() => {
+      pendingDeltaTimer = null;
+      flushPendingDeltaEvents();
+    }, eventBatchWindowMs);
+    pendingDeltaTimer.unref?.();
+  } else {
+    // 任何非增量事件前先冲刷，避免后续事件越过仍在窗口内的文本增量。
+    flushPendingDeltaEvents();
+    send({ kind: 'event', protocolVersion: piRuntimeWorkerProtocolVersion, generationId, event: forwardedEvent });
+  }
   if (event.nativeSessionId && (event.type === 'agent_settled' || event.type === 'runtime_error') && runCallbacks.get(event.nativeSessionId)?.nativeRunId === event.nativeRunId) {
     runCallbacks.delete(event.nativeSessionId);
   }
@@ -294,6 +340,7 @@ function requireDriver(): PiSdkRuntimeDriver {
 }
 
 async function closeDriver(): Promise<void> {
+  flushPendingDeltaEvents();
   const current = driver;
   driver = null;
   if (current) await current.close({ mode: 'final' });

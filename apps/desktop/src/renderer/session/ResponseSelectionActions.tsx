@@ -227,16 +227,19 @@ export function ResponseSelectionActions(props: {
             >
               <ChatTeardropDots aria-hidden="true" weight="regular" />
             </Button>
-            {props.onAskInSidebar ? (
-              <SelectionQuestionActions
-                language={props.language}
-                onAsk={(sendImmediately) => {
-                  props.onAskInSidebar?.(candidate.anchor, sendImmediately);
-                  setCandidate(null);
-                  view?.getSelection()?.removeAllRanges();
-                }}
-              />
-            ) : null}
+            <SelectionQuestionActions
+              language={props.language}
+              selectedText={candidate.anchor.selectedText}
+              onAsk={
+                props.onAskInSidebar
+                  ? (sendImmediately) => {
+                      props.onAskInSidebar?.(candidate.anchor, sendImmediately);
+                      setCandidate(null);
+                      view?.getSelection()?.removeAllRanges();
+                    }
+                  : undefined
+              }
+            />
           </PopoverSurface>
         ) : null}
       </MotionPresence>

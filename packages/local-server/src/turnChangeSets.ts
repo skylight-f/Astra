@@ -133,6 +133,8 @@ export function createTurnChangeSetService(options: CreateTurnChangeSetServiceOp
     let pathRejection = isRejectedFileChangePathError(previousConflict) ? previousConflict : null;
     let capturedBytes = existingCaptureBytes(changeSet.id);
     const snapshotCandidates = new Set<string>();
+    /** 循环外只读一次文件清单，避免每个改动文件重复查表。 */
+    const existingFilesBySource = new Map(options.files.listByChangeSet(changeSet.id).map((candidate) => [`${candidate.sourceItemId}\u0000${candidate.sourceIndex}`, candidate] as const));
     try {
       localChanges.forEach(({ change, sourceIndex }) => {
         /** 先通过完整路径校验；拒绝后不读取文件、不保存补丁，也不创建可操作的文件记录。 */
@@ -150,7 +152,7 @@ export function createTurnChangeSetService(options: CreateTurnChangeSetServiceOp
           };
           return;
         }
-        const existing = options.files.listByChangeSet(changeSet.id).find((candidate) => candidate.sourceItemId === input.providerItemId && candidate.sourceIndex === sourceIndex);
+        const existing = existingFilesBySource.get(`${input.providerItemId}\u0000${sourceIndex}`);
         if (existing?.preBlobRef) snapshotCandidates.add(existing.preBlobRef);
         if (existing?.postBlobRef) snapshotCandidates.add(existing.postBlobRef);
         const snapshotPath = input.phase === 'pre' ? paths.oldAbsolutePath : paths.newAbsolutePath;
@@ -229,6 +231,9 @@ export function createTurnChangeSetService(options: CreateTurnChangeSetServiceOp
       const pathStat = lstatSync(absolutePath);
       if (pathStat.isSymbolicLink()) return unavailableSnapshot('Symbolic-link targets are not eligible for Undo/Reapply.');
       if (!pathStat.isFile()) return unavailableSnapshot('Only regular files are eligible for Undo/Reapply.');
+      // 先按文件大小拒绝，避免先整文件读入 Node 堆再判断超限。
+      if (pathStat.size > maxFileBytes) return unavailableSnapshot('File exceeds the per-file recovery limit.');
+      if (capturedBytes + pathStat.size > maxChangeSetBytes) return unavailableSnapshot('Turn changes exceed the recovery capacity limit.');
       const bytes = readFileSync(absolutePath);
       return captureBytesSnapshot(changeSetId, providerItemId, sourceIndex, phase, bytes, pathStat.mode & 0o777, capturedBytes);
     } catch (error) {

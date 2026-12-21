@@ -17,6 +17,7 @@ export type PiRuntimeWorkerMethod =
   | 'interruptRun'
   | 'respondToInteraction'
   | 'readSession'
+  | 'releaseSession'
   | 'recover'
   | 'reviewPermission'
   | 'invalidateModelRuntime'
@@ -62,6 +63,12 @@ export interface PiRuntimeWorkerEventMessage extends PiRuntimeWorkerEnvelope {
   event: AgentRuntimeEvent;
 }
 
+/** 连续文本增量在同一个窗口内批量下发，保持逐条事件的身份与顺序。 */
+export interface PiRuntimeWorkerEventBatchMessage extends PiRuntimeWorkerEnvelope {
+  kind: 'event_batch';
+  events: AgentRuntimeEvent[];
+}
+
 export interface PiRuntimeWorkerReverseRequest extends PiRuntimeWorkerEnvelope {
   kind: 'reverse_request';
   id: string;
@@ -82,7 +89,7 @@ export interface PiRuntimeWorkerReverseCancel extends PiRuntimeWorkerEnvelope {
   id: string;
 }
 
-export type PiRuntimeWorkerToCoreMessage = PiRuntimeWorkerHello | PiRuntimeWorkerResponse | PiRuntimeWorkerEventMessage | PiRuntimeWorkerReverseRequest | PiRuntimeWorkerReverseCancel;
+export type PiRuntimeWorkerToCoreMessage = PiRuntimeWorkerHello | PiRuntimeWorkerResponse | PiRuntimeWorkerEventMessage | PiRuntimeWorkerEventBatchMessage | PiRuntimeWorkerReverseRequest | PiRuntimeWorkerReverseCancel;
 
 export type PiRuntimeCoreToWorkerMessage = PiRuntimeWorkerRequest | PiRuntimeWorkerReverseResponse;
 
@@ -91,6 +98,7 @@ export function isPiRuntimeWorkerToCoreMessage(value: unknown): value is PiRunti
   if (value.kind === 'hello') return typeof value.pid === 'number' && Number.isSafeInteger(value.pid) && value.pid > 0;
   if (value.kind === 'response') return isResponse(value);
   if (value.kind === 'event') return isRecord(value.event);
+  if (value.kind === 'event_batch') return Array.isArray(value.events) && value.events.length > 0 && value.events.every((event) => isRecord(event));
   if (value.kind === 'reverse_request') return typeof value.id === 'string' && isReverseMethod(value.method) && 'payload' in value;
   if (value.kind === 'reverse_cancel') return typeof value.id === 'string';
   return false;
@@ -186,6 +194,7 @@ function isWorkerMethod(value: unknown): value is PiRuntimeWorkerMethod {
     value === 'interruptRun' ||
     value === 'respondToInteraction' ||
     value === 'readSession' ||
+    value === 'releaseSession' ||
     value === 'recover' ||
     value === 'reviewPermission' ||
     value === 'invalidateModelRuntime' ||

@@ -350,15 +350,18 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
                     <ChatTeardropDots aria-hidden="true" weight="regular" />
                   </Button>
                 ) : null}
-                {onAskInSidebar ? (
-                  <SelectionQuestionActions
-                    language={props.locale}
-                    onAsk={(sendImmediately) => {
-                      setCandidate(null);
-                      onAskInSidebar(candidate.position, sendImmediately);
-                    }}
-                  />
-                ) : null}
+                <SelectionQuestionActions
+                  language={props.locale}
+                  selectedText={candidate.position.selectedText}
+                  onAsk={
+                    onAskInSidebar
+                      ? (sendImmediately) => {
+                          setCandidate(null);
+                          onAskInSidebar(candidate.position, sendImmediately);
+                        }
+                      : undefined
+                  }
+                />
               </PopoverSurface>
             ) : null}
           </MotionPresence>

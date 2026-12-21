@@ -924,6 +924,16 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
         return { decision: 'manual', reason: '审查结果不完整，已转人工。', tokensUsed, usage: response.usage };
       return { decision: result.decision as PiPermissionReviewResult['decision'], reason: result.reason.slice(0, 2000), tokensUsed, usage: response.usage };
     },
+    releaseSession(nativeSessionId: string): void {
+      const entry = sessions.get(nativeSessionId);
+      if (!entry) return;
+      // 活动轮次、上下文重载与写前接纳期间不能释放；等回收到期后再次检查。
+      if (entry.activeRunId || !entry.session.isIdle || entry.applicationContextUpdating || entry.providerWriteAllowed) return;
+      sessions.delete(nativeSessionId);
+      payloadObservers.delete(nativeSessionId);
+      entry.unsubscribe();
+      entry.session.dispose();
+    },
     async close(): Promise<void> {
       closed = true;
       for (const entry of sessions.values()) {

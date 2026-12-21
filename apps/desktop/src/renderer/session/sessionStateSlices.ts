@@ -26,6 +26,8 @@ export function createSessionWorkspaceStateSelector(): StateSelector {
     const next: NativeSessionState = {
       ...state,
       items: previousResourceItems,
+      // 工作区壳只读资源卡片，不随变更集全文缓存访问顺序更新重绘。
+      changeSetAccessOrder: undefined,
       // 工作区壳不订阅逐字更新的当前摘要。
       currentReasoningItem: null,
       itemOrder: emptyItemOrder,
@@ -73,15 +75,19 @@ function isCompletedPlan(item: NativeSessionItemBuffer): boolean {
 export function createConversationComposerStateSelector(): StateSelector {
   /** 只在完整回复或待发送消息变化时更新输入区正文投影。 */
   let previousSuggestionItems: NativeSessionState['items'] = emptyItems;
+  let previousSuggestionEntries: Array<[string, NativeSessionItemBuffer]> = [];
   return cachedSelector((state) => {
     /** 稳定条目引用避免每个流式事件都重绘输入器。 */
-    const entries = Object.entries(state.items).filter(([, item]) => isInputSuggestionReply(item) || isInputSuggestionPendingMessage(item) || isCompletedPlan(item));
+    const entries = Object.entries(state.items).filter(([, item]) => itemNeededByComposer(item));
     /** 对照上次完整回复与提交集合，不把流式文本带入输入器。 */
-    const previousEntries = Object.entries(previousSuggestionItems);
-    if (entries.length !== previousEntries.length || entries.some(([key, item], index) => previousEntries[index]?.[0] !== key || previousEntries[index]?.[1] !== item)) previousSuggestionItems = Object.fromEntries(entries);
+    if (entries.length !== previousSuggestionEntries.length || entries.some(([key, item], index) => previousSuggestionEntries[index]?.[0] !== key || previousSuggestionEntries[index]?.[1] !== item)) {
+      previousSuggestionEntries = entries;
+      previousSuggestionItems = Object.fromEntries(entries);
+    }
     return {
       ...state,
       changeSetsByProviderId: emptyChangeSets,
+      changeSetAccessOrder: undefined,
       items: previousSuggestionItems,
       // 当前摘要只属于会话正文，不能驱动输入区重新渲染。
       currentReasoningItem: null,
@@ -123,6 +129,7 @@ export function createConversationQueueStateSelector(): StateSelector {
       ...state,
       turnsByProviderId: emptyTurns,
       changeSetsByProviderId: emptyChangeSets,
+      changeSetAccessOrder: undefined,
       // 轮次终态参与排队判定，必须与正文保留同一份权威状态。
       items: previousProjection.items,
       // 排队区只订阅提交状态，不跟随实时摘要。
@@ -187,7 +194,20 @@ function shallowStateEqual(left: NativeSessionState, right: NativeSessionState):
   return true;
 }
 
+/** 条目对象由 reducer 以新引用替换，按引用缓存分类避免每次流式刷新重复归一化字符串。 */
+const workspaceResourceItemCache = new WeakMap<NativeSessionItemBuffer, boolean>();
+const composerSuggestionItemCache = new WeakMap<NativeSessionItemBuffer, boolean>();
+
+function itemNeededByComposer(item: NativeSessionItemBuffer): boolean {
+  const cached = composerSuggestionItemCache.get(item);
+  if (cached !== undefined) return cached;
+  const value = isInputSuggestionReply(item) || isInputSuggestionPendingMessage(item) || isCompletedPlan(item);
+  composerSuggestionItemCache.set(item, value);
+  return value;
+}
+
 function projectResourceItems(items: NativeSessionState['items'], previous: NativeSessionState['items']): NativeSessionState['items'] {
+  if (items === previous) return previous;
   const nextEntries = Object.entries(items).filter(([, item]) => itemNeededByWorkspaceResourcePanels(item));
   const previousEntries = Object.entries(previous);
   if (nextEntries.length === previousEntries.length && nextEntries.every(([key, item], index) => previousEntries[index]?.[0] === key && previousEntries[index]?.[1] === item)) return previous;
@@ -195,11 +215,15 @@ function projectResourceItems(items: NativeSessionState['items'], previous: Nati
 }
 
 function itemNeededByWorkspaceResourcePanels(item: NativeSessionItemBuffer): boolean {
+  const cached = workspaceResourceItemCache.get(item);
+  if (cached !== undefined) return cached;
   const payloadType = typeof item.payload.type === 'string' ? item.payload.type : item.type;
   const normalizedType = payloadType.toLocaleLowerCase().replaceAll(/[^a-z]/gu, '');
   const recoveredUserInput = normalizedType === 'requestuserinput' && item.payload.recovery === 'content_only' && item.payload.outcome === 'pending';
   /** 底部问题只需要完整题目、答复状态与最终交付边界，不订阅流式正文。 */
   const questionControlItem =
     Boolean(item.payload.questionAnswer) || (item.status === 'completed' && ['agentmessage', 'assistantmessage', 'assistant', 'message'].includes(normalizedType) && classifyAssistantMessage(item.payload, item.phase) !== 'progress');
-  return questionControlItem || isCompletedPlan(item) || recoveredUserInput || normalizedType === 'subagentactivity' || normalizedType === 'collabagenttoolcall' || normalizedType === 'filechange';
+  const value = questionControlItem || isCompletedPlan(item) || recoveredUserInput || normalizedType === 'subagentactivity' || normalizedType === 'collabagenttoolcall' || normalizedType === 'filechange';
+  workspaceResourceItemCache.set(item, value);
+  return value;
 }

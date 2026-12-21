@@ -1170,7 +1170,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       <MotionPresence>
         {commandsProject && props.commandClient ? (
           <Suspense fallback={null}>
-            <ProjectCommandDialog key={commandsProject.id} project={commandsProject} client={props.commandClient} language={appShellSettings.appLanguage} onClose={() => setProjectCommandsProjectId(null)} />
+            <ProjectCommandDialog key={commandsProject.id} project={commandsProject} projects={orderedProjects} client={props.commandClient} language={appShellSettings.appLanguage} onClose={() => setProjectCommandsProjectId(null)} />
           </Suspense>
         ) : null}
       </MotionPresence>
@@ -1180,6 +1180,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             <ProjectCommandDialog
               key={commandRunTarget.id}
               project={commandRunProject}
+              projects={orderedProjects}
               client={props.commandClient}
               language={appShellSettings.appLanguage}
               initialRunId={commandRunTarget.id}

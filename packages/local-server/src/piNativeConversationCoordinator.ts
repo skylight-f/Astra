@@ -1412,7 +1412,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         )
       : null;
     const providerMetadata = { ...piPluginMetadata(pluginPreparation), astraSkills: skillCatalog };
-    if (context && antigravityDriver?.needsSessionReload(context.session)) {
+    if (context && driver.needsSessionReload?.(context.session)) {
       contexts.delete(context.session.nativeSessionId);
       context = undefined;
     }
@@ -1494,7 +1494,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             })
           : null;
       // 准备阶段的异步步骤可能跨过空闲回收，发送前按原生历史重新载入并更新上下文身份。
-      if (antigravityDriver?.needsSessionReload(context.session)) {
+      if (driver.needsSessionReload?.(context.session)) {
         contexts.delete(context.session.nativeSessionId);
         const resumed = await driver.resumeSession({
           nativeSessionId: context.session.nativeSessionId,
@@ -3532,7 +3532,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     options.conversations.archive(conversation.id);
     if (conversation.nativeSessionId) {
       contexts.delete(conversation.nativeSessionId);
-      antigravityDriver?.releaseSession(conversation.nativeSessionId);
+      await driver.releaseSession?.(conversation.nativeSessionId);
     }
     await options.db.save();
     publish('conversation.thread.archived', conversation.id, {
@@ -3745,7 +3745,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       for (const [nativeSessionId, context] of [...contexts]) {
         if (context.conversationId !== input.conversationId) continue;
         contexts.delete(nativeSessionId);
-        antigravityDriver?.releaseSession(nativeSessionId);
+        void driver.releaseSession?.(nativeSessionId);
       }
     },
     archiveConversation,

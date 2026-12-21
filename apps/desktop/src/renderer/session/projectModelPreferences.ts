@@ -1,7 +1,7 @@
 import type { NativeCollaborationMode, NativePermissionMode, NativeServiceTierSelection, NativeTurnSettingsSelection } from './sessionTypes.js';
 import { selectionFromEffectiveServiceTier } from './serviceTierSelection.js';
 
-/** 项目内某个模型最近使用的执行选项。 */
+/** 项目内某个模型最近使用的执行选项；权限模式属于项目，不按模型记录。 */
 export interface ProjectModelPreferences {
   /** 供应商与模型的完整身份，避免同名模型混用。 */
   model: string;
@@ -13,20 +13,20 @@ export interface ProjectModelPreferences {
   contextCapacityTokens: number | null;
   /** 对话使用默认模式或规划模式。 */
   workMode: NativeCollaborationMode;
-  /** 当前模型最近使用的权限模式。 */
-  permissionMode: NativePermissionMode;
   /** 任务推送表单的单选 Skill 身份；空串表示不使用，新会话不自动沿用。 */
   skillId?: string;
   /** 任务推送选择的直接目录或工作树。 */
   workspaceMode?: 'direct' | 'worktree';
 }
 
-/** 每个项目独立保存最近模型和各模型的选择。 */
+/** 每个项目独立保存最近模型、各模型的选择和项目最近使用的权限模式。 */
 interface ProjectModelPreferenceRecord {
   /** 项目最近发送或确认推送的模型身份。 */
   lastModel: string;
   /** 同项目内各模型各自的执行选项。 */
   models: ProjectModelPreferences[];
+  /** 项目最近使用的权限模式；与模型无关，没有记录时由调用方回退默认值。 */
+  permissionMode?: NativePermissionMode;
 }
 
 /** 项目配置记忆的本地存储前缀。 */
@@ -51,17 +51,20 @@ function parsePreferences(value: unknown): ProjectModelPreferences | null {
   const preference = value as Partial<ProjectModelPreferences>;
   if (typeof preference.model !== 'string' || !preference.model || typeof preference.effort !== 'string') return null;
   if (preference.workMode !== 'default' && preference.workMode !== 'plan') return null;
-  if (preference.permissionMode !== 'read-only' && preference.permissionMode !== 'auto' && preference.permissionMode !== 'auto-review' && preference.permissionMode !== 'full-access') return null;
   return {
     model: preference.model,
     effort: preference.effort,
     serviceTier: selectionFromEffectiveServiceTier(preference.serviceTier?.type === 'catalog' ? preference.serviceTier.id : null),
     contextCapacityTokens: typeof preference.contextCapacityTokens === 'number' && Number.isSafeInteger(preference.contextCapacityTokens) && preference.contextCapacityTokens > 0 ? preference.contextCapacityTokens : null,
     workMode: preference.workMode,
-    permissionMode: preference.permissionMode,
     ...(typeof preference.skillId === 'string' ? { skillId: preference.skillId } : {}),
     ...(preference.workspaceMode === 'direct' || preference.workspaceMode === 'worktree' ? { workspaceMode: preference.workspaceMode } : {}),
   };
+}
+
+/** 只接受协议中有效的权限模式，其余内容视为没有记录。 */
+function permissionModeValue(value: unknown): NativePermissionMode | undefined {
+  return value === 'read-only' || value === 'auto' || value === 'auto-review' || value === 'full-access' ? value : undefined;
 }
 
 /** 读取项目记录；尚无新记录时沿用该项目原来的推送选择。 */
@@ -76,13 +79,23 @@ function readRecord(storage: Pick<Storage, 'getItem'>, projectId: string): Proje
       const value: unknown = JSON.parse(raw);
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
       /** 不完整记录不能决定模型和权限。 */
-      const record = value as Partial<ProjectModelPreferenceRecord>;
+      const record = value as { lastModel?: unknown; models?: unknown; permissionMode?: unknown };
       if (typeof record.lastModel !== 'string' || !Array.isArray(record.models)) return null;
-      return { lastModel: record.lastModel, models: record.models.map(parsePreferences).filter((item): item is ProjectModelPreferences => item !== null) };
+      /** 旧记录只按模型保存权限，项目权限回退为最近使用模型自己的权限。 */
+      const lastModelEntry = record.models.find((item) => item && typeof item === 'object' && (item as { model?: unknown }).model === record.lastModel) as { permissionMode?: unknown } | undefined;
+      const permissionMode = permissionModeValue(record.permissionMode) ?? permissionModeValue(lastModelEntry?.permissionMode);
+      return {
+        lastModel: record.lastModel,
+        models: record.models.map(parsePreferences).filter((item): item is ProjectModelPreferences => item !== null),
+        ...(permissionMode ? { permissionMode } : {}),
+      };
     }
-    /** 首次读取保留同一项目已有的推送配置。 */
-    const previous = parsePreferences(JSON.parse(storage.getItem(`${previousTaskPushPreferenceKey}${suffix}`) ?? 'null'));
-    return previous ? { lastModel: previous.model, models: [previous] } : null;
+    /** 首次读取保留同一项目已有的推送配置，其权限即项目最近使用的权限。 */
+    const previousValue: unknown = JSON.parse(storage.getItem(`${previousTaskPushPreferenceKey}${suffix}`) ?? 'null');
+    const previous = parsePreferences(previousValue);
+    const permissionMode = permissionModeValue((previousValue as { permissionMode?: unknown } | null)?.permissionMode);
+    if (!previous) return null;
+    return { lastModel: previous.model, models: [previous], ...(permissionMode ? { permissionMode } : {}) };
   } catch {
     return null;
   }
@@ -98,14 +111,20 @@ export function readProjectModelPreferences(storage: Pick<Storage, 'getItem'> | 
   return record?.models.find((item) => item.model === selectedModel) ?? null;
 }
 
-/** 更新一个模型的选项，并保留同项目其他模型的记录。 */
-export function writeProjectModelPreferences(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, projectId: string, preferences: ProjectModelPreferences): void {
+/** 读取项目最近使用的权限模式；权限跟随项目，与模型无关。 */
+export function readProjectPermissionMode(storage: Pick<Storage, 'getItem'> | undefined, projectId: string): NativePermissionMode | null {
+  if (!storage || !projectId) return null;
+  return readRecord(storage, projectId)?.permissionMode ?? null;
+}
+
+/** 更新一个模型的选项和项目权限，并保留同项目其他模型的记录。 */
+export function writeProjectModelPreferences(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, projectId: string, preferences: ProjectModelPreferences, permissionMode: NativePermissionMode): void {
   if (!storage || !projectId || !preferences.model) return;
   /** 写入前读取已有模型，避免覆盖同项目的其他选择。 */
   const record = readRecord(storage, projectId);
   /** 仅替换当前模型，其他模型保留原值。 */
   const models = record?.models.filter((item) => item.model !== preferences.model) ?? [];
-  storage.setItem(`${projectModelPreferenceKey}${encodeURIComponent(projectId)}`, JSON.stringify({ lastModel: preferences.model, models: [...models, preferences] }));
+  storage.setItem(`${projectModelPreferenceKey}${encodeURIComponent(projectId)}`, JSON.stringify({ lastModel: preferences.model, models: [...models, preferences], permissionMode }));
 }
 
 /** 单个显式 Skill 才能对应推送表单中的单选；多个引用不猜默认项。 */
@@ -115,7 +134,7 @@ export function singleConversationSkill(settings: Pick<NativeTurnSettingsSelecti
   return ids.size === 1 ? [...ids][0] : undefined;
 }
 
-/** 会话发送后更新模型设置，保留该模型的推送 Skill 和工作区方式。 */
+/** 会话发送后更新模型设置和项目权限，保留该模型的推送 Skill 和工作区方式。 */
 export function writeProjectConversationPreferences(
   storage: Pick<Storage, 'getItem' | 'setItem'> | undefined,
   projectId: string,
@@ -125,14 +144,18 @@ export function writeProjectConversationPreferences(
   const remembered = readProjectModelPreferences(storage, projectId, settings.model);
   /** 一次发送只有一个显式 Skill 时更新默认项。 */
   const skillId = singleConversationSkill(settings) ?? remembered?.skillId;
-  writeProjectModelPreferences(storage, projectId, {
-    model: settings.model,
-    effort: settings.effort ?? '',
-    serviceTier: selectionFromEffectiveServiceTier(settings.serviceTier),
-    contextCapacityTokens: settings.contextCapacityTokens ?? null,
-    workMode: settings.collaborationMode,
-    permissionMode: settings.permissionMode,
-    ...(skillId !== undefined ? { skillId } : {}),
-    ...(remembered?.workspaceMode ? { workspaceMode: remembered.workspaceMode } : {}),
-  });
+  writeProjectModelPreferences(
+    storage,
+    projectId,
+    {
+      model: settings.model,
+      effort: settings.effort ?? '',
+      serviceTier: selectionFromEffectiveServiceTier(settings.serviceTier),
+      contextCapacityTokens: settings.contextCapacityTokens ?? null,
+      workMode: settings.collaborationMode,
+      ...(skillId !== undefined ? { skillId } : {}),
+      ...(remembered?.workspaceMode ? { workspaceMode: remembered.workspaceMode } : {}),
+    },
+    settings.permissionMode,
+  );
 }

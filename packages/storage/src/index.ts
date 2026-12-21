@@ -312,7 +312,14 @@ export class AstraDatabase implements AstraDatabasePort {
   }
 
   get<T>(sql: string, params: SqlValue[] = []): T | undefined {
-    return this.select<T>(sql, params)[0];
+    this.assertReadable();
+    // 直接使用 StatementSync.get 只取首行，避免 .all() 把未限行查询的全部结果物化进内存。
+    return this.databasePerformance.measureSql(
+      'select',
+      sql,
+      () => this.db.prepare(sql).get(...params) as unknown as T | undefined,
+      (row) => (row === undefined ? 0 : 1),
+    );
   }
 
   countRows(tableName: string): number {

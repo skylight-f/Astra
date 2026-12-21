@@ -146,6 +146,7 @@ export function createInitialSessionState(): NativeSessionState {
     snapshot: null,
     turnsByProviderId: {},
     changeSetsByProviderId: {},
+    changeSetAccessOrder: [],
     terminalTurnIds: {},
     items: {},
     itemOrder: [],
@@ -674,7 +675,11 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
 
   const activeTurnId = activeTurnFromSnapshot(snapshot);
   // 同一会话的按需页可能早于实时更新；摘要也不能抹掉同一修订已经读到的全文。
-  const changeSetsByProviderId = mergeTurnChangeSets(state.conversationId === snapshot.id ? state.changeSetsByProviderId : {}, snapshot.changeSets ?? []);
+  const mergedChangeSets = mergeTurnChangeSets(state.conversationId === snapshot.id ? state.changeSetsByProviderId : {}, snapshot.changeSets ?? []);
+  // 快照水合也执行同一全文预算，保证快照镜像与活动会话状态一致且不会把历史 diff 全部常驻内存。
+  const boundedChangeSets = boundChangeSetContent(mergedChangeSets, state.conversationId === snapshot.id ? state.changeSetAccessOrder : undefined);
+  const changeSetsByProviderId = boundedChangeSets.changeSets;
+  const changeSetAccessOrder = boundedChangeSets.accessOrder;
   const terminalTurnIds = { ...state.terminalTurnIds };
   for (const turn of snapshot.turns) {
     if (!isTerminalTurnStatus(turn.status)) continue;
@@ -746,6 +751,7 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
     snapshot: { ...snapshot, turns: retainedTurns, changeSets: Object.values(changeSetsByProviderId) },
     turnsByProviderId,
     changeSetsByProviderId,
+    changeSetAccessOrder,
     terminalTurnIds,
     items: stableItems,
     itemOrder,
@@ -767,6 +773,45 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
   };
 }
 
+/** 前台会话仅保留最近 2 个变更集的完整 diff，更早轮次降级为摘要，可由审阅入口按需重新读取。 */
+const activeChangeSetFullContentLimit = 2;
+
+function summarizeTurnChangeSet(changeSet: TurnChangeSet): TurnChangeSet {
+  if (changeSet.contentProjection === 'summary' && changeSet.unifiedDiff === '' && changeSet.files.every((file) => file.unifiedDiff === '')) return changeSet;
+  return {
+    ...changeSet,
+    files: changeSet.files.map((file) => (file.unifiedDiff ? { ...file, unifiedDiff: '' } : file)),
+    unifiedDiff: '',
+    contentProjection: 'summary',
+  };
+}
+
+/** 按最近访问顺序裁剪变更集全文，保留列表与统计字段；摘要项仍可通过既有按需读取恢复全文。 */
+function boundChangeSetContent(
+  changeSets: Record<string, TurnChangeSet>,
+  accessOrder: readonly string[] | undefined,
+): { changeSets: Record<string, TurnChangeSet>; accessOrder: string[] } {
+  const keys = Object.keys(changeSets);
+  if (keys.length === 0) return { changeSets, accessOrder: [] };
+  const known = (accessOrder ?? []).filter((key) => Object.hasOwn(changeSets, key));
+  const knownSet = new Set(known);
+  // 未记录访问顺序的条目按创建顺序的逆序排列，较新的轮次优先保留全文。
+  const ordered = [...known, ...keys.filter((key) => !knownSet.has(key)).reverse()];
+  const keepFull = new Set(ordered.slice(0, activeChangeSetFullContentLimit));
+  let changed = false;
+  const bounded: Record<string, TurnChangeSet> = {};
+  for (const key of keys) {
+    const changeSet = changeSets[key]!;
+    if (!keepFull.has(key) && (changeSet.contentProjection !== 'summary' || changeSet.unifiedDiff !== '' || changeSet.files.some((file) => file.unifiedDiff !== ''))) {
+      bounded[key] = summarizeTurnChangeSet(changeSet);
+      changed = true;
+    } else {
+      bounded[key] = changeSet;
+    }
+  }
+  return { changeSets: changed ? bounded : changeSets, accessOrder: ordered };
+}
+
 /** 按修订合并变更集；同一修订优先保留完整差异。 */
 function mergeTurnChangeSets(current: Record<string, TurnChangeSet>, incoming: TurnChangeSet[]): Record<string, TurnChangeSet> {
   // 映射沿用 Provider 轮次身份，保证卡片与审阅面板读取同一份数据。
@@ -784,10 +829,13 @@ function mergeTurnChangeSets(current: Record<string, TurnChangeSet>, incoming: T
 function mergeTurnChangeSet(state: NativeSessionState, changeSet: TurnChangeSet): NativeSessionState {
   if (changeSet.conversationId !== state.conversationId || changeSet.projectId !== state.projectId || !changeSet.providerTurnId) return state;
   // 读取结果只更新展示数据，不推进实时事件游标。
-  const changeSetsByProviderId = mergeTurnChangeSets(state.changeSetsByProviderId, [changeSet]);
+  const accessOrder = [changeSet.providerTurnId, ...(state.changeSetAccessOrder ?? []).filter((key) => key !== changeSet.providerTurnId)];
+  const bounded = boundChangeSetContent(mergeTurnChangeSets(state.changeSetsByProviderId, [changeSet]), accessOrder);
+  const changeSetsByProviderId = bounded.changeSets;
   return {
     ...state,
     changeSetsByProviderId,
+    changeSetAccessOrder: bounded.accessOrder,
     snapshot: state.snapshot ? { ...state.snapshot, changeSets: Object.values(changeSetsByProviderId) } : null,
     transcriptRevision: state.transcriptRevision + 1,
   };
@@ -1021,6 +1069,18 @@ function sameStringArray(left: readonly string[], right: readonly string[]): boo
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+/** 无序号水位事件的 id 去重上限；超出按到达顺序淘汰最旧一半，避免长会话无界增长。 */
+const maxSeenEventIdsWithoutWatermark = 2048;
+
+function recordSeenEventId(seenEventIds: Record<string, true>, eventId: string): Record<string, true> {
+  const next = { ...seenEventIds, [eventId]: true as const };
+  const keys = Object.keys(next);
+  if (keys.length <= maxSeenEventIdsWithoutWatermark) return next;
+  const retained: Record<string, true> = {};
+  for (const key of keys.slice(keys.length - Math.floor(maxSeenEventIdsWithoutWatermark / 2))) retained[key] = true;
+  return retained;
+}
+
 function reduceNativeEvent(state: NativeSessionState, event: NativeConversationEvent, suppressRequestAuthority = false): NativeSessionState {
   if (state.seenEventIds[event.id]) return state;
   const payload = event.payload;
@@ -1032,7 +1092,12 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
   const sequence = numberValue(payload.sequence);
   if (generationId && sequence !== null && sequence <= (state.lastSequenceByGeneration[generationId] ?? -1)) return state;
 
-  const seenEventIds = { ...state.seenEventIds, [event.id]: true as const };
+  /**
+   * 带 generation+sequence 水位的事件由水位去重（同一事件 id 必然携带同一序号），
+   * id 表只记录无水位事件，避免每个事件全量复制去重表造成 O(n²) 累计开销。
+   */
+  const coveredBySequenceWatermark = Boolean(generationId && sequence !== null);
+  const seenEventIds = coveredBySequenceWatermark ? state.seenEventIds : recordSeenEventId(state.seenEventIds, event.id);
   const lastSequenceByGeneration = generationId && sequence !== null ? { ...state.lastSequenceByGeneration, [generationId]: sequence } : state.lastSequenceByGeneration;
   const base: NativeSessionState = {
     ...state,

@@ -24,7 +24,7 @@ import type {
 import { hasAvailableConversationModel, resolveModelCapability } from '../session/modelSelection.js';
 import type { TaskRecord } from '../apiClient.js';
 import { normalizeServiceTierSelection } from '../session/serviceTierSelection.js';
-import { browserProjectModelPreferenceStorage, readProjectModelPreferences, writeProjectModelPreferences } from '../session/projectModelPreferences.js';
+import { browserProjectModelPreferenceStorage, readProjectModelPreferences, readProjectPermissionMode, writeProjectModelPreferences } from '../session/projectModelPreferences.js';
 import { readSkillWorkflowDefault } from '../features/skills/skillWorkflowPreferences.js';
 
 export interface TaskModelPushForm {
@@ -288,22 +288,30 @@ function selectedTaskPushContexts<T extends TaskPushContextOption>(
 
 export type TaskPushContextSelections = TaskModelPushForm['parentContextSelections'];
 
+/** 读取项目记住的推送配置：模型选项来自该模型自己的记录，权限来自项目最近一次使用。 */
 export function readTaskModelPushPreferences(storage: Pick<Storage, 'getItem'> | undefined, projectId: string, model?: string): TaskModelPushPreferences | null {
-  return readProjectModelPreferences(storage, projectId, model);
+  const preferences = readProjectModelPreferences(storage, projectId, model);
+  if (!preferences) return null;
+  /** 权限跟随项目，与具体模型无关；旧记录缺少权限时回退为只读。 */
+  return { ...preferences, permissionMode: readProjectPermissionMode(storage, projectId) ?? 'read-only' };
 }
 
-/** 确认推送时保存该项目与模型的选择。 */
+/** 确认推送时保存该项目与模型的选择，并把本次权限记为项目最近使用的权限。 */
 export function writeTaskModelPushPreferences(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, projectId: string, form: TaskModelPushForm): void {
-  writeProjectModelPreferences(storage, projectId, {
-    model: form.model,
-    effort: form.effort,
-    serviceTier: form.serviceTier,
-    contextCapacityTokens: form.contextCapacityTokens ?? null,
-    skillId: form.skillId,
-    workMode: form.workMode,
-    permissionMode: form.permissionMode,
-    ...(form.workspaceModeSelected ? { workspaceMode: form.workspaceMode } : {}),
-  });
+  writeProjectModelPreferences(
+    storage,
+    projectId,
+    {
+      model: form.model,
+      effort: form.effort,
+      serviceTier: form.serviceTier,
+      contextCapacityTokens: form.contextCapacityTokens ?? null,
+      skillId: form.skillId,
+      workMode: form.workMode,
+      ...(form.workspaceModeSelected ? { workspaceMode: form.workspaceMode } : {}),
+    },
+    form.permissionMode,
+  );
 }
 
 /** 模型下拉和接入模型共用同一套项目记忆恢复规则。 */
@@ -328,7 +336,8 @@ export function selectTaskModelPushModel(form: TaskModelPushForm, models: Readon
     serviceTierDowngraded: normalizedTier.downgraded,
     contextCapacityTokens: remembered?.contextCapacityTokens ?? null,
     workMode: remembered?.workMode ?? 'default',
-    permissionMode: remembered?.permissionMode ?? 'read-only',
+    // 权限跟随项目而不是模型，切换模型保留用户当前选择。
+    permissionMode: form.permissionMode,
     skillId: remembered?.skillId ?? readSkillWorkflowDefault('task_push'),
     workspaceMode: remembered?.workspaceMode ?? form.workspaceMode,
     workspaceModeSelected: remembered?.workspaceMode ? true : form.workspaceModeSelected,

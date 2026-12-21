@@ -66,12 +66,18 @@ export interface PiRuntimeWorkerDriver extends SupervisedAgentRuntimeDriver {
   invalidateModelRuntime(): Promise<void>;
   /** 与 SDK 驱动同语义的分批历史导入，Worker 侧按 RPC 转发执行。 */
   importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult>;
+  /** 释放空闲原生会话；下次派发前由协调器按原生历史恢复。 */
+  releaseSession(nativeSessionId: string): Promise<void>;
+  /** Worker 内会话已被回收或失效时返回 true。 */
+  needsSessionReload(session: AgentSessionIdentity): boolean;
 }
 
 interface PendingWorkerRequest {
   method: PiRuntimeWorkerMethod;
   effectful: boolean;
   traceIdentity: string | null;
+  /** 与该请求绑定的原生会话；空闲回收期间据此避免释放仍在执行操作的会话。 */
+  sessionId: string | null;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timeout: ReturnType<typeof setTimeout>;
@@ -88,6 +94,10 @@ interface RunCallbacks {
 interface SessionBinding {
   identity: AgentSessionIdentity;
   cwd: string | null;
+  /** 最近一次会话事件或操作的时间，用于计算空闲回收剩余等待。 */
+  lastActiveAt: number;
+  /** 空闲回收计时器；活动只更新 lastActiveAt，不逐事件重建定时器。 */
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface ActiveRunBinding {
@@ -104,6 +114,8 @@ interface PendingHello {
 }
 
 const effectfulMethods = new Set<PiRuntimeWorkerMethod>(['openSession', 'resumeSession', 'startRun', 'steerRun', 'followUp', 'compactSession', 'importPortableHistory', 'interruptRun', 'respondToInteraction']);
+/** 空闲 Pi 会话在原对象中保留完整 SDK 上下文，长时间不活动后释放，续聊由原生 JSONL 恢复。 */
+const piSessionIdleTimeoutMs = 5 * 60_000;
 
 /**
  * Core 侧 Pi Runtime Adapter。构造本身不启动进程；只有显式探测、恢复或真实运行调用才创建 Worker。
@@ -265,6 +277,10 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       handleRuntimeEvent(raw.event);
       return;
     }
+    if (raw.kind === 'event_batch') {
+      for (const event of raw.events) handleRuntimeEvent(event);
+      return;
+    }
     if (raw.kind === 'reverse_cancel') {
       reverseControllers.get(raw.id)?.abort();
       reverseControllers.delete(raw.id);
@@ -283,6 +299,7 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       return;
     }
     if (response.ok) {
+      if (pending.sessionId) touchSessionIdleDeadline(pending.sessionId);
       pending.resolve(response.value);
       return;
     }
@@ -440,6 +457,7 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       if (active) runCallbacks.delete(active.callbackToken);
       activeRuns.delete(event.nativeRunId);
     }
+    if (event.nativeSessionId) touchSessionIdleDeadline(event.nativeSessionId);
     for (const listener of listeners) listener(event);
   }
 
@@ -467,7 +485,9 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       }, input.timeoutMs);
       timeout.unref();
       const traceIdentity = input.traceIdentity ?? null;
-      pendingRequests.set(id, { method, effectful: input.effectful, traceIdentity, resolve, reject, timeout });
+      const sessionId = sessionIdFromPayload(payload);
+      pendingRequests.set(id, { method, effectful: input.effectful, traceIdentity, sessionId, resolve, reject, timeout });
+      if (sessionId) touchSessionIdleDeadline(sessionId);
       try {
         sendToWorker({ kind: 'request', protocolVersion: piRuntimeWorkerProtocolVersion, generationId: generationId!, traceIdentity, id, method, payload });
       } catch (error) {
@@ -555,6 +575,8 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
     await ensureReady(true);
     await requestCurrentGeneration('recover', {}, { timeoutMs: 30_000, effectful: false });
     try {
+      // 恢复期间重试原会话，避免空闲计时器与恢复流程竞争。
+      for (const binding of sessions.values()) clearSessionIdleTimer(binding);
       for (const binding of sessions.values()) {
         const path = binding.identity.nativeSessionPath;
         if (!path) throw driverError('ASTRA_PI_SESSION_PATH_REQUIRED', 'Pi Worker 恢复原生会话需要既有 session path；不会创建替代会话。');
@@ -565,6 +587,8 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
         )) as AgentSessionIdentity;
         assertSameNativeIdentity(binding.identity, resumed);
         binding.identity = resumed;
+        binding.lastActiveAt = Date.now();
+        ensureSessionIdleTimer(binding);
       }
     } catch (error) {
       const identityFailure = failure('protocol_incompatible', readErrorCode(error) ?? 'ASTRA_PI_SESSION_RECOVERY_FAILED', error instanceof Error ? error.message : 'Pi Worker 原生身份恢复失败。', false);
@@ -582,8 +606,69 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
 
   function rememberSession(identity: AgentSessionIdentity, cwd: string | null): AgentSessionIdentity {
     if (identity.agentKind !== 'pi' || identity.runtimeInstanceId !== generationId) throw driverError('ASTRA_PI_WORKER_SESSION_IDENTITY_INVALID', 'Pi Worker 返回了不属于当前运行代次的会话身份。');
-    sessions.set(identity.nativeSessionId, { identity, cwd });
+    const binding: SessionBinding = { identity, cwd, lastActiveAt: Date.now() };
+    sessions.set(identity.nativeSessionId, binding);
+    ensureSessionIdleTimer(binding);
     return identity;
+  }
+
+  function clearSessionIdleTimer(binding: SessionBinding): void {
+    if (!binding.idleTimer) return;
+    clearTimeout(binding.idleTimer);
+    binding.idleTimer = undefined;
+  }
+
+  /** 会话是否有进行中的轮次或 RPC；有在途工作时推迟空闲回收。 */
+  function sessionHasInFlightWork(nativeSessionId: string): boolean {
+    for (const run of activeRuns.values()) if (run.session.nativeSessionId === nativeSessionId) return true;
+    for (const pending of pendingRequests.values()) if (pending.sessionId === nativeSessionId) return true;
+    return false;
+  }
+
+  /** 只为会话建立一次定时器；后续活动更新 lastActiveAt，到期时按剩余时间续约或回收。 */
+  function ensureSessionIdleTimer(binding: SessionBinding): void {
+    if (binding.idleTimer || closing) return;
+    const nativeSessionId = binding.identity.nativeSessionId;
+    const delay = Math.max(0, binding.lastActiveAt + piSessionIdleTimeoutMs - Date.now());
+    const timer = setTimeout(() => {
+      binding.idleTimer = undefined;
+      if (closing || sessions.get(nativeSessionId) !== binding) return;
+      if (sessionHasInFlightWork(nativeSessionId)) {
+        binding.lastActiveAt = Date.now();
+        ensureSessionIdleTimer(binding);
+        return;
+      }
+      if (binding.lastActiveAt + piSessionIdleTimeoutMs > Date.now()) {
+        ensureSessionIdleTimer(binding);
+        return;
+      }
+      if (!child?.connected || !generationId) {
+        binding.lastActiveAt = Date.now();
+        ensureSessionIdleTimer(binding);
+        return;
+      }
+      void releaseSession(nativeSessionId).catch(() => undefined);
+    }, delay);
+    timer.unref?.();
+    binding.idleTimer = timer;
+  }
+
+  function touchSessionIdleDeadline(nativeSessionId: string): void {
+    const binding = sessions.get(nativeSessionId);
+    if (!binding) return;
+    binding.lastActiveAt = Date.now();
+    ensureSessionIdleTimer(binding);
+  }
+
+  /** 释放空闲会话的原生对象并移除本地绑定；失败不影响后续按原生历史恢复。 */
+  async function releaseSession(nativeSessionId: string): Promise<void> {
+    const binding = sessions.get(nativeSessionId);
+    if (!binding) return;
+    clearSessionIdleTimer(binding);
+    if (sessionHasInFlightWork(nativeSessionId)) return;
+    sessions.delete(nativeSessionId);
+    if (!child?.connected || !generationId) return;
+    await requestCurrentGeneration('releaseSession', { nativeSessionId }, { timeoutMs: 15_000, effectful: false }).catch(() => undefined);
   }
 
   function normalizeSessionForGeneration(identity: AgentSessionIdentity): AgentSessionIdentity {
@@ -654,6 +739,12 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
     async readSession(input: ReadAgentSessionInput): Promise<AgentSessionSnapshot> {
       return (await request('readSession', withCurrentSession(input))) as AgentSessionSnapshot;
     },
+    async releaseSession(nativeSessionId: string): Promise<void> {
+      await releaseSession(nativeSessionId);
+    },
+    needsSessionReload(session: AgentSessionIdentity): boolean {
+      return session.agentKind === 'pi' && !sessions.has(session.nativeSessionId);
+    },
     async recover(): Promise<void> {
       await recoverRuntime();
     },
@@ -690,6 +781,8 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       runCallbacks.clear();
       activeRuns.clear();
       knownCredentialValues.clear();
+      for (const binding of sessions.values()) clearSessionIdleTimer(binding);
+      sessions.clear();
     },
     subscribe(listener: (event: AgentRuntimeEvent) => void): () => void {
       listeners.add(listener);
@@ -838,6 +931,14 @@ function requiredString(value: unknown, field: string): string {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function sessionIdFromPayload(payload: unknown): string | null {
+  const record = asRecord(payload);
+  const session = asRecord(record.session);
+  if (typeof session.nativeSessionId === 'string' && session.nativeSessionId) return session.nativeSessionId;
+  if (typeof record.nativeSessionId === 'string' && record.nativeSessionId) return record.nativeSessionId;
+  return null;
 }
 
 function traceIdentityFromPayload(value: unknown): string | null {

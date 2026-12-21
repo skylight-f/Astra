@@ -16,7 +16,7 @@ import { StopIcon as Stop } from '@phosphor-icons/react/dist/csr/Stop';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import { formatAstraDateTime, commandKinds, commandNeedsHighRiskConfirmation, commandShells, type CommandKind, type CommandShell, type CommandRiskFlags, type JenkinsJobParameterSchema } from '@astra/shared';
+import { formatAstraDateTime, commandKinds, commandNeedsHighRiskConfirmation, commandShells, isManagedWorkspaceId, type CommandKind, type CommandShell, type CommandRiskFlags, type JenkinsJobParameterSchema } from '@astra/shared';
 import { AstraSelect } from './AstraSelect.js';
 import { projectTerminalOutput } from '@astra/shared';
 import { FileTypeIcon } from './code/FileTypeIcon.js';
@@ -489,14 +489,23 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   const definitionsSnapshot = useSyncExternalStore(definitionsQuery.subscribe, definitionsQuery.getSnapshot);
   const settings = props.mode === 'settings';
   const [createScope, setCreateScope] = useState('global');
-  const scopeLabels = new Map<string, string>([['global', zh ? '全局' : 'Global'], ...(props.projects ?? []).map((project) => [project.id, project.name] as const)]);
-  /** 项目弹窗只展示全局和当前项目两个可迁移目标。 */
-  const editScopeLabels = props.project
-    ? new Map<string, string>([
-        ['global', zh ? '全局' : 'Global'],
-        [props.project.id, props.project.name],
-      ])
-    : scopeLabels;
+  /** 项目弹窗未携带完整项目列表时，按需读取所有可选项目用于迁移作用域。 */
+  const [loadedProjects, setLoadedProjects] = useState<ProjectRecord[] | null>(null);
+  useEffect(() => {
+    if (props.projects) return;
+    let cancelled = false;
+    void props.client.projects
+      .loadProjects()
+      .then((items) => {
+        if (!cancelled) setLoadedProjects(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [props.client, props.projects]);
+  const projectChoices = (props.projects ?? loadedProjects ?? (props.project ? [props.project] : [])).filter((project) => !isManagedWorkspaceId(project.id));
+  const scopeLabels = new Map<string, string>([['global', zh ? '全局' : 'Global'], ...projectChoices.map((project) => [project.id, project.name] as const)]);
 
   const scopeLabel = (command: CommandDefinition) => scopeLabels.get(command.projectId ?? 'global') ?? command.projectId ?? 'global';
   const commands = useMemo(() => {
@@ -818,7 +827,9 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
       }
       if (!saved) throw new Error(zh ? '请选择命令所属项目。' : 'Select a project for this command.');
       invalidateCommandDefinitions(props.client);
-      definitionsQuery.set([saved, ...(definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id)]);
+      /** 迁移到其他项目后，当前项目目录不再保留该命令。 */
+      const visibleInCurrentList = settings || saved.scope === 'global' || saved.projectId === props.project?.id;
+      definitionsQuery.set(visibleInCurrentList ? [saved, ...(definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id)] : (definitionsQuery.getSnapshot().value ?? []).filter((command) => command.id !== saved.id));
       void reloadCommands().catch(() => undefined);
       if (currentDefinitionsQuery.current !== definitionsQuery) return;
       setEditing(null);
@@ -1098,7 +1109,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
                       ariaLabel={zh ? '适用范围' : 'Scope'}
                       size="regular"
                       value={editing === 'new' ? createScope : draft.scopeTarget}
-                      options={Array.from(editing === 'new' && settings ? scopeLabels : editScopeLabels, ([value, label]) => ({ value, label }))}
+                      options={Array.from(scopeLabels, ([value, label]) => ({ value, label }))}
                       onChange={(value) => {
                         if (editing === 'new') setCreateScope(value);
                         else setDraft((current) => ({ ...current, scopeTarget: value }));

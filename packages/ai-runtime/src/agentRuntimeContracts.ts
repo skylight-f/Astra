@@ -375,6 +375,12 @@ export interface AgentRuntimeDriver {
 
   readSession(input: ReadAgentSessionInput): Promise<AgentSessionSnapshot>;
 
+  /** 释放空闲原生会话以回收常驻内存；下次使用时由协调器按原生历史恢复。 */
+  releaseSession?(nativeSessionId: string): void | Promise<void>;
+
+  /** 内核会话已回收或失效时返回 true，协调器应在派发前恢复原生会话。 */
+  needsSessionReload?(session: AgentSessionIdentity): boolean;
+
   recover(): Promise<void>;
 
   close(input: { mode: 'handoff' | 'final' }): Promise<void>;

@@ -80,6 +80,8 @@ export interface CompactionStatus {
   completedAt?: string;
   freedBytes?: number;
   message?: string;
+  /** 登记来源：用户在设置页手动请求，或启动阶段按空闲页阈值自动登记。 */
+  trigger?: 'manual' | 'auto';
 }
 
 interface PathFacts {
@@ -519,15 +521,38 @@ export function getDatabaseCompactionStatus(layout: AstraDataLayout): Compaction
 }
 
 /** 设置页只登记请求；真正的 VACUUM 在下次启动、Core 打开数据库之前执行。 */
-export function requestDatabaseCompaction(layout: AstraDataLayout): CompactionStatus {
+export function requestDatabaseCompaction(layout: AstraDataLayout, trigger: 'manual' | 'auto' = 'manual'): CompactionStatus {
   requireDirectory(layout.root);
   const { marker, result } = compactionPaths(layout);
   const directory = dirname(marker);
   if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
   const requestedAt = new Date().toISOString();
-  writeFileSync(marker, `${JSON.stringify({ format: cleanupPolicyVersion, requestedAt }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(marker, `${JSON.stringify({ format: cleanupPolicyVersion, requestedAt, trigger }, null, 2)}\n`, { mode: 0o600 });
   if (existsSync(result)) rmSync(result, { force: true });
-  return { state: 'pending', requestedAt };
+  return { state: 'pending', requestedAt, trigger };
+}
+
+const autoCompactionFreelistRatio = 0.2;
+const autoCompactionMinimumReclaimableBytes = 256 * 1024 * 1024;
+const autoCompactionFailureCooldownMs = 24 * 60 * 60 * 1000;
+
+/**
+ * 启动阶段自动登记：空闲页占比与可回收体积同时超过阈值时，沿用手动请求的同一标记文件，
+ * 让下次启动在 Core 打开数据库之前执行 VACUUM。已有待执行请求时不重复登记；
+ * 最近一次整理失败（如磁盘空间不足）在冷却期内不再自动重试，避免每次启动反复尝试。
+ */
+export function requestDatabaseCompactionWhenReclaimable(layout: AstraDataLayout): CompactionStatus | null {
+  const status = getDatabaseCompactionStatus(layout);
+  if (status.state === 'pending') return null;
+  if (status.state === 'failed' && status.completedAt) {
+    const failedAt = Date.parse(status.completedAt);
+    if (Number.isFinite(failedAt) && Date.now() - failedAt < autoCompactionFailureCooldownMs) return null;
+  }
+  const facts = readDatabaseFacts(layout);
+  if (facts.pageSize <= 0 || facts.pageCount <= 0) return null;
+  if (facts.reclaimableBytes < autoCompactionMinimumReclaimableBytes) return null;
+  if (facts.freelistCount / facts.pageCount < autoCompactionFreelistRatio) return null;
+  return requestDatabaseCompaction(layout, 'auto');
 }
 
 function writeCompactionResult(path: string, value: CompactionStatus): void {
@@ -540,8 +565,11 @@ export function runPendingDatabaseCompaction(layout: AstraDataLayout): Compactio
   const { marker, result } = compactionPaths(layout);
   if (!existsSync(marker)) return null;
   let requestedAt: string | undefined;
+  let trigger: 'manual' | 'auto' | undefined;
   try {
-    requestedAt = (JSON.parse(readFileSync(marker, 'utf8')) as { requestedAt?: string })?.requestedAt;
+    const markerValue = JSON.parse(readFileSync(marker, 'utf8')) as { requestedAt?: string; trigger?: 'manual' | 'auto' };
+    requestedAt = markerValue?.requestedAt;
+    trigger = markerValue?.trigger === 'auto' ? 'auto' : markerValue?.trigger === 'manual' ? 'manual' : undefined;
   } catch {
     // 请求文件损坏时仍按用户显式请求处理。
   }
@@ -564,7 +592,7 @@ export function runPendingDatabaseCompaction(layout: AstraDataLayout): Compactio
       const after = Number((database.prepare('PRAGMA freelist_count').get() as { freelist_count: number } | undefined)?.freelist_count ?? 0);
       const quick = (database.prepare('PRAGMA quick_check').get() as { quick_check: string } | undefined)?.quick_check;
       if (quick !== 'ok') throw new Error(`整理后数据库完整性检查失败：${quick ?? 'unknown'}`);
-      value = { state: 'completed', requestedAt, completedAt: new Date().toISOString(), freedBytes: Math.max(0, beforeBytes - Number(lstatSync(layout.database).size)), message: `freelist ${freelistCount} → ${after}` };
+      value = { state: 'completed', requestedAt, completedAt: new Date().toISOString(), freedBytes: Math.max(0, beforeBytes - Number(lstatSync(layout.database).size)), message: `freelist ${freelistCount} → ${after}`, ...(trigger ? { trigger } : {}) };
     } finally {
       database.close();
     }
@@ -573,7 +601,7 @@ export function runPendingDatabaseCompaction(layout: AstraDataLayout): Compactio
     clearDataStorageAnalysisCache(layout.root);
     return value;
   } catch (error) {
-    const value: CompactionStatus = { state: 'failed', requestedAt, completedAt: new Date().toISOString(), message: error instanceof Error ? error.message : String(error) };
+    const value: CompactionStatus = { state: 'failed', requestedAt, completedAt: new Date().toISOString(), message: error instanceof Error ? error.message : String(error), ...(trigger ? { trigger } : {}) };
     writeCompactionResult(result, value);
     rmSync(marker, { force: true });
     return value;

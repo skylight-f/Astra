@@ -2008,6 +2008,8 @@ export interface NativeSessionState {
   snapshot: NativeConversationSnapshot | null;
   turnsByProviderId: Record<string, NativeTurnSnapshot>;
   changeSetsByProviderId: Record<string, TurnChangeSet>;
+  /** 变更集全文缓存访问顺序（最近的在前），用于前台会话限制全文常驻体积。 */
+  changeSetAccessOrder?: string[];
   terminalTurnIds: Record<string, 'completed' | 'interrupted' | 'failed'>;
   items: Record<string, NativeSessionItemBuffer>;
   itemOrder: string[];

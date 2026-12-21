@@ -7,17 +7,11 @@ import type { AstraDatabasePort } from './databasePort.js';
 import { conversationProcessProviderItemId, splitEstimatedUsageCosts, sumEstimatedCosts, type CodexUsageEstimate, type ConversationTurnUsage, type TokenUsageBreakdown } from '@astra/shared';
 import { ConversationTranscriptRepository, hashConversationTranscriptContent, modelHistoryVisibleInTranscriptSql, providerEntryId } from './conversationTranscriptStore.js';
 
-/** 菜单栏与会话共用测速条件；历史记录中混入用户回答、审批或 MCP 交互的请求也必须排除。 */
+/** 菜单栏与会话共用的有效吞吐样本条件：完整模型调用、有输出且耗时足够。 */
 const outputRateMeasurementCondition = `r.measurement_complete = 1
   AND r.request_kind <> 'context_compaction'
-  AND r.output_tokens IS NOT NULL AND r.reasoning_output_tokens IS NOT NULL
-  AND r.first_text_output_at IS NOT NULL AND r.completed_at IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM conversation_server_requests s
-     WHERE s.conversation_id = r.conversation_id AND s.turn_id = r.turn_id
-       AND s.created_at >= COALESCE(r.first_visible_output_at, r.first_text_output_at)
-       AND s.created_at <= r.completed_at
-  )`;
+  AND r.output_tokens IS NOT NULL AND r.output_tokens > 0
+  AND r.duration_ms IS NOT NULL AND r.duration_ms >= 100`;
 
 export const conversationSchemaGeneration = '2026-08-16-unified-conversation-segments';
 
@@ -160,11 +154,15 @@ export interface ConversationModelRequestUsageRecord {
   firstVisibleOutputAt: string | null;
   firstTextOutputAt: string | null;
   completedAt: string | null;
+  /** 模型请求开始边界，用于计算包含首字等待的完整耗时。 */
+  startedAt: string | null;
+  /** 有效生成活动时长（毫秒）；跨多请求的轮级样本直接保存总活动时长。 */
+  durationMs: number | null;
   measurementComplete: boolean;
   occurredAt: string;
 }
 
-/** 已完成文本请求的输出速率计算依据，供跨会话用量概览按真实时长聚合。 */
+/** 已完成模型调用的有效吞吐计算依据，供跨会话用量概览按真实时长聚合。 */
 export interface ConversationOutputRateMeasurement {
   /** 产品会话身份。 */
   conversationId: string;
@@ -178,9 +176,11 @@ export interface ConversationOutputRateMeasurement {
   providerRequestId: string | null;
   /** 请求实际使用的模型标识。 */
   modelId: string;
-  /** 首个可见 Token 之后的生成间隔数。 */
-  outputTokenIntervals: number;
-  /** 从首个文本增量到请求完成的毫秒数。 */
+  /** 全部输出 Token，包含推理输出。 */
+  outputTokens: number;
+  /** 排除推理后的可见输出 Token。 */
+  visibleOutputTokens: number;
+  /** 从请求开始边界到完成的完整耗时（毫秒）。 */
   durationMs: number;
 }
 
@@ -279,8 +279,10 @@ export interface ConversationSessionMetricsSnapshot {
     complete: boolean;
   };
   performance: {
-    /** 本会话全部可测速请求的加权平均输出速率；属性名沿用现有跨层协议。 */
+    /** 本会话全部有效请求的有效吞吐（全部输出 Token ÷ 完整耗时）；属性名沿用现有跨层协议。 */
     latestOutputTokensPerSecond: number | null;
+    /** 排除推理 Token 后的可见输出吞吐。 */
+    visibleOutputTokensPerSecond: number | null;
     latestFirstVisibleResponseMs: number | null;
     cumulativeProcessedDurationMs: number | null;
     complete: boolean;
@@ -520,15 +522,27 @@ export function migrateUnifiedConversationStoreSchema(db: AstraDatabasePort): vo
     )
   `);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_conversation_model_requests_turn ON conversation_model_requests(conversation_id, turn_id, request_sequence)`);
+  const legacyDurationSql = `CAST(ROUND((julianday(completed_at) - julianday(COALESCE(first_visible_output_at, first_text_output_at))) * 86400000) AS INTEGER)`;
   for (const [column, definition] of [
     ['provider_request_id', 'TEXT'],
     ['first_visible_output_at', 'TEXT'],
     ['first_text_output_at', 'TEXT'],
     ['completed_at', 'TEXT'],
+    ['started_at', 'TEXT'],
+    ['duration_ms', 'INTEGER'],
     ['measurement_complete', 'INTEGER NOT NULL DEFAULT 0'],
   ] as const) {
     addColumn(db, 'conversation_model_requests', column, definition);
   }
+  /** 旧测速样本回填为有效吞吐口径：缺少真实起点时从首个可见输出计起。 */
+  db.execute(
+    `UPDATE conversation_model_requests
+        SET started_at = COALESCE(started_at, COALESCE(first_visible_output_at, first_text_output_at)),
+            duration_ms = COALESCE(duration_ms, ${legacyDurationSql}),
+            measurement_complete = CASE WHEN output_tokens IS NOT NULL AND output_tokens > 0 AND COALESCE(duration_ms, ${legacyDurationSql}) >= 100 THEN 1 ELSE 0 END
+      WHERE measurement_complete = 1 AND duration_ms IS NULL
+        AND completed_at IS NOT NULL AND COALESCE(first_visible_output_at, first_text_output_at) IS NOT NULL`,
+  );
   db.execute(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_model_request_provider
        ON conversation_model_requests(conversation_id, provider_request_id)
@@ -1460,8 +1474,8 @@ export class ConversationExecutionRepository {
        (id, conversation_id, turn_id, segment_id, request_kind, request_sequence, model_id,
         context_window, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens,
         reasoning_output_tokens, total_tokens, estimated_usd, usage_complete, provider_request_id,
-        first_visible_output_at, first_text_output_at, completed_at, measurement_complete, occurred_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        first_visible_output_at, first_text_output_at, completed_at, started_at, duration_ms, measurement_complete, occurred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.conversationId,
@@ -1483,6 +1497,8 @@ export class ConversationExecutionRepository {
         input.firstVisibleOutputAt,
         input.firstTextOutputAt,
         input.completedAt,
+        input.startedAt,
+        input.durationMs,
         input.measurementComplete ? 1 : 0,
         input.occurredAt,
       ],
@@ -1580,6 +1596,8 @@ export class ConversationExecutionRepository {
       firstVisibleOutputAt: string | null;
       firstTextOutputAt: string | null;
       completedAt: string;
+      startedAt?: string | null;
+      durationMs?: number | null;
       measurementComplete: boolean;
     },
   ): ConversationModelRequestUsageRecord | undefined {
@@ -1591,9 +1609,11 @@ export class ConversationExecutionRepository {
               first_visible_output_at = COALESCE(?, first_visible_output_at),
               first_text_output_at = COALESCE(?, first_text_output_at),
               completed_at = ?,
+              started_at = COALESCE(?, started_at),
+              duration_ms = COALESCE(?, duration_ms),
               measurement_complete = CASE WHEN measurement_complete = 1 OR ? = 1 THEN 1 ELSE 0 END
         WHERE id = ? AND provider_request_id IS NULL`,
-      [input.providerRequestId, input.firstVisibleOutputAt, input.firstTextOutputAt, input.completedAt, input.measurementComplete ? 1 : 0, id],
+      [input.providerRequestId, input.firstVisibleOutputAt, input.firstTextOutputAt, input.completedAt, input.startedAt ?? null, input.durationMs ?? null, input.measurementComplete ? 1 : 0, id],
     );
     return this.modelRequestById(id);
   }
@@ -1749,12 +1769,11 @@ export class ConversationExecutionRepository {
       provider_request_id: string | null;
       model_id: string;
       output_tokens: number;
-      reasoning_output_tokens: number;
-      first_text_output_at: string;
-      completed_at: string;
+      reasoning_output_tokens: number | null;
+      duration_ms: number;
     }>(
       `SELECT r.conversation_id, t.provider_thread_id, t.provider_turn_id, r.id AS request_id, r.provider_request_id, r.model_id,
-              r.output_tokens, r.reasoning_output_tokens, r.first_text_output_at, r.completed_at
+              r.output_tokens, r.reasoning_output_tokens, r.duration_ms
          FROM conversation_model_requests r
          JOIN conversation_turns t ON t.id = r.turn_id
         WHERE ${outputRateMeasurementCondition}
@@ -1762,7 +1781,7 @@ export class ConversationExecutionRepository {
         ORDER BY r.request_sequence`,
     );
     return rows.flatMap((row) => {
-      const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.first_text_output_at, row.completed_at);
+      const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.duration_ms);
       return sample
         ? [{ conversationId: row.conversation_id, providerThreadId: row.provider_thread_id, providerTurnId: row.provider_turn_id, requestId: row.request_id, providerRequestId: row.provider_request_id, modelId: row.model_id, ...sample }]
         : [];
@@ -2424,6 +2443,8 @@ interface ModelRequestRow {
   first_visible_output_at: string | null;
   first_text_output_at: string | null;
   completed_at: string | null;
+  started_at: string | null;
+  duration_ms: number | null;
   measurement_complete: number;
   occurred_at: string;
 }
@@ -2604,6 +2625,8 @@ function mapModelRequest(row: ModelRequestRow): ConversationModelRequestUsageRec
     firstVisibleOutputAt: row.first_visible_output_at,
     firstTextOutputAt: row.first_text_output_at,
     completedAt: row.completed_at,
+    startedAt: row.started_at,
+    durationMs: row.duration_ms,
     measurementComplete: row.measurement_complete === 1,
     occurredAt: row.occurred_at,
   };
@@ -2779,11 +2802,10 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
   const outputRateTotals = db
     .select<{
       output_tokens: number;
-      reasoning_output_tokens: number;
-      first_text_output_at: string;
-      completed_at: string;
+      reasoning_output_tokens: number | null;
+      duration_ms: number;
     }>(
-      `SELECT r.output_tokens, r.reasoning_output_tokens, r.first_text_output_at, r.completed_at
+      `SELECT r.output_tokens, r.reasoning_output_tokens, r.duration_ms
          FROM conversation_model_requests r
         WHERE r.conversation_id = ? AND ${outputRateMeasurementCondition}
         ORDER BY r.request_sequence`,
@@ -2791,18 +2813,20 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
     )
     .reduce(
       (totals, row) => {
-        /** 单个请求仍使用统一的可见输出 Token 间隔和真实生成时长。 */
-        const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.first_text_output_at, row.completed_at);
+        /** 单个样本统一使用全部输出和可见输出分别累积。 */
+        const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.duration_ms);
         if (sample) {
-          totals.outputTokenIntervals += sample.outputTokenIntervals;
+          totals.outputTokens += sample.outputTokens;
+          totals.visibleOutputTokens += sample.visibleOutputTokens;
           totals.durationMs += sample.durationMs;
         }
         return totals;
       },
-      { outputTokenIntervals: 0, durationMs: 0 },
+      { outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 },
     );
-  /** 会话速率按总间隔除以总时长计算，不直接平均各请求速率。 */
-  const outputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokenIntervals * 1_000) / outputRateTotals.durationMs : null;
+  /** 会话速率按总输出除以总生成时长计算，不直接平均各请求速率。 */
+  const outputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokens * 1_000) / outputRateTotals.durationMs : null;
+  const visibleOutputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.visibleOutputTokens * 1_000) / outputRateTotals.durationMs : null;
   const latestTurn = db.get<{ id: string; started_at: string | null }>(`SELECT id, started_at FROM conversation_turns WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, [conversationId]);
   const latestFirstVisibleAt = latestTurn
     ? (db.get<{ first_visible_output_at: string | null }>(
@@ -2856,6 +2880,7 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
     cost: providerUsage,
     performance: {
       latestOutputTokensPerSecond: outputTokensPerSecond,
+      visibleOutputTokensPerSecond,
       latestFirstVisibleResponseMs,
       cumulativeProcessedDurationMs,
       complete: outputTokensPerSecond !== null && latestFirstVisibleResponseMs !== null && cumulativeProcessedDurationMs !== null,
@@ -2956,11 +2981,11 @@ export function readConversationTurnUsage(db: Pick<AstraDatabasePort, 'select'>,
   return usageByTurn;
 }
 
-/** 把完整文本请求转换为行业通用的 TPOT 倒数计算依据，首个 Token 不属于后续生成间隔。 */
-function outputRateSample(outputTokens: number, reasoningOutputTokens: number, firstTextOutputAt: string | null, completedAt: string | null): Pick<ConversationOutputRateMeasurement, 'outputTokenIntervals' | 'durationMs'> | null {
-  const durationMs = elapsedMs(firstTextOutputAt, completedAt);
-  const outputTokenIntervals = outputTokens - reasoningOutputTokens - 1;
-  return durationMs !== null && durationMs > 0 && outputTokenIntervals > 0 ? { outputTokenIntervals, durationMs } : null;
+/** 有效吞吐样本：全部输出除以完整耗时，推理 Token 仍计入有效吞吐。 */
+function outputRateSample(outputTokens: number, reasoningOutputTokens: number | null, durationMs: number | null): Pick<ConversationOutputRateMeasurement, 'outputTokens' | 'visibleOutputTokens' | 'durationMs'> | null {
+  if (outputTokens <= 0 || durationMs === null || durationMs < 100) return null;
+  const reasoning = Math.min(Math.max(reasoningOutputTokens ?? 0, 0), outputTokens);
+  return { outputTokens, visibleOutputTokens: Math.max(0, outputTokens - reasoning), durationMs };
 }
 
 function readProviderUsageMetrics(db: AstraDatabasePort, conversationId: string): ConversationSessionMetricsSnapshot['cost'] {

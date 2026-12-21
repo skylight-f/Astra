@@ -292,6 +292,28 @@ export interface AgentTurnUsage {
   credits?: number;
 }
 
+/** 供应商只上报整轮用量时，按模型响应活动窗口汇总的有效吞吐样本。 */
+export interface AgentModelRequestObservation {
+  /** 本轮内稳定的请求或响应聚合身份。 */
+  requestId: string;
+  /** 请求实际使用的模型标识；缺省时沿用协调器当前模型。 */
+  modelId: string | null;
+  /** 请求开始边界；跨响应聚合样本可以为空。 */
+  startedAt: string | null;
+  /** 响应完成时间。 */
+  completedAt: string;
+  /** 实际模型活动时长（毫秒），不包含工具执行和审批等待。 */
+  durationMs: number;
+  /** 归一化 Token 用量。 */
+  usage: TokenUsageBreakdown;
+  /** 本样本明确上报的分类。 */
+  fields: (keyof TokenUsageBreakdown)[];
+  /** 输入与输出均有完整统计时为真。 */
+  complete: boolean;
+  /** 区分首次推理与工具续跑。 */
+  requestKind?: 'inference' | 'tool_continuation';
+}
+
 export interface AgentRuntimeEvent {
   agentKind: AgentKind;
   runtimeInstanceId: string;
@@ -302,6 +324,8 @@ export interface AgentRuntimeEvent {
   payload: unknown;
   /** 轮次终态携带的已归一化用量，独立于工具和上下文事件。 */
   turnUsage?: AgentTurnUsage;
+  /** 轮次终态携带的请求级有效吞吐观测，按稳定身份去重。 */
+  modelRequestObservations?: AgentModelRequestObservation[];
   /** 结构化工具与技能事件已完整交付时由正常终态声明。 */
   resourceCaptureComplete?: true;
   createdAt: string;

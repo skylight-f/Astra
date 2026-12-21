@@ -173,14 +173,16 @@ export interface UsageModelCostBreakdown {
   estimatedCosts: import('./modelPricing.js').EstimatedMoney[];
 }
 
-/** 同一模型和速度档位的可测速文本请求按真实时长加权后的输出速率。 */
+/** 同一模型和速度档位的模型调用按完整耗时加权后的有效吞吐。 */
 export interface UsageModelOutputRateBreakdown {
   /** 请求实际使用的模型标识。 */
   model: string;
   /** 归一化的请求速度档位；缺少请求级档位依据时为空。 */
   serviceTier: string | null;
-  /** 首个可见 Token 之后的平均生成速率。 */
+  /** 全部输出 Token 除以完整耗时的有效吞吐。 */
   outputTokensPerSecond: number;
+  /** 排除推理 Token 后的可见输出吞吐。 */
+  visibleOutputTokensPerSecond: number;
 }
 
 /** 菜单栏概览支持的快捷时间范围。 */
@@ -296,8 +298,10 @@ export interface CodexLocalUsageTotals extends TokenUsageBreakdown {
   conversationCount: number;
   turnCount: number;
   cacheHitRate: number | null;
-  /** 当前范围内可测文本请求按生成间隔与真实时长加权后的输出速率。 */
+  /** 当前范围内模型调用按全部输出与完整耗时加权的有效吞吐。 */
   outputTokensPerSecond: number | null;
+  /** 排除推理 Token 后的可见输出吞吐。 */
+  visibleOutputTokensPerSecond?: number | null;
   estimatedCredits: number | null;
   apiEquivalentUsd: number | null;
   cacheSavingsUsd: number | null;

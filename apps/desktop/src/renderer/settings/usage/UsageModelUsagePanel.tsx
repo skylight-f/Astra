@@ -128,7 +128,9 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
                       </span>
                     </span>
                   </span>
-                  <span>{row.outputTokensPerSecond === null ? '—' : formatOutputRate(row.outputTokensPerSecond, language).replace(' tok/s', '')}</span>
+                  <span title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
+                    {row.outputTokensPerSecond === null ? '—' : formatOutputRate(row.outputTokensPerSecond, language).replace(' tok/s', '')}
+                  </span>
                   <span>{formatTokens(split.uncached, language)}</span>
                   <span>{formatTokens(split.cached, language)}</span>
                   <span>{formatTokens(split.output, language)}</span>

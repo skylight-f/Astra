@@ -110,7 +110,7 @@ export function UsageRankingList(props: { kind: 'model' | 'project'; rows: Codex
                 <strong title={`${formatTokens(row.totalTokens, language)} Token`}>{formatTokens(row.totalTokens, language)}</strong>
                 <small>{zh ? 'Token' : 'tokens'}</small>
                 <span title={formatEstimatedCosts(row.costs, row.apiEquivalentUsd)}>{formatUsageCost(row, language)}</span>
-                <small>
+                <small title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
                   {zh ? '速率' : 'Speed'} {formatOutputRate(row.outputTokensPerSecond, language)}
                 </small>
               </div>

@@ -6,6 +6,7 @@ import { Button } from '../ui/Button.js';
 import { ManagedCliProgress } from './ManagedCliProgress.js';
 import { ModelProviderAvailableModels, ModelProviderIdentity } from './ModelProviderIdentity.js';
 import { WorkBuddyCreditsPanel } from './WorkBuddyCreditsPanel.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 修改 CodeBuddy 账号接入状态的操作。 */
 type AccountAction = 'login' | 'add' | 'refresh' | 'cancel' | 'switch';
@@ -34,7 +35,19 @@ function accountLabel(account: { id: string; name?: string; enterpriseName?: str
 }
 
 /** CodeBuddy 账号由 Astra 保存多份独立凭据，支持浏览器登录、自动登录和快速切换。 */
-export function CodeBuddyAccountSettings({ client, language, choosingModel, onChooseModel }: { client: NativeConversationAppClient | null; language: 'zh-CN' | 'en-US'; choosingModel?: boolean; onChooseModel?: () => Promise<void> }) {
+export function CodeBuddyAccountSettings({
+  client,
+  language,
+  choosingModel,
+  onChooseModel,
+  onSummaryChange,
+}: {
+  client: NativeConversationAppClient | null;
+  language: 'zh-CN' | 'en-US';
+  choosingModel?: boolean;
+  onChooseModel?: () => Promise<void>;
+  onSummaryChange?: (summary: ModelProviderSummary) => void;
+}) {
   const zh = language === 'zh-CN';
   const [catalog, setCatalog] = useState<AntigravityAccountCatalog>();
   const [busyAction, setBusyAction] = useState<AccountAction | null>(null);
@@ -160,8 +173,23 @@ export function CodeBuddyAccountSettings({ client, language, choosingModel, onCh
     unavailable: zh ? '暂不可用' : 'Unavailable',
   };
   const message = error ?? catalog?.message;
+  const pending = connecting || checking || busy || (Boolean(client) && !catalog && !error);
+  useModelProviderSummary(onSummaryChange, {
+    connected: ready,
+    pending,
+    models: ready ? catalog!.models.length : 0,
+    attention: message
+      ? zh
+        ? 'WorkBuddy/CodeBuddy 状态异常'
+        : 'WorkBuddy/CodeBuddy unavailable'
+      : catalog && !ready && !pending
+        ? zh
+          ? `WorkBuddy/CodeBuddy ${statusLabels[catalog.status]}`
+          : `WorkBuddy/CodeBuddy: ${statusLabels[catalog.status]}`
+        : null,
+  });
   return (
-    <section className="settings-product-section model-setup-account" aria-label="WorkBuddy / CodeBuddy">
+    <section className="settings-product-section model-setup-account" data-provider="codebuddy" aria-label="WorkBuddy / CodeBuddy">
       <ModelProviderIdentity provider="codebuddy" name="WorkBuddy / CodeBuddy" connected={ready} busy={connecting || checking || busy}>
         {catalog ? (ready && activeAccount ? (zh ? `模型已连接 · ${accountLabel(activeAccount, zh)}` : `Models connected · ${accountLabel(activeAccount, zh)}`) : statusLabels[catalog.status]) : zh ? '正在读取状态' : 'Checking status'}
       </ModelProviderIdentity>

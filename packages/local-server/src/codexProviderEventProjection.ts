@@ -406,6 +406,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         if (recovered && recovered.recovery.status !== 'found' && recovered.recovery.reason === 'answer_output_missing') scheduleExternalAnswerRecovery(durableConversation.id, request.id);
         const turn = request.turnId ? options.turns.getById(request.turnId) : undefined;
         if (turn?.providerTurnId) {
+          /** 用户回答或审批结束后，下一次模型请求从此刻开始计时；并行工具完成时间会继续向后推进。 */
+          modelRequestTiming.boundary(durableConversation.id, turn.id, event.receivedAt);
           const nextPending = options.requests.listByConversation(durableConversation.id).find((candidate) => candidate.turnId === turn.id && candidate.status === 'pending' && options.manager.hasGeneration(candidate.transportGenerationId));
           if (nextPending) {
             options.turns.upsert({ ...turn, status: 'waiting', updatedAt: event.receivedAt });
@@ -518,6 +520,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
           });
     // 迟到的 started 事件不能把已经终态的轮次和会话重新激活。
     if (!existingTerminal) {
+      /** 新轮次的首次模型请求从轮次开始边界计时。 */
+      modelRequestTiming.boundary(conversation.id, turn.id, timestamp);
       if (matchedSubmission && (matchedSubmission.status === 'dispatching' || matchedSubmission.status === 'queued')) {
         options.submissions.updateStatus(matchedSubmission.id, 'active', { providerTurnId, dispatchedAt: timestamp });
       }
@@ -1093,6 +1097,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
     );
     const itemType = itemTypeFromValue(itemPayload.type);
     const existing = options.providerItems.getByProvider(threadId, providerItemId);
+    /** 工具执行结束后，下一次模型请求才开始计时；工具执行与审批等待不计入请求耗时。 */
+    if (isModelRequestBoundaryItem(itemType)) modelRequestTiming.boundary(conversation.id, turn.id, event.receivedAt);
     const userMessageProjection = itemType === 'userMessage' ? projectProviderUserMessage(conversation, turn, presentedItemPayload, itemText(itemPayload), providerItemId, event.receivedAt) : null;
     if (itemType === 'userMessage' && !userMessageProjection) return;
     if (userMessageProjection) presentedItemPayload.messageCreatedAt = userMessageProjection.messageCreatedAt;
@@ -1358,14 +1364,17 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
     const matchingFallback = recordedRequests.find((request) => request.providerRequestId === providerRequestId || (canonicalRequestId !== null && request.id === conversationModelRequestId(conversation.id, observationIdentity)));
     /** 迟到的另一类通知只补身份，不能清空已经开始的下一请求时序。 */
     const timing = matchingFallback
-      ? { firstVisibleOutputAt: matchingFallback.firstVisibleOutputAt, firstTextOutputAt: matchingFallback.firstTextOutputAt, hasNonTextOutput: !matchingFallback.measurementComplete }
+      ? { startedAt: matchingFallback.startedAt, firstVisibleOutputAt: matchingFallback.firstVisibleOutputAt, firstTextOutputAt: matchingFallback.firstTextOutputAt }
       : canonicalRequestId === null
-        ? { firstVisibleOutputAt: null, firstTextOutputAt: null, hasNonTextOutput: true }
-        : modelRequestTiming.complete(conversation.id, turn.id);
+        ? { startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null }
+        : modelRequestTiming.complete(conversation.id, turn.id, event.receivedAt);
     /** 已观测请求保留其完成时间，重放不改变性能统计。 */
     const completedAt = matchingFallback?.completedAt ?? event.receivedAt;
-    /** 仅纯文本且起止边界完整的请求可以参与速度统计。 */
-    const measurementComplete = usage !== null && timing.firstTextOutputAt !== null && Date.parse(completedAt) > Date.parse(timing.firstTextOutputAt) && !timing.hasNonTextOutput;
+    const startedAt = timing.startedAt;
+    const durationMs = startedAt ? Math.max(0, Math.round(Date.parse(completedAt) - Date.parse(startedAt))) : null;
+    /** 有效吞吐按全部输出和完整耗时统计，工具调用响应同样形成样本。 */
+    const outputTokens = usage?.outputTokens ?? matchingFallback?.outputTokens ?? null;
+    const measurementComplete = outputTokens !== null && outputTokens > 0 && durationMs !== null && durationMs >= 100;
     if (matchingFallback) {
       options.execution.enrichModelRequest(matchingFallback.id, { estimatedUsd: requestEstimate?.apiEquivalentUsd ?? null });
       options.execution.attachModelRequestMeasurement(matchingFallback.id, {
@@ -1373,6 +1382,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         firstVisibleOutputAt: timing.firstVisibleOutputAt,
         firstTextOutputAt: timing.firstTextOutputAt,
         completedAt,
+        startedAt,
+        durationMs,
         measurementComplete,
       });
     } else if (canonicalRequestId !== null) {
@@ -1397,6 +1408,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         firstVisibleOutputAt: timing.firstVisibleOutputAt,
         firstTextOutputAt: timing.firstTextOutputAt,
         completedAt,
+        startedAt,
+        durationMs,
         measurementComplete,
         occurredAt: completedAt,
       });
@@ -1510,15 +1523,16 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         // 当前 Codex app-server 的兼容协议会在每个模型请求及其工具输出完成后发送
         // tokenUsage/updated，但不发送 rawResponse/completed。只有本段没有非文本输出时，
         // 该事件才同时构成可信的纯文本请求完成边界。
-        const timing = modelRequestTiming.complete(conversation.id, turn.id);
+        const timing = modelRequestTiming.complete(conversation.id, turn.id, event.receivedAt);
         const completedAt = event.receivedAt;
-        const measurementComplete = timing.firstTextOutputAt !== null && Date.parse(completedAt) > Date.parse(timing.firstTextOutputAt) && !timing.hasNonTextOutput;
+        const durationMs = timing.startedAt ? Math.max(0, Math.round(Date.parse(completedAt) - Date.parse(timing.startedAt))) : null;
+        const measurementComplete = last.outputTokens > 0 && durationMs !== null && durationMs >= 100;
         options.execution.observeModelRequest({
           conversationId: conversation.id,
           turnId: turn.id,
           segmentId: segment.id,
           requestKind,
-          // 老版本 app-server 没有 rawResponse 事件时仍保留精确用量，但不伪造请求时序。
+          // 老版本 app-server 没有 rawResponse 事件时仍保留精确用量，并用兼容事件边界计时。
           observationIdentity,
           modelId: model,
           contextWindow: modelContextWindow,
@@ -1534,6 +1548,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
           firstVisibleOutputAt: timing.firstVisibleOutputAt,
           firstTextOutputAt: timing.firstTextOutputAt,
           completedAt,
+          startedAt: timing.startedAt,
+          durationMs,
           measurementComplete,
           occurredAt: turn.completedAt ?? event.receivedAt,
         });
@@ -1802,4 +1818,18 @@ function firstVisibleReceiptAt(events: readonly CodexAppServerEvent[], fallback:
 
 function isNonTextModelRequestOutput(itemType: ReturnType<typeof itemTypeFromValue>): boolean {
   return itemType !== 'userMessage' && itemType !== 'agentMessage' && itemType !== 'reasoning';
+}
+
+/** 这些条目完成代表工具执行结束，是下一次模型请求的真实起始边界。 */
+function isModelRequestBoundaryItem(itemType: ReturnType<typeof itemTypeFromValue>): boolean {
+  return (
+    itemType === 'commandExecution' ||
+    itemType === 'fileChange' ||
+    itemType === 'mcpToolCall' ||
+    itemType === 'dynamicToolCall' ||
+    itemType === 'imageView' ||
+    itemType === 'imageGeneration' ||
+    itemType === 'webSearch' ||
+    itemType === 'collabAgentToolCall'
+  );
 }

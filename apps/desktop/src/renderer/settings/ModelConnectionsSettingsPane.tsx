@@ -40,6 +40,7 @@ import { FormDialog } from '../ui/FormDialog.js';
 import { ConfirmPopconfirm } from '../ui/ConfirmPopconfirm.js';
 import { SettingsPagination, settingsPage, settingsPageSize } from './SettingsPagination.js';
 import { ModelProviderMark } from './ModelProviderIdentity.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 编辑中的供应商；密钥只在当前编辑器内存中短暂保留。 */
 interface ModelConnectionDraft extends Omit<SaveModelConnectionRequest, 'pricingUrl'> {
@@ -92,6 +93,7 @@ export function ModelConnectionsSettingsPane(props: {
   onBusyChange?: (busy: boolean) => void;
   /** 当前任务或对话只启用当前项目模型，不调整其他项目或全局默认。 */
   completionScope?: 'project' | 'conversation' | 'new_projects';
+  onSummaryChange?: (summary: ModelProviderSummary) => void;
 }) {
   const zh = props.language === 'zh-CN';
   /** 价格输入的标签与相邻更新按钮独立关联。 */
@@ -114,6 +116,20 @@ export function ModelConnectionsSettingsPane(props: {
   const connectionSnapshot = useSyncExternalStore(query.connections.subscribe, query.connections.getSnapshot, query.connections.getSnapshot);
   const jobs = useSyncExternalStore(query.subscribe, query.getSnapshot, query.getSnapshot);
   const connections = connectionSnapshot.value ?? [];
+  const customConfigured = connections.filter((connection) => connection.apiKeyConfigured).length;
+  useModelProviderSummary(props.onSummaryChange, {
+    connected: connections.length > 0,
+    pending: connectionSnapshot.loading && !connectionSnapshot.value,
+    models: connections.reduce((sum, connection) => sum + connection.models.length, 0),
+    connections: connections.length,
+    configured: customConfigured,
+    attention:
+      connections.length > customConfigured
+        ? zh
+          ? `${connections.length - customConfigured} 个自定义供应商未配置密钥`
+          : `${connections.length - customConfigured} custom provider${connections.length - customConfigured > 1 ? 's' : ''} missing API key`
+        : null,
+  });
   const [draft, setDraft] = useState<ModelConnectionDraft>(() => {
     const cached = query.connections.getSnapshot().value;
     const selected = !props.onComplete ? (cached?.find((connection) => connection.id === query.selectedConnectionId) ?? cached?.[0]) : undefined;

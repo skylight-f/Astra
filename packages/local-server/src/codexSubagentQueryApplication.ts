@@ -134,6 +134,7 @@ export class CodexSubagentQueryApplication {
     const records = ports.turns.listByConversation(agent.id);
     const items = this.ports.providerItems.listByConversation(agent.id);
     const snapshot = ports.execution.snapshot(agent.id);
+    const metrics = ports.execution.sessionMetrics(agent.id);
     const unavailable = { state: 'unavailable' as const, reason: '此项没有可确认的子会话数据。' };
     const fact = <T>(value: T | null | undefined): { state: 'available'; value: T } | typeof unavailable => (value === null || value === undefined ? unavailable : { state: 'available', value });
     const latest = snapshot.executionSnapshots.at(-1);
@@ -156,7 +157,12 @@ export class CodexSubagentQueryApplication {
         pricingSourceUrls: unavailable,
         historyComplete: unavailable,
       },
-      performance: { latestOutputTokensPerSecond: unavailable, latestFirstVisibleResponseMs: unavailable, cumulativeProcessedDurationMs: unavailable },
+      performance: {
+        latestOutputTokensPerSecond: fact(metrics.performance.latestOutputTokensPerSecond),
+        visibleOutputTokensPerSecond: fact(metrics.performance.visibleOutputTokensPerSecond),
+        latestFirstVisibleResponseMs: fact(metrics.performance.latestFirstVisibleResponseMs),
+        cumulativeProcessedDurationMs: fact(metrics.performance.cumulativeProcessedDurationMs),
+      },
       activity: {
         turnCount: fact(records.length),
         modelRequestCount: unavailable,

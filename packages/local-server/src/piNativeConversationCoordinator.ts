@@ -159,7 +159,6 @@ interface PiRunContext {
     providerRequestId: string | null;
     firstVisibleOutputAt: string | null;
     firstTextOutputAt: string | null;
-    hasNonTextOutput: boolean;
     /** 当前 Assistant 响应已经收到的可见文字，增量与完成事件共用同一正文身份。 */
     textContent: string;
   } | null;
@@ -167,17 +166,6 @@ interface PiRunContext {
   currentStageId: string | null;
   /** 工具调用身份到所属展示阶段的映射。 */
   stageIdByToolCallId: Map<string, string>;
-  /** 本轮已收到终态的 Assistant 消息数；多个消息的轮次无法归因整轮输出。 */
-  turnMessageCount: number;
-  /** 本轮工具调用次数；带工具的轮次即使只有一段文本也无法取整轮输出测速。 */
-  turnToolCallCount: number;
-  /** 轮级用量运行时保留的纯文本计时段，轮末在唯一文本段上产出测速样本。 */
-  turnTextSegments: Array<{
-    providerRequestId: string | null;
-    firstVisibleOutputAt: string | null;
-    firstTextOutputAt: string;
-    completedAt: string;
-  }>;
 }
 
 /** 发出请求时可确认的费率来源、独立价格账号与用量映射。 */
@@ -1296,9 +1284,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       pendingModelRequest: null,
       currentStageId: null,
       stageIdByToolCallId: new Map(),
-      turnMessageCount: 0,
-      turnToolCallCount: 0,
-      turnTextSegments: [],
     });
     await options.db.save();
     const retryOfTurnId = conversationRetryOfTurnId(submission.idempotencyKey);
@@ -1712,9 +1697,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       pendingModelRequest: null,
       currentStageId: null,
       stageIdByToolCallId: new Map(),
-      turnMessageCount: 0,
-      turnToolCallCount: 0,
-      turnTextSegments: [],
     });
     await options.db.save();
     const retryOfTurnId = conversationRetryOfTurnId(submission.idempotencyKey);
@@ -2165,8 +2147,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     }
     await options.transcripts.waitUntilReady(run.conversationId);
     const payload = asRecord(event.payload);
-    /** 轮级测速要求整轮没有工具调用；带工具的轮次无法把输出归因到文本生成窗口。 */
-    if (event.type === 'tool_execution_start') run.turnToolCallCount += 1;
     if (event.type === 'context_usage') {
       run.contextWindow = optionalTokenCount(payload.contextSize) ?? run.contextWindow;
       recordConversationUsage(run.conversationId, () => {
@@ -2228,7 +2208,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           providerRequestId: typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : null,
           firstVisibleOutputAt: null,
           firstTextOutputAt: null,
-          hasNonTextOutput: false,
           textContent: '',
         };
       }
@@ -2244,7 +2223,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           providerRequestId: typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : null,
           firstVisibleOutputAt: null,
           firstTextOutputAt: null,
-          hasNonTextOutput: false,
           textContent: '',
         };
         if (messageEvent.type === 'thinking_delta' && typeof messageEvent.delta === 'string' && messageEvent.delta.trim()) {
@@ -2302,8 +2280,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               }),
             });
           }
-        } else if (messageEvent.type === 'toolcall_start' || messageEvent.type === 'toolcall_delta' || messageEvent.type === 'toolcall_end') {
-          pending.hasNonTextOutput = true;
         }
         if (typeof message.responseId === 'string') pending.providerRequestId = message.responseId;
         run.pendingModelRequest = pending;
@@ -2319,7 +2295,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const messageProtocolFamily = protocolFamily ?? projectionProtocolFamily(run, { executionSnapshotId: null });
       /** 完成事件可能省略已经流过的文字，保留同一请求的累计正文作为可靠后备。 */
       const pendingModelRequest = run.pendingModelRequest;
-      run.turnMessageCount += 1;
       // 接口实际返回的图片沿用工具图片存储；无需按模型名称猜测生图能力。
       const imageProjections: string[] = [];
       for (const [index, part] of content.entries()) {
@@ -2500,16 +2475,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               if (rawUsage.reasoningOutputTokens === null && !hasReasoningContent) rawUsage.reasoningOutputTokens = 0;
               const usageComplete = Object.values(rawUsage).every((value) => value !== null);
               const pending = pendingModelRequest;
-              const hasNonTextOutput = pending?.hasNonTextOutput === true || content.some((part) => part.type === 'toolCall');
               const providerRequestId = typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : (pending?.providerRequestId ?? null);
-              const measurementComplete =
-                usageComplete &&
-                pending?.boundaryStarted === true &&
-                pending?.firstTextOutputAt !== null &&
-                pending?.firstTextOutputAt !== undefined &&
-                Date.parse(event.createdAt) > Date.parse(pending.firstTextOutputAt) &&
-                !hasNonTextOutput &&
-                !failed;
+              /** 有效吞吐按请求开始边界到响应完成的完整耗时计算，工具调用响应同样计入。 */
+              const requestStartedAt = pending?.startedAt ?? null;
+              const elapsed = requestStartedAt ? Date.parse(event.createdAt) - Date.parse(requestStartedAt) : NaN;
+              const durationMs = Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : null;
+              const measurementComplete = requestStartedAt !== null && durationMs !== null && durationMs >= 100 && rawUsage.outputTokens !== null && rawUsage.outputTokens > 0;
               options.execution.observeModelRequest({
                 conversationId: run.conversationId,
                 turnId: run.turnId,
@@ -2525,6 +2496,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 firstVisibleOutputAt: pending?.firstVisibleOutputAt ?? null,
                 firstTextOutputAt: pending?.firstTextOutputAt ?? null,
                 completedAt: event.createdAt,
+                startedAt: requestStartedAt,
+                durationMs,
                 measurementComplete,
                 occurredAt: event.createdAt,
               });
@@ -2533,22 +2506,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         });
       }
       recordConversationUsage(run.conversationId, () => publish('conversation.sessionMetrics.changed', run.conversationId, {}));
-      /** 轮级用量保留纯文本消息的计时段；带工具调用的消息无法把整轮输出归因到文本生成，不进入测速。 */
-      if (
-        driver.usageGranularity === 'turn' &&
-        !failed &&
-        !isToolUseStage &&
-        pendingModelRequest?.firstTextOutputAt != null &&
-        !pendingModelRequest.hasNonTextOutput &&
-        Date.parse(event.createdAt) > Date.parse(pendingModelRequest.firstTextOutputAt)
-      ) {
-        run.turnTextSegments.push({
-          providerRequestId: pendingModelRequest.providerRequestId,
-          firstVisibleOutputAt: pendingModelRequest.firstVisibleOutputAt,
-          firstTextOutputAt: pendingModelRequest.firstTextOutputAt,
-          completedAt: event.createdAt,
-        });
-      }
       /** 本次响应已经以终态覆盖同一条目，下一次模型请求重新建立缓冲。 */
       run.pendingModelRequest = null;
     }
@@ -2644,19 +2601,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         if (turnUsage) run.usage = turnUsage.usage;
         run.contextWindow = optionalTokenCount(payload.contextSize) ?? run.contextWindow;
       }
-      /** 轮级测速依据：完整用量已回报输出与推理拆分，且整轮只有一条没有工具调用的纯文本响应。 */
-      const turnRateSegment =
-        turnAccounting &&
-        !failed &&
-        !interrupted &&
-        run.usageComplete &&
-        run.turnToolCallCount === 0 &&
-        run.turnMessageCount === 1 &&
-        turnUsage !== undefined &&
-        turnUsage.fields.includes('outputTokens') &&
-        turnUsage.fields.includes('reasoningOutputTokens')
-          ? run.turnTextSegments[0]
-          : undefined;
+      /** 轮级运行时按响应活动窗口形成的请求观测写入模型请求样本。 */
       if (!recoveringFromWriteFailure && (turnAccounting || run.priceRequests.length > 0)) {
         recordConversationUsage(run.conversationId, () => {
           /** 账本与统计快照在自己的事务内提交，任一失败都不影响已确认终态。 */
@@ -2672,33 +2617,38 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               usageComplete: run.usageComplete,
               estimate,
             });
-            if (turnRateSegment) {
-              /** 轮级纯文本轮次的测速观测与账本同事务提交，重放终态按稳定身份去重。 */
+            if (turnAccounting) {
               const rateSegment = options.execution.segmentByNativeSession(run.providerThreadId, run.conversationId);
               if (rateSegment) {
-                options.execution.observeModelRequest({
-                  conversationId: run.conversationId,
-                  turnId: run.turnId,
-                  segmentId: rateSegment.id,
-                  requestKind: 'inference',
-                  observationIdentity: `${runtimeKind}:turn-rate:${run.providerTurnId}`,
-                  modelId: run.modelId,
-                  contextWindow: run.contextWindow,
-                  inputTokens: run.usage.inputTokens,
-                  cachedInputTokens: run.usage.cachedInputTokens,
-                  cacheWriteInputTokens: run.usage.cacheWriteInputTokens,
-                  outputTokens: run.usage.outputTokens,
-                  reasoningOutputTokens: run.usage.reasoningOutputTokens,
-                  totalTokens: run.usage.totalTokens,
-                  estimatedUsd: null,
-                  usageComplete: run.usageComplete,
-                  providerRequestId: turnRateSegment.providerRequestId,
-                  firstVisibleOutputAt: turnRateSegment.firstVisibleOutputAt,
-                  firstTextOutputAt: turnRateSegment.firstTextOutputAt,
-                  completedAt: turnRateSegment.completedAt,
-                  measurementComplete: true,
-                  occurredAt: event.createdAt,
-                });
+                for (const observation of event.modelRequestObservations ?? []) {
+                  const fieldValue = (field: keyof TokenUsageBreakdown): number | null => (observation.fields.includes(field) ? observation.usage[field] : null);
+                  const outputTokens = fieldValue('outputTokens');
+                  options.execution.observeModelRequest({
+                    conversationId: run.conversationId,
+                    turnId: run.turnId,
+                    segmentId: rateSegment.id,
+                    requestKind: observation.requestKind ?? 'inference',
+                    observationIdentity: `${runtimeKind}:turn-throughput:${run.providerTurnId}:${observation.requestId}`,
+                    modelId: observation.modelId ?? run.modelId,
+                    contextWindow: run.contextWindow,
+                    inputTokens: fieldValue('inputTokens'),
+                    cachedInputTokens: fieldValue('cachedInputTokens'),
+                    cacheWriteInputTokens: fieldValue('cacheWriteInputTokens'),
+                    outputTokens,
+                    reasoningOutputTokens: fieldValue('reasoningOutputTokens'),
+                    totalTokens: fieldValue('totalTokens'),
+                    estimatedUsd: null,
+                    usageComplete: observation.complete,
+                    providerRequestId: null,
+                    firstVisibleOutputAt: null,
+                    firstTextOutputAt: null,
+                    completedAt: observation.completedAt,
+                    startedAt: observation.startedAt,
+                    durationMs: observation.durationMs,
+                    measurementComplete: observation.complete && outputTokens !== null && outputTokens > 0 && observation.durationMs >= 100,
+                    occurredAt: event.createdAt,
+                  });
+                }
               }
             }
             const snapshot = buildPiUsageSnapshot({

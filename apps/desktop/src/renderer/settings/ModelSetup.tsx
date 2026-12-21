@@ -15,9 +15,10 @@ import { CodeBuddyAccountSettings } from './CodeBuddyAccountSettings.js';
 import { DoubaoAccountSettings } from './DoubaoAccountSettings.js';
 import { CopilotAccountSettings } from './CopilotAccountSettings.js';
 import { presentModelOptions } from '../modelOptionPresentation.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 模型供应商设置顶部的常驻订阅入口，状态来自实际账号查询。 */
-export function CodexAccountSettings({ controller }: { controller: ModelSetupController }) {
+export function CodexAccountSettings({ controller, onSummaryChange }: { controller: ModelSetupController; onSummaryChange?: (summary: ModelProviderSummary) => void }) {
   /** 沿用当前应用语言。 */
   const zh = controller.input.settings.appLanguage === 'zh-CN';
   /** 显示最近一次真实账号查询结果。 */
@@ -57,8 +58,30 @@ export function CodexAccountSettings({ controller }: { controller: ModelSetupCon
       : zh
         ? '正在读取 Codex 版本…'
         : 'Loading Codex version…';
+  useModelProviderSummary(onSummaryChange, {
+    connected: Boolean(signedIn),
+    pending: controller.operation !== 'idle' || controller.installingCodex,
+    models: signedIn && controller.modelsChecked ? controller.models.length : 0,
+    attention: installationMissing
+      ? zh
+        ? 'Codex 未安装'
+        : 'Codex not installed'
+      : updateAvailable
+        ? zh
+          ? 'Codex 可更新'
+          : 'Codex update available'
+        : controller.error && !signedIn
+          ? zh
+            ? 'Codex 状态异常'
+            : 'Codex status unavailable'
+          : controller.accountChecked && !signedIn
+            ? zh
+              ? 'Codex 未登录'
+              : 'Codex not signed in'
+            : null,
+  });
   return (
-    <section className="settings-product-section model-setup-account" aria-label={zh ? 'Codex 订阅' : 'Codex subscription'}>
+    <section className="settings-product-section model-setup-account" data-provider="codex" aria-label={zh ? 'Codex 订阅' : 'Codex subscription'}>
       <ModelProviderIdentity provider="codex" name={zh ? 'Codex 订阅' : 'Codex subscription'} connected={signedIn} busy={controller.installingCodex || controller.operation === 'checking' || controller.operation === 'updating'}>
         {controller.installingCodex
           ? zh

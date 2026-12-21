@@ -90,6 +90,13 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         : props.onLoadInformation
           ? 'Loading cost details…'
           : 'Cost details unavailable';
+  /** 有效吞吐和可见吞吐同时说明口径，避免与首字延迟或工具等待混淆。 */
+  const formatRate = (value: number) => new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(value);
+  const outputRate = numberFact(props.runtime.performance.latestOutputTokensPerSecond);
+  const visibleOutputRate = numberFact(props.runtime.performance.visibleOutputTokensPerSecond);
+  const outputRateHint = zh
+    ? `口径：全部输出 Token ÷ 完整耗时（含思考与首字等待，工具执行等待不计入）${visibleOutputRate === null ? '' : `\n可见输出速率（排除思考 Token）: ${formatRate(visibleOutputRate)} tokens / s`}`
+    : `Basis: all output tokens ÷ full duration (includes reasoning and time to first token; excludes tool execution)${visibleOutputRate === null ? '' : `\nVisible output rate (excluding reasoning): ${formatRate(visibleOutputRate)} tokens / s`}`;
   return (
     <>
       <Button unstyled type="button" className="session-information-trigger" aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} data-icon-tooltip={title} popoverTarget={id} style={{ anchorName: anchor }}>
@@ -113,14 +120,7 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         <dl className="session-information-metrics">
           <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
           <RuntimeUsageRow label={zh ? '费用' : 'Cost'} value={costs.length ? `${formatRuntimeCosts(costs, props.language)}${complete ? '' : zh ? ' · 部分' : ' · partial'}` : '—'} hint={costHint} />
-          <RuntimeUsageRow
-            label={zh ? '输出速率' : 'Output rate'}
-            value={
-              numberFact(props.runtime.performance.latestOutputTokensPerSecond) === null
-                ? '—'
-                : `${new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(numberFact(props.runtime.performance.latestOutputTokensPerSecond)!)} tokens / s`
-            }
-          />
+          <RuntimeUsageRow label={zh ? '输出速率' : 'Output rate'} value={outputRate === null ? '—' : `${formatRate(outputRate)} tokens / s`} hint={outputRate === null ? undefined : outputRateHint} />
           <RuntimeUsageRow
             label={zh ? '缓存命中率' : 'Cache hit rate'}
             value={numberFact(props.runtime.usage.cacheHitRate) === null ? '—' : new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(numberFact(props.runtime.usage.cacheHitRate)!)}

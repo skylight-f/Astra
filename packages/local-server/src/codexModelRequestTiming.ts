@@ -1,21 +1,32 @@
 export interface CodexModelRequestTimingSnapshot {
+  /** 响应开始边界：轮次开始、上一批工具结束或上一响应完成后的下一次请求起点。 */
+  startedAt: string | null;
   firstVisibleOutputAt: string | null;
   firstTextOutputAt: string | null;
   hasNonTextOutput: boolean;
 }
 
 export interface CodexModelRequestTimingTracker {
+  /** 更新下一次模型请求的起始边界，只向前推进，不覆盖已有边界。 */
+  boundary(conversationId: string, turnId: string, timestamp: string): void;
   observe(conversationId: string, turnId: string, timestamp: string, kind: 'visible_text' | 'visible_non_text' | 'non_text'): void;
-  complete(conversationId: string, turnId: string): CodexModelRequestTimingSnapshot;
+  complete(conversationId: string, turnId: string, completedAt?: string): CodexModelRequestTimingSnapshot;
   clear(conversationId: string, turnId: string): void;
 }
 
-/** 首段正文到达时可同步记录诊断，已有持久用量口径保持独立。 */
+/** 记录模型响应窗口与首段输出时间，完成时把下一次请求起点推进到本次完成时间。 */
 export function createCodexModelRequestTimingTracker(onFirstText?: (conversationId: string, turnId: string, timestamp: string) => void): CodexModelRequestTimingTracker {
   const timings = new Map<string, CodexModelRequestTimingSnapshot>();
   const keyOf = (conversationId: string, turnId: string) => `${conversationId}\0${turnId}`;
-  const empty = (): CodexModelRequestTimingSnapshot => ({ firstVisibleOutputAt: null, firstTextOutputAt: null, hasNonTextOutput: false });
+  const empty = (): CodexModelRequestTimingSnapshot => ({ startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null, hasNonTextOutput: false });
+  const latest = (current: string | null, candidate: string): string => (current === null || Date.parse(candidate) > Date.parse(current) ? candidate : current);
   return {
+    boundary(conversationId, turnId, timestamp) {
+      const key = keyOf(conversationId, turnId);
+      const current = timings.get(key) ?? empty();
+      current.startedAt = latest(current.startedAt, timestamp);
+      timings.set(key, current);
+    },
     observe(conversationId, turnId, timestamp, kind) {
       const key = keyOf(conversationId, turnId);
       const current = timings.get(key) ?? empty();
@@ -27,10 +38,12 @@ export function createCodexModelRequestTimingTracker(onFirstText?: (conversation
       if (kind === 'non_text') current.hasNonTextOutput = true;
       timings.set(key, current);
     },
-    complete(conversationId, turnId) {
+    complete(conversationId, turnId, completedAt) {
       const key = keyOf(conversationId, turnId);
       const current = timings.get(key) ?? empty();
       timings.delete(key);
+      /** 下一次请求默认从本次响应完成边界开始，后续工具结束事件只会继续向后推进。 */
+      if (completedAt) timings.set(key, { ...empty(), startedAt: completedAt });
       return current;
     },
     clear(conversationId, turnId) {

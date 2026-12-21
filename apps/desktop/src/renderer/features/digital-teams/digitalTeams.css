@@ -215,16 +215,6 @@
   margin-inline-start: auto;
 }
 
-/* 进展和原会话共享列布局，正文仍使用原有独立滚动容器。 */
-.task-conversation-with-team-progress {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-block-size: 0;
-  min-inline-size: 0;
-  block-size: 100%;
-}
-
 /* 编辑器把完整宽度留给画布；运行记录继续使用左侧历史列表。 */
 .digital-team-editor-layout,
 .digital-team-run-layout {

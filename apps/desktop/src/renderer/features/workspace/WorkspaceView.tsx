@@ -20,6 +20,8 @@ import { reportApplicationError, setApplicationErrorContext, VisibleApplicationE
 import { RuntimeXtermPane } from '../runtime/RuntimeXtermPane.js';
 import { handleInlineRailKeyboardNavigation } from './workspaceSupport.js';
 import { useModelSetup } from '../../settings/useModelSetup.js';
+import { ModelProviderOverviewCards } from '../../settings/ModelProviderOverview.js';
+import type { ModelProviderSummaries, ModelProviderSummary, ModelProviderSummaryId } from '../../settings/modelProviderSummary.js';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import type { Icon } from '@phosphor-icons/react';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/csr/SlidersHorizontal';
@@ -632,6 +634,25 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     onSettingsSaved: state.setAppShellSettings,
     settingsActive: activeNavTarget === 'settings' && settingsCategory === 'models',
   });
+  /** 模型供应商页顶部的概览只接收各区块摘要；字段未变化时不触发重渲染。 */
+  const [modelProviderSummaries, setModelProviderSummaries] = useState<ModelProviderSummaries>({});
+  const reportModelProviderSummary = useCallback((id: ModelProviderSummaryId, summary: ModelProviderSummary) => {
+    setModelProviderSummaries((current) => {
+      const previous = current[id];
+      if (
+        previous &&
+        previous.connected === summary.connected &&
+        previous.pending === summary.pending &&
+        previous.models === summary.models &&
+        previous.connections === summary.connections &&
+        previous.configured === summary.configured &&
+        (previous.attention ?? null) === (summary.attention ?? null)
+      ) {
+        return current;
+      }
+      return { ...current, [id]: summary };
+    });
+  }, []);
   /** 侧栏选项与当前详情相互关联，键盘和读屏均可定位内容。 */
   const settingsPanelId = useId();
   /** 顶部已打开项目随开关即时保存，重启后按原顺序恢复。 */
@@ -2651,22 +2672,33 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       ) : null}
                       {settingsCategory === 'network' ? <NetworkSettingsPane value={appShellSettings} client={props.nativeConversationClient ?? null} onChange={setAppShellSettings} /> : null}
                       {settingsCategory === 'models' ? (
-                        <>
-                          <header className="settings-page-heading">
+                        <div className="model-provider-page">
+                          <header className="settings-page-heading model-provider-page-heading">
                             <span>
                               <h2 className="settings-page-title">{settingsWorkspaceCopy.categories.models}</h2>
+                              <p>{appShellSettings.appLanguage === 'zh-CN' ? '统一查看订阅账号、可用模型与自定义供应商连接。' : 'Review subscription accounts, available models, and custom provider connections in one place.'}</p>
                             </span>
                             <SettingsSaveStatus status={modelSaveState} language={appShellSettings.appLanguage} />
                           </header>
+                          <ModelProviderOverviewCards summaries={modelProviderSummaries} zh={appShellSettings.appLanguage === 'zh-CN'} />
+                          <div className="model-provider-section-heading">
+                            <h3>{appShellSettings.appLanguage === 'zh-CN' ? '订阅账号' : 'Subscription accounts'}</h3>
+                            <small>{appShellSettings.appLanguage === 'zh-CN' ? '登录后即可在会话中选择对应模型' : 'Sign in to use each provider’s models in conversations'}</small>
+                          </div>
                           <section className="model-provider-accounts" aria-label={appShellSettings.appLanguage === 'zh-CN' ? '订阅账号' : 'Subscription accounts'}>
-                            <CodexAccountSettings controller={modelSetup} />
-                            <CopilotAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} />
-                            <AntigravityAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} />
-                            <CodeBuddyAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} />
-                            <DoubaoAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} />
+                            <CodexAccountSettings controller={modelSetup} onSummaryChange={(summary) => reportModelProviderSummary('codex', summary)} />
+                            <CopilotAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onSummaryChange={(summary) => reportModelProviderSummary('copilot', summary)} />
+                            <AntigravityAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onSummaryChange={(summary) => reportModelProviderSummary('antigravity', summary)} />
+                            <CodeBuddyAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onSummaryChange={(summary) => reportModelProviderSummary('codebuddy', summary)} />
+                            <DoubaoAccountSettings client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onSummaryChange={(summary) => reportModelProviderSummary('doubao', summary)} />
                           </section>
-                          <ModelConnectionsSettingsPane language={appShellSettings.appLanguage} client={props.nativeConversationClient ?? null} onSaveStateChange={setModelSaveState} />
-                        </>
+                          <ModelConnectionsSettingsPane
+                            language={appShellSettings.appLanguage}
+                            client={props.nativeConversationClient ?? null}
+                            onSaveStateChange={setModelSaveState}
+                            onSummaryChange={(summary) => reportModelProviderSummary('custom', summary)}
+                          />
+                        </div>
                       ) : null}
                       {settingsCategory === 'zentao' ? <ZentaoSettingsPane language={appShellSettings.appLanguage} client={props.nativeConversationClient ?? null} /> : null}
                       {settingsCategory === 'im' ? <ImRobotSettingsPane onOpenMessages={() => handleMainNavigate('messages')} client={props.commandClient ?? null} language={appShellSettings.appLanguage} /> : null}

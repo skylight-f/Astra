@@ -5,6 +5,7 @@ import type { NativeConversationAppClient } from '../features/workspace/workspac
 import { Button } from '../ui/Button.js';
 import { ManagedCliProgress } from './ManagedCliProgress.js';
 import { ModelProviderAvailableModels, ModelProviderIdentity } from './ModelProviderIdentity.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 修改当前 Antigravity 接入状态的账号操作。 */
 type AccountAction = 'login' | 'refresh' | 'cancel' | 'logout';
@@ -18,11 +19,13 @@ export function AntigravityAccountSettings({
   language,
   onChooseModel,
   choosingModel,
+  onSummaryChange,
 }: {
   client: NativeConversationAppClient | null;
   language: 'zh-CN' | 'en-US';
   onChooseModel?: () => Promise<void>;
   choosingModel?: boolean;
+  onSummaryChange?: (summary: ModelProviderSummary) => void;
 }): React.JSX.Element {
   /** 沿用应用语言。 */
   const zh = language === 'zh-CN';
@@ -198,8 +201,16 @@ export function AntigravityAccountSettings({
   const installation = catalog?.installation;
   /** 下载时即使总量未知也能展示已接收的字节。 */
   const bytes = installation?.stage === 'downloading' ? { received: installation.receivedBytes, total: installation.totalBytes } : undefined;
+  const connected = catalog?.status === 'ready';
+  const pending = connecting || checking || busy || (Boolean(client) && !catalog && !error);
+  useModelProviderSummary(onSummaryChange, {
+    connected,
+    pending,
+    models: connected ? catalog!.models.length : 0,
+    attention: error ? (zh ? 'Antigravity 状态异常' : 'Antigravity status unavailable') : catalog && !connected && !pending ? (zh ? `Antigravity ${statusLabels[catalog.status]}` : `Antigravity: ${statusLabels[catalog.status]}`) : null,
+  });
   return (
-    <section className="settings-product-section model-setup-account" aria-label="Google Antigravity">
+    <section className="settings-product-section model-setup-account" data-provider="antigravity" aria-label="Google Antigravity">
       <ModelProviderIdentity provider="antigravity" name="Google Antigravity" connected={catalog?.status === 'ready'} busy={connecting || checking || busy}>
         {catalog ? statusLabels[catalog.status] : zh ? '正在读取状态' : 'Checking status'}
       </ModelProviderIdentity>

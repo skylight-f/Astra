@@ -30,6 +30,7 @@ export interface SubagentRuntimeDetails {
   };
   performance: {
     latestOutputTokensPerSecond: SubagentRuntimeFact<number>;
+    visibleOutputTokensPerSecond: SubagentRuntimeFact<number>;
     latestFirstVisibleResponseMs: SubagentRuntimeFact<number>;
     cumulativeProcessedDurationMs: SubagentRuntimeFact<number>;
   };
@@ -112,6 +113,13 @@ interface RuntimeScanState {
   modelRequestKeys: Set<string>;
   retryCount: number;
   retryComplete: boolean;
+  /** 当前模型请求的开始边界与是否观察到模型输出，用于计算有效吞吐。 */
+  throughputStartedAt: number | null;
+  throughputOutputObserved: boolean;
+  throughputOutputTokens: number;
+  throughputVisibleOutputTokens: number;
+  throughputDurationMs: number;
+  throughputSampleCount: number;
 }
 
 interface RuntimeScanResult {
@@ -120,6 +128,15 @@ interface RuntimeScanResult {
 }
 
 const toolOrCommandItemTypes = new Set(['commandExecution', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'fileChange']);
+
+/** 这些原生条目完成代表工具执行结束，是下一次模型请求的起始边界。 */
+const subagentThroughputBoundaryTypes = new Set(['function_call_output', 'custom_tool_call_output', 'tool_search_output', 'mcp_tool_call_end', 'web_search_end', 'patch_apply_end', 'image_generation_end', 'local_shell_call_output']);
+
+function lineTimestampMs(value: Record<string, unknown>): number | null {
+  const raw = value.timestamp;
+  const milliseconds = typeof raw === 'number' ? (raw > 1_000_000_000_000 ? raw : raw * 1_000) : typeof raw === 'string' ? Date.parse(raw) : NaN;
+  return Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : null;
+}
 
 export function createCodexSubagentRuntimeReader(options: CreateCodexSubagentRuntimeReaderOptions): CodexSubagentRuntimeReadPort {
   const maximumBytes = options.maximumBytes ?? codexSubagentRuntimeMaximumJsonlBytes;
@@ -235,8 +252,29 @@ export function createCodexSubagentRuntimeReader(options: CreateCodexSubagentRun
         state.baselineEstablished = true;
         state.baselineTotal = state.latestBeforeBoundaryTotal ?? emptyBreakdown();
       }
-      if (state.ownedBoundaryStarted) state.runtimeContext = runtimeContext(payload, state.runtimeContext);
+      if (state.ownedBoundaryStarted) {
+        state.runtimeContext = runtimeContext(payload, state.runtimeContext);
+        state.throughputStartedAt = lineTimestampMs(value) ?? state.throughputStartedAt;
+        state.throughputOutputObserved = false;
+      }
       return;
+    }
+    if (state.ownedBoundaryStarted && value.type === 'response_item') {
+      const itemType = stringValue(payload.type);
+      if (
+        itemType === 'reasoning' ||
+        itemType === 'agent_message' ||
+        itemType === 'function_call' ||
+        itemType === 'custom_tool_call' ||
+        itemType === 'tool_search_call' ||
+        itemType === 'web_search_call' ||
+        (itemType === 'message' && payload.role === 'assistant')
+      ) {
+        state.throughputOutputObserved = true;
+      } else if (itemType && subagentThroughputBoundaryTypes.has(itemType)) {
+        state.throughputStartedAt = lineTimestampMs(value) ?? state.throughputStartedAt;
+        state.throughputOutputObserved = false;
+      }
     }
     const tokenUsage = tokenCountPayload(value, payload);
     if (!tokenUsage) return;
@@ -254,6 +292,19 @@ export function createCodexSubagentRuntimeReader(options: CreateCodexSubagentRun
       if (requestKind === 'retry') state.retryCount += 1;
       if (!requestKind) state.retryComplete = false;
     }
+    /** 每个 token_count 代表一次模型响应完成，按请求边界聚合有效吞吐。 */
+    const completedAt = lineTimestampMs(value);
+    if (completedAt !== null && state.throughputStartedAt !== null && state.throughputOutputObserved && tokenUsage.last.outputTokens > 0) {
+      const durationMs = completedAt - state.throughputStartedAt;
+      if (durationMs >= 100) {
+        state.throughputOutputTokens += tokenUsage.last.outputTokens;
+        state.throughputVisibleOutputTokens += Math.max(0, tokenUsage.last.outputTokens - Math.min(Math.max(tokenUsage.last.reasoningOutputTokens, 0), tokenUsage.last.outputTokens));
+        state.throughputDurationMs += durationMs;
+        state.throughputSampleCount += 1;
+      }
+    }
+    state.throughputStartedAt = completedAt ?? state.throughputStartedAt;
+    state.throughputOutputObserved = false;
   }
 
   return { read };
@@ -278,6 +329,8 @@ function toRuntimeDetails(thread: CodexThreadSnapshot, ownedTurns: Record<string
   const cwd = context?.cwd ?? (typeof thread.cwd === 'string' && thread.cwd.trim() ? thread.cwd : null);
   const nativeSessionPath = state?.firstLineValidated ? state.realPath : null;
   const noRequestTiming = '子线程历史没有完整的模型请求时序边界。';
+  const effectiveRate = state && state.throughputSampleCount > 0 && state.throughputDurationMs > 0 ? (state.throughputOutputTokens * 1_000) / state.throughputDurationMs : null;
+  const visibleRate = state && state.throughputSampleCount > 0 && state.throughputDurationMs > 0 ? (state.throughputVisibleOutputTokens * 1_000) / state.throughputDurationMs : null;
   return {
     model,
     effort,
@@ -298,7 +351,8 @@ function toRuntimeDetails(thread: CodexThreadSnapshot, ownedTurns: Record<string
       historyComplete: usage ? available(true) : unavailable(usageReason ?? scanReason),
     },
     performance: {
-      latestOutputTokensPerSecond: unavailable(noRequestTiming),
+      latestOutputTokensPerSecond: usageFact(effectiveRate, noRequestTiming),
+      visibleOutputTokensPerSecond: usageFact(visibleRate, noRequestTiming),
       latestFirstVisibleResponseMs: unavailable(noRequestTiming),
       cumulativeProcessedDurationMs: unavailable('子线程历史没有审批与用户等待区间，不使用轮次总耗时冒充处理耗时。'),
     },
@@ -458,6 +512,12 @@ function initialScanState(threadId: string, requestedPath: string, realPath: str
     modelRequestKeys: new Set(),
     retryCount: 0,
     retryComplete: true,
+    throughputStartedAt: null,
+    throughputOutputObserved: false,
+    throughputOutputTokens: 0,
+    throughputVisibleOutputTokens: 0,
+    throughputDurationMs: 0,
+    throughputSampleCount: 0,
   };
 }
 

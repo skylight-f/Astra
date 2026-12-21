@@ -4,7 +4,7 @@ import { GaugeIcon as Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
 import { addLocalDays, formatPercent, formatTokens, localDateKey, sumUsageTotals, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
 
 type InferencePeriod = 'today' | '7d' | '30d' | 'all';
-type OutputRateEntry = { model: string; serviceTier: string | null; outputTokensPerSecond: number; providerName?: string };
+type OutputRateEntry = { model: string; serviceTier: string | null; outputTokensPerSecond: number; visibleOutputTokensPerSecond?: number | null; providerName?: string };
 
 export type InferencePerformanceData = {
   periods: Record<InferencePeriod, OutputRateEntry[]>;
@@ -21,6 +21,7 @@ export function buildInferenceData(analytics: UsageProviderAnalytics): Inference
       model: entry.model,
       serviceTier: entry.serviceTier,
       outputTokensPerSecond: entry.outputTokensPerSecond,
+      visibleOutputTokensPerSecond: entry.visibleOutputTokensPerSecond,
     }));
   return {
     periods: { today: mapRange('today'), '7d': mapRange('7d'), '30d': mapRange('30d'), all: mapRange('all') },
@@ -37,6 +38,7 @@ export function mergeInferenceData(providers: UsageProviderAnalytics[], mergedMo
         model: breakdown.model,
         serviceTier: breakdown.serviceTier,
         outputTokensPerSecond: breakdown.outputTokensPerSecond,
+        visibleOutputTokensPerSecond: breakdown.visibleOutputTokensPerSecond,
         providerName: entry.provider.name,
       })),
     );
@@ -163,12 +165,22 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
                 <span className="astra-usage-inference-row-bar" aria-hidden="true">
                   <i style={{ inlineSize: `${Math.max(2, (entry.outputTokensPerSecond / maxSpeed) * 100)}%` }} />
                 </span>
-                <strong>{`${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.outputTokensPerSecond)} tok/s`}</strong>
+                <strong
+                  title={
+                    zh
+                      ? `有效吞吐：全部输出 ÷ 完整耗时；可见输出 ${entry.visibleOutputTokensPerSecond == null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.visibleOutputTokensPerSecond)} tok/s`}`
+                      : `Effective throughput: all output ÷ full duration; visible ${entry.visibleOutputTokensPerSecond == null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.visibleOutputTokensPerSecond)} tok/s`}`
+                  }
+                >{`${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.outputTokensPerSecond)} tok/s`}</strong>
               </div>
             ))}
           </div>
         )}
-        <p className="astra-usage-wool-foot">{zh ? '按加权有效吞吐展示；Astra 暂未记录调用级 P50/P90 耗时样本，尾部延迟暂不可用。' : 'Shows weighted effective throughput; call-level P50/P90 latency samples are not recorded yet.'}</p>
+        <p className="astra-usage-wool-foot">
+          {zh
+            ? '按模型调用加权有效吞吐展示（全部输出 ÷ 完整耗时，含思考与首字等待，工具调用请求同样计入）；Astra 暂未记录调用级 P50/P90 耗时样本，尾部延迟暂不可用。'
+            : 'Shows weighted effective throughput per model call (all output ÷ full duration, including reasoning and time to first token, including tool-calling calls); call-level P50/P90 latency samples are not recorded yet.'}
+        </p>
       </section>
 
       <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '思考 Token 占比' : 'Thought token share'}>

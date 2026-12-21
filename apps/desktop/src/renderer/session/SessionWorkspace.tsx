@@ -4600,7 +4600,8 @@ function SessionRuntimeDetails(props: {
       historyComplete: { state: 'available', value: cost.historyComplete },
     },
     performance: {
-      latestOutputTokensPerSecond: runtimeFact(performance?.latestOutputTokensPerSecond ?? null, props.language === 'zh-CN' ? '本会话没有完整的输出计时记录。' : 'Complete output timing is unavailable for this session.'),
+      latestOutputTokensPerSecond: runtimeFact(performance?.latestOutputTokensPerSecond ?? null, props.language === 'zh-CN' ? '本会话没有可测速的完整模型调用记录。' : 'No complete model call timing is available for this session.'),
+      visibleOutputTokensPerSecond: runtimeFact(performance?.visibleOutputTokensPerSecond ?? null, props.language === 'zh-CN' ? '本会话没有可计算可见输出速率的记录。' : 'Visible output throughput is unavailable for this session.'),
       latestFirstVisibleResponseMs: runtimeFact(performance?.latestFirstVisibleResponseMs ?? null, props.language === 'zh-CN' ? '最近请求没有首段回复的计时记录。' : 'Time to first visible response is unavailable.'),
       cumulativeProcessedDurationMs: runtimeFact(performance?.cumulativeProcessedDurationMs ?? null, props.language === 'zh-CN' ? '暂无累计处理时间。' : 'Total processing time is unavailable.'),
     },

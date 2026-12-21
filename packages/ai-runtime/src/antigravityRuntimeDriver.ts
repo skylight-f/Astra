@@ -9,6 +9,7 @@ import type {
   AcceptedAgentRun,
   AgentDescriptor,
   AgentImageInput,
+  AgentModelRequestObservation,
   AgentRuntimeEvent,
   AgentRuntimeHealthSnapshot,
   AgentRuntimeProbe,
@@ -323,6 +324,14 @@ interface SessionBinding {
     stopReason?: string;
     contextUsed?: number;
     contextSize?: number;
+    /** 当前模型响应窗口的起始边界（轮次开始或上一批工具全部结束）。 */
+    requestStartedAt: string;
+    /** 当前响应窗口是否仍在计时，避免工具调用收口后重复累计。 */
+    requestActive: boolean;
+    /** 当前批次未结束的 ACP 工具调用，全部完成后才开始下一次模型请求。 */
+    pendingToolCalls: Set<string>;
+    /** 本轮模型响应的有效活动时长总和（毫秒），不包含工具执行与审批等待。 */
+    responseDurationMs: number;
   };
 }
 
@@ -736,7 +745,19 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     if (this.connections.get(connection.historyStore) !== connection) throw agyError('ASTRA_AGY_EXIT', `${acpDisplayName(this.kind)} CLI 已断开，消息尚未发送。`);
     const acceptance = { nativeRunId: randomUUID(), acceptedAt: this.now() };
     /** 该轮持有 ACP 原生会话内的正文和工具状态。 */
-    const run: NonNullable<SessionBinding['run']> = { id: acceptance.nativeRunId, modelId: input.model?.modelId, messageId: randomUUID(), text: '', verificationNotice: null, abort: new AbortController(), tools: new Map() };
+    const run: NonNullable<SessionBinding['run']> = {
+      id: acceptance.nativeRunId,
+      modelId: input.model?.modelId,
+      messageId: randomUUID(),
+      text: '',
+      verificationNotice: null,
+      abort: new AbortController(),
+      tools: new Map(),
+      requestStartedAt: acceptance.acceptedAt,
+      requestActive: true,
+      pendingToolCalls: new Set(),
+      responseDurationMs: 0,
+    };
     const prompt = [{ type: 'text', text: [input.content, input.untrustedContext?.content].filter(Boolean).join('\n\n') }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
     input.preflightResult?.(true);
     input.durableTransactionSync?.(acceptance);
@@ -1750,6 +1771,21 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     }
   }
 
+  /** 关闭当前模型响应窗口，累计请求边界到响应完成的完整耗时。 */
+  private closeRequestWindow(run: NonNullable<SessionBinding['run']>, at: string): void {
+    if (!run.requestActive) return;
+    const durationMs = Date.parse(at) - Date.parse(run.requestStartedAt);
+    if (Number.isFinite(durationMs) && durationMs > 0) run.responseDurationMs += durationMs;
+    run.requestActive = false;
+  }
+
+  /** 工具或交互结束后开启下一次模型请求的计时窗口。 */
+  private startRequestWindow(run: NonNullable<SessionBinding['run']>, at: string): void {
+    if (run.requestActive) return;
+    run.requestStartedAt = at;
+    run.requestActive = true;
+  }
+
   /** 同一条工具可从权限、声明或增量开始，按首次出现的位置保存。 */
   private projectTool(session: SessionBinding, run: NonNullable<SessionBinding['run']>, id: string, update: Record<string, unknown>): Record<string, unknown> {
     session.unfinished.delete(id);
@@ -1757,11 +1793,15 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     if (previous?.status === 'completed' || previous?.status === 'failed') return previous;
     const call = mergeAcpTool(previous, update);
     if (!previous) {
+      /** 模型产出工具调用即结束当前响应；下一请求要等工具结果返回后开始。 */
+      this.closeRequestWindow(run, this.now());
+      run.pendingToolCalls.add(id);
       this.endThought(session, run);
       this.endMessage(session, 'toolUse');
     }
     run.tools.set(id, call);
     const terminal = call.status === 'completed' || call.status === 'failed';
+    if (terminal && run.pendingToolCalls.delete(id) && run.pendingToolCalls.size === 0) this.startRequestWindow(run, this.now());
     this.emit(session, terminal ? 'tool_execution_end' : previous ? 'tool_execution_update' : 'tool_execution_start', { ...acpToolProgress(call, this.kind), ...(terminal ? { isError: call.status === 'failed' } : {}) });
     return call;
   }
@@ -1852,6 +1892,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       } finally {
         confirm(written);
       }
+      if (live && run && run.pendingToolCalls.size === 0) this.startRequestWindow(run, this.now());
     } finally {
       session.pendingInteractions -= 1;
       this.scheduleIdleReap(session);
@@ -1883,6 +1924,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     }
     if (record(error).code === 'ASTRA_AGY_VERIFICATION_REQUIRED') session.run.verificationNotice = null;
     this.endMessage(session);
+    const requestCompletedAt = this.now();
+    this.closeRequestWindow(run, requestCompletedAt);
     if (record(error).code === 'ASTRA_AGY_AUTH_REQUIRED') {
       const managedExecutable = this.kind === 'antigravity' ? this.managedExecutableHint() : undefined;
       this.setAccountCatalog({
@@ -1895,9 +1938,25 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     /** 上下文是即时读数，账本用量由 ACP 响应单独归一化。 */
     const context = { stopReason: run.stopReason, contextUsed: run.contextUsed, contextSize: run.contextSize };
     const usage = readAntigravityTurnUsage(this.kind === 'codebuddy' ? summarizeCodeBuddyUsage(run.codeBuddyUsage) : run.usage);
+    /** 整轮用量按实际模型活动窗口形成有效吞吐样本，工具执行等待不计入耗时。 */
+    const modelRequestObservations: AgentModelRequestObservation[] | undefined =
+      usage?.complete && usage.usage.outputTokens > 0 && run.responseDurationMs >= 100
+        ? [
+            {
+              requestId: 'turn-throughput',
+              modelId: run.modelId ?? null,
+              startedAt: null,
+              completedAt: requestCompletedAt,
+              durationMs: Math.round(run.responseDurationMs),
+              usage: usage.usage,
+              fields: usage.fields,
+              complete: usage.complete,
+            },
+          ]
+        : undefined;
     if (error instanceof CodeBuddyQuotaError) error = error.forModel(run.modelId);
-    if (error) this.emit(session, 'runtime_error', { ...context, code: record(error).code ?? 'ASTRA_AGY_RUN_FAILED', message: error.message }, run.id, usage);
-    else this.emit(session, 'agent_settled', { ...context, cancelled }, run.id, usage, cancelled ? undefined : true);
+    if (error) this.emit(session, 'runtime_error', { ...context, code: record(error).code ?? 'ASTRA_AGY_RUN_FAILED', message: error.message }, run.id, usage, undefined, modelRequestObservations);
+    else this.emit(session, 'agent_settled', { ...context, cancelled }, run.id, usage, cancelled ? undefined : true, modelRequestObservations);
     session.run = undefined;
     run.completeCancellation?.();
     this.scheduleIdleReap(session);
@@ -2008,7 +2067,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   }
 
   /** 按原生会话与轮次的稳定身份提交事件。 */
-  private emit(session: SessionBinding, type: string, payload: unknown, nativeRunId = session.run?.id ?? null, turnUsage?: AgentTurnUsage, resourceCaptureComplete?: true): void {
+  private emit(session: SessionBinding, type: string, payload: unknown, nativeRunId = session.run?.id ?? null, turnUsage?: AgentTurnUsage, resourceCaptureComplete?: true, modelRequestObservations?: AgentModelRequestObservation[]): void {
     for (const listener of this.listeners)
       listener({
         agentKind: this.kind,
@@ -2019,6 +2078,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
         type,
         payload,
         ...(turnUsage ? { turnUsage } : {}),
+        ...(modelRequestObservations?.length ? { modelRequestObservations } : {}),
         ...(resourceCaptureComplete ? { resourceCaptureComplete } : {}),
         createdAt: this.now(),
       });

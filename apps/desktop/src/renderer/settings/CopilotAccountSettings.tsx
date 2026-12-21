@@ -7,9 +7,16 @@ import { Button } from '../ui/Button.js';
 import { ModelProviderIdentity } from './ModelProviderIdentity.js';
 import { ModelProviderBadge } from '../modelProviderAppearance.js';
 import { copyText } from '../ui/clipboard.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 模型供应商页内的 GitHub Copilot 账号和设备码登录入口。 */
-export function CopilotAccountSettings(props: { client: NativeConversationAppClient | null; language: 'zh-CN' | 'en-US'; onChooseModel?: () => Promise<void>; choosingModel?: boolean }): React.JSX.Element {
+export function CopilotAccountSettings(props: {
+  client: NativeConversationAppClient | null;
+  language: 'zh-CN' | 'en-US';
+  onChooseModel?: () => Promise<void>;
+  choosingModel?: boolean;
+  onSummaryChange?: (summary: ModelProviderSummary) => void;
+}): React.JSX.Element {
   /** UI 文案随应用语言切换。 */
   const zh = props.language === 'zh-CN';
   /** 目录状态只取当前 SDK 账号的服务端快照。 */
@@ -204,8 +211,16 @@ export function CopilotAccountSettings(props: { client: NativeConversationAppCli
   const availableModels = catalog?.models.filter((model) => model.policy?.state !== 'disabled' && model.policy?.state !== 'unconfigured') ?? [];
   /** 只把官方账户快照中标记为权威预算的数量展示为剩余额度。 */
   const accountQuotas = catalog?.quotas.filter((quota) => quota.observationKind === 'account_snapshot' && quota.acquisitionStatus === 'succeeded' && quota.quantityKind === 'authoritative_budget') ?? [];
+  const connected = Boolean(catalog?.account?.authenticated);
+  const pending = accountLoading || Boolean(loginId) || (Boolean(props.client) && !catalog && !error);
+  useModelProviderSummary(props.onSummaryChange, {
+    connected,
+    pending,
+    models: connected ? availableModels.length : 0,
+    attention: error ? (zh ? 'Copilot 状态异常' : 'Copilot status unavailable') : catalog && !connected && !pending ? (zh ? 'Copilot 未登录' : 'Copilot not signed in') : null,
+  });
   return (
-    <section className="settings-product-section model-setup-account" aria-label={zh ? 'GitHub Copilot 订阅' : 'GitHub Copilot subscription'}>
+    <section className="settings-product-section model-setup-account" data-provider="copilot" aria-label={zh ? 'GitHub Copilot 订阅' : 'GitHub Copilot subscription'}>
       <ModelProviderIdentity provider="copilot" name="GitHub Copilot" connected={catalog?.account?.authenticated} busy={accountLoading || Boolean(loginId)}>
         {catalog?.account?.authenticated
           ? zh

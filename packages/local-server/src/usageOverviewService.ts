@@ -48,11 +48,13 @@ interface CreateUsageOverviewServiceOptions {
   now?: () => Date;
 }
 
-/** 一组可测速文本请求的加权计算依据。 */
+/** 一组模型调用的有效吞吐加权计算依据。 */
 interface OutputRateTotals {
-  /** 首个可见 Token 之后的生成间隔总数。 */
-  outputTokenIntervals: number;
-  /** 文本生成时长总和。 */
+  /** 全部输出 Token 总数，包含推理输出。 */
+  outputTokens: number;
+  /** 排除推理后的可见输出 Token 总数。 */
+  visibleOutputTokens: number;
+  /** 完整请求耗时总和。 */
   durationMs: number;
 }
 
@@ -461,21 +463,22 @@ function indexOutputRateMeasurements(measurements: readonly ConversationOutputRa
   return result;
 }
 
-/** 汇总选中轮次的请求级速率证据。 */
+/** 汇总选中轮次的请求级有效吞吐证据。 */
 function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): OutputRateTotals {
-  const totals = { outputTokenIntervals: 0, durationMs: 0 };
+  const totals = { outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 };
   for (const row of rows) {
     for (const measurement of outputRateByTurn.get(outputRateKey(row.conversationId, row.providerThreadId, row.providerTurnId)) ?? []) {
-      totals.outputTokenIntervals += measurement.outputTokenIntervals;
+      totals.outputTokens += measurement.outputTokens;
+      totals.visibleOutputTokens += measurement.visibleOutputTokens;
       totals.durationMs += measurement.durationMs;
     }
   }
   return totals;
 }
 
-/** 按实际模型和请求速度档位汇总生成间隔与时长。 */
+/** 按实际模型和请求速度档位汇总有效吞吐与耗时。 */
 function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): UsageModelOutputRateBreakdown[] {
-  /** 每个组合分别累积生成间隔和毫秒数。 */
+  /** 每个组合分别累积全部输出、可见输出和毫秒数。 */
   const groups = new Map<string, Pick<UsageModelOutputRateBreakdown, 'model' | 'serviceTier'> & OutputRateTotals>();
   for (const row of rows) {
     /** 只处理已匹配到该账本轮次的可测速请求。 */
@@ -497,18 +500,24 @@ function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], o
       const serviceTier = tiersByRequest.get(measurement.requestId) ?? (measurement.providerRequestId === null ? null : (tiersByRequest.get(measurement.providerRequestId) ?? null));
       /** 组合键区分同模型的各档位，也保留没有档位证据的样本。 */
       const key = JSON.stringify([measurement.modelId, serviceTier]);
-      const totals = groups.get(key) ?? { model: measurement.modelId, serviceTier, outputTokenIntervals: 0, durationMs: 0 };
-      totals.outputTokenIntervals += measurement.outputTokenIntervals;
+      const totals = groups.get(key) ?? { model: measurement.modelId, serviceTier, outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 };
+      totals.outputTokens += measurement.outputTokens;
+      totals.visibleOutputTokens += measurement.visibleOutputTokens;
       totals.durationMs += measurement.durationMs;
       groups.set(key, totals);
     }
   }
   return [...groups.values()]
-    .map(({ model, serviceTier, outputTokenIntervals, durationMs }) => ({ model, serviceTier, outputTokensPerSecond: (outputTokenIntervals * 1_000) / durationMs }))
+    .map(({ model, serviceTier, outputTokens, visibleOutputTokens, durationMs }) => ({
+      model,
+      serviceTier,
+      outputTokensPerSecond: (outputTokens * 1_000) / durationMs,
+      visibleOutputTokensPerSecond: (visibleOutputTokens * 1_000) / durationMs,
+    }))
     .sort((left, right) => left.model.localeCompare(right.model) || Number(left.serviceTier === null) - Number(right.serviceTier === null) || (left.serviceTier ?? '').localeCompare(right.serviceTier ?? ''));
 }
 
-/** 汇总选中账本记录；请求速率按生成间隔和真实文本生成时长加权。 */
+/** 汇总选中账本记录；请求速率按全部输出与完整耗时加权。 */
 function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): CodexLocalUsageTotals {
   const usage = sumBreakdowns(rows.map((row) => row.usage));
   const billableTokens = rows.reduce((sum, row) => sum + row.estimate.billableTokens, 0);
@@ -516,7 +525,7 @@ function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn
   const creditValues = rows.flatMap((row) => (row.estimate.credits === null ? [] : [row.estimate.credits]));
   const usdValues = rows.flatMap((row) => (row.estimate.apiEquivalentUsd === null ? [] : [row.estimate.apiEquivalentUsd]));
   const savingsValues = rows.flatMap((row) => (row.estimate.cacheSavingsUsd === null ? [] : [row.estimate.cacheSavingsUsd]));
-  /** 同一范围按总生成间隔与总时长加权，不能把长短请求的速率直接求平均。 */
+  /** 同一范围按总输出与总耗时加权，不能把长短请求的速率直接求平均。 */
   const outputRateTotals = aggregateOutputRateTotals(rows, outputRateByTurn);
   return {
     ...usage,
@@ -525,7 +534,8 @@ function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn
     conversationCount: new Set(rows.map((row) => row.conversationId)).size,
     turnCount: rows.length,
     cacheHitRate: calculateCacheHitRate(usage),
-    outputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokenIntervals * 1_000) / outputRateTotals.durationMs : null,
+    outputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokens * 1_000) / outputRateTotals.durationMs : null,
+    visibleOutputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.visibleOutputTokens * 1_000) / outputRateTotals.durationMs : null,
     estimatedCredits: creditValues.length > 0 ? creditValues.reduce((sum, value) => sum + value, 0) : null,
     apiEquivalentUsd: usdValues.length > 0 ? usdValues.reduce((sum, value) => sum + value, 0) : null,
     cacheSavingsUsd: savingsValues.length > 0 ? savingsValues.reduce((sum, value) => sum + value, 0) : null,

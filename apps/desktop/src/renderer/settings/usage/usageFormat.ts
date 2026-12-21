@@ -15,7 +15,7 @@ export function formatUsageCost(totals: CodexLocalUsageTotals, language: UsageLa
   return amounts.map(({ currency, amount }) => `${currency} ${amount > 0 && amount < 0.0001 ? '<0.0001' : new Intl.NumberFormat(language, { maximumFractionDigits: amount > 0 && amount < 0.01 ? 4 : 2 }).format(amount)}`).join(' + ');
 }
 
-/** 速率沿用后台加权汇总，缺少有效测量时保持未知。 */
+/** 速率沿用后台按完整耗时加权的有效吞吐，缺少样本时保持未知。 */
 export function formatOutputRate(value: number | null, language: UsageLanguage): string {
   return value === null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(value)} tok/s`;
 }
@@ -176,6 +176,7 @@ export function sumUsageDays(days: readonly CodexLocalUsageDay[]): CodexLocalUsa
     hasBackfilledPricing: false,
     cacheHitRate: calculateCacheHitRate(totals),
     outputTokensPerSecond: null,
+    visibleOutputTokensPerSecond: null,
     estimatedCredits: null,
     apiEquivalentUsd,
     cacheSavingsUsd,
@@ -217,6 +218,7 @@ export function sumUsageTotals(items: readonly (CodexLocalUsageTotals | CodexLoc
     hasBackfilledPricing: items.some((item) => item.hasBackfilledPricing === true),
     cacheHitRate: calculateCacheHitRate(totals),
     outputTokensPerSecond: null,
+    visibleOutputTokensPerSecond: null,
     estimatedCredits: null,
     apiEquivalentUsd,
     cacheSavingsUsd,

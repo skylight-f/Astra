@@ -6,6 +6,7 @@ import { Button } from '../ui/Button.js';
 import { ManagedCliProgress } from './ManagedCliProgress.js';
 import { DoubaoCheckinPanel } from './DoubaoCheckinPanel.js';
 import { ModelProviderAvailableModels, ModelProviderIdentity } from './ModelProviderIdentity.js';
+import { useModelProviderSummary, type ModelProviderSummary } from './modelProviderSummary.js';
 
 /** 修改豆包账号接入状态的操作。 */
 type AccountAction = 'login' | 'add' | 'switch' | 'refresh' | 'cancel' | 'logout';
@@ -16,7 +17,19 @@ function accountLabel(account: { id: string; name?: string }, index: number, zh:
 }
 
 /** 豆包通过官方 CLI 扫码登录，设置页只展示脱敏状态、二维码和当前模型目录。 */
-export function DoubaoAccountSettings({ client, language, choosingModel, onChooseModel }: { client: NativeConversationAppClient | null; language: 'zh-CN' | 'en-US'; choosingModel?: boolean; onChooseModel?: () => Promise<void> }) {
+export function DoubaoAccountSettings({
+  client,
+  language,
+  choosingModel,
+  onChooseModel,
+  onSummaryChange,
+}: {
+  client: NativeConversationAppClient | null;
+  language: 'zh-CN' | 'en-US';
+  choosingModel?: boolean;
+  onChooseModel?: () => Promise<void>;
+  onSummaryChange?: (summary: ModelProviderSummary) => void;
+}) {
   const zh = language === 'zh-CN';
   const [catalog, setCatalog] = useState<AntigravityAccountCatalog>();
   const [busyAction, setBusyAction] = useState<AccountAction | null>(null);
@@ -134,8 +147,15 @@ export function DoubaoAccountSettings({ client, language, choosingModel, onChoos
     unavailable: zh ? '暂不可用' : 'Unavailable',
   };
   const message = error ?? catalog?.message;
+  const pending = connecting || checking || busy || (Boolean(client) && !catalog && !error);
+  useModelProviderSummary(onSummaryChange, {
+    connected: ready,
+    pending,
+    models: ready ? catalog!.models.length : 0,
+    attention: message ? (zh ? '豆包状态异常' : 'Doubao unavailable') : catalog && !ready && !pending ? (zh ? `豆包 ${statusLabels[catalog.status]}` : `Doubao: ${statusLabels[catalog.status]}`) : null,
+  });
   return (
-    <section className="settings-product-section model-setup-account" aria-label="豆包">
+    <section className="settings-product-section model-setup-account" data-provider="doubao" aria-label="豆包">
       <ModelProviderIdentity provider="doubao" name="豆包" connected={ready} busy={connecting || checking || busy}>
         {catalog
           ? ready && activeAccount

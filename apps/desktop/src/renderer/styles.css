@@ -5099,6 +5099,16 @@ body[data-surface='project-git-diff'] .macos-ai-app.astra-shell.project-git-diff
   padding: 22px 26px;
 }
 
+/* 自动化页眉与任务进展包裹原会话，布局规则随主包加载，不能依赖按需加载的团队样式。 */
+.task-conversation-with-team-progress {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+  block-size: 100%;
+}
+
 .macos-ai-app .pane-toolbar,
 .macos-ai-app .drawer-header-row,
 .macos-ai-app .integration-state-row {

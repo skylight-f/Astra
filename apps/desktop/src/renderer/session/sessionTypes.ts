@@ -236,6 +236,7 @@ export interface NativeRuntimeDetailsSnapshot {
   };
   performance: {
     latestOutputTokensPerSecond: NativeRuntimeFact<number>;
+    visibleOutputTokensPerSecond: NativeRuntimeFact<number>;
     latestFirstVisibleResponseMs: NativeRuntimeFact<number>;
     cumulativeProcessedDurationMs: NativeRuntimeFact<number>;
   };
@@ -458,6 +459,8 @@ export interface NativeModelRequestUsageObservation extends Omit<NativeNullableU
   firstVisibleOutputAt: string | null;
   firstTextOutputAt: string | null;
   completedAt: string | null;
+  startedAt: string | null;
+  durationMs: number | null;
   measurementComplete: boolean;
   occurredAt: string;
 }
@@ -516,6 +519,7 @@ export interface NativeSessionMetricsSnapshot {
   };
   performance: {
     latestOutputTokensPerSecond: number | null;
+    visibleOutputTokensPerSecond?: number | null;
     latestFirstVisibleResponseMs: number | null;
     cumulativeProcessedDurationMs: number | null;
     complete: boolean;

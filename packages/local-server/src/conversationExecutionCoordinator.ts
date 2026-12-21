@@ -299,6 +299,8 @@ export class ConversationExecutionCoordinator {
           firstVisibleOutputAt: null,
           firstTextOutputAt: null,
           completedAt: completed.completedAt,
+          startedAt: compactionStartedAt ?? null,
+          durationMs: compactionStartedAt ? Math.max(0, Math.round(Date.parse(completed.completedAt) - Date.parse(compactionStartedAt))) : null,
           measurementComplete: false,
           occurredAt: completed.completedAt,
         });

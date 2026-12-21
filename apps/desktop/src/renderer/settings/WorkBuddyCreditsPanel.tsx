@@ -45,6 +45,8 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** 账号较多时默认展示前几项，保留主要签到入口并避免整页被单张卡撑长。 */
+  const [expanded, setExpanded] = useState(false);
   /** 只接受最后一次读取或操作的回执，防止旧响应覆盖新状态。 */
   const revision = useRef(0);
 
@@ -196,7 +198,13 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
   }
 
   const accounts = snapshot?.accounts ?? [];
-  const readyCount = accounts.filter(isReadyAccount).length;
+  const readyAccounts = accounts.filter(isReadyAccount);
+  const readyCount = readyAccounts.length;
+  const totalCredits = readyAccounts.reduce((sum, account) => sum + (Number.isFinite(account.credits.total) ? account.credits.total : 0), 0);
+  const checkedInCount = readyAccounts.filter((account) => account.checkIn.todayCheckedIn).length;
+  const collapsedLimit = 4;
+  const visibleAccounts = expanded ? accounts : accounts.slice(0, collapsedLimit);
+  const hiddenAccountCount = Math.max(0, accounts.length - collapsedLimit);
   const busy = busyKey !== null;
   const reauthorizingId = busyKey?.startsWith('reauth:') ? busyKey.slice('reauth:'.length) : busyKey?.startsWith('reauth-cancel:') ? busyKey.slice('reauth-cancel:'.length) : null;
   const headingStatus =
@@ -221,9 +229,36 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
       </div>
       {!snapshot && loading ? <p role="status">{zh ? '正在读取 WorkBuddy 积分…' : 'Loading WorkBuddy credits…'}</p> : null}
       {snapshot && snapshot.status !== 'ready' && accounts.length === 0 ? <p role="status">{describeSnapshot(snapshot, zh)}</p> : null}
+      {readyAccounts.length > 0 ? (
+        <div className="workbuddy-credits-overview">
+          <span>
+            <small>{zh ? '可用积分合计' : 'Total credits'}</small>
+            <strong>{formatCredits(totalCredits)}</strong>
+          </span>
+          <span>
+            <small>{zh ? '已登录账号' : 'Signed in'}</small>
+            <strong>{readyCount}</strong>
+          </span>
+          <span>
+            <small>{zh ? '今日已签到' : 'Checked in today'}</small>
+            <strong>
+              {checkedInCount} / {readyCount}
+            </strong>
+          </span>
+        </div>
+      ) : null}
       {accounts.length > 0 ? (
         <div className="workbuddy-account-list">
-          {accounts.map((account) => {
+          {readyCount > 0 ? (
+            <div className="workbuddy-account-table-head" aria-hidden="true">
+              <span>{zh ? '账号' : 'Account'}</span>
+              <span>{zh ? '积分构成' : 'Credit groups'}</span>
+              <span>{zh ? '可用积分' : 'Credits'}</span>
+              <span>{zh ? '今日签到' : 'Check-in'}</span>
+              <span>{zh ? '操作' : 'Action'}</span>
+            </div>
+          ) : null}
+          {visibleAccounts.map((account) => {
             const ready = isReadyAccount(account);
             return (
               <div className="workbuddy-account-entry" key={account.id}>
@@ -237,11 +272,12 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
                   </span>
                   {ready ? (
                     <>
-                      {account.credits.groups.length > 0 ? (
-                        <span className="workbuddy-account-groups" title={account.credits.groups.map((group) => `${group.name} ${formatCredits(group.remain)} / ${formatCredits(group.total)}`).join(' · ')}>
-                          {account.credits.groups.map((group) => `${group.name} ${formatCredits(group.remain)}/${formatCredits(group.total)}`).join(' · ')}
-                        </span>
-                      ) : null}
+                      <span
+                        className="workbuddy-account-groups"
+                        title={account.credits.groups.length > 0 ? account.credits.groups.map((group) => `${group.name} ${formatCredits(group.remain)} / ${formatCredits(group.total)}`).join(' · ') : undefined}
+                      >
+                        {account.credits.groups.length > 0 ? account.credits.groups.map((group) => `${group.name} ${formatCredits(group.remain)}/${formatCredits(group.total)}`).join(' · ') : '—'}
+                      </span>
                       <span className="workbuddy-credits-summary">
                         <span className="workbuddy-credits-total">
                           <strong>{formatCredits(account.credits.total)}</strong>
@@ -303,6 +339,13 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
               </div>
             );
           })}
+        </div>
+      ) : null}
+      {hiddenAccountCount > 0 ? (
+        <div className="workbuddy-account-more">
+          <Button variant="secondary" size="compact" onClick={() => setExpanded((value) => !value)}>
+            {expanded ? (zh ? '收起账号列表' : 'Collapse accounts') : zh ? `展开其余 ${hiddenAccountCount} 个账号` : `Show ${hiddenAccountCount} more account${hiddenAccountCount > 1 ? 's' : ''}`}
+          </Button>
         </div>
       ) : null}
       {accounts.length > 0 ? (

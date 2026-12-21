@@ -78,6 +78,13 @@ export interface FileApprovalTargetAudit {
 
 /** 将持久请求投影为交互卡字段，沿用各入口的 JSON 解析规则。 */
 export function projectPendingRequestFields(request: AstraConversationServerRequestRecord, parseRecord: (json: string) => Record<string, unknown>, transcripts?: ConversationTranscriptRepository) {
+  const transcript = transcripts?.envelopeForSource({
+    conversationId: request.conversationId,
+    sourceDomain: 'request',
+    sourceScope: request.turnId ?? request.transportGenerationId,
+    sourceId: request.id,
+    facet: 'request_answer',
+  });
   return {
     id: request.id,
     conversationId: request.conversationId,
@@ -93,13 +100,8 @@ export function projectPendingRequestFields(request: AstraConversationServerRequ
     autoResolutionState: request.autoResolutionState,
     createdAt: request.createdAt,
     resolvedAt: request.resolvedAt,
-    transcript: transcripts?.envelopeForSource({
-      conversationId: request.conversationId,
-      sourceDomain: 'request',
-      sourceScope: request.turnId ?? request.transportGenerationId,
-      sourceId: request.id,
-      facet: 'request_answer',
-    }),
+    // 审批通道等调用方不持有正文仓储，缺省字段不能留 undefined，否则同步事件序列化会拒绝整条请求。
+    ...(transcript ? { transcript } : {}),
   };
 }
 

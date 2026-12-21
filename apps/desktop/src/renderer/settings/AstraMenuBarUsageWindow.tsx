@@ -918,9 +918,18 @@ function Metric(props: { label: string; accessibleLabel?: string; value: string;
               </thead>
               <tbody>
                 {props.outputRateBreakdown.map((entry) => (
-                  <tr key={entry.model}>
-                    <th scope="row">{entry.model}</th>
-                    <td>{formatTokens(entry.outputTokensPerSecond, props.language!)} Token / s</td>
+                  <tr key={`${entry.model}:${entry.serviceTier ?? ''}`}>
+                    <th scope="row">
+                      {entry.model}
+                      {entry.serviceTier ? <small>{entry.serviceTier}</small> : null}
+                    </th>
+                    <td title={props.language === 'zh-CN' ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
+                      {formatTokens(entry.outputTokensPerSecond, props.language!)} Token / s
+                      <small>
+                        {props.language === 'zh-CN' ? '可见 ' : 'Visible '}
+                        {formatTokens(entry.visibleOutputTokensPerSecond, props.language!)} Token / s
+                      </small>
+                    </td>
                   </tr>
                 ))}
               </tbody>

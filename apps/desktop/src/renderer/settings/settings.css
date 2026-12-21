@@ -2672,6 +2672,15 @@
   padding-block-start: 20px !important;
 }
 
+/* macOS 独立设置窗口没有项目标题栏，侧栏和正文自行留出红绿灯与拖拽区安全间距。 */
+.macos-ai-app.astra-shell:not(.astra-platform-windows).settings-standalone-window.settings-dedicated-shell.project-navigation-rail-shell .settings-sidebar-shell {
+  padding-block-start: 64px !important;
+}
+
+.macos-ai-app.astra-shell:not(.astra-platform-windows).settings-standalone-window.settings-dedicated-shell.project-navigation-rail-shell .settings-detail-pane {
+  margin-block-start: 56px;
+}
+
 .macos-ai-app.astra-shell.settings-standalone-window .project-workspace-search-rail {
   display: none;
 }
@@ -3431,6 +3440,589 @@
 }
 @media (max-width: 780px) {
   .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* WorkBuddy 接入弹窗与设置页共用摘要条和收起入口。 */
+.model-setup-account .workbuddy-credits-overview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 10px;
+  background: var(--astra-product-panel-muted);
+  font-variant-numeric: tabular-nums;
+}
+.model-setup-account .workbuddy-credits-overview > span {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.model-setup-account .workbuddy-credits-overview small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.3;
+}
+.model-setup-account .workbuddy-credits-overview strong {
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-title-3);
+  font-weight: 650;
+  line-height: 1.2;
+}
+.model-setup-account .workbuddy-account-more {
+  display: flex;
+  justify-content: flex-start;
+}
+
+/* ── 模型供应商页：借鉴用量看板的紧凑概览、统一卡片与表格化账号行 ── */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page {
+  --mp-codex: light-dark(#7c3aed, #b18cff);
+  --mp-copilot: light-dark(#475569, #cbd5e1);
+  --mp-antigravity: light-dark(#0e7490, #5cc7df);
+  --mp-codebuddy: light-dark(#2563eb, #74a0ff);
+  --mp-doubao: light-dark(#0f766e, #5ecbb8);
+  --mp-custom: light-dark(#b45309, #efae63);
+  container: model-provider-page / inline-size;
+  display: grid;
+  gap: 14px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page-heading {
+  align-items: flex-start;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page-heading > span {
+  gap: 4px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page-heading p {
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
+
+/* 顶部四张概览卡与用量页周期卡保持同一密度和圆角。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-inline-size: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--astra-product-panel) 88%, var(--astra-product-canvas));
+  font-variant-numeric: tabular-nums;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  font-weight: 600;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-icon {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 6px;
+  background: var(--astra-product-panel-muted);
+  color: var(--astra-product-muted);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-meta {
+  flex: 0 0 auto;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  font-weight: 600;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-value strong {
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-title-2);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card > p {
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track {
+  block-size: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--astra-product-panel-muted);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track > i {
+  display: block;
+  min-inline-size: 2px;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--astra-product-accent);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments {
+  display: flex;
+  gap: 2px;
+  overflow: visible;
+  background: transparent;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  border-radius: 2px;
+  background: var(--astra-product-panel-muted);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-connected='true'] {
+  background: var(--segment-color, var(--astra-product-accent));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-provider='codex'] {
+  --segment-color: var(--mp-codex);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-provider='copilot'] {
+  --segment-color: var(--mp-copilot);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-provider='antigravity'] {
+  --segment-color: var(--mp-antigravity);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-provider='codebuddy'] {
+  --segment-color: var(--mp-codebuddy);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-track.is-segments > i[data-provider='doubao'] {
+  --segment-color: var(--mp-doubao);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card[data-tone='good'] .model-provider-overview-icon {
+  background: color-mix(in srgb, var(--astra-status-success-text) 13%, transparent);
+  color: var(--astra-status-success-text);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card[data-tone='warn'] .model-provider-overview-icon {
+  background: color-mix(in srgb, var(--astra-status-warning-text, var(--astra-warning, #b7791f)) 14%, transparent);
+  color: var(--astra-status-warning-text, var(--astra-warning, #b7791f));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview-card[data-tone='warn'] .model-provider-overview-meta {
+  color: var(--astra-status-warning-text, var(--astra-warning, #b7791f));
+}
+
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-inline-size: 0;
+  margin-block-start: 2px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-section-heading h3 {
+  margin: 0;
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+  line-height: 1.35;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-section-heading small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.4;
+}
+
+/* 订阅供应商拆成独立卡片；Codex 与含多账号面板的供应商占满整行。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: start;
+  gap: 8px 14px;
+  min-block-size: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--astra-product-line-soft) !important;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--astra-product-panel) 88%, var(--astra-product-canvas));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account {
+  --provider-tint: var(--astra-product-muted);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--provider-tint) 4%, transparent) 0, transparent 76px),
+    color-mix(in srgb, var(--astra-product-panel) 88%, var(--astra-product-canvas));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='codex'] { --provider-tint: var(--mp-codex); }
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='copilot'] { --provider-tint: var(--mp-copilot); }
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='antigravity'] { --provider-tint: var(--mp-antigravity); }
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='codebuddy'] { --provider-tint: var(--mp-codebuddy); }
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='doubao'] { --provider-tint: var(--mp-doubao); }
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='codex'],
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='codebuddy'],
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='doubao'] {
+  grid-column: 1 / -1;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity {
+  gap: 10px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-symbol {
+  flex: 0 0 40px;
+  inline-size: 40px;
+  block-size: 40px;
+  border-color: color-mix(in srgb, var(--provider-tint) 24%, var(--astra-product-line-soft));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--provider-tint) 9%, var(--astra-product-panel));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity-copy {
+  gap: 3px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity-copy strong {
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+  line-height: 1.25;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity .account-sign-in-state {
+  display: inline-flex;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 999px;
+  background: var(--astra-product-panel-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.5;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity .account-sign-in-state::before {
+  flex-basis: 5px;
+  inline-size: 5px;
+  block-size: 5px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity .account-sign-in-state[data-signed-in='true'] {
+  border-color: color-mix(in srgb, var(--astra-status-success-text) 25%, transparent);
+  background: color-mix(in srgb, var(--astra-status-success-text) 10%, transparent);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity .account-sign-in-state[data-pending='true'] {
+  border-color: color-mix(in srgb, var(--astra-product-accent) 25%, transparent);
+  background: color-mix(in srgb, var(--astra-product-accent) 9%, transparent);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions > .astra-button {
+  flex: none;
+  inline-size: auto;
+  min-block-size: 30px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  font-size: var(--astra-text-small);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-account-select,
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-login-method-select {
+  max-inline-size: 150px;
+  min-block-size: 30px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: var(--astra-text-small);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-account-detail {
+  grid-column: 1 / -1;
+  gap: 1px;
+  padding-inline-start: 0;
+  font-size: var(--astra-text-small);
+  line-height: 1.45;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.4;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account > p[role='alert'] {
+  color: var(--astra-status-danger-text);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .codex-update-row {
+  padding-inline-start: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .managed-cli-progress {
+  margin-inline-start: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 7px;
+  padding-block-start: 9px;
+  border-block-start: 1px solid var(--astra-product-line-soft);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models > strong {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models > ul {
+  gap: 5px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models > small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.4;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models li {
+  min-inline-size: 0;
+  padding: 4px 8px;
+  border-color: var(--astra-product-line-soft);
+  border-radius: 8px;
+  background: var(--astra-product-panel-muted);
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .codex-available-models li > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* WorkBuddy 积分与签到：摘要条 + 对齐的表格行，长列表默认收起。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .workbuddy-credits-panel {
+  container: workbuddy-credits / inline-size;
+  gap: 8px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--astra-product-line-soft);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-heading {
+  align-items: center;
+  gap: 6px 12px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-heading strong {
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-heading small {
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-overview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 10px;
+  background: var(--astra-product-panel-muted);
+  font-variant-numeric: tabular-nums;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-overview > span {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-overview small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  line-height: 1.3;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-overview strong {
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-title-3);
+  font-weight: 650;
+  line-height: 1.2;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-list {
+  overflow: hidden;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--astra-product-panel) 82%, var(--astra-product-canvas));
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-table-head {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.45fr) minmax(150px, 1.1fr) minmax(140px, 1fr) 78px;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 5px 10px;
+  border-block-end: 1px solid var(--astra-product-line-soft);
+  background: color-mix(in srgb, var(--astra-product-panel-muted) 55%, transparent);
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  font-weight: 600;
+  line-height: 1.35;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-table-head > span:nth-child(3),
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-table-head > span:nth-child(5) {
+  text-align: right;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-entry {
+  display: block;
+  padding: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-entry:hover {
+  background: color-mix(in srgb, var(--astra-product-panel-muted) 55%, transparent);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.45fr) minmax(150px, 1.1fr) minmax(140px, 1fr) 78px;
+  align-items: center;
+  gap: 6px 12px;
+  inline-size: 100%;
+  padding: 8px 10px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-row:has(> .workbuddy-account-message) {
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr) auto auto;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-identity > strong {
+  font-size: var(--astra-text-small);
+  font-weight: 640;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-tags {
+  gap: 4px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-plan {
+  padding: 1px 6px;
+  font-size: var(--astra-text-caption);
+  line-height: 1.35;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-groups {
+  flex: none;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-summary {
+  justify-self: end;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-row > .astra-button {
+  justify-self: end;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-total strong {
+  font-size: var(--astra-text-title-3);
+  font-weight: 700;
+  line-height: 1.1;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-total small {
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-checkin {
+  display: grid;
+  gap: 1px;
+  justify-items: start;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-checkin strong {
+  font-size: var(--astra-text-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-checkin small {
+  font-size: var(--astra-text-caption);
+  white-space: nowrap;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-row > .astra-button {
+  min-block-size: 30px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  font-size: var(--astra-text-small);
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-more {
+  display: flex;
+  justify-content: flex-start;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-more > .astra-button {
+  min-block-size: 28px;
+  padding-inline: 9px;
+  border-radius: 8px;
+  font-size: var(--astra-text-caption);
+}
+
+/* 自定义供应商沿用同一张浅底卡片，保留现有主从编辑器。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-connections-settings-page {
+  border-color: var(--astra-product-line-soft) !important;
+  border-radius: 12px !important;
+  background: color-mix(in srgb, var(--astra-product-panel) 88%, var(--astra-product-canvas)) !important;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-connections-settings-page > .model-connections-layout {
+  gap: 16px;
+  padding: 16px;
+}
+
+@container model-provider-page (max-width: 900px) {
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container model-provider-page (max-width: 760px) {
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions {
+    grid-column: 1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+@container workbuddy-credits (max-width: 860px) {
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-table-head {
+    display: none;
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-panel:not(.doubao-checkin-panel) .workbuddy-account-groups {
+    flex: 1 1 160px;
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-credits-overview {
     grid-template-columns: minmax(0, 1fr);
   }
 }

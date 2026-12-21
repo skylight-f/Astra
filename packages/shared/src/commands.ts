@@ -148,8 +148,6 @@ export interface CommandValidationIssue {
   message: string;
 }
 
-export const commandNamePattern = /^[A-Za-z][A-Za-z0-9_-]{2,63}$/u;
-export const commandAliasPattern = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/u;
 export const commandParameterKeyPattern = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
 export const defaultCommandRiskFlags: CommandRiskFlags = {
@@ -167,29 +165,12 @@ export function validateCommandDefinitionInput(input: CommandDefinitionInput): C
   const issues: CommandValidationIssue[] = [];
   if (input.kind !== undefined && !isCommandKind(input.kind)) issues.push({ field: 'kind', message: '请选择受支持的命令类型。' });
   if (input.shell !== undefined && !isCommandShell(input.shell)) issues.push({ field: 'shell', message: '请选择受支持的命令解释器。' });
-  const name = input.name?.trim() ?? '';
-  const aliases = (input.aliases ?? []).map((alias) => alias.trim());
   const title = input.title?.trim() ?? '';
   const description = input.description?.trim() ?? '';
   const command = input.command?.trim() ?? '';
   const timeoutSeconds = input.timeoutSeconds ?? 300;
   const parameters = input.parameters ?? [];
 
-  if (!commandNamePattern.test(name)) {
-    issues.push({ field: 'name', message: '名称必须以字母开头，只能包含字母、数字、下划线或连字符，长度为 3–64。' });
-  }
-  if (aliases.length > 10) issues.push({ field: 'aliases', message: '别名最多 10 个。' });
-  const normalizedAliases = new Set<string>();
-  for (const alias of aliases) {
-    if (!commandAliasPattern.test(alias)) {
-      issues.push({ field: 'aliases', message: `别名 ${alias || '（空）'} 不符合格式要求。` });
-      continue;
-    }
-    const normalized = alias.toLocaleLowerCase();
-    if (normalized === name.toLocaleLowerCase()) issues.push({ field: 'aliases', message: `别名 ${alias} 不能与命令名称相同。` });
-    if (normalizedAliases.has(normalized)) issues.push({ field: 'aliases', message: `别名 ${alias} 重复。` });
-    normalizedAliases.add(normalized);
-  }
   if (!title) issues.push({ field: 'title', message: '标题不能为空。' });
   if (title.length > 80) issues.push({ field: 'title', message: '标题最多 80 个字符。' });
   if (description.length > 400) issues.push({ field: 'description', message: '说明最多 400 个字符。' });

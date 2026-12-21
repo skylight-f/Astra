@@ -1443,7 +1443,9 @@ function definitionEventPayload(definition: CommandDefinition): Record<string, u
 }
 
 function invalidDefinition(reply: FastifyReply, issues: Array<{ field: string; message: string }>) {
-  return reply.code(400).send({ error: 'ASTRA_INVALID_COMMAND_DEFINITION', message: 'Command definition is invalid', issues });
+  /** 把具体校验问题带进错误信息，避免界面只剩笼统失败提示。 */
+  const detail = issues.map((issue) => issue.message).join('；');
+  return reply.code(400).send({ error: 'ASTRA_INVALID_COMMAND_DEFINITION', message: detail ? `Command definition is invalid: ${detail}` : 'Command definition is invalid', issues });
 }
 
 function notFound(reply: FastifyReply, error: string, message: string) {

@@ -313,8 +313,8 @@ interface SessionBinding {
     completeCancellation?: () => void;
     /** 包含已完成调用，重复终态和迟到的增量沿用同一身份。 */
     tools: Map<string, Record<string, unknown>>;
-    /** 当前连续的原生思考摘要与其过程身份。 */
-    thought?: { id: string; text: string };
+    /** 当前连续的原生思考摘要与其过程身份；只按节奏推送有界预览，收口时再保存完整正文。 */
+    thought?: { id: string; chunks: string[]; batches: string[]; tail: string; emittedAt: number | null };
     /** 请求处理失败须与用户选择拒绝区分。 */
     interactionError?: Error;
     /** prompt 结果才提供整轮 Token，用量更新单独报告上下文占用。 */
@@ -343,6 +343,10 @@ const thoughtLevelConfig = 'thought_level';
 
 /** agy 在 ACP 正文中返回的账号验证提示。 */
 const verificationNotice = '⚠ Verification Required';
+
+/** 思考摘要的流式预览节奏与预算；超长思考不能按 Token 频率重复写入整段正文。 */
+const reasoningUpdateIntervalMs = 500;
+const maximumReasoningPreviewBytes = 8 * 1024;
 
 /** 将官方 ACP 会话接入 Astra 已有的持久派发和审批。 */
 export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedAgentRuntimeDriver {
@@ -1754,10 +1758,20 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       if (part.type !== 'text' || typeof part.text !== 'string' || !part.text) return;
       if (!run.thought) {
         this.endMessage(session, 'prework');
-        run.thought = { id: randomUUID(), text: '' };
+        run.thought = { id: randomUUID(), chunks: [], batches: [], tail: '', emittedAt: null };
       }
-      run.thought.text += part.text;
-      this.emit(session, 'reasoning_update', { reasoningId: run.thought.id, summary: [run.thought.text] });
+      run.thought.chunks.push(part.text);
+      const nowMs = Date.parse(this.now());
+      /** 首段立即显示，其后按固定节奏推送最新有界预览，避免长思考产生二次方写放大。 */
+      if (run.thought.emittedAt === null || nowMs - run.thought.emittedAt >= reasoningUpdateIntervalMs) {
+        run.thought.emittedAt = nowMs;
+        // 每个分片仅参与一次批次合并，预览不再反复编码全部历史。
+        const batch = run.thought.chunks.join('');
+        run.thought.chunks = [];
+        run.thought.tail = reasoningPreview(run.thought.tail + batch);
+        run.thought.batches.push(batch);
+        this.emit(session, 'reasoning_update', { reasoningId: run.thought.id, summary: [run.thought.tail] });
+      }
     } else if (update.sessionUpdate === 'agent_message_chunk') {
       const { text } = record(update.content);
       if (typeof text !== 'string' || !text) return;
@@ -1809,7 +1823,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   /** 思考过程使用同一条目收口，正文继续进入回复区。 */
   private endThought(session: SessionBinding, run: NonNullable<SessionBinding['run']>): void {
     if (!run.thought) return;
-    this.emit(session, 'reasoning_end', { reasoningId: run.thought.id, summary: [run.thought.text] });
+    this.emit(session, 'reasoning_end', { reasoningId: run.thought.id, summary: [[...run.thought.batches, ...run.thought.chunks].join('')] });
     run.thought = undefined;
   }
 
@@ -2264,6 +2278,19 @@ function acpStopError(reason: unknown, kind: AcpAgentKind): Error | null {
     default:
       return agyError('ASTRA_PROVIDER_WORKER_RESULT_UNKNOWN', `${name} 未确认本轮的停止原因。`);
   }
+}
+
+/** 流式预览只保留最新一段，界面可即时看到思考进展，历史仍以收口时的完整摘要为准。 */
+function reasoningPreview(text: string): string {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes <= maximumReasoningPreviewBytes) return text;
+  const marker = '…';
+  const buffer = Buffer.from(text, 'utf8');
+  const tail = buffer
+    .subarray(buffer.length - (maximumReasoningPreviewBytes - Buffer.byteLength(marker, 'utf8')))
+    .toString('utf8')
+    .replace(/^\uFFFD+/u, '');
+  return `${marker}${tail}`;
 }
 
 /** 未知 RPC 故障需要保留 CLI 的原始说明才能定位，转述前压平为单行并遮蔽疑似凭据。 */

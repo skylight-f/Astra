@@ -7,9 +7,10 @@ import { astraComputerDynamicTools } from './computerDynamicTools.js';
 import { conversationSourceDynamicTools, type ConversationSourceContextReader } from './conversationSourceContext.js';
 import { browserAutomationDeadline, remainingBrowserAutomationTime } from './browserAutomationFlow.js';
 import { automationAgentDynamicTools } from './automationAgentDynamicTools.js';
+import { astraRobotDynamicTools, type RobotWebhookToolPort } from './robotWebhookDynamicTools.js';
 
 /** 注册、调用分派和 Pi 名称映射共用的原生工具归属集合。 */
-export const astraNativeToolNamespaces = ['astra_browser', 'astra_computer', 'astra_work', 'astra_conversation', 'astra_automation'] as const;
+export const astraNativeToolNamespaces = ['astra_browser', 'astra_computer', 'astra_work', 'astra_conversation', 'astra_automation', 'astra_robot'] as const;
 export type AstraNativeToolNamespace = (typeof astraNativeToolNamespaces)[number];
 
 export interface AstraToolRegistry {
@@ -47,16 +48,19 @@ export interface CreateAstraToolBrokerOptions {
   sources?: Pick<ConversationSourceContextReader, 'invoke'>;
   /** 工作工具由本地业务服务执行，不转交浏览器宿主。 */
   work?: TaskWorkToolPort;
+  /** 机器人 Webhook 发送工具由本地凭据服务执行。 */
+  robotTools?: RobotWebhookToolPort;
   timeoutMs?: number;
   audit?: (event: AstraToolAuditEvent) => void | Promise<void>;
 }
 
-export function createAstraToolRegistry(options: { automation?: boolean; automationAgents?: boolean; work?: boolean; sources?: boolean } = {}): AstraToolRegistry {
+export function createAstraToolRegistry(options: { automation?: boolean; automationAgents?: boolean; work?: boolean; sources?: boolean; robots?: boolean } = {}): AstraToolRegistry {
   const codexTools = [
     ...(options.automation !== false ? [...astraBrowserDynamicTools(), ...astraComputerDynamicTools()] : []),
     ...(options.automationAgents ? automationAgentDynamicTools() : []),
     ...(options.work ? astraWorkDynamicTools() : []),
     ...(options.sources ? conversationSourceDynamicTools() : []),
+    ...(options.robots ? astraRobotDynamicTools() : []),
   ];
   const mapping = new Map<string, { namespace: AstraNativeToolNamespace; tool: string }>();
   const piTools: PiAstraToolDefinitionSpec[] = [];
@@ -84,7 +88,7 @@ export function createAstraToolRegistry(options: { automation?: boolean; automat
 }
 
 export function createAstraToolBroker(automation: BrowserAutomationPort | undefined, options: CreateAstraToolBrokerOptions = {}): AstraToolBroker {
-  const registry = createAstraToolRegistry({ automation: Boolean(automation), automationAgents: Boolean(options.automationAgents), work: Boolean(options.work), sources: Boolean(options.sources) });
+  const registry = createAstraToolRegistry({ automation: Boolean(automation), automationAgents: Boolean(options.automationAgents), work: Boolean(options.work), sources: Boolean(options.sources), robots: Boolean(options.robotTools) });
   const timeoutMs = options.timeoutMs ?? 120_000;
   const invoke = async (input: BrowserAutomationToolCall & { namespace: AstraNativeToolNamespace }): Promise<BrowserAutomationToolResult> => {
     validateToolIdentity(input);
@@ -92,13 +96,15 @@ export function createAstraToolBroker(automation: BrowserAutomationPort | undefi
     const surface =
       input.namespace === 'astra_automation'
         ? 'automation'
-        : input.namespace === 'astra_conversation'
-          ? 'conversation'
-          : input.namespace === 'astra_computer'
-            ? 'computer'
-            : typeof input.arguments.surface === 'string'
-              ? input.arguments.surface
-              : 'built_in';
+        : input.namespace === 'astra_robot'
+          ? 'robot'
+          : input.namespace === 'astra_conversation'
+            ? 'conversation'
+            : input.namespace === 'astra_computer'
+              ? 'computer'
+              : typeof input.arguments.surface === 'string'
+                ? input.arguments.surface
+                : 'built_in';
     if (input.namespace === 'astra_browser' && input.tool === 'invoke') {
       validateAdvancedBrowserCall(input.arguments, surface);
       const path = String(input.arguments.path);
@@ -124,11 +130,13 @@ export function createAstraToolBroker(automation: BrowserAutomationPort | undefi
       const operation =
         input.namespace === 'astra_automation'
           ? options.automationAgents!.invoke(boundedInput)
-          : input.namespace === 'astra_conversation'
-            ? options.sources!.invoke(boundedInput)
-            : input.namespace === 'astra_work'
-              ? options.work!.invoke(boundedInput)
-              : automation!.invoke(boundedInput);
+          : input.namespace === 'astra_robot'
+            ? options.robotTools!.invoke(boundedInput)
+            : input.namespace === 'astra_conversation'
+              ? options.sources!.invoke(boundedInput)
+              : input.namespace === 'astra_work'
+                ? options.work!.invoke(boundedInput)
+                : automation!.invoke(boundedInput);
       const result = await Promise.race([operation, timeout]);
       await options.audit?.({
         phase: 'completed',
@@ -179,6 +187,7 @@ export function isAstraNativeToolMutation(namespace: AstraNativeToolNamespace, t
   // 委派不授予额外操作权限，实际动作仍在子轮次逐项校验。
   if (namespace === 'astra_automation') return false;
   if (namespace === 'astra_conversation') return false;
+  if (namespace === 'astra_robot') return tool !== 'list';
   if (namespace === 'astra_work') return tool !== 'inspect';
   if (namespace === 'astra_computer') return !['list_apps', 'list_windows', 'get_window_state', 'verify_state'].includes(tool);
   if (tool === 'invoke') {
@@ -226,7 +235,7 @@ export function resolveAstraNativeToolName(value: unknown): { namespace: AstraNa
   if (!trimmed) return null;
   /** ACP MCP 客户端统一映射工具名：CodeBuddy 使用 `mcp__<server>__<tool>`，Antigravity 使用 `mcp_<server>_<tool>`。 */
   const withoutMcpPrefix = trimmed.replace(/^mcp__[A-Za-z0-9_-]+__/u, '').replace(/^mcp_[A-Za-z0-9-]+_(?=(?:functions\.)?astra_)/u, '');
-  const match = /^(?:functions\.)?(astra)_(browser|computer|work|conversation|automation)(?:__|[._])([a-z_]+)$/u.exec(withoutMcpPrefix);
+  const match = /^(?:functions\.)?(astra)_(browser|computer|work|conversation|automation|robot)(?:__|[._])([a-z_]+)$/u.exec(withoutMcpPrefix);
   if (!match) return null;
   const namespace = `${match[1]}_${match[2]}`;
   if (!isAstraNativeToolNamespace(namespace)) return null;
@@ -244,6 +253,7 @@ function asSchemaRecord(value: unknown): Record<string, unknown> {
 function isSequentialTool(namespace: AstraNativeToolNamespace, tool: string): boolean {
   if (namespace === 'astra_automation') return !['settings', 'list'].includes(tool);
   if (namespace === 'astra_conversation') return tool === 'automation_create' || tool === 'automation_update';
+  if (namespace === 'astra_robot') return tool !== 'list';
   if (namespace === 'astra_work') return tool !== 'inspect';
   if (namespace === 'astra_computer') return !['list_apps', 'list_windows'].includes(tool);
   return !['list_tabs', 'snapshot', 'element', 'wait', 'screenshot', 'downloads', 'catalog'].includes(tool);
@@ -253,14 +263,16 @@ function piToolLabel(namespace: AstraNativeToolNamespace, tool: string): string 
   const prefix =
     namespace === 'astra_automation'
       ? '操作智能体'
-      : namespace === 'astra_conversation'
-        ? tool.startsWith('automation_')
-          ? '自动化规则'
-          : '会话来源'
-        : namespace === 'astra_work'
-          ? '任务工作'
-          : namespace === 'astra_browser'
-            ? '浏览器'
-            : '电脑';
+      : namespace === 'astra_robot'
+        ? '机器人'
+        : namespace === 'astra_conversation'
+          ? tool.startsWith('automation_')
+            ? '自动化规则'
+            : '会话来源'
+          : namespace === 'astra_work'
+            ? '任务工作'
+            : namespace === 'astra_browser'
+              ? '浏览器'
+              : '电脑';
   return `${prefix} · ${tool}`;
 }

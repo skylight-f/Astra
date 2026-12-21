@@ -164,7 +164,8 @@ export class TurnProcessProjector {
           stageId: previousDetail.stageId ?? identity.stageId,
           eventType: event.type,
           ...(thoughtId ? { reasoningPresentation: 'process_text', text: Array.isArray(payload.summary) ? payload.summary.join('') : '' } : {}),
-          payload: { ...asRecord(previousDetail.payload), ...(lateResult ? { summary: undefined } : {}), ...payload },
+          // ACP 思考正文只在 text 保存一份，展示时再还原单段摘要。
+          payload: { ...asRecord(previousDetail.payload), ...(lateResult ? { summary: undefined } : {}), ...payload, ...(thoughtId ? { summary: undefined } : {}) },
         },
         sourceEventId,
         startedAt: event.createdAt,

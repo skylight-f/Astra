@@ -1074,6 +1074,76 @@ export function parseJenkinsInstanceBaseUrl(rawBaseUrl: string): string | null {
   return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/u, '')}`;
 }
 
+/** 机器人 Webhook 平台；钉钉和飞书支持加签，企业微信仅使用 Webhook 地址。 */
+export type RobotWebhookPlatform = 'dingtalk' | 'feishu' | 'wecom';
+
+export const robotWebhookPlatforms: readonly RobotWebhookPlatform[] = ['dingtalk', 'feishu', 'wecom'];
+
+export function isRobotWebhookPlatform(value: unknown): value is RobotWebhookPlatform {
+  return typeof value === 'string' && robotWebhookPlatforms.includes(value as RobotWebhookPlatform);
+}
+
+export function robotWebhookPlatformLabel(platform: RobotWebhookPlatform): string {
+  return platform === 'dingtalk' ? '钉钉' : platform === 'feishu' ? '飞书' : '企业微信';
+}
+
+export function robotWebhookPlatformSupportsSigning(platform: RobotWebhookPlatform): boolean {
+  return platform === 'dingtalk' || platform === 'feishu';
+}
+
+/** 机器人实例元数据；Webhook 地址（含访问令牌）和签名密钥只存 SecretStore。 */
+export interface RobotInstanceRecord {
+  id: string;
+  name: string;
+  platform: RobotWebhookPlatform;
+  /** 非敏感来源标识，供列表和模型选择识别；不包含路径或查询参数。 */
+  webhookOrigin: string;
+  webhookConfigured: boolean;
+  signingSecretConfigured: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveRobotInstanceRequest {
+  name: string;
+  platform: RobotWebhookPlatform;
+  /** 创建时必须填写；更新时留空表示保留已保存的 Webhook 地址。 */
+  webhookUrl?: string;
+  /** 钉钉/飞书可选加签密钥；留空表示保留已保存密钥，不配置签名时可不填。 */
+  signingSecret?: string;
+}
+
+export interface RobotMessageSendResult {
+  instanceId: string;
+  name: string;
+  platform: RobotWebhookPlatform;
+  sentAt: string;
+}
+
+/** Keychain 记录名；与 local-server 写入时的账号命名保持一致。 */
+export function robotWebhookSecretAccount(instanceId: string): string {
+  return `robot:${instanceId}:webhook`;
+}
+
+export function robotSigningSecretAccount(instanceId: string): string {
+  return `robot:${instanceId}:signing`;
+}
+
+/** 规范化机器人 Webhook 地址：只接受无账号信息的 http/https 地址，保留查询参数。 */
+export function parseRobotWebhookUrl(rawUrl: string): { url: string; origin: string } | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password || parsed.hash) return null;
+  return { url: `${parsed.origin}${parsed.pathname}${parsed.search}`, origin: parsed.origin };
+}
+
 export interface JenkinsJobParameterDefinition {
   name: string;
   type: 'string' | 'text' | 'boolean' | 'choice' | 'password';

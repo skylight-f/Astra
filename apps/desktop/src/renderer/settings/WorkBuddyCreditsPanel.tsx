@@ -45,8 +45,6 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  /** 账号较多时默认展示前几项，保留主要签到入口并避免整页被单张卡撑长。 */
-  const [expanded, setExpanded] = useState(false);
   /** 只接受最后一次读取或操作的回执，防止旧响应覆盖新状态。 */
   const revision = useRef(0);
 
@@ -202,9 +200,6 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
   const readyCount = readyAccounts.length;
   const totalCredits = readyAccounts.reduce((sum, account) => sum + (Number.isFinite(account.credits.total) ? account.credits.total : 0), 0);
   const checkedInCount = readyAccounts.filter((account) => account.checkIn.todayCheckedIn).length;
-  const collapsedLimit = 4;
-  const visibleAccounts = expanded ? accounts : accounts.slice(0, collapsedLimit);
-  const hiddenAccountCount = Math.max(0, accounts.length - collapsedLimit);
   const busy = busyKey !== null;
   const reauthorizingId = busyKey?.startsWith('reauth:') ? busyKey.slice('reauth:'.length) : busyKey?.startsWith('reauth-cancel:') ? busyKey.slice('reauth-cancel:'.length) : null;
   const headingStatus =
@@ -258,7 +253,7 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
               <span>{zh ? '操作' : 'Action'}</span>
             </div>
           ) : null}
-          {visibleAccounts.map((account) => {
+          {accounts.map((account) => {
             const ready = isReadyAccount(account);
             return (
               <div className="workbuddy-account-entry" key={account.id}>
@@ -339,13 +334,6 @@ export function WorkBuddyCreditsPanel({ client, language, refreshSignal = 0 }: {
               </div>
             );
           })}
-        </div>
-      ) : null}
-      {hiddenAccountCount > 0 ? (
-        <div className="workbuddy-account-more">
-          <Button variant="secondary" size="compact" onClick={() => setExpanded((value) => !value)}>
-            {expanded ? (zh ? '收起账号列表' : 'Collapse accounts') : zh ? `展开其余 ${hiddenAccountCount} 个账号` : `Show ${hiddenAccountCount} more account${hiddenAccountCount > 1 ? 's' : ''}`}
-          </Button>
         </div>
       ) : null}
       {accounts.length > 0 ? (

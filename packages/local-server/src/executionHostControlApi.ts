@@ -46,6 +46,8 @@ export interface ExecutionHostWorkStatusSnapshot {
   observedAt: string;
 }
 
+type TurnInterruptCoordinator = { interruptTurn(input: { conversation: AstraConversationRecord; providerTurnId: string }): Promise<unknown> };
+
 interface ExecutionHostControlApiOptions {
   server: FastifyInstance;
   host?: { instanceId: string; protocolVersion: number; mode: 'embedded' | 'detached'; startedAt: string };
@@ -55,8 +57,11 @@ interface ExecutionHostControlApiOptions {
     pauseGoal(input: { conversationId: string }): Promise<unknown>;
     requestProviderTurnStop(input: { conversationId: string; providerThreadId: string; providerTurnId: string; stopCommandId: string; confirmationTimeoutMs: number }): Promise<CodexProviderStopRequestResult>;
   };
-  piCoordinator: { interruptTurn(input: { conversation: AstraConversationRecord; providerTurnId: string }): Promise<unknown> };
-  copilotCoordinator: { interruptTurn(input: { conversation: AstraConversationRecord; providerTurnId: string }): Promise<unknown> };
+  piCoordinator: TurnInterruptCoordinator;
+  copilotCoordinator: TurnInterruptCoordinator;
+  codebuddyCoordinator: TurnInterruptCoordinator;
+  antigravityCoordinator: TurnInterruptCoordinator;
+  doubaoCoordinator: TurnInterruptCoordinator;
   goals: ConversationGoalRepository;
   conversations: ConversationRepository;
   turns: ConversationTurnRepository;
@@ -176,8 +181,20 @@ function prepareStopActiveWork(options: ExecutionHostControlApiOptions, parsed: 
       agentKind: conversation?.agentKind ?? 'codex',
       invoke: async () => {
         if (!conversation) return Promise.reject(new Error('活动轮次缺少本机会话身份。'));
-        if (conversation.agentKind === 'pi' || conversation.agentKind === 'copilot') {
-          await (conversation.agentKind === 'copilot' ? options.copilotCoordinator : options.piCoordinator).interruptTurn({ conversation, providerTurnId: input.providerTurnId });
+        const coordinator =
+          conversation.agentKind === 'pi'
+            ? options.piCoordinator
+            : conversation.agentKind === 'copilot'
+              ? options.copilotCoordinator
+              : conversation.agentKind === 'codebuddy'
+                ? options.codebuddyCoordinator
+                : conversation.agentKind === 'antigravity'
+                  ? options.antigravityCoordinator
+                  : conversation.agentKind === 'doubao'
+                    ? options.doubaoCoordinator
+                    : null;
+        if (coordinator) {
+          await coordinator.interruptTurn({ conversation, providerTurnId: input.providerTurnId });
           return { terminalConfirmed: true };
         }
         if (!conversation.providerThreadId) return Promise.reject(new Error('活动轮次缺少 Provider 会话身份。'));

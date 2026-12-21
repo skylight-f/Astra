@@ -3,12 +3,14 @@ import { isAcpAgentKind } from '@astra/ai-runtime';
 import { modelResponseRetryPolicy } from '@astra/ai-runtime';
 import { piSdkBinaryVersion } from '@astra/ai-runtime';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
+import type { RobotWebhookToolPort } from './robotWebhookDynamicTools.js';
 import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
 import type { AsyncQuestionAnswer, ConversationResource } from '@astra/shared';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   type AgentCompactionRequestObservation,
   type AgentImageInput,
@@ -90,7 +92,7 @@ import type { ManagedConversationToolResultStore } from './conversationPortableC
 import type { ConversationSourceContextReader } from './conversationSourceContext.js';
 import { TurnProcessProjector } from './turnProcessProjector.js';
 import { isDurableConversationEventTooLarge } from './conversationSyncProtocol.js';
-import { boundLiveProcessPayload } from './livePayloadBudget.js';
+import { boundLiveProcessPayload, maximumLivePayloadBytes } from './livePayloadBudget.js';
 import type { ContextDispatchEnvelope, ProviderDispatchContextCompiler } from './contextDispatchService.js';
 import { PiProviderCommandApplicationService, type PiProviderCommandAttempt } from './piProviderCommandDelivery.js';
 import { projectLocallyAcceptedUserMessage, readDelegatedTaskText } from './localUserSubmissionProjection.js';
@@ -228,6 +230,8 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   isOperationHandoff?(conversationId: string, turnId: string): boolean;
   /** 当前任务的本地编排工具。 */
   workTools?: TaskWorkToolPort;
+  /** 机器人 Webhook 发送工具，凭据只由本地服务读取。 */
+  robotTools?: RobotWebhookToolPort;
   /** 与 Codex 共用产品来源及历史读取，不依赖 Pi JSONL 路径。 */
   sourceContexts?: ConversationSourceContextReader;
   auditNativeTool?: (event: AstraToolAuditEvent) => void | Promise<void>;
@@ -420,8 +424,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   const pendingApprovals = new Map<string, { resolve: (response: unknown) => void; session: AgentSessionIdentity; conversationId: string; delivered?: Promise<boolean>; responding?: boolean }>();
   let eventSequence = 0;
   const astraToolBroker =
-    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents
-      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents })
+    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents || options.robotTools
+      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents, robotTools: options.robotTools })
       : undefined;
   /** ACP 原生供应商通过会话专属 MCP 端点拿到同一套 Astra Computer Use 工具。 */
   const acpNativeToolProvider =
@@ -584,11 +588,19 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         }));
   /** 同轮图片落盘、消息投影和终态按原事件顺序完成，不阻塞其他会话。 */
   const eventTails = new Map<string, Promise<void>>();
+  /** 连续投影预算：积压事件在微任务链中排空时，也要定期把事件循环让给心跳与接口请求。 */
+  let eventChainSliceStartedAt = Date.now();
   const unsubscribe = driver.subscribe((event) => {
     if (!event.nativeRunId) return;
     const runId = event.nativeRunId;
     const tail = (eventTails.get(runId) ?? Promise.resolve())
-      .then(() => handleRuntimeEvent(event))
+      .then(async () => {
+        if (Date.now() - eventChainSliceStartedAt >= 12) {
+          await yieldToEventLoop();
+          eventChainSliceStartedAt = Date.now();
+        }
+        return handleRuntimeEvent(event);
+      })
       .catch(async (error: unknown) => {
         const message = options.redactSensitiveText(error instanceof Error ? error.message : String(error)).text;
         /** 只超出实时投影预算的失败不代表 Provider 结果未知：明细已落处理项存储，跳过本次推送即可。 */
@@ -659,6 +671,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         stageId: detail.stageId,
         ...(detail.reasoningPresentation !== undefined ? { reasoningPresentation: detail.reasoningPresentation } : {}),
       });
+      const text = processItem.kind === 'warning' ? processItem.title : processText(processItem.title, detail);
+      // 正文独立于 itemPayload，按 JSON 转义后的大小限制推送，完整记录仍可从快照读取。
+      const truncateText = Buffer.byteLength(JSON.stringify(text)) > maximumLivePayloadBytes;
       publish(processItem.status === 'in_progress' ? 'conversation.item.started' : 'conversation.item.completed', run.conversationId, {
         turnId: run.providerTurnId,
         itemId: conversationProcessProviderItemId(processItem.sourceEventId) ?? processItem.id,
@@ -671,12 +686,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           facet: processItem.kind === 'reasoning' ? 'reasoning_block' : 'tool_activity',
         }),
         itemPayload: livePayload.itemPayload,
-        ...(livePayload.truncated ? { detailTruncated: true } : {}),
+        ...(livePayload.truncated || truncateText ? { detailTruncated: true } : {}),
         protocolFamily: detail.protocolFamily,
         stageId: detail.stageId,
         status: processItem.status,
         phase: 'prework',
-        textContent: processItem.kind === 'warning' ? processItem.title : processText(processItem.title, processItem.detailJson),
+        textContent: truncateText ? boundedProcessText(text) : text,
       });
     }
     if (processItems.some((item) => item.status !== 'in_progress' && (item.kind === 'tool' || item.kind === 'command' || item.kind === 'retry'))) {
@@ -4332,8 +4347,15 @@ function stableSha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function processText(title: string, detailJson: string): string {
-  const detail = asRecord(JSON.parse(detailJson));
+function boundedProcessText(text: string): string {
+  // 每个 UTF-16 码元最多转义成六个字节，边界不拆分代理对。
+  const size = Math.floor((maximumLivePayloadBytes - 128) / 12);
+  const start = text.slice(0, size).replace(/[\uD800-\uDBFF]$/, '');
+  const end = text.slice(-size).replace(/^[\uDC00-\uDFFF]/, '');
+  return `${start}\n…[实时预览已省略中间内容]\n${end}`;
+}
+
+function processText(title: string, detail: Record<string, unknown>): string {
   const block = asRecord(detail.block);
   return typeof detail.text === 'string' ? detail.text : typeof block.text === 'string' ? block.text : typeof block.thinking === 'string' ? block.thinking : title;
 }

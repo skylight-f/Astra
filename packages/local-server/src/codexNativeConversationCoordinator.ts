@@ -222,8 +222,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     setRunState: (conversationId, state) => runStates.set(conversationId, state),
   });
   const astraToolBroker =
-    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents
-      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents })
+    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents || options.robotTools
+      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents, robotTools: options.robotTools })
       : undefined;
   /** 来源读取启用时，旧线程恢复也使用新建线程的完整工具目录。 */
   const resumeDynamicTools = options.sourceContexts ? codexConversationDynamicTools(astraToolBroker, options.plugins ? codexPluginDynamicTools : []) : undefined;

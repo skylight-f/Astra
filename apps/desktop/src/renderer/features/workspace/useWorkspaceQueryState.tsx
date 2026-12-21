@@ -531,13 +531,24 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   useEffect(() => {
     if (projectDetail?.id === automationWorkspaceId) setAutomationWorkspaceProject(projectDetail);
   }, [projectDetail]);
+  /** 自动化工作区不在普通项目目录中，恢复标签和点击会话共享同一次读取。 */
+  const automationProjectRequest = useRef<Promise<ProjectRecord> | null>(null);
+  const loadAutomationProject = useCallback(() => {
+    if (projectDetail?.id === automationWorkspaceId) return projectDetail;
+    if (automationWorkspaceProject) return automationWorkspaceProject;
+    if (automationProjectRequest.current) return automationProjectRequest.current;
+    const request = props.onLoadProject?.(automationWorkspaceId) ?? props.commandClient?.loadProject(automationWorkspaceId);
+    if (!request) return undefined;
+    automationProjectRequest.current = request.finally(() => {
+      automationProjectRequest.current = null;
+    });
+    return automationProjectRequest.current;
+  }, [automationWorkspaceProject, projectDetail, props.onLoadProject, props.commandClient]);
+  const automationTabSaved = (appShellSettings.openProjectSlotIds ?? []).includes(automationWorkspaceId);
   useEffect(() => {
-    if (!(appShellSettings.openProjectSlotIds ?? []).includes(automationWorkspaceId)) return;
-    if (automationWorkspaceProject || projectDetail?.id === automationWorkspaceId) return;
-    const loadProject = props.onLoadProject ?? (props.commandClient ? (projectId: string) => props.commandClient!.loadProject(projectId) : undefined);
-    if (!loadProject) return;
+    if (!automationTabSaved || automationWorkspaceProject || projectDetail?.id === automationWorkspaceId) return;
     let cancelled = false;
-    void loadProject(automationWorkspaceId)
+    void Promise.resolve(loadAutomationProject())
       .then((project) => {
         if (!cancelled && project?.id === automationWorkspaceId) setAutomationWorkspaceProject(project);
       })
@@ -545,7 +556,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     return () => {
       cancelled = true;
     };
-  }, [appShellSettings.openProjectSlotIds, automationWorkspaceProject, projectDetail?.id, props.onLoadProject, props.commandClient]);
+  }, [automationTabSaved, automationWorkspaceProject, projectDetail?.id, loadAutomationProject]);
   useEffect(() => {
     if (projectRestored || waitingForSettings) return;
     const projects = snapshot.projects;
@@ -1800,6 +1811,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     optimisticTerminalTaskStatuses,
     pendingTaskStatuses,
     orderedProjects,
+    loadAutomationProject,
     patchExportStatus,
     patchProjectConfigForm,
     patchProjectEditForm,

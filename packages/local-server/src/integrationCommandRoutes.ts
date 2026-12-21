@@ -1,12 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ModelConnectionRecord } from '@astra/ai-runtime';
 import type { SecretPresenceLabel, SecretStore } from './securityCore.js';
-import type { SaveJenkinsInstanceRequest, JenkinsInstanceRecord, SaveZentaoInstanceRequest, ZentaoInstanceRecord } from '@astra/shared';
+import type { SaveJenkinsInstanceRequest, JenkinsInstanceRecord, SaveRobotInstanceRequest, RobotInstanceRecord, RobotMessageSendResult, SaveZentaoInstanceRequest, ZentaoInstanceRecord } from '@astra/shared';
 import type { AppendAuditLogInput, ProjectRepository } from '@astra/storage';
 import { IntegrationCommandApplication, integrationCommandHttpError, integrationCommandTypes, type IntegrationCommandRequest, type ParsedIntegrationCommand } from './integrationCommandApplication.js';
 import type { ModelCapabilityProbeSummary, ModelCatalogRefreshResult, ModelConnectionDiagnostic, ModelConnectionService, SaveModelConnectionRequest } from './modelConnectionService.js';
 import type { ZentaoCredentialService } from './zentaoCredentialService.js';
 import type { JenkinsCredentialService } from './jenkinsCredentialService.js';
+import type { RobotCredentialService } from './robotCredentialService.js';
 
 type EmptyInput = Record<string, never>;
 interface SaveExternalApiKeyInput {
@@ -23,6 +24,7 @@ export function registerIntegrationCommandRoutes(options: {
   modelConnections: ModelConnectionService;
   zentaoCredentials: ZentaoCredentialService;
   jenkinsCredentials: JenkinsCredentialService;
+  robotCredentials: RobotCredentialService;
   projects: Pick<ProjectRepository, 'getById'>;
   secretStore: Pick<SecretStore, 'getSecret' | 'setSecret' | 'deleteSecret'>;
   refreshModelRuntime(): Promise<void>;
@@ -488,6 +490,125 @@ export function registerIntegrationCommandRoutes(options: {
     }
   });
 
+  server.post('/api/robot-instances', async (request: FastifyRequest<{ Body: IntegrationCommandRequest<SaveRobotInstanceRequest> }>, reply) => {
+    try {
+      const parsed = application.parse<SaveRobotInstanceRequest>({
+        value: request.body,
+        commandType: integrationCommandTypes.robotInstanceCreate,
+        scopeKind: 'integration_account',
+        expectedScopeId: ({ operationIdentity }) => operationIdentity,
+      });
+      assertRobotInput(parsed.input);
+      requireIdentityPrefix(parsed.operationIdentity, 'robot_instance_');
+      const mutation = await application.executeExternal({
+        parsed,
+        destinationId: 'robot_webhook_account',
+        resourceId: parsed.operationIdentity,
+        externalOperationId: externalOperationId(parsed),
+        sensitiveValues: sensitiveValues(parsed.input.webhookUrl, parsed.input.signingSecret),
+        invoke: (): Promise<RobotInstanceRecord> => options.robotCredentials.createWithId(parsed.operationIdentity, parsed.input),
+        mutateAcceptedBusinessState: (instance) => appendRobotAudit(options, 'robot.instance.created', instance),
+      });
+      return reply.code(mutation.replayed ? 200 : 201).send(mutation.result);
+    } catch (error) {
+      return sendIntegrationError(reply, error, options.redactSensitiveText, '机器人实例操作失败。');
+    }
+  });
+
+  server.put('/api/robot-instances/:instanceId', async (request: FastifyRequest<{ Params: { instanceId: string }; Body: IntegrationCommandRequest<SaveRobotInstanceRequest> }>, reply) => {
+    try {
+      const parsed = parseResourceCommand<SaveRobotInstanceRequest>(application, request.body, integrationCommandTypes.robotInstanceUpdate, 'integration_account', request.params.instanceId);
+      assertRobotInput(parsed.input);
+      const mutation = await application.executeExternal({
+        parsed,
+        destinationId: 'robot_webhook_account',
+        resourceId: request.params.instanceId,
+        externalOperationId: externalOperationId(parsed),
+        sensitiveValues: sensitiveValues(parsed.input.webhookUrl, parsed.input.signingSecret),
+        invoke: (): Promise<RobotInstanceRecord> => options.robotCredentials.update(request.params.instanceId, parsed.input),
+        mutateAcceptedBusinessState: (instance) => appendRobotAudit(options, 'robot.instance.updated', instance),
+      });
+      return mutation.result;
+    } catch (error) {
+      return sendIntegrationError(reply, error, options.redactSensitiveText, '机器人实例操作失败。');
+    }
+  });
+
+  server.delete('/api/robot-instances/:instanceId', async (request: FastifyRequest<{ Params: { instanceId: string }; Body: IntegrationCommandRequest<EmptyInput> }>, reply) => {
+    try {
+      const parsed = parseResourceCommand<EmptyInput>(application, request.body, integrationCommandTypes.robotInstanceDelete, 'integration_account', request.params.instanceId);
+      assertExactKeys(parsed.input, [], parsed.command.commandType);
+      await application.executeExternal({
+        parsed,
+        destinationId: 'robot_webhook_account',
+        resourceId: request.params.instanceId,
+        externalOperationId: externalOperationId(parsed),
+        invoke: async () => {
+          await options.robotCredentials.remove(request.params.instanceId);
+          return { deleted: true, instanceId: request.params.instanceId };
+        },
+        mutateAcceptedBusinessState: () => {
+          options.appendAuditLog({ actorType: 'local_api', action: 'robot.instance.deleted', resourceType: 'robot_instance', resourceId: request.params.instanceId, payload: {} });
+        },
+      });
+      return reply.code(204).send();
+    } catch (error) {
+      return sendIntegrationError(reply, error, options.redactSensitiveText, '机器人实例操作失败。');
+    }
+  });
+
+  server.delete('/api/robot-instances/:instanceId/signing-secret', async (request: FastifyRequest<{ Params: { instanceId: string }; Body: IntegrationCommandRequest<EmptyInput> }>, reply) => {
+    try {
+      const parsed = parseResourceCommand<EmptyInput>(application, request.body, integrationCommandTypes.robotInstanceSigningSecretClear, 'integration_account', request.params.instanceId);
+      assertExactKeys(parsed.input, [], parsed.command.commandType);
+      const mutation = await application.executeExternal({
+        parsed,
+        destinationId: 'robot_webhook_account',
+        resourceId: request.params.instanceId,
+        externalOperationId: externalOperationId(parsed),
+        invoke: (): Promise<RobotInstanceRecord> => options.robotCredentials.clearSigningSecret(request.params.instanceId),
+        mutateAcceptedBusinessState: (instance) => {
+          options.appendAuditLog({
+            actorType: 'local_api',
+            action: 'robot.instance.signing_secret.cleared',
+            resourceType: 'robot_instance',
+            resourceId: instance.id,
+            payload: { name: instance.name, platform: instance.platform, signingSecretConfigured: instance.signingSecretConfigured },
+          });
+        },
+      });
+      return mutation.result;
+    } catch (error) {
+      return sendIntegrationError(reply, error, options.redactSensitiveText, '机器人实例操作失败。');
+    }
+  });
+
+  server.post('/api/robot-instances/:instanceId/test', async (request: FastifyRequest<{ Params: { instanceId: string }; Body: IntegrationCommandRequest<EmptyInput> }>, reply) => {
+    try {
+      const parsed = parseResourceCommand<EmptyInput>(application, request.body, integrationCommandTypes.robotInstanceTestSend, 'integration_account', request.params.instanceId);
+      assertExactKeys(parsed.input, [], parsed.command.commandType);
+      const mutation = await application.executeExternal({
+        parsed,
+        destinationId: 'robot_webhook_account',
+        resourceId: request.params.instanceId,
+        externalOperationId: externalOperationId(parsed),
+        invoke: (): Promise<RobotMessageSendResult> => options.robotCredentials.testSend(request.params.instanceId),
+        mutateAcceptedBusinessState: (result) => {
+          options.appendAuditLog({
+            actorType: 'local_api',
+            action: 'robot.instance.test_sent',
+            resourceType: 'robot_instance',
+            resourceId: result.instanceId,
+            payload: { name: result.name, platform: result.platform },
+          });
+        },
+      });
+      return mutation.result;
+    } catch (error) {
+      return sendIntegrationError(reply, error, options.redactSensitiveText, '机器人测试消息发送失败。');
+    }
+  });
+
   registerSecretPutRoute(options, {
     path: '/api/security/secrets/external-api-key',
     commandType: integrationCommandTypes.externalApiKeyPut,
@@ -650,6 +771,26 @@ function assertJenkinsInput(input: SaveJenkinsInstanceRequest): void {
 
 function assertZentaoInput(input: SaveZentaoInstanceRequest): void {
   assertAllowedKeys(input, ['baseUrl', 'account', 'password'], 'Zentao instance input');
+}
+
+function appendRobotAudit(options: Pick<Parameters<typeof registerIntegrationCommandRoutes>[0], 'appendAuditLog'>, action: 'robot.instance.created' | 'robot.instance.updated', instance: RobotInstanceRecord): void {
+  options.appendAuditLog({
+    actorType: 'local_api',
+    action,
+    resourceType: 'robot_instance',
+    resourceId: instance.id,
+    payload: {
+      name: instance.name,
+      platform: instance.platform,
+      webhookOrigin: instance.webhookOrigin,
+      webhookConfigured: instance.webhookConfigured,
+      signingSecretConfigured: instance.signingSecretConfigured,
+    },
+  });
+}
+
+function assertRobotInput(input: SaveRobotInstanceRequest): void {
+  assertAllowedKeys(input, ['name', 'platform', 'webhookUrl', 'signingSecret'], 'robot instance input');
 }
 
 function assertAllowedKeys(value: object, allowed: readonly string[], label: string): void {

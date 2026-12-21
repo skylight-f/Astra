@@ -13,7 +13,7 @@ export interface BrowserAutomationToolCall {
   threadId: string;
   turnId: string;
   callId: string;
-  namespace?: 'astra_browser' | 'astra_computer' | 'astra_work' | 'astra_conversation' | 'astra_automation';
+  namespace?: 'astra_browser' | 'astra_computer' | 'astra_work' | 'astra_conversation' | 'astra_automation' | 'astra_robot';
   tool: string;
   arguments: Record<string, unknown>;
   /** 调度端指定的调用截止时间，跨进程传递，不接受模型参数延长。 */

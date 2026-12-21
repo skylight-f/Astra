@@ -222,6 +222,8 @@ import { WorkManagementCommandApplication } from './workManagementCommandApplica
 import { WorkspaceGitCommandApplication } from './workspaceGitCommandApplication.js';
 import { createZentaoCredentialService } from './zentaoCredentialService.js';
 import { createJenkinsCredentialService } from './jenkinsCredentialService.js';
+import { createRobotCredentialService } from './robotCredentialService.js';
+import { createRobotWebhookToolPort } from './robotWebhookDynamicTools.js';
 import { createAstraDataLayoutForDatabase, type AstraDataLayout } from './astraDataLayout.js';
 
 export { inspectReadOnlyValidationManifest, verifyReadOnlyValidationDescriptor, type ReadOnlyValidationApplicationIdentity } from './readOnlyValidation.js';
@@ -1466,6 +1468,13 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     save: () => db.save(),
     now: () => now().toISOString(),
   });
+  const robotCredentials = createRobotCredentialService({
+    settings,
+    secretStore,
+    save: () => db.save(),
+    now: () => now().toISOString(),
+  });
+  const robotTools = createRobotWebhookToolPort(robotCredentials);
   const piAgentDirectory = readOnlyValidation ? dataLayout.piConfig : migrateRuntimeDirectory(join(dataLayout.root, 'pi-agent'), dataLayout.piConfig);
   const piSessionDirectory = readOnlyValidation ? dataLayout.piSessions : migrateRuntimeDirectory(join(dataLayout.root, 'pi-sessions'), dataLayout.piSessions);
   if (!readOnlyValidation) {
@@ -1632,6 +1641,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       automationAgents: options.browserAutomation ? { invoke: (input) => conversationOperations.invokeAutomationAgentTool(input) } : undefined,
       isOperationHandoff: (conversationId, turnId) => conversationRuntime.isOperationHandoff(conversationId, turnId),
       workTools: nativeWorkTools,
+      robotTools,
       auditNativeTool: async (event) => {
         auditLogs.append({
           actorType: 'astra_native_tool',
@@ -2327,6 +2337,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       automationAgents: options.browserAutomation ? { invoke: (input) => conversationOperations.invokeAutomationAgentTool(input) } : undefined,
       stopSubagents: (conversationId) => conversationOperations.stopConversationSubagents(conversationId),
       workTools: nativeWorkTools,
+      robotTools,
       plugins: astraConversationPluginRuntime,
       auditNativeTool: async (event) => {
         auditLogs.append({
@@ -4269,6 +4280,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     workspaceGitCommands,
     zentaoCredentials,
     jenkinsCredentials,
+    robotCredentials,
   });
   registerMessageAssistantRoutes({
     ocrExecutable: options.knowledgeOcrExecutable,

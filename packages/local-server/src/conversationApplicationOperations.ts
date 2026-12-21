@@ -1512,7 +1512,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   function conversationGoalCapability(conversation: AstraConversationRecord) {
-    if (conversation.agentKind === 'pi' || conversation.agentKind === 'copilot') return { supported: true, enabled: true, stage: 'beta' as const, reason: 'available' as const };
+    if (isManagedAgentKind(conversation.agentKind)) return { supported: true, enabled: true, stage: 'beta' as const, reason: 'available' as const };
     if (conversation.agentKind !== 'codex' && conversation.providerId !== 'codex') {
       return { supported: false, enabled: false, stage: null, reason: 'agent_unsupported' as const };
     }

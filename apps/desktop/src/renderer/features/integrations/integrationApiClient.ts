@@ -3,6 +3,9 @@ import type {
   JenkinsInstanceRecord,
   JenkinsInstanceVerifyResult,
   JenkinsJobParameterSchema,
+  SaveRobotInstanceRequest,
+  RobotInstanceRecord,
+  RobotMessageSendResult,
   SaveZentaoInstanceRequest,
   ZentaoInstanceRecord,
   ZentaoInstanceVerifyResult,
@@ -41,6 +44,8 @@ import { codexCapabilitiesChangedEvent, notifyModelProviderAppearanceChanged } f
 export const zentaoInstancesChangedEvent = 'astra-zentao-instances-changed';
 /** Jenkins 实例配置变化后通知相关入口重新读取；命令执行由服务端按实例 ID 解析凭据。 */
 export const jenkinsInstancesChangedEvent = 'astra-jenkins-instances-changed';
+/** 机器人实例配置变化后通知相关入口重新读取；自动化执行只按实例身份使用凭据。 */
+export const robotInstancesChangedEvent = 'astra-robot-instances-changed';
 
 export interface IntegrationApiClient {
   /** 自动识别整份价格页面，返回只读结果。 */
@@ -83,6 +88,16 @@ export interface IntegrationApiClient {
   verifyJenkinsInstance: (instanceId: string) => Promise<JenkinsInstanceVerifyResult>;
   /** 解析 Jenkins Job 链接，读取参数定义与可选值；凭据只在本地服务使用。 */
   inspectJenkinsJobParameters: (url: string) => Promise<JenkinsJobParameterSchema>;
+  loadRobotInstances: () => Promise<RobotInstanceRecord[]>;
+  createRobotInstance: (input: SaveRobotInstanceRequest) => Promise<RobotInstanceRecord>;
+  updateRobotInstance: (instanceId: string, input: SaveRobotInstanceRequest) => Promise<RobotInstanceRecord>;
+  deleteRobotInstance: (instanceId: string) => Promise<void>;
+  clearRobotInstanceSigningSecret: (instanceId: string) => Promise<RobotInstanceRecord>;
+  /** 用户主动查看当前实例 Webhook 地址；不得用于列表加载或预取。 */
+  revealRobotInstanceWebhookUrl: (instanceId: string) => Promise<{ webhookUrl: string | null }>;
+  /** 用户主动查看当前实例签名密钥；不得用于列表加载或预取。 */
+  revealRobotInstanceSigningSecret: (instanceId: string) => Promise<{ signingSecret: string | null }>;
+  testRobotInstance: (instanceId: string) => Promise<RobotMessageSendResult>;
   loadZentaoProjects: (instanceId: string) => Promise<ZentaoRemoteProjectSummary[]>;
   loadZentaoExecutions: (instanceId: string, projectId: string) => Promise<ZentaoRemoteExecutionSummary[]>;
   loadZentaoProducts: (instanceId: string) => Promise<ZentaoRemoteProductSummary[]>;
@@ -222,6 +237,34 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
     }
   };
 
+  const robotCommand = async <TInput extends object>(
+    instanceId: string,
+    commandType: Parameters<typeof buildIntegrationCommandRequest>[0]['commandType'],
+    operation: string,
+    method: 'POST' | 'PUT' | 'DELETE',
+    suffix: string,
+    value: TInput,
+  ) => {
+    try {
+      return await retainedCommand(
+        null,
+        value,
+        () =>
+          buildIntegrationCommandRequest({
+            commandType,
+            scopeKind: 'integration_account',
+            scopeId: () => instanceId,
+            operationPrefix: `robot_instance_${operation}`,
+            value,
+          }),
+        `${robotInstancePath(instanceId)}${suffix}`,
+        method,
+      );
+    } finally {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event(robotInstancesChangedEvent));
+    }
+  };
+
   const secretCommand = async <TInput extends object>(
     account: 'external.apiKey',
     commandType: Parameters<typeof buildIntegrationCommandRequest>[0]['commandType'],
@@ -316,6 +359,29 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
     clearJenkinsInstanceToken: (instanceId) => jenkinsCommand(instanceId, integrationClientCommandTypes.jenkinsInstanceTokenClear, 'token_clear', 'DELETE', '/token', {}) as ReturnType<IntegrationApiClient['clearJenkinsInstanceToken']>,
     verifyJenkinsInstance: (instanceId) => jenkinsCommand(instanceId, integrationClientCommandTypes.jenkinsInstanceVerify, 'verify', 'POST', '/verify', {}) as ReturnType<IntegrationApiClient['verifyJenkinsInstance']>,
     inspectJenkinsJobParameters: (url) => transport.request<JenkinsJobParameterSchema>(`/api/jenkins-instances/job-parameters?url=${encodeURIComponent(url)}`),
+    loadRobotInstances: async () => (await transport.request<{ items: Awaited<ReturnType<IntegrationApiClient['loadRobotInstances']>> }>('/api/robot-instances')).items,
+    // Webhook 地址与签名密钥响应由服务端禁止缓存，前端只在当前编辑器内短暂保留。
+    revealRobotInstanceWebhookUrl: (instanceId) => transport.request(`${robotInstancePath(instanceId)}/webhook`),
+    revealRobotInstanceSigningSecret: (instanceId) => transport.request(`${robotInstancePath(instanceId)}/signing-secret`),
+    createRobotInstance: async (input) => {
+      const body = await buildIntegrationCommandRequest({
+        commandType: integrationClientCommandTypes.robotInstanceCreate,
+        scopeKind: 'integration_account',
+        scopeId: (operationIdentity) => operationIdentity,
+        operationPrefix: 'robot_instance',
+        value: input,
+      });
+      try {
+        return await transport.request('/api/robot-instances', jsonRequest('POST', body));
+      } finally {
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event(robotInstancesChangedEvent));
+      }
+    },
+    updateRobotInstance: (instanceId, input) => robotCommand(instanceId, integrationClientCommandTypes.robotInstanceUpdate, 'update', 'PUT', '', input) as ReturnType<IntegrationApiClient['updateRobotInstance']>,
+    deleteRobotInstance: (instanceId) => robotCommand(instanceId, integrationClientCommandTypes.robotInstanceDelete, 'delete', 'DELETE', '', {}) as ReturnType<IntegrationApiClient['deleteRobotInstance']>,
+    clearRobotInstanceSigningSecret: (instanceId) =>
+      robotCommand(instanceId, integrationClientCommandTypes.robotInstanceSigningSecretClear, 'signing_secret_clear', 'DELETE', '/signing-secret', {}) as ReturnType<IntegrationApiClient['clearRobotInstanceSigningSecret']>,
+    testRobotInstance: (instanceId) => robotCommand(instanceId, integrationClientCommandTypes.robotInstanceTestSend, 'test', 'POST', '/test', {}) as ReturnType<IntegrationApiClient['testRobotInstance']>,
     loadZentaoProjects: async (instanceId) => (await zentaoRead<{ items: ZentaoRemoteProjectSummary[] }>(`${zentaoInstancePath(instanceId)}/projects`)).items,
     loadZentaoExecutions: async (instanceId, projectId) => (await zentaoRead<{ items: ZentaoRemoteExecutionSummary[] }>(`${zentaoInstancePath(instanceId)}/projects/${encodeURIComponent(projectId)}/executions`)).items,
     loadZentaoProducts: async (instanceId) => (await zentaoRead<{ items: ZentaoRemoteProductSummary[] }>(`${zentaoInstancePath(instanceId)}/products`)).items,
@@ -371,4 +437,8 @@ function zentaoInstancePath(instanceId: string): string {
 
 function jenkinsInstancePath(instanceId: string): string {
   return `/api/jenkins-instances/${encodeURIComponent(instanceId)}`;
+}
+
+function robotInstancePath(instanceId: string): string {
+  return `/api/robot-instances/${encodeURIComponent(instanceId)}`;
 }

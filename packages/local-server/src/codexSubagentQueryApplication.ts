@@ -1,5 +1,5 @@
 import { classifyAssistantMessage } from '@astra/shared';
-import { readCodexTurnItems, type CodexAppServerManager, type CodexThreadListInput, type CodexThreadSnapshot, type CodexThreadsPage, type CodexTransportState } from '@astra/ai-runtime';
+import { isManagedAgentKind, readCodexTurnItems, type CodexAppServerManager, type CodexThreadListInput, type CodexThreadSnapshot, type CodexThreadsPage, type CodexTransportState } from '@astra/ai-runtime';
 import type { ConversationProviderItemRepository, ConversationRepository, ConversationRuntimeRepository, ConversationTurnRepository, ConversationExecutionRepository, AstraConversationRecord } from '@astra/storage';
 import { readSubagentInputMessage, type CodexSubagentRuntimeReadPort, type SubagentInputMessage, type SubagentRuntimeDetails } from './codexSubagentRuntimeProjection.js';
 import { sanitizeConversationItemPayload } from './conversationResources.js';
@@ -47,7 +47,7 @@ export class CodexSubagentQueryApplication {
     const conversation = this.ports.conversations.getById(conversationId);
     if (!conversation || conversation.projectId !== projectId) throw queryError('ASTRA_CONVERSATION_NOT_FOUND', '会话不存在。', 404);
     const owned = this.ports.owned?.list(conversation.id) ?? [];
-    if (conversation.agentKind === 'pi' || conversation.agentKind === 'copilot') return { conversationId, parentThreadId: conversation.id, items: owned };
+    if (isManagedAgentKind(conversation.agentKind)) return { conversationId, parentThreadId: conversation.id, items: owned };
     const parent = this.requireCodexConversation(projectId, conversationId);
     // 托管子任务由本地会话执行，原生目录暂不可读时仍可展示其真实进度。
     if (owned.length && (!parent.providerThreadId || this.ports.provider.getState().type !== 'ready')) {

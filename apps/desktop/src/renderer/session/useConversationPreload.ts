@@ -113,6 +113,7 @@ export function useConversationPreload(options: {
       /** 导航可以单独取消当前读取，无需销毁其他会话的待刷新记录。 */
       const controller = new AbortController();
       inFlight = { conversationId: choice.id, controller };
+      const startedAt = performance.now();
       try {
         /** 单个预取最多等待十秒，前台读取可以立即抢占。 */
         const signal = AbortSignal.any([cancellation.signal, controller.signal, AbortSignal.timeout(10_000)]);
@@ -181,8 +182,9 @@ export function useConversationPreload(options: {
         // 预取失败不掩盖错误；用户打开时仍走原有权威读取与错误反馈。
       } finally {
         inFlight = undefined;
-        // 连续输出期间两次后台读取至少间隔 500 毫秒，不与每个流式增量一一对应。
-        if (!cancellation.signal.aborted) timer ??= setTimeout(() => void preload(), 500);
+        // 宿主繁忙或读取超时时，按本次耗时退让后台预算。前台切换主动取消时无需退让。
+        const delay = controller.signal.aborted ? 500 : Math.min(10_000, Math.max(500, performance.now() - startedAt));
+        if (!cancellation.signal.aborted) timer ??= setTimeout(() => void preload(), delay);
       }
     }
 

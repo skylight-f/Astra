@@ -2093,7 +2093,9 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
     /** 自动化会话可能早于项目和任务目录到达，先并行补读其真实归属。 */
     const [targetProject, task] = await Promise.all([
-      snapshot.projects.find((candidate) => candidate.id === conversation.projectId) ?? props.onLoadProject?.(conversation.projectId) ?? props.commandClient?.loadProject(conversation.projectId),
+      conversation.projectId === automationWorkspaceId
+        ? state.loadAutomationProject()
+        : (snapshot.projects.find((candidate) => candidate.id === conversation.projectId) ?? props.onLoadProject?.(conversation.projectId) ?? props.commandClient?.loadProject(conversation.projectId)),
       conversation.workItemId ? (snapshot.tasks.find((candidate) => candidate.id === conversation.workItemId) ?? props.onLoadTask?.(conversation.workItemId) ?? props.commandClient?.loadTask(conversation.workItemId)) : undefined,
     ]);
     if (selectionRevision !== nativeConversationSelectionRevision.current) return;
@@ -2279,7 +2281,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       .then(async (conversation) => {
         if (conversation.projectId !== projectId || conversation.id !== conversationId || isInternalConversationChoice(conversation)) return;
         const project = snapshot.projects.find((candidate) => candidate.id === projectId);
-        if (!project) return;
+        if (!project && projectId !== automationWorkspaceId) return;
         if (conversation.workItemId) {
           setNativeConversationChoicesByTask((current) => ({
             ...current,

@@ -8,6 +8,7 @@ import { Button } from '../ui/Button.js';
 import { ConfirmPopconfirm } from '../ui/ConfirmPopconfirm.js';
 import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { JenkinsInstancesSection, type JenkinsClient } from './JenkinsInstancesSection.js';
+import { RobotInstancesSection, type RobotClient } from './RobotInstancesSection.js';
 
 interface ZentaoInstanceDraft {
   id: string | null;
@@ -19,7 +20,7 @@ interface ZentaoInstanceDraft {
 /** 实例编辑器只使用集成接口；密码读取必须由查看按钮触发。 */
 type ZentaoClient = Pick<DashboardClient, 'loadZentaoInstances' | 'createZentaoInstance' | 'updateZentaoInstance' | 'deleteZentaoInstance' | 'clearZentaoInstancePassword' | 'verifyZentaoInstance' | 'revealZentaoInstancePassword'>;
 
-export function ZentaoSettingsPane(props: { language: 'zh-CN' | 'en-US'; client: (ZentaoClient & JenkinsClient) | null }) {
+export function ZentaoSettingsPane(props: { language: 'zh-CN' | 'en-US'; client: (ZentaoClient & JenkinsClient & RobotClient) | null }) {
   const zh = props.language === 'zh-CN';
   const [instances, setInstances] = useState<ZentaoInstanceRecord[]>([]);
   const [draft, setDraft] = useState<ZentaoInstanceDraft>(() => emptyDraft());
@@ -407,6 +408,7 @@ export function ZentaoSettingsPane(props: { language: 'zh-CN' | 'en-US'; client:
         </div>
       </section>
       <JenkinsInstancesSection language={props.language} client={props.client} />
+      <RobotInstancesSection language={props.language} client={props.client} />
     </section>
   );
 }

@@ -821,6 +821,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     workspaceGitCommands,
     zentaoCredentials,
     jenkinsCredentials,
+    robotCredentials,
   } = dependencies;
   let closeLocalServerResources: () => Promise<void>;
   let digitalEmployeeOrchestrator: DigitalEmployeeOrchestrator | null = null;
@@ -2015,6 +2016,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     codexCoordinator: codexNativeCoordinator,
     piCoordinator: piNativeCoordinator,
     copilotCoordinator: copilotNativeCoordinator,
+    codebuddyCoordinator: codeBuddyNativeCoordinator,
+    antigravityCoordinator: antigravityNativeCoordinator,
+    doubaoCoordinator: doubaoNativeCoordinator,
     goals: conversationGoals,
     conversations,
     turns: conversationTurns,
@@ -5031,6 +5035,23 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     return { token };
   });
 
+  server.get('/api/robot-instances', async () => ({ items: await robotCredentials.list() }));
+
+  // Webhook 地址与签名密钥只在用户主动查看时读取，禁止缓存并记录审计，不进入列表。
+  server.get('/api/robot-instances/:instanceId/webhook', async (request: FastifyRequest<{ Params: { instanceId: string } }>, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const webhookUrl = await robotCredentials.revealWebhookUrl(request.params.instanceId);
+    appendAuditLog({ actorType: 'local_api', action: 'robot.instance.webhook.viewed', resourceType: 'robot_instance', resourceId: request.params.instanceId, payload: {} });
+    return { webhookUrl };
+  });
+
+  server.get('/api/robot-instances/:instanceId/signing-secret', async (request: FastifyRequest<{ Params: { instanceId: string } }>, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const signingSecret = await robotCredentials.revealSigningSecret(request.params.instanceId);
+    appendAuditLog({ actorType: 'local_api', action: 'robot.instance.signing_secret.viewed', resourceType: 'robot_instance', resourceId: request.params.instanceId, payload: {} });
+    return { signingSecret };
+  });
+
   server.get('/api/zentao-instances', async () => ({ items: await zentaoCredentials.list() }));
 
   // 密码查看沿用本机来源与令牌校验，不进入缓存、命令回执或审计明文。
@@ -5065,6 +5086,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     modelConnections,
     zentaoCredentials,
     jenkinsCredentials,
+    robotCredentials,
     projects,
     secretStore,
     refreshModelRuntime: async () => {

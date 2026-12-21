@@ -1,4 +1,5 @@
 import type { CodexAppServerEvent, CodexAppServerManager } from '@astra/ai-runtime';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { ConversationEventFlowControl } from './eventFlowControl.js';
 
 const readableDeltaCoalesceMs = 40;
@@ -46,6 +47,13 @@ export function createCodexProviderEventFlow(options: CodexProviderEventFlowOpti
   let pendingProviderWorkEvents = 0;
   let readableDeltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let handedOff = false;
+  /** 连续投影预算：事件积压时定期让出事件循环，避免心跳和前台请求被饿死。 */
+  let chainSliceStartedAt = Date.now();
+  const yieldChainSlice = async (): Promise<void> => {
+    if (Date.now() - chainSliceStartedAt < 12) return;
+    await yieldToEventLoop();
+    chainSliceStartedAt = Date.now();
+  };
 
   const unsubscribe = options.manager.subscribe((event) => {
     if (event.method === 'item/tool/call') {
@@ -92,6 +100,7 @@ export function createCodexProviderEventFlow(options: CodexProviderEventFlowOpti
     const finish = beginProviderWork(providerEventByteLength(event), 1);
     chain = chain
       .then(async () => {
+        await yieldChainSlice();
         try {
           await options.handleEvent(event);
         } catch (error) {
@@ -128,6 +137,7 @@ export function createCodexProviderEventFlow(options: CodexProviderEventFlowOpti
       .then(async () => {
         try {
           for (const batch of batches) {
+            await yieldChainSlice();
             const latest = batch.latest;
             const latestParams = isRecord(latest.params) ? latest.params : {};
             const mergedEvent: CodexAppServerEvent = {

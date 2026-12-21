@@ -687,6 +687,26 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['这个禅道地址已经配置，请编辑已有连接。', 'This ZenTao address is already configured. Edit its existing connection.'],
   ],
   [['ASTRA_ZENTAO_INSTANCE_NOT_FOUND'], ['找不到这个禅道连接，请刷新连接列表。', 'This ZenTao connection could not be found. Refresh the connection list.']],
+  [
+    ['ASTRA_ROBOT_NAME_REQUIRED', 'ASTRA_ROBOT_NAME_TOO_LONG'],
+    ['请填写不超过 120 个字符的机器人实例名称。', 'Enter a bot instance name with at most 120 characters.'],
+  ],
+  [['ASTRA_ROBOT_NAME_CONFLICT'], ['这个机器人实例名称已经存在，请换一个名称或编辑已有实例。', 'A bot instance with this name already exists. Choose another name or edit the existing instance.']],
+  [['ASTRA_ROBOT_PLATFORM_INVALID'], ['机器人平台不支持，请选择钉钉、飞书或企业微信。', 'This bot platform is not supported. Choose DingTalk, Feishu, or WeCom.']],
+  [
+    ['ASTRA_ROBOT_WEBHOOK_URL_REQUIRED', 'ASTRA_ROBOT_WEBHOOK_URL_INVALID', 'ASTRA_ROBOT_WEBHOOK_URL_TOO_LONG'],
+    ['请填写有效的机器人 Webhook 地址（http/https，不包含账号信息或片段）。', 'Enter a valid bot Webhook URL using http/https without credentials or fragments.'],
+  ],
+  [['ASTRA_ROBOT_SIGNING_SECRET_TOO_LONG'], ['机器人签名密钥过长，请确认复制了完整密钥。', 'The bot signing secret is too long. Check that you copied the complete secret.']],
+  [['ASTRA_ROBOT_INSTANCE_NOT_FOUND'], ['找不到这个机器人实例，请刷新实例列表。', 'This bot instance could not be found. Refresh the instance list.']],
+  [
+    ['ASTRA_ROBOT_INSTANCE_MISSING', 'ASTRA_ROBOT_INSTANCE_REQUIRED', 'ASTRA_ROBOT_WEBHOOK_MISSING'],
+    ['机器人实例未配置或不完整，请先在 设置 → 第三方接入 中配置 Webhook 地址。', 'The bot instance is missing or incomplete. Configure its Webhook URL in Settings → Third-party integrations first.'],
+  ],
+  [
+    ['ASTRA_ROBOT_WEBHOOK_HTTP_FAILED', 'ASTRA_ROBOT_WEBHOOK_REJECTED', 'ASTRA_ROBOT_WEBHOOK_TIMEOUT', 'ASTRA_ROBOT_WEBHOOK_CONNECT_FAILED'],
+    ['机器人 Webhook 消息发送失败，请检查实例地址、签名密钥和网络后重试。', 'The bot Webhook message could not be sent. Check the instance URL, signing secret, and network, then try again.'],
+  ],
   [['ASTRA_BROWSER_SECURE_FIELD_BLOCKED'], ['密码等敏感信息需要由你在浏览器登录窗口中填写。', 'Enter sensitive information, such as passwords, yourself in the browser sign-in window.']],
   [['ASTRA_BROWSER_EXTENSION_TIMEOUT'], ['浏览器扩展未能及时响应。请检查目标浏览器和 Astra 扩展是否已打开。', 'The browser extension did not respond in time. Check that the target browser and Astra extension are open.']],
   [['ASTRA_MODEL_HTTP_401'], ['模型服务拒绝了访问密钥（API Key）。请在模型供应商设置中检查密钥。', 'The model service rejected the API key. Check it in model provider settings.', 'model_settings']],

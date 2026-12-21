@@ -3471,10 +3471,6 @@
   font-weight: 650;
   line-height: 1.2;
 }
-.model-setup-account .workbuddy-account-more {
-  display: flex;
-  justify-content: flex-start;
-}
 
 /* ── 模型供应商页：借鉴用量看板的紧凑概览、统一卡片与表格化账号行 ── */
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page {
@@ -3963,16 +3959,6 @@
   padding-inline: 10px;
   border-radius: 8px;
   font-size: var(--astra-text-small);
-}
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-more {
-  display: flex;
-  justify-content: flex-start;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .workbuddy-account-more > .astra-button {
-  min-block-size: 28px;
-  padding-inline: 9px;
-  border-radius: 8px;
-  font-size: var(--astra-text-caption);
 }
 
 /* 自定义供应商沿用同一张浅底卡片，保留现有主从编辑器。 */

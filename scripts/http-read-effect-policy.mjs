@@ -88,7 +88,7 @@ export const httpReadEffectPolicy = Object.freeze({
       calleePatterns: Object.freeze([
         '^(?:secretStore|options\\.secretStore)\\.(?:get|getSecret|hasSecret|list)$',
         '^(?:readSecuritySecrets)$',
-        '^(?:modelConnections|zentaoCredentials|jenkinsCredentials)\\.(?:getCredential|list|readSecret|status|revealToken|inspectJobParameters)$',
+        '^(?:modelConnections|zentaoCredentials|jenkinsCredentials|robotCredentials)\\.(?:getCredential|list|readSecret|status|revealToken|revealWebhookUrl|revealSigningSecret|inspectJobParameters|testSend|sendMessage|resolveConnection)$',
       ]),
     }),
     Object.freeze({
@@ -345,7 +345,7 @@ export const httpReadEffectPolicy = Object.freeze({
       operationPatterns: Object.freeze([
         '^GET /api/security/secrets$',
         '^GET /api/projects/:projectId/database/secret$',
-        '^GET /api/(?:model-connections|models/catalog|zentao-instances|jenkins-instances)$',
+        '^GET /api/(?:model-connections|models/catalog|zentao-instances|jenkins-instances|robot-instances)(?:/|$)',
         '^GET /api/jenkins-instances/job-parameters$',
         '^GET /api/projects/:projectId/model-selection$',
       ]),
@@ -360,6 +360,7 @@ export const httpReadEffectPolicy = Object.freeze({
           '/api/models/catalog',
           '/api/zentao-instances',
           '/api/jenkins-instances',
+          '/api/robot-instances',
           '/api/projects/project_read_only_validation_probe/model-selection',
         ]),
       }),

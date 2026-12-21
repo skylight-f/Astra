@@ -272,6 +272,7 @@ try {
     '/api/models/catalog',
     '/api/zentao-instances',
     '/api/jenkins-instances',
+    '/api/robot-instances',
     '/api/usage-overview',
     '/api/release/update',
     '/api/security/secrets',

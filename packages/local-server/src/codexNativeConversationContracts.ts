@@ -1,4 +1,5 @@
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
+import type { RobotWebhookToolPort } from './robotWebhookDynamicTools.js';
 import type { ConversationDispatchPerformanceSample } from './performanceObservability.js';
 import type { AsyncQuestionAnswer } from '@astra/shared';
 import type { ConversationSourceContextReader } from './conversationSourceContext.js';
@@ -77,6 +78,8 @@ export interface CreateCodexNativeConversationCoordinatorOptions {
   stopSubagents?(conversationId: string): Promise<void>;
   /** 当前任务的本地编排工具。 */
   workTools?: TaskWorkToolPort;
+  /** 机器人 Webhook 发送工具，凭据只由本地服务读取。 */
+  robotTools?: RobotWebhookToolPort;
   /** 具备产品来源查询时，向模型注册只读历史入口。 */
   sourceContexts?: ConversationSourceContextReader;
   plugins?: AstraConversationPluginRuntime;

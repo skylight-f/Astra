@@ -1,4 +1,17 @@
 #!/bin/sh
 # 提交前自动格式化暂存区文件，避免未格式化的代码流入提交和发版流程。
 set -e
+# 桌面 Git 客户端触发钩子时 PATH 不含交互 shell 的 Node 路径，补充常见安装位置。
+if ! command -v node >/dev/null 2>&1; then
+  for directory in /opt/homebrew/bin /usr/local/bin; do
+    if [ -x "$directory/node" ]; then PATH="$directory:$PATH"; fi
+  done
+  if ! command -v node >/dev/null 2>&1 && [ -d "$HOME/.nvm/versions/node" ]; then
+    latest="$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1)"
+    if [ -n "$latest" ] && [ -x "$HOME/.nvm/versions/node/$latest/bin/node" ]; then
+      PATH="$HOME/.nvm/versions/node/$latest/bin:$PATH"
+    fi
+  fi
+  export PATH
+fi
 node scripts/format-staged.mjs

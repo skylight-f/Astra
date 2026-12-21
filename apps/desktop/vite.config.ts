@@ -76,6 +76,13 @@ export default defineConfig(({ command }) => ({
               maxSize: 8 * 1024 * 1024,
             },
             {
+              // sortable 在模块加载时读取 core 的 KeyboardCode，避免 utilities 与两者拆分后形成初始化环。
+              name: 'dnd-kit-runtime',
+              test: /node_modules[\\/]@dnd-kit[\\/]/u,
+              priority: 96,
+              maxSize: 2 * 1024 * 1024,
+            },
+            {
               // 下拉、表格和弹层共用键盘与动效模块，避免按体积拆入业务块后形成初始化环。
               name: 'tl-design-runtime',
               test: /node_modules[\\/](?:@skylight-f[\\/]tl-design|@ant-design[\\/][^\\/]+|@rc-component[\\/][^\\/]+)[\\/]/u,

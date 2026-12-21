@@ -467,11 +467,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
             {summary ? open ? <CaretDownIcon /> : <CaretRightIcon /> : child ? <i /> : <TaskPlanTypeTag kind={item.kind} language={zh ? 'zh-CN' : 'en-US'} />}
             <span>
               <b>{name}</b>
-              {child ? (
-                <small>{w.project ? dates : (zh ? '归属待确认 · ' : 'Review assignment · ') + dates}</small>
-              ) : (
-                <small title={description}>{description}</small>
-              )}
+              {child ? <small>{w.project ? dates : (zh ? '归属待确认 · ' : 'Review assignment · ') + dates}</small> : <small title={description}>{description}</small>}
             </span>
           </button>
           {!child && (

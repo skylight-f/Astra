@@ -827,6 +827,8 @@
 }
 
 .digital-team-run-empty {
+  justify-items: center;
+  padding: 16px;
   display: grid;
   place-content: center;
   color: var(--astra-product-muted);

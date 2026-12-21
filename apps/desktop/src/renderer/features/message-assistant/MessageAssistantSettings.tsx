@@ -59,6 +59,9 @@ export function MessageAssistantSettings({
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [autoReply, setAutoReply] = useState<MessageAutoReplySettings | null>(null);
+  const [savedAutomation, setSavedAutomation] = useState<MessageAutoReplySettings | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const automationDirty = autoReply && savedAutomation && autoReply !== savedAutomation && JSON.stringify(autoReply) !== JSON.stringify(savedAutomation);
   const [autoReplyFailed, setAutoReplyFailed] = useState(false);
   const labels = zh ? ['钉钉账号', '监听与过滤', '自动化', '分析与回复', '关联资料', '通知', '隐私'] : ['DingTalk', 'Filters', 'Automation', 'Replies', 'Sources', 'Alerts', 'Privacy'];
   const preparedAutoReply = autoReply
@@ -97,7 +100,10 @@ export function MessageAssistantSettings({
     client
       .loadMessageAutoReply()
       .then((value) => {
-        if (active) setAutoReply(value);
+        if (active) {
+          setSavedAutomation(value);
+          setAutoReply(value);
+        }
       })
       .catch(() => {
         if (active) setAutoReplyFailed(true);
@@ -166,7 +172,7 @@ export function MessageAssistantSettings({
       title={zh ? '消息助理设置' : 'Message assistant settings'}
       zh={zh}
       busy={loading}
-      onClose={onClose}
+      onClose={() => (automationDirty ? setConfirmDiscard(true) : onClose())}
       submitDisabled={
         !client || !source || !preparedAutoReply || !validMessageAutoReplySettings(preparedAutoReply) || autoReplyNeedsModel || (prefs.automatic && !prefs.model) || (prefs.listening && (!prefs.profile || (!prefs.direct && !prefs.mentions)))
       }
@@ -179,7 +185,9 @@ export function MessageAssistantSettings({
         setLoading(true);
         try {
           localStorage.setItem(preferenceKey, JSON.stringify({ ...prefs, ...defaultMessageAiSettings, listening: false, profile: '' }));
-          await client.saveMessageAutoReply(preparedAutoReply);
+          const saved = await client.saveMessageAutoReply(preparedAutoReply);
+          setSavedAutomation(saved);
+          setAutoReply(saved);
           await onSave(prefs);
         } catch {
           setError(true);
@@ -195,6 +203,28 @@ export function MessageAssistantSettings({
         {prefs.listening && !prefs.direct && !prefs.mentions && <strong>{zh ? '请至少选择一种监听范围。' : 'Choose at least one source.'}</strong>}
         {prefs.listening && !prefs.profile && <strong>{zh ? '请先选择账号。' : 'Select an account.'}</strong>}
       </p>
+      {automationDirty && (
+        <strong role="status">
+          {zh ? '自动化更改尚未保存 · ' : 'Unsaved automation changes · '}
+          {!autoReply.enabled ? (zh ? '保存后自动化为关闭状态' : 'Off after saving') : autoReply.dryRun ? (zh ? '保存后仅演练' : 'Dry run after saving') : zh ? '保存后命中规则将实际执行' : 'Matching rules will run after saving'}
+        </strong>
+      )}
+      {confirmDiscard && (
+        <FormDialog
+          zh={zh}
+          busy={false}
+          danger
+          title={zh ? '放弃未保存的更改？' : 'Discard unsaved changes?'}
+          description={zh ? '取消可返回设置继续编辑。关闭将放弃本次未保存的自动化和偏好更改。' : 'Cancel to continue editing. Closing discards unsaved automation and preference changes.'}
+          submitLabel={zh ? '放弃并关闭' : 'Discard and close'}
+          onClose={() => setConfirmDiscard(false)}
+          onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }}
+        />
+      )}
       <div className="ma-settings-layout">
         <nav aria-label={zh ? '设置分类' : 'Settings sections'}>
           {sections.map((key, index) => (

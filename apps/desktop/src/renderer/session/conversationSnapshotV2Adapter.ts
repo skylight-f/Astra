@@ -511,10 +511,12 @@ function assertSnapshotV2Identity(snapshot: NativeConversationSnapshotV2, histor
     choice.id !== snapshot.conversation.id ||
     choice.projectId !== snapshot.conversation.projectId ||
     !Number.isSafeInteger(snapshot.throughEventSeq) ||
-    snapshot.throughEventSeq < 0 ||
-    (snapshot.eventStreamGeneration !== null && snapshot.eventStreamGeneration !== syncStreamProtocolGeneration)
+    snapshot.throughEventSeq < 0
   ) {
     throw new Error('Snapshot V2 首屏身份、结构代次或事件水位不一致。');
+  }
+  if (snapshot.eventStreamGeneration !== null && snapshot.eventStreamGeneration !== syncStreamProtocolGeneration) {
+    throw new Error('此会话的同步协议与当前版本不兼容，无法加载历史记录。请新建会话或使用兼容版本打开。');
   }
 }
 

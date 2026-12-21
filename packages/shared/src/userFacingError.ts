@@ -997,7 +997,10 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [['ASTRA_RECOVERED_UNSENT_CONFIRMATION_REQUIRED'], ['恢复对话时发现这条消息尚未发送，请选择发送或取消。', 'This message was not sent before the conversation was restored. Choose to send or cancel it.']],
   [['ASTRA_CODEX_LOGIN_REQUIRED'], ['尚未登录 Codex，无法使用该服务。请在“设置 → AI 连接”中登录。', 'Codex is not signed in. Sign in under Settings → AI connections to use this service.', 'sign_in']],
   [['ASTRA_CODEX_DEPENDENCY_UNAVAILABLE'], ['本机 Codex 启动失败。请查看原因，检查安装和运行配置。', 'Codex could not start. See the details and check the local installation and runtime settings.', 'settings']],
-  [['ASTRA_CODEX_NOT_READY'], ['Codex 服务尚未就绪。请在“设置 → 模型供应商”中点击“重新连接 Codex”后再试。', 'Codex is not ready. Select Reconnect Codex under Settings → Model providers and try again.', 'model_settings']],
+  [
+    ['ASTRA_CODEX_NOT_READY'],
+    ['Codex 服务尚未就绪。请前往“设置 → 模型供应商”，未安装时先安装 Codex，已安装时请检查连接状态。', 'Codex is not ready. In Settings → Model providers, install Codex if missing or check its connection.', 'model_settings'],
+  ],
   [
     ['ASTRA_CODEX_UPDATE_EXTERNAL_INSTALLATION'],
     ['这份 Codex 由你自行安装，Astra 不会修改它。请使用原安装方式更新，再重新检测。', 'This Codex installation is managed outside Astra. Update it with its original installer, then check again.', 'model_settings'],

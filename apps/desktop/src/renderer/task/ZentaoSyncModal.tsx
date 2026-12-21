@@ -273,7 +273,7 @@ export function ZentaoImportModal(props: ZentaoImportModalProps) {
                   <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
                 </p>
               ) : null}
-              {!instances.length && !loading ? <p className="zentao-sync-empty">{zh ? '请先在设置 → 禅道中配置实例。' : 'Configure a ZenTao instance in Settings → ZenTao first.'}</p> : null}
+              {!instances.length && !loading ? <p className="zentao-sync-empty">{zh ? '请先在设置 → 第三方接入 → 禅道实例中配置实例。' : 'Configure a ZenTao instance in Settings → Third-party integrations → ZenTao first.'}</p> : null}
               {loading ? (
                 <p className="zentao-sync-loading" role="status">
                   {zh ? '正在读取禅道…' : 'Loading ZenTao…'}

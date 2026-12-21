@@ -316,6 +316,36 @@ export interface CodexLocalUsageDay extends CodexLocalUsageTotals {
 
 export type CodexUsageRange = '7d' | '30d' | '90d' | 'all';
 
+/** 概览卡的固定周期汇总，只应用项目和模型筛选，不受详情时间范围影响。 */
+export interface UsageProviderPeriodSummary {
+  id: UsageOverviewRange;
+  local: CodexLocalUsageTotals;
+  complete: boolean;
+}
+
+/** 单个模型在历史窗口内的每日用量，供模型趋势面积图与活动概览使用。 */
+export interface UsageProviderModelHistory {
+  id: string;
+  label: string;
+  days: CodexLocalUsageDay[];
+}
+
+/** 单个项目在历史窗口内的每日用量和最近活动时间。 */
+export interface UsageProviderProjectHistory {
+  id: string;
+  label: string;
+  deleted: boolean;
+  days: CodexLocalUsageDay[];
+  lastActiveAt: string | null;
+}
+
+/** 固定历史窗口数据；日期范围不随详情筛选范围变化。 */
+export interface UsageProviderHistory {
+  days: CodexLocalUsageDay[];
+  byModel: UsageProviderModelHistory[];
+  byProject?: UsageProviderProjectHistory[];
+}
+
 /** 用量详情的通用供应商数据；Codex 官方账户字段只对 Codex 有值。 */
 export interface UsageProviderAnalytics {
   provider: UsageProviderSummary;
@@ -341,6 +371,10 @@ export interface UsageProviderAnalytics {
     byProject: CodexLocalUsageGroup[];
     byConversation: CodexLocalUsageGroup[];
     collectionStartedAt: string | null;
+    /** 固定周期概览卡数据；缺失时前端退回当前范围汇总。 */
+    periods?: UsageProviderPeriodSummary[];
+    /** 最近 180 天按日与按模型历史；缺失时前端只显示当前范围数据。 */
+    history?: UsageProviderHistory;
   };
   pricing: {
     catalogDate: string | null;

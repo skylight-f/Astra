@@ -1,9 +1,24 @@
 import type { FilePreviewSourceWorkspace, ProjectSourceWorktree } from '@astra/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { AstraSelect } from '../AstraSelect.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
-import { refreshMissingSourceTrees } from './projectSourceTreeCache.js';
+import { SourceIgnoredPaths } from './FileTreeRow.js';
+import { projectSourceTree, refreshMissingSourceTrees } from './projectSourceTreeCache.js';
+
+/** 插件继续使用完整目录缓存，过滤只影响树行，不丢失已展开目录与编辑器内容。 */
+export function SourceTreeVisibility(props: { ownerProjectId: string; project: { id: string; localPath: string }; children: ReactNode }) {
+  const tree = projectSourceTree(props.ownerProjectId, props.project.id, props.project.localPath);
+  const directories = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
+  const ignored = useMemo(() => {
+    const paths = new Set<string>();
+    for (const directory of Object.values(directories ?? {})) {
+      for (const entry of directory.entries) if (entry.ignored) paths.add(entry.relativePath);
+    }
+    return paths;
+  }, [directories]);
+  return <SourceIgnoredPaths.Provider value={ignored}>{props.children}</SourceIgnoredPaths.Provider>;
+}
 
 /** 项目源码切换目录时沿用主页面的未保存保护，选择器不直接重建编辑器。 */
 export function ProjectSourceWorktreeSelect(props: {
@@ -16,7 +31,9 @@ export function ProjectSourceWorktreeSelect(props: {
   /** 返回 Main 已确认的目录，调用方完成导航与草稿处理。 */
   onSelect(workspace: FilePreviewSourceWorkspace): void;
 }) {
-  /** 中英文分组和动作使用同一份工作树清单。 */
+  /** 同一项目的不同工作树共用过滤偏好。 */
+  const filterKey = 'astra.source.hideIgnored.' + props.projectId;
+  const [hideIgnored, setHideIgnored] = useState(() => localStorage.getItem(filterKey) === 'true');
   const zh = props.language === 'zh-CN';
   /** 清单只来自 Main 的 Git 查询，不从目录树中猜测。 */
   const [worktrees, setWorktrees] = useState<ProjectSourceWorktree[]>([]);
@@ -130,6 +147,20 @@ export function ProjectSourceWorktreeSelect(props: {
         popoverMinWidth={360}
         size="compact"
       />
+      <label
+        className="project-source-filter"
+        title={zh ? '隐藏匹配 .gitignore 的条目、.DS_Store 和常见生成目录。搜索结果与当前选中路径仍可见。' : 'Hide .gitignore matches, .DS_Store and common build folders. Search results and the selected path remain visible.'}
+      >
+        <input
+          type="checkbox"
+          checked={hideIgnored}
+          onChange={(event) => {
+            setHideIgnored(event.currentTarget.checked);
+            localStorage.setItem(filterKey, String(event.currentTarget.checked));
+          }}
+        />
+        {zh ? '隐藏忽略项和生成目录' : 'Hide ignored and generated items'}
+      </label>
       {error ? (
         <span role="alert">
           <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />

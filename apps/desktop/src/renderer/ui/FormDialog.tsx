@@ -13,6 +13,7 @@ export function FormDialog(props: {
   zh: boolean;
   busy: boolean;
   submitLabel: string;
+  footerHint?: string;
   /** 保存等操作在表单原位等待提交回执时可提供具体文案。 */
   submitBusyLabel?: string;
   /** 保留标准弹窗尺寸时，用按钮颜色区分高危确认。 */
@@ -43,6 +44,7 @@ export function FormDialog(props: {
           {props.children}
         </fieldset>
         <footer>
+          {props.footerHint ? <small className="astra-form-footer-hint">{props.footerHint}</small> : null}
           <Button onClick={props.onClose} disabled={props.busy}>
             {props.zh ? '取消' : 'Cancel'}
           </Button>

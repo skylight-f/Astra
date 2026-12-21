@@ -82,7 +82,7 @@ interface TaskPlanWorkspaceProps {
   zentaoInstances: readonly ZentaoInstanceRecord[];
   zentaoClient?: ZentaoPlanClient;
   /** 无已认证禅道实例时，三个禅道操作按钮统一跳转此回调进入设置页。 */
-  onOpenZentaoSettings(): void;
+  onOpenZentaoSettings(intent?: { kind: 'story' | 'items'; projectId: string; tasks: TaskRecord[] }): void;
   onCreate(type: TaskType, projectId: string, parent?: TaskRecord): void;
   onImport?(projectId: string, tasks: TaskRecord[]): void;
   onImportStory?(projectId: string, tasks: TaskRecord[]): void;
@@ -251,6 +251,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         id: task.id,
         title: task.title,
         code: task.taskCode,
+        project: { id: task.projectId, name: projectNames.get(task.projectId) || task.projectId },
         kind: item.kind,
         parentId: item.requirementId ?? undefined,
         schedule: item.schedule,
@@ -275,6 +276,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         id: 'zentao:' + zentaoPlanKey(item),
         title: item.title,
         code: `#${item.objectId}`,
+        project: { id: 'zentao:' + (item.projectId || item.projectName || feed.project?.id || ''), name: item.projectName || feed.project?.name || item.projectId || (zh ? '禅道' : 'ZenTao') },
         kind: planKindsByZentao[item.kind],
         parentId: item.kind !== 'story' && item.storyId ? linkedStories.get(item.storyId) : undefined,
         schedule,
@@ -295,6 +297,20 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     if (start !== null && (fitFirst === null || start - 3 < fitFirst)) fitFirst = start - 3;
   }
   const timelineRows = !onlyUnscheduled ? groupTimelineRows(timelineItems, timelineById, collapsed) : [];
+  // 只比较筛选后实际展示的行，包括补入的父需求和未排期事项。
+  if (view === 'gantt' && !scope) {
+    const displayed = [...timelineRows.map((row) => row.item), ...awaiting];
+    const firstProject = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const { code, project } of displayed) {
+      if (!code || !project) continue;
+      if (!firstProject.has(code)) firstProject.set(code, project.id);
+      else if (firstProject.get(code) !== project.id) ambiguous.add(code);
+    }
+    for (const item of displayed) {
+      if (item.code && ambiguous.has(item.code)) item.projectLabel = item.project?.name;
+    }
+  }
   const selectedItem = selectedId ? byId.get(selectedId) : undefined;
   const selected = selectedItem && isInZentaoScope(selectedItem) ? selectedItem : undefined;
   const hasDetails = Boolean(selected);
@@ -544,10 +560,14 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         <div className="task-plan-heading-actions">
           <ZentaoPlanRefreshAction instances={props.zentaoInstances} feed={feed} language={lang} onOpenSettings={props.onOpenZentaoSettings} />
           {importProject && (personal || view === 'all' || view === 'requirement') ? (
-            <Button onClick={() => (hasZentaoInstances ? props.onImportStory?.(importProject, tasks) : props.onOpenZentaoSettings())}>{zh ? '按编号导入需求' : 'Import requirement by ID'}</Button>
+            <Button onClick={() => (hasZentaoInstances ? props.onImportStory?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'story', projectId: importProject, tasks }))}>
+              {zh ? '按编号导入需求' : 'Import requirement by ID'}
+            </Button>
           ) : null}
           {importProject && view !== 'requirement' ? (
-            <Button onClick={() => (hasZentaoInstances ? props.onImport?.(importProject, tasks) : props.onOpenZentaoSettings())}>{zh ? '导入禅道任务 / Bug' : 'Import ZenTao tasks / bugs'}</Button>
+            <Button onClick={() => (hasZentaoInstances ? props.onImport?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'items', projectId: importProject, tasks }))}>
+              {zh ? '导入禅道任务 / Bug' : 'Import ZenTao tasks / bugs'}
+            </Button>
           ) : null}
           <Button
             type="primary"

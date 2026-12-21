@@ -376,6 +376,7 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
         {editingId ? (
           <FormDialog
             className="automation-editor"
+            footerHint={zh ? '完全访问权限 · 执行时无需逐次批准' : 'Full access without per-action approval'}
             title={editingId === 'new' ? (zh ? '新建自动化' : 'New automation') : zh ? '编辑自动化' : 'Edit automation'}
             zh={zh}
             busy={Boolean(busyId)}
@@ -430,7 +431,7 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                     {draft.projectIds.length === 0 ? <small>{zh ? '本次运行不会读取或修改任何用户项目，仅使用 Astra 内部工作区。' : 'This run cannot read or modify user projects and only uses an internal Astra workspace.'}</small> : null}
                   </div>
                 ) : (
-                  <small>{zh ? '自动化会话始终使用内部工作区，不绑定也不依赖任何项目。' : 'Automation conversations always use the internal workspace and never depend on any project.'}</small>
+                  <small>{zh ? '每条规则使用独立的自动化会话，仅使用内部工作区，不绑定项目。' : 'Each rule uses a separate conversation in the internal workspace without a project.'}</small>
                 )}
               </fieldset>
               <div className="automation-editor-settings">
@@ -456,7 +457,6 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                       });
                     }}
                   />
-                  {draft.action?.kind === 'conversation' ? <small>{zh ? '每条规则使用独立的自动化会话，不绑定任何项目。' : 'Each rule uses its own automation conversation and never binds to a project.'}</small> : null}
                   {draft.action?.kind !== 'conversation' && draft.action?.kind ? (
                     <SelectField
                       label={zh ? '员工' : 'Employee'}
@@ -572,18 +572,14 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                     />
                   </div>
                   <TriggerFields draft={draft} setDraft={setDraft} triggerValid={triggerValid} zh={zh} />
-                  <small>{zh ? `按 ${draft.timezone || 'UTC'} 时间运行` : `Runs in ${draft.timezone || 'UTC'}`}</small>
-                </fieldset>
-                <fieldset className="automation-form-section">
-                  <legend>{zh ? '执行权限' : 'Permissions'}</legend>
-                  <p>{zh ? '自动化始终使用完全访问权限，执行时无需逐次批准。' : 'Automations always run with full access without per-action approval.'}</p>
+                  {(draft.triggerKind ?? 'manual') !== 'manual' ? <small>{zh ? `按 ${draft.timezone || 'UTC'} 时间运行` : `Runs in ${draft.timezone || 'UTC'}`}</small> : null}
                 </fieldset>
               </div>
             </div>
             {/* 时区与执行上限直接展示，避免隐藏影响定时执行的设置。 */}
             <div className="automation-form-section">
               <label>
-                <span>{zh ? '时区（如 Asia/Shanghai）' : 'Time zone (for example, Asia/Shanghai)'}</span>
+                <span>{(draft.triggerKind ?? 'manual') === 'manual' ? (zh ? '每日限额统计时区' : 'Time zone for daily limits') : zh ? '时区（如 Asia/Shanghai）' : 'Time zone (for example, Asia/Shanghai)'}</span>
                 <input value={draft.timezone ?? ''} onChange={(event) => setDraft({ ...draft, timezone: event.currentTarget.value })} />
               </label>
               <div className="automation-form-grid">

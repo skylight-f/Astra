@@ -12,6 +12,8 @@ import { EmployeeExecutionSettings } from './EmployeeExecutionSettings.js';
 import './digitalEmployees.css';
 
 export interface DigitalEmployeeTemplatesSettingsProps {
+  /** 团队编辑器内只显示创建流程，取消时不返回员工。 */
+  onFinishCreation?: (employee?: DigitalEmployeeTemplateRecord) => void;
   client: DigitalEmployeeApiClient | null;
   skillClient: Pick<NativeConversationAppClient, 'loadSkills'> | null;
   language: DigitalEmployeeLanguage;
@@ -40,9 +42,9 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
   const [error, setError] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget>(null);
   /** 新增入口先展示模板或空白创建方式。 */
-  const [templateSelectionOpen, setTemplateSelectionOpen] = useState(false);
+  const [templateSelectionOpen, setTemplateSelectionOpen] = useState(Boolean(props.onFinishCreation));
   /** 记录新增弹窗内待确认的创建来源。 */
-  const [creationSource, setCreationSource] = useState<DigitalEmployeeCreationSource>(null);
+  const [creationSource, setCreationSource] = useState<DigitalEmployeeCreationSource>(props.onFinishCreation ? { kind: 'blank' } : null);
   const draftsRef = useRef(new Map<string, { draft: DigitalEmployeeTemplateDraft; target: NonNullable<EditorTarget> }>());
   const [draft, setDraft] = useState<DigitalEmployeeTemplateDraft>({ ...emptyTemplateDraft });
   /** 仅筛选当前列表，不改变员工身份或正在编辑的草稿。 */
@@ -109,12 +111,13 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
   /** 关闭模板选择并清理未确认的选择。 */
   function cancelTemplateSelection(): void {
     if (busy) return;
+    props.onFinishCreation?.();
     setTemplateSelectionOpen(false);
     setCreationSource(null);
   }
 
   /** 用内置模板或空白配置初始化独立的新员工草稿。 */
-  function beginCreateFromSelection(): void {
+  function beginCreateFromSelection(creationSource: DigitalEmployeeCreationSource): void {
     if (busy || !creationSource) return;
     /** 草稿复制模板的当前值，但不保存模板身份或关联。 */
     let nextDraft: DigitalEmployeeTemplateDraft;
@@ -172,6 +175,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
       setEditorTarget({ kind: 'employee', record });
       setDraft(templateDraft(record));
       setSavedName(record.name);
+      if (editorTarget.kind === 'new') props.onFinishCreation?.(record);
     } catch (cause) {
       setError(errorMessage(cause, zh ? 'zh-CN' : 'en'));
     } finally {
@@ -215,6 +219,133 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
   const employees = templates.filter((template) => !template.builtIn);
   /** 姓名和岗位共用简单文本筛选，同名员工仍分别保留。 */
   const visibleEmployees = employees.filter((employee) => `${employee.name} ${employee.role}`.toLocaleLowerCase().includes(employeeSearch.trim().toLocaleLowerCase()));
+  const feedback = error ? (
+    <p className="digital-employee-feedback is-error" role="alert">
+      <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
+    </p>
+  ) : null;
+  const creationActions = (size: 'regular' | 'compact') => (
+    <>
+      <Button
+        variant="primary"
+        size={size}
+        disabled={busy || loadState !== 'ready'}
+        onClick={() => {
+          rememberDraft();
+          beginCreateFromSelection({ kind: 'blank' });
+        }}
+      >
+        {zh ? '空白新建' : 'Create from scratch'}
+      </Button>
+      {builtInTemplates.length ? (
+        <Button variant="secondary" size={size} disabled={busy || loadState !== 'ready'} onClick={beginCreate}>
+          {zh ? '从模板创建' : 'Use a template'}
+        </Button>
+      ) : null}
+    </>
+  );
+  const picker = templateSelectionOpen ? (
+    <FormDialog
+      className="digital-employee-template-picker-dialog"
+      title={zh ? '新增数字员工' : 'Add a digital employee'}
+      description={
+        !props.onFinishCreation
+          ? zh
+            ? '选择模板后可修改配置，新员工与模板相互独立。'
+            : 'Customize a template to create an independent employee.'
+          : zh
+            ? '从模板开始或自己新建。创建后会保存为独立数字员工，与模板不再关联。'
+            : 'Start from a template or create your own. Once created, the employee is independent from the template.'
+      }
+      zh={zh}
+      busy={busy}
+      submitLabel={zh ? '下一步' : 'Continue'}
+      submitDisabled={!creationSource || loadState === 'loading'}
+      onClose={cancelTemplateSelection}
+      onSubmit={(event) => {
+        event.preventDefault();
+        beginCreateFromSelection(creationSource);
+      }}
+    >
+      {props.onFinishCreation ? feedback : null}
+      <div className="digital-employee-template-picker" role="radiogroup" aria-label={zh ? '数字员工创建方式' : 'Digital employee creation options'}>
+        {props.onFinishCreation ? (
+          <Button
+            unstyled
+            type="button"
+            role="radio"
+            aria-checked={creationSource?.kind === 'blank'}
+            className={`digital-employee-list-row digital-employee-template-choice ${creationSource?.kind === 'blank' ? 'is-selected' : ''}`}
+            onClick={() => setCreationSource({ kind: 'blank' })}
+          >
+            <span className="digital-employee-template-blank-icon" aria-hidden="true">
+              +
+            </span>
+            <span>
+              <strong>{zh ? '自己新建' : 'Create your own'}</strong>
+              <small>{zh ? '从空白配置一名数字员工。' : 'Configure a digital employee from scratch.'}</small>
+            </span>
+            <em>{zh ? '空白' : 'Blank'}</em>
+          </Button>
+        ) : null}
+        {builtInTemplates.map((template) => (
+          <Button
+            unstyled
+            key={template.id}
+            type="button"
+            role="radio"
+            aria-checked={creationSource?.kind === 'template' && creationSource.templateId === template.id}
+            className={`digital-employee-list-row digital-employee-template-choice ${creationSource?.kind === 'template' && creationSource.templateId === template.id ? 'is-selected' : ''}`}
+            onClick={() => setCreationSource({ kind: 'template', templateId: template.id })}
+          >
+            <DigitalEmployeeAvatar {...template} />
+            <span>
+              <strong>{template.name}</strong>
+              <small>{template.description || `${template.role} · ${template.domain || (zh ? '通用' : 'General')}`}</small>
+            </span>
+            <em>{zh ? '模板' : 'Template'}</em>
+          </Button>
+        ))}
+      </div>
+    </FormDialog>
+  ) : null;
+  const profileEditor = editorTarget ? (
+    <DigitalEmployeeProfileEditor
+      client={props.client}
+      skillClient={props.skillClient}
+      draft={draft}
+      language={props.language}
+      disabled={busy}
+      onCommit={() => {
+        if (editorTarget.kind === 'employee') return saveEmployee();
+      }}
+      onChange={(next, commit) => {
+        setDraft(next);
+        setSavedName(null);
+        if (commit && editorTarget.kind === 'employee') return saveEmployee(next);
+      }}
+    />
+  ) : null;
+  if (props.onFinishCreation) {
+    if (!editorTarget) return picker;
+    return (
+      <FormDialog
+        key="create"
+        zh={zh}
+        title={zh ? '新增数字员工' : 'Add a digital employee'}
+        busy={busy}
+        submitLabel={zh ? '创建数字员工' : 'Create digital employee'}
+        onClose={() => props.onFinishCreation?.()}
+        onSubmit={(event) => {
+          event.preventDefault();
+          return saveEmployee();
+        }}
+      >
+        {feedback}
+        {profileEditor}
+      </FormDialog>
+    );
+  }
   return (
     <section className="settings-product-pane digital-employee-settings-pane" aria-label={zh ? '数字员工' : 'Digital employees'}>
       <header className="digital-employee-page-heading">
@@ -225,9 +356,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
           <Button variant="secondary" size="compact" busy={loadState === 'loading'} disabled={busy} onClick={() => loadTemplates()}>
             {zh ? '刷新' : 'Refresh'}
           </Button>
-          <Button variant="primary" size="compact" disabled={busy || loadState !== 'ready'} onClick={beginCreate} hidden={loadState === 'ready' && employees.length === 0}>
-            {zh ? '新增' : 'Add'}
-          </Button>
+          {employees.length && editorTarget?.kind !== 'new' ? creationActions('compact') : null}
         </span>
       </header>
 
@@ -249,74 +378,13 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
         />
       ) : null}
 
-      {templateSelectionOpen ? (
-        <FormDialog
-          className="digital-employee-template-picker-dialog"
-          title={zh ? '新增数字员工' : 'Add a digital employee'}
-          description={zh ? '从模板开始或自己新建。创建后会保存为独立数字员工，与模板不再关联。' : 'Start from a template or create your own. Once created, the employee is independent from the template.'}
-          zh={zh}
-          busy={busy}
-          submitLabel={zh ? '下一步' : 'Continue'}
-          submitDisabled={!creationSource}
-          onClose={cancelTemplateSelection}
-          onSubmit={(event) => {
-            event.preventDefault();
-            beginCreateFromSelection();
-          }}
-        >
-          <div className="digital-employee-template-picker" role="radiogroup" aria-label={zh ? '数字员工创建方式' : 'Digital employee creation options'}>
-            <Button
-              unstyled
-              type="button"
-              role="radio"
-              aria-checked={creationSource?.kind === 'blank'}
-              className={`digital-employee-list-row digital-employee-template-choice ${creationSource?.kind === 'blank' ? 'is-selected' : ''}`}
-              onClick={() => setCreationSource({ kind: 'blank' })}
-            >
-              <span className="digital-employee-template-blank-icon" aria-hidden="true">
-                +
-              </span>
-              <span>
-                <strong>{zh ? '自己新建' : 'Create your own'}</strong>
-                <small>{zh ? '从空白配置一名数字员工。' : 'Configure a digital employee from scratch.'}</small>
-              </span>
-              <em>{zh ? '空白' : 'Blank'}</em>
-            </Button>
-            {builtInTemplates.map((template) => (
-              <Button
-                unstyled
-                key={template.id}
-                type="button"
-                role="radio"
-                aria-checked={creationSource?.kind === 'template' && creationSource.templateId === template.id}
-                className={`digital-employee-list-row digital-employee-template-choice ${creationSource?.kind === 'template' && creationSource.templateId === template.id ? 'is-selected' : ''}`}
-                onClick={() => setCreationSource({ kind: 'template', templateId: template.id })}
-              >
-                <DigitalEmployeeAvatar {...template} />
-                <span>
-                  <strong>{template.name}</strong>
-                  <small>{template.description || `${template.role} · ${template.domain || (zh ? '通用' : 'General')}`}</small>
-                </span>
-                <em>{zh ? '模板' : 'Template'}</em>
-              </Button>
-            ))}
-          </div>
-        </FormDialog>
-      ) : null}
-
-      {error ? (
-        <p className="digital-employee-feedback is-error" role="alert">
-          <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
-
-      {loadState === 'ready' && employees.length === 0 ? (
+      {picker}
+      {feedback}
+      {loadState === 'ready' && employees.length === 0 && editorTarget?.kind !== 'new' ? (
         <div className="digital-employee-empty-state digital-employee-empty-page">
           <strong>{zh ? '还没有数字员工' : 'No digital employees yet'}</strong>
           <p>{zh ? '从空白或模板创建一名数字员工，配置它的职责与工具。' : 'Create a digital employee from scratch or a template, then configure its role and tools.'}</p>
-          <Button variant="primary" size="regular" disabled={busy} onClick={beginCreate}>
-            {zh ? '新增数字员工' : 'Add digital employee'}
-          </Button>
+          <span className="digital-employee-actions">{creationActions('regular')}</span>
         </div>
       ) : (
         <div className="digital-employee-master-detail">
@@ -329,12 +397,12 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
               value={employeeSearch}
               onChange={(event) => setEmployeeSearch(event.currentTarget.value)}
             />
-            {loadState === 'loading' && employees.length === 0 ? (
+            {loadState === 'loading' && employees.length === 0 && editorTarget?.kind !== 'new' ? (
               <p className="digital-employee-empty" role="status">
                 {zh ? '正在读取数字员工…' : 'Loading digital employees…'}
               </p>
             ) : null}
-            {loadState === 'failed' && employees.length === 0 ? (
+            {loadState === 'failed' && employees.length === 0 && editorTarget?.kind !== 'new' ? (
               <Button variant="secondary" size="compact" onClick={() => loadTemplates()}>
                 {zh ? '重试' : 'Retry'}
               </Button>
@@ -436,23 +504,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
                     </Button>
                   ))}
                 </nav>
-                {editorSection === 'work' ? (
-                  <DigitalEmployeeProfileEditor
-                    client={props.client}
-                    skillClient={props.skillClient}
-                    draft={draft}
-                    language={props.language}
-                    disabled={busy}
-                    onCommit={() => {
-                      if (editorTarget.kind === 'employee') return saveEmployee();
-                    }}
-                    onChange={(next, commit) => {
-                      setDraft(next);
-                      setSavedName(null);
-                      if (commit && editorTarget.kind === 'employee') return saveEmployee(next);
-                    }}
-                  />
-                ) : null}
+                {editorSection === 'work' ? profileEditor : null}
                 {editorSection !== 'work' && editorTarget.kind === 'employee' && props.client ? (
                   <EmployeeMemoryPanel key={editorTarget.record.id} client={props.client} employeeId={editorTarget.record.id} language={props.language} view={editorSection} />
                 ) : null}

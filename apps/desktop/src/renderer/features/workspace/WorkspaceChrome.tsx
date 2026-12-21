@@ -386,6 +386,7 @@ type ProjectWorkspaceNavigationProps = {
   onOpen: (section: ProjectWorkspaceSection, codeMode?: ProjectCodeWorkspaceMode) => void;
   onNavigate: (target: WorkspaceViewId) => void;
   onCreateProject: () => void;
+  onStartTemporary: () => void;
   onCreateConversation: () => void;
   /** 重启后恢复的已打开项目槽位顺序；设置未就绪时缺省。 */
   openProjectSlotIds?: string[];
@@ -415,19 +416,35 @@ function OpenProjectSlots(props: ProjectWorkspaceNavigationProps & { project: Pr
   const zh = props.language === 'zh-CN';
   /** 创建项目作为独立操作固定在下拉底部，不随项目列表滚动。 */
   const createProjectFooter = (close: () => void) => (
-    <Button
-      unstyled
-      type="button"
-      className="project-select-create-action"
-      disabled={!props.canCreateProject}
-      onClick={() => {
-        close();
-        props.onCreateProject();
-      }}
-    >
-      <Plus size={16} aria-hidden="true" />
-      {zh ? '创建新项目' : 'Create new project'}
-    </Button>
+    <>
+      <Button
+        unstyled
+        type="button"
+        className="project-select-create-action"
+        disabled={props.createProjectBusy}
+        onClick={() => {
+          close();
+          props.closeGit();
+          props.onStartTemporary();
+        }}
+      >
+        <ChatCircleDots size={16} aria-hidden="true" />
+        {zh ? '新建临时会话' : 'New temporary chat'}
+      </Button>
+      <Button
+        unstyled
+        type="button"
+        className="project-select-create-action"
+        disabled={!props.canCreateProject}
+        onClick={() => {
+          close();
+          props.onCreateProject();
+        }}
+      >
+        <Plus size={16} aria-hidden="true" />
+        {zh ? '创建新项目' : 'Create new project'}
+      </Button>
+    </>
   );
   /** 顶部允许并列打开多个项目槽位；点击标签直接切换项目。 */
   const projectSlotSequenceRef = useRef(1);
@@ -867,10 +884,16 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
               }}
             />
           ) : (
-            <Button variant="secondary" size="compact" onClick={props.onCreateProject} disabled={!props.canCreateProject}>
-              <Plus size={18} aria-hidden="true" />
-              {zh ? '创建新项目' : 'Create new project'}
-            </Button>
+            <>
+              <Button variant="secondary" size="compact" onClick={props.onStartTemporary} disabled={props.createProjectBusy}>
+                <ChatCircleDots size={16} aria-hidden="true" />
+                {zh ? '新建临时会话' : 'New temporary chat'}
+              </Button>
+              <Button variant="secondary" size="compact" onClick={props.onCreateProject} disabled={!props.canCreateProject}>
+                <Plus size={18} aria-hidden="true" />
+                {zh ? '创建新项目' : 'Create new project'}
+              </Button>
+            </>
           )}
         </div>
       </header>

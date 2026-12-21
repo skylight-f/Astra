@@ -21,7 +21,7 @@ import {
   type DigitalTeamWorkflowValidationIssue,
   type TaskManagementStatusDefinition,
 } from '@astra/shared';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent, type ReactNode } from 'react';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { CopyIcon as Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { PauseIcon as Pause } from '@phosphor-icons/react/dist/csr/Pause';
@@ -95,6 +95,7 @@ const runReconciliationIntervalMs = 10_000;
 
 /** 数字团队页面属性只依赖统一客户端与项目事实。 */
 export interface DigitalTeamWorkspaceProps {
+  renderEmployeeCreator(onFinish: (employee?: DigitalEmployeeTemplateRecord) => void): ReactNode;
   /** 当前 Renderer 统一客户端。 */
   client: DashboardClient | null;
   /** 可选择的真实项目。 */
@@ -176,6 +177,7 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
   /** 删除必须二次确认。 */
   const [pendingDelete, setPendingDelete] = useState<DigitalTeamWorkflowTemplateRecord | null>(null);
   /** 员工选择器按需展开，不长期占用画布列。 */
+  const [creatingEmployee, setCreatingEmployee] = useState(false);
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
   /** 当前人工操作弹窗。 */
   const [runDecision, setRunDecision] = useState<RunDecision | null>(null);
@@ -968,7 +970,15 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
       ) : view === 'editor' && !draftOpen ? (
         <div className="digital-team-empty">
           <h2>{zh ? '还没有数字团队' : 'No digital teams yet'}</h2>
-          <Button variant="primary" size="regular" disabled={!api || busy} onClick={startNewTemplate}>
+          {!memberCatalog.length ? (
+            <>
+              <p>{zh ? '先创建数字员工，再为团队分配工作。' : 'Create a digital employee to assign work to your team.'}</p>
+              <Button variant="primary" disabled={!api || busy} onClick={() => setCreatingEmployee(true)}>
+                {zh ? '创建数字员工' : 'Create digital employee'}
+              </Button>
+            </>
+          ) : null}
+          <Button variant={memberCatalog.length ? 'primary' : 'secondary'} size="regular" disabled={!api || busy} onClick={startNewTemplate}>
             <Plus aria-hidden="true" />
             {zh ? '创建团队' : 'Create team'}
           </Button>
@@ -1093,6 +1103,11 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
                   {memberPickerOpen ? (
                     <div className="digital-team-member-picker" role="dialog" aria-label={zh ? '添加节点' : 'Add node'}>
                       <RolePalette
+                        zh={zh}
+                        onCreateEmployee={() => {
+                          setMemberPickerOpen(false);
+                          setCreatingEmployee(true);
+                        }}
                         employees={memberCatalog}
                         onAdd={(payload) => {
                           addNode(payload);
@@ -1143,7 +1158,26 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
               onSelectNode={setSelectedNodeId}
               onAdd={addNode}
             />
-            <ValidationPanel issues={validationIssues} onSelectNode={setSelectedNodeId} />
+            {!draft.id && !draft.definition.nodes.length && validationIssues.every((issue) => issue.code === 'ASTRA_DIGITAL_TEAM_WORKFLOW_SIZE_INVALID') ? (
+              <section className="digital-team-validation" role="status">
+                {memberCatalog.length ? (
+                  zh ? (
+                    '点击「添加节点」选择数字员工。'
+                  ) : (
+                    'Select Add node to choose a digital employee.'
+                  )
+                ) : (
+                  <>
+                    {zh ? '还没有可分配工作的数字员工。' : 'No digital employees available yet.'}
+                    <Button size="compact" onClick={() => setCreatingEmployee(true)}>
+                      {zh ? '创建数字员工' : 'Create digital employee'}
+                    </Button>
+                  </>
+                )}
+              </section>
+            ) : (
+              <ValidationPanel issues={validationIssues} onSelectNode={setSelectedNodeId} />
+            )}
           </main>
           {selectedNodeId ? (
             <aside className="digital-team-inspector">
@@ -1163,7 +1197,7 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
               <h2>{zh ? '运行记录' : 'Runs'}</h2>
               <span>{runs.length}</span>
             </div>
-            {runs.length === 0 ? (
+            {loading && !runs.length ? null : runs.length === 0 ? (
               <p>{zh ? '尚未创建运行。' : 'No runs yet.'}</p>
             ) : (
               runs.map((run) => (
@@ -1223,6 +1257,31 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
                   ) : (
                     'Unable to load run. Select it again.'
                   )
+                ) : !runs.length ? (
+                  loading ? (
+                    <ResourceLoading label={zh ? '正在读取运行…' : 'Loading runs…'} />
+                  ) : error || runError ? (
+                    zh ? (
+                      '请刷新团队数据后重试。'
+                    ) : (
+                      'Refresh the team data to try again.'
+                    )
+                  ) : (
+                    <>
+                      <p>
+                        {props.task
+                          ? zh
+                            ? '在团队流程中配置分工，启动当前任务后即可查看执行记录。'
+                            : 'Assign work in Workflow and start the current task to see runs here.'
+                          : zh
+                            ? '在团队流程中配置分工，用此团队创建任务后即可查看执行记录。'
+                            : 'Assign work in Workflow and create a task with this team to see runs here.'}
+                      </p>
+                      <Button size="compact" onClick={() => setView('editor')}>
+                        {zh ? '前往团队流程' : 'Go to workflow'}
+                      </Button>
+                    </>
+                  )
                 ) : zh ? (
                   '从左侧选择运行，查看冻结流程和真实节点状态。'
                 ) : (
@@ -1244,6 +1303,15 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
         </div>
       )}
 
+      {creatingEmployee
+        ? props.renderEmployeeCreator((employee) => {
+            setCreatingEmployee(false);
+            if (!employee) return;
+            setEmployeeTemplates((current) => [...current.filter((item) => item.id !== employee.id), employee]);
+            if (!draftOpen) startNewTemplate();
+            setMemberPickerOpen(true);
+          })
+        : null}
       <MotionPresence>
         {pendingDelete ? (
           <FormDialog
@@ -1286,7 +1354,7 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
 }
 
 /** 按需展开的成员选择器使用当前模板作用域的员工目录，不占用永久侧栏。 */
-function RolePalette(props: { employees: DigitalTeamMemberRecord[]; onAdd(payload: DigitalTeamDragPayload): void }) {
+function RolePalette(props: { zh: boolean; onCreateEmployee(): void; employees: DigitalTeamMemberRecord[]; onAdd(payload: DigitalTeamDragPayload): void }) {
   return (
     <section>
       <div className="digital-team-section-heading">
@@ -1303,7 +1371,9 @@ function RolePalette(props: { employees: DigitalTeamMemberRecord[]; onAdd(payloa
           </article>
         ))}
         {props.employees.length === 0 ? (
-          <p role="status">还没有可用的数字员工，请先在“数字员工”页面创建。</p>
+          <Button size="compact" onClick={props.onCreateEmployee}>
+            {props.zh ? '创建数字员工' : 'Create digital employee'}
+          </Button>
         ) : (
           props.employees.map((employee) => (
             <article key={employee.id} className="digital-team-palette-card" draggable onDragStart={(event) => writeDragPayload(event, { kind: 'employee', employeeId: employee.id })}>

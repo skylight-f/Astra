@@ -34,6 +34,7 @@ export function McpCatalog(props: {
   onOpenDirectory?: (path: string) => Promise<{ opened: boolean; path?: string; error?: string }>;
 }) {
   const zh = props.zh;
+  const [query, setQuery] = useState('');
   const [catalog, setCatalog] = useState<McpConfigurationCatalog | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -118,7 +119,8 @@ export function McpCatalog(props: {
   }, [catalog, props.plugins, zh]);
 
   const scoped = rows.filter((row) => sourceFilter === 'all' || row.kind === sourceFilter);
-  const visible = scoped.filter((row) => !onlyEnabled || row.enabled !== false);
+  const term = query.trim().toLocaleLowerCase();
+  const visible = scoped.filter((row) => (!onlyEnabled || row.enabled !== false) && [row.name, row.sourceName].some((value) => value.toLocaleLowerCase().includes(term)));
   const busy = loading || props.pluginsLoading;
   const hasError = failed || props.pluginsFailed || Boolean(catalog?.sources.some((item) => item.status === 'invalid' || item.status === 'unreadable'));
 
@@ -165,6 +167,7 @@ export function McpCatalog(props: {
           </span>
         </div>
         <div className="extension-mcp-filters">
+          <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} aria-label={zh ? '搜索 MCP 服务' : 'Search MCP servers'} placeholder={zh ? '搜索服务名称或来源' : 'Search by name or source'} />
           <AstraSelect
             value={sourceFilter}
             onChange={(value) => setSourceFilter(value as SourceFilter)}
@@ -247,7 +250,19 @@ export function McpCatalog(props: {
             ))}
           </ul>
         ) : !busy && props.client && catalog && !hasError ? (
-          <p className="skills-empty-state">{onlyEnabled ? (zh ? '此来源没有已启用的 MCP 服务。' : 'No enabled MCP services for this source.') : zh ? '此来源没有 MCP 服务。' : 'No MCP services for this source.'}</p>
+          <p className="skills-empty-state">
+            {term
+              ? zh
+                ? '没有匹配的 MCP 服务。'
+                : 'No matching MCP servers.'
+              : onlyEnabled
+                ? zh
+                  ? '此来源没有已启用的 MCP 服务。'
+                  : 'No enabled MCP services for this source.'
+                : zh
+                  ? '此来源没有 MCP 服务。'
+                  : 'No MCP services for this source.'}
+          </p>
         ) : null}
         {catalog ? (
           <details className="extension-mcp-sources">

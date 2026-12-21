@@ -108,7 +108,7 @@ export function MessageReplyActions({
             disabled={(!item.draft.trim() && !hasImages) || busy || attachmentsBusy}
             onClick={() => run(local ? 'local' : 'send')}
           >
-            {local ? (zh ? '记录回复 · 仅本机' : 'Record locally') : zh ? '发送' : 'Send'}
+            {local ? (zh ? '记录回复 · 仅本机' : 'Record locally') : hasImages && replyTarget ? (zh ? '直接发送（不引用）' : 'Send without quote') : zh ? '发送' : 'Send'}
           </Button>
         )}
         {feedback && <small role="status">{feedback}</small>}

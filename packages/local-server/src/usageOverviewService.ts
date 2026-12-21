@@ -15,6 +15,7 @@ import {
   type UsageModelPricePeriod,
   type UsageModelRate,
   type UsageOverviewSnapshot,
+  type UsageOverviewRange,
   type UsageOverviewRangeSummary,
   type UsageProviderAnalytics,
   type UsageProviderSummary,
@@ -170,12 +171,16 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
         const isCodex = providerId === 'codex';
         /** 先按时间裁剪明细；筛选目录独立保留当前供应商的历史选项。 */
         const rangeRows = rows.filter((row) => !since || row.occurredAt >= since);
+        /** 提示和数据使用同一组筛选，其他模型的失败不影响当前范围。 */
+        const providerFailures = usageFailures.get(providerId) ?? [];
+        /** 项目/模型筛选后的全量记录，供固定周期卡和历史趋势使用。 */
+        const scopedRows = rows.filter((row) => (!input.projectId || row.projectId === input.projectId) && (!input.model || row.model === input.model));
+        const scopedStatsRows = scopedRows.filter((row) => row.usageComplete);
+        const scopedFailures = providerFailures.filter((failure) => (!input.projectId || failure.projectId === input.projectId) && (!input.model || failure.model === input.model));
         /** 明细按项目和模型共同筛选。 */
         const filteredRows = rangeRows.filter((row) => (!input.projectId || row.projectId === input.projectId) && (!input.model || row.model === input.model));
         /** 统计只计入用量完整的轮次，缺报轮次只标记日期，不影响整体指标。 */
         const statsRows = filteredRows.filter((row) => row.usageComplete);
-        /** 提示和数据使用同一组筛选，其他模型的失败不影响当前范围。 */
-        const providerFailures = usageFailures.get(providerId) ?? [];
         /** 日趋势和完整性摘要使用同一批失败记录。 */
         const filteredFailures = providerFailures.filter((failure) => (!since || failure.occurredAt >= since) && (!input.projectId || failure.projectId === input.projectId) && (!input.model || failure.model === input.model));
         /** 保留仅有失败记录的项目或模型选项，便于核对该范围。 */
@@ -221,6 +226,8 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
               return { id: conversationId, label: conversation?.title || '已删除会话', deleted: !conversation, ...aggregateRows(entries, outputRateByTurn) };
             }),
             collectionStartedAt: rows[0]?.occurredAt ?? null,
+            periods: buildProviderPeriods(scopedStatsRows, scopedFailures, outputRateByTurn, readAt),
+            history: buildProviderHistory(scopedStatsRows, scopedFailures, outputRateByTurn, readAt, options.projects),
           },
           pricing: {
             ...(isCodex ? { sync: pricingStatus } : {}),
@@ -247,6 +254,88 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
   }
 
   return { read, readAnalytics };
+}
+
+/** 固定周期概览卡只应用项目/模型筛选，不随详情时间范围变化。 */
+function buildProviderPeriods(
+  rows: readonly CodexUsageLedgerRecord[],
+  failures: readonly { occurredAt: string }[],
+  outputRateByTurn: OutputRateIndex,
+  readAt: Date,
+): Array<{ id: UsageOverviewRange; local: CodexLocalUsageTotals; complete: boolean }> {
+  const today = startOfLocalDay(readAt);
+  const boundaries: Array<[UsageOverviewRange, string | null]> = [
+    ['today', today.toISOString()],
+    ['7d', addDays(today, -6).toISOString()],
+    ['30d', addDays(today, -29).toISOString()],
+    ['all', null],
+  ];
+  return boundaries.map(([id, boundary]) => ({
+    id,
+    local: aggregateRows(boundary ? rows.filter((row) => row.occurredAt >= boundary) : rows, outputRateByTurn),
+    complete: !(boundary ? failures.some((failure) => failure.occurredAt >= boundary) : failures.length > 0),
+  }));
+}
+
+/** 最近 180 个自然日的按日、按模型和按项目序列；前端按所选窗口补齐缺失日期。 */
+function buildProviderHistory(
+  rows: readonly CodexUsageLedgerRecord[],
+  failures: readonly { projectId: string; occurredAt: string }[],
+  outputRateByTurn: OutputRateIndex,
+  readAt: Date,
+  projects: CreateUsageOverviewServiceOptions['projects'],
+): {
+  days: CodexLocalUsageDay[];
+  byModel: Array<{ id: string; label: string; days: CodexLocalUsageDay[] }>;
+  byProject: Array<{ id: string; label: string; deleted: boolean; days: CodexLocalUsageDay[]; lastActiveAt: string | null }>;
+} {
+  const since = addDays(startOfLocalDay(readAt), -179).toISOString();
+  const historyRows = rows.filter((row) => row.occurredAt >= since);
+  const days = groupRows(historyRows, (row) => localDate(new Date(row.occurredAt))).map(([date, entries]) => ({
+    date,
+    ...aggregateRows(entries, outputRateByTurn),
+  }));
+  const byModel = groupRows(historyRows, (row) => row.model).map(([model, entries]) => ({
+    id: model,
+    label: model,
+    days: groupRows(entries, (row) => localDate(new Date(row.occurredAt))).map(([date, dayEntries]) => ({
+      date,
+      ...aggregateRows(dayEntries, outputRateByTurn),
+    })),
+  }));
+  const byProject = groupRows(historyRows, (row) => row.projectId).map(([projectId, entries]) => {
+    const project = projects.getById(projectId);
+    const lastActiveAt = entries.reduce<string | null>((latest, row) => (latest === null || row.occurredAt > latest ? row.occurredAt : latest), null);
+    return {
+      id: projectId,
+      label: project?.name ?? '已删除项目',
+      deleted: !project,
+      lastActiveAt,
+      days: groupRows(entries, (row) => localDate(new Date(row.occurredAt))).map(([date, dayEntries]) => ({
+        date,
+        ...aggregateRows(dayEntries, outputRateByTurn),
+      })),
+    };
+  });
+  /** 只有失败记录、尚无成功轮次的项目仍保留在历史里，前端可标记为不完整。 */
+  const projectsById = new Map(byProject.map((entry) => [entry.id, entry]));
+  for (const failure of failures) {
+    if (failure.occurredAt < since) continue;
+    const existing = projectsById.get(failure.projectId);
+    if (existing) {
+      if (!existing.lastActiveAt || failure.occurredAt > existing.lastActiveAt) existing.lastActiveAt = failure.occurredAt;
+      continue;
+    }
+    const project = projects.getById(failure.projectId);
+    projectsById.set(failure.projectId, {
+      id: failure.projectId,
+      label: project?.name ?? '已删除项目',
+      deleted: !project,
+      lastActiveAt: failure.occurredAt,
+      days: [],
+    });
+  }
+  return { days, byModel, byProject: [...projectsById.values()] };
 }
 
 /** 从运行时或 API 连接解析供应商身份，再汇总它的本地账本。 */

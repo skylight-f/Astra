@@ -184,7 +184,7 @@ export function ExtensionsWorkspace(props: {
   }
 
   return (
-    <section className="workspace-view skills-workspace extensions-workspace" aria-label={zh ? '扩展管理' : 'Extension management'}>
+    <section className={`workspace-view skills-workspace extensions-workspace${tab === 'mcp' || tab === 'skills' ? ' is-catalog' : ''}`} aria-label={zh ? '扩展管理' : 'Extension management'}>
       <ExtensionSidebar
         zh={zh}
         groups={groups}

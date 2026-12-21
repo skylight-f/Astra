@@ -13,6 +13,8 @@ export interface ProjectSourceEntry {
   byteLength: number;
   modifiedAtMs: number;
   accessible: boolean;
+  /** 目录列表命中的项目忽略规则，不影响搜索和实际访问。 */
+  ignored?: boolean;
   symlinkTargetInsideProject?: boolean;
 }
 

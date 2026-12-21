@@ -538,6 +538,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 编号与重号项目共用一行，避免挤掉事项标题。 */
+.task-plan-timeline .task-plan-item-title.tl-btn {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 1px;
+  line-height: 1.2;
+  text-align: start;
+}
+
+.task-plan-timeline .task-plan-item-title small {
+  max-inline-size: none;
+}
+
 .task-plan-frozen .task-plan-item-title:hover span,
 .task-plan-text-action:hover {
   text-decoration: underline;

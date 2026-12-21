@@ -99,3 +99,20 @@
 :is(details[open] > .file-tree-row, .file-tree-row[aria-expanded='true']) > .file-tree-row-disclosure svg {
   transform: rotate(90deg);
 }
+
+/* 宿主控制目录视图，不修改插件的原始快照、搜索结果或展开状态。 */
+.project-source-worktree-control .project-source-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px;
+  font-size: var(--astra-text-small);
+  font-weight: 400;
+  color: var(--astra-product-muted);
+  white-space: normal;
+  cursor: pointer;
+}
+
+.project-source-module:has(.project-source-filter input:checked) .project-source-tree-scroll [role='none']:has(> .file-tree-row[data-source-ignored]):not(:has([aria-selected='true'])) {
+  display: none;
+}

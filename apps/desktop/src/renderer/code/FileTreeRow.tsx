@@ -1,9 +1,15 @@
 import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import type { ProjectSourceEntryKind } from '@astra/shared';
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { Button, type ButtonProps } from '../ui/Button.js';
 import { FileTypeIcon } from './FileTypeIcon.js';
 import './fileTreeRow.css';
+
+/** 由宿主传递目录快照中的忽略路径，兼容已安装的源码插件。 */
+export const SourceIgnoredPaths = createContext<ReadonlySet<string> | null>(null);
+
+// 只标记常见的生成目录，.env、.github 等点文件和目录仍可正常访问。
+const generatedDirectories = new Set(['node_modules', '.pnpm-store', 'dist', 'coverage', '.tmp', '.next', '.turbo', '__pycache__']);
 
 /** 文件栏共用行内容，调用方通过按钮属性选择文件或展开目录。 */
 type FileTreeRowProps = {
@@ -21,12 +27,14 @@ type FileTreeRowProps = {
 export function FileTreeRow({ name, path, depth, kind, fileStatus, trailing, button }: FileTreeRowProps) {
   /** 目录沿用自身展开控件，文件行也预留相同的箭头位置。 */
   const directory = kind === 'directory';
+  const ignoredPaths = useContext(SourceIgnoredPaths);
   /** 源码树的选中项与审阅树的当前文件共用高亮。 */
   const selected = button?.['aria-selected'] === true || button?.['aria-current'] === 'true';
   /** 每个目录层级缩进 14 px，路径继续用于复制文件路径。 */
   const row = {
     className: selected ? 'file-tree-row selected' : 'file-tree-row',
     'data-file-path': path,
+    'data-source-ignored': (path && ignoredPaths?.has(path)) || name === '.DS_Store' || (directory && generatedDirectories.has(name)) || undefined,
     'data-icon-tooltip': name,
     style: { paddingInlineStart: 10 + depth * 14 },
   };

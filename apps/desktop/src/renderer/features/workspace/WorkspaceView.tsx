@@ -1,6 +1,6 @@
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
 import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } from './ProjectLocationNotice.js';
-import { ProjectSourceWorktreeSelect } from '../../code/ProjectSourceWorktreeSelect.js';
+import { ProjectSourceWorktreeSelect, SourceTreeVisibility } from '../../code/ProjectSourceWorktreeSelect.js';
 import { WorkspaceTerminal } from '../runtime/WorkspaceTerminal.js';
 import { useProjectTerminalVisibility } from '../runtime/useProjectTerminalVisibility.js';
 import { AccentColorContext } from '../../ui/accentColor.js';
@@ -38,7 +38,7 @@ import { CommandIcon } from '@phosphor-icons/react/dist/csr/Command';
 import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { useMessageInbox } from '../message-assistant/useMessageInbox.js';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord } from '../../apiClient.js';
 import { openThirdPartyTaskExternalInMain } from '../../appShellBridge.js';
@@ -165,6 +165,14 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [zentaoImportOpen, setZentaoImportOpen] = useState(false);
   const [planImport, setPlanImport] = useState<{ kind: 'items' | 'story'; projectId: string; tasks: TaskRecord[] } | null>(null);
   const { state, domainActions, operations } = input;
+  /** 设置分段之间切换时保留来源。直接启动设置时仍回到项目。 */
+  const [settingsOrigin, setSettingsOrigin] = useState<typeof state.activeNavTarget>('projects');
+  const pendingImport = useRef<typeof planImport>(null);
+  useEffect(() => {
+    if (state.activeNavTarget === 'settings') return;
+    setSettingsOrigin(state.activeNavTarget);
+    pendingImport.current = null;
+  }, [state.activeNavTarget]);
   /** 创建和导入入口共用服务端验证的实例，不按是否保存密码猜测登录。 */
   const zentaoInstances = useZentaoInstances(state.props.commandClient);
   useEffect(() => {
@@ -1450,6 +1458,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           handleMainNavigate(target);
         }}
         onCreateProject={openProjectCreateDialog}
+        onStartTemporary={() => prepareNewConversationDraft(true)}
         onCreateConversation={() => prepareNewConversationDraft()}
         openProjectSlotIds={appShellSettings.openProjectSlotIds}
         onChangeOpenProjectSlots={saveOpenProjectSlots}
@@ -1536,33 +1545,35 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               <section className="workspace-view workspace-view-project-code project-code-workspace" aria-label={codeWorkspaceZh ? '项目源码' : 'Project source'}>
                 <div className="project-code-mode-host">
                   <div className="project-code-mode-pane">
-                    <Suspense key={activeSourceTarget?.project.localPath ?? selectedProject.localPath} fallback={null}>
-                      <style>{sourcePlugin?.css}</style>
-                      <ProjectSourceWorkspace
-                        key={activeSourceTarget?.project.id ?? selectedProject.id}
-                        ref={setSourceRef}
-                        ownerProjectId={selectedProject.id}
-                        project={activeSourceTarget?.project ?? selectedProject}
-                        language={appShellSettings.appLanguage}
-                        preference={
-                          activeSourceTarget?.project.id.startsWith('file-source:')
-                            ? { activeFile: activeSourceTarget.relativePath || null, openFiles: activeSourceTarget.relativePath ? [activeSourceTarget.relativePath] : [], expandedDirectories: [], treeWidth: 240 }
-                            : appShellSettings.codeWorkspaceByProject?.[selectedProject.id]
-                        }
-                        workspaceSelector={
-                          <ProjectSourceWorktreeSelect
-                            projectId={selectedProject.id}
-                            currentRoot={activeSourceTarget?.project.id.startsWith('file-source:') ? activeSourceTarget.project.localPath : undefined}
-                            language={appShellSettings.appLanguage}
-                            onSelect={(workspace) => openProjectSection(selectedProject, 'code', 'source', workspace.project.id === selectedProject.id ? null : workspace)}
-                          />
-                        }
-                        gitSnapshot={activeSourceTarget?.project.id.startsWith('file-source:') ? undefined : projectCodeGitSnapshot}
-                        onPreferenceChange={activeSourceTarget?.project.id.startsWith('file-source:') ? undefined : (preference) => persistCodeWorkspacePreference(selectedProject.id, preference)}
-                        onDirtyChange={setSourceWorkspaceDirty}
-                        onOpenExternal={(relativePath, line) => props.onOpenSource?.({ sourceRef: relativePath, lineStart: line, projectRoot: activeSourceTarget?.project.localPath ?? selectedProject.localPath })}
-                      />
-                    </Suspense>
+                    <SourceTreeVisibility ownerProjectId={selectedProject.id} project={activeSourceTarget?.project ?? selectedProject}>
+                      <Suspense key={activeSourceTarget?.project.localPath ?? selectedProject.localPath} fallback={null}>
+                        <style>{sourcePlugin?.css}</style>
+                        <ProjectSourceWorkspace
+                          key={activeSourceTarget?.project.id ?? selectedProject.id}
+                          ref={setSourceRef}
+                          ownerProjectId={selectedProject.id}
+                          project={activeSourceTarget?.project ?? selectedProject}
+                          language={appShellSettings.appLanguage}
+                          preference={
+                            activeSourceTarget?.project.id.startsWith('file-source:')
+                              ? { activeFile: activeSourceTarget.relativePath || null, openFiles: activeSourceTarget.relativePath ? [activeSourceTarget.relativePath] : [], expandedDirectories: [], treeWidth: 240 }
+                              : appShellSettings.codeWorkspaceByProject?.[selectedProject.id]
+                          }
+                          workspaceSelector={
+                            <ProjectSourceWorktreeSelect
+                              projectId={selectedProject.id}
+                              currentRoot={activeSourceTarget?.project.id.startsWith('file-source:') ? activeSourceTarget.project.localPath : undefined}
+                              language={appShellSettings.appLanguage}
+                              onSelect={(workspace) => openProjectSection(selectedProject, 'code', 'source', workspace.project.id === selectedProject.id ? null : workspace)}
+                            />
+                          }
+                          gitSnapshot={activeSourceTarget?.project.id.startsWith('file-source:') ? undefined : projectCodeGitSnapshot}
+                          onPreferenceChange={activeSourceTarget?.project.id.startsWith('file-source:') ? undefined : (preference) => persistCodeWorkspacePreference(selectedProject.id, preference)}
+                          onDirtyChange={setSourceWorkspaceDirty}
+                          onOpenExternal={(relativePath, line) => props.onOpenSource?.({ sourceRef: relativePath, lineStart: line, projectRoot: activeSourceTarget?.project.localPath ?? selectedProject.localPath })}
+                        />
+                      </Suspense>
+                    </SourceTreeVisibility>
                   </div>
                 </div>
               </section>
@@ -1600,6 +1611,11 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               {activeNavTarget === 'digital-teams' ? (
                 <Suspense fallback={null}>
                   <toolPages.digitalTeams
+                    renderEmployeeCreator={(onFinish) => (
+                      <Suspense fallback={null}>
+                        <DigitalEmployeeTemplatesSettings client={props.commandClient ?? null} skillClient={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onFinishCreation={onFinish} />
+                      </Suspense>
+                    )}
                     key={`${digitalTeamTask?.id ?? 'team'}:${digitalTeamEntrySelection?.kind ?? 'manage'}:${digitalTeamEntrySelection?.kind === 'template' ? digitalTeamEntrySelection.templateId : digitalTeamEntrySelection?.kind === 'run' ? digitalTeamEntrySelection.runId : ''}`}
                     task={currentDigitalTeamTask}
                     onCreateTask={openTaskCreateForTeam}
@@ -1726,69 +1742,72 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   }}
                 />
               ) : null}
-              {activeNavTarget === 'plan' ? (
-                <Suspense fallback={null}>
-                  <TaskPlanWorkspace
-                    projects={snapshot.projects}
-                    activeProjectId={activeProjectId}
-                    knownTasks={snapshot.tasks}
-                    loadProjectTasks={props.onLoadTasks}
-                    statusDefinitions={activeTaskManagementStatusConfig.statuses}
-                    completedStatusId={activeTaskManagementStatusConfig.roles.completedStatusId}
-                    language={appShellSettings.appLanguage}
-                    appearance={appShellSettings.appearance}
-                    zentaoInstances={zentaoInstances}
-                    zentaoClient={props.commandClient ?? undefined}
-                    onOpenZentaoSettings={() => {
-                      setSettingsCategory('zentao');
-                      handleMainNavigate('settings');
-                    }}
-                    onCreate={(taskType, projectId, parent) => {
-                      if (parent) mergeTaskRecord(parent);
-                      openTaskCreateModal(parent?.id ?? null, { projectId, taskType, chooseProject: true });
-                    }}
-                    onImport={props.commandClient ? (projectId, tasks) => setPlanImport({ kind: 'items', projectId, tasks }) : undefined}
-                    onImportStory={props.commandClient ? (projectId, tasks) => setPlanImport({ kind: 'story', projectId, tasks }) : undefined}
-                    onOpenSource={async (url) => (await openThirdPartyTaskExternalInMain({ astra: globalThis.window.astra, url })).opened}
-                    onOpen={openPlannedTask}
-                    onContinue={continuePlannedTask}
-                    onDeleteTask={(taskId) => void deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
-                    onUpdateContent={updateTaskContent}
-                    onUpdateRelationship={domainActions.updateTaskRelationships}
-                    conversationsByTask={planConversationsByTask}
-                    onOpenConversation={(conversation) => void domainActions.selectNativeConversation(conversation)}
-                  />
-                  {planImport?.kind === 'story' && props.commandClient ? (
-                    <PlanZentaoStoryImportModal
-                      appearance={appShellSettings.appearance}
-                      instances={zentaoInstances}
+              {activeNavTarget === 'plan' || (activeNavTarget === 'settings' && settingsOrigin === 'plan') ? (
+                <Activity mode={activeNavTarget === 'plan' ? 'visible' : 'hidden'}>
+                  <Suspense fallback={null}>
+                    <TaskPlanWorkspace
+                      projects={snapshot.projects}
+                      activeProjectId={activeProjectId}
+                      knownTasks={snapshot.tasks}
+                      loadProjectTasks={props.onLoadTasks}
+                      statusDefinitions={activeTaskManagementStatusConfig.statuses}
+                      completedStatusId={activeTaskManagementStatusConfig.roles.completedStatusId}
                       language={appShellSettings.appLanguage}
-                      client={props.commandClient}
-                      defaultProjectId={planImport.projectId}
-                      projects={snapshot.projects.filter((project) => project.id !== temporaryWorkspaceId)}
-                      existingTasks={[...snapshot.tasks, ...planImport.tasks]}
-                      onImported={mergeTaskRecord}
-                      onOpen={(task) => {
-                        setPlanImport(null);
-                        openPlannedTask(task);
+                      appearance={appShellSettings.appearance}
+                      zentaoInstances={zentaoInstances}
+                      zentaoClient={props.commandClient ?? undefined}
+                      onOpenZentaoSettings={(intent) => {
+                        pendingImport.current = intent ?? null;
+                        setSettingsCategory('zentao');
+                        handleMainNavigate('settings');
                       }}
-                      onClose={() => setPlanImport(null)}
+                      onCreate={(taskType, projectId, parent) => {
+                        if (parent) mergeTaskRecord(parent);
+                        openTaskCreateModal(parent?.id ?? null, { projectId, taskType, chooseProject: true });
+                      }}
+                      onImport={props.commandClient ? (projectId, tasks) => setPlanImport({ kind: 'items', projectId, tasks }) : undefined}
+                      onImportStory={props.commandClient ? (projectId, tasks) => setPlanImport({ kind: 'story', projectId, tasks }) : undefined}
+                      onOpenSource={async (url) => (await openThirdPartyTaskExternalInMain({ astra: globalThis.window.astra, url })).opened}
+                      onOpen={openPlannedTask}
+                      onContinue={continuePlannedTask}
+                      onDeleteTask={(taskId) => void deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
+                      onUpdateContent={updateTaskContent}
+                      onUpdateRelationship={domainActions.updateTaskRelationships}
+                      conversationsByTask={planConversationsByTask}
+                      onOpenConversation={(conversation) => void domainActions.selectNativeConversation(conversation)}
                     />
-                  ) : planImport?.kind === 'items' ? (
-                    <PlanZentaoImportModal
-                      appearance={appShellSettings.appearance}
-                      instances={zentaoInstances}
-                      open
-                      language={appShellSettings.appLanguage}
-                      client={props.commandClient}
-                      projectId={planImport.projectId}
-                      projectName={snapshot.projects.find((project) => project.id === planImport.projectId)?.name}
-                      existingTasks={planImport.tasks}
-                      onImported={mergeTaskRecord}
-                      onClose={() => setPlanImport(null)}
-                    />
-                  ) : null}
-                </Suspense>
+                    {planImport?.kind === 'story' && props.commandClient ? (
+                      <PlanZentaoStoryImportModal
+                        appearance={appShellSettings.appearance}
+                        instances={zentaoInstances}
+                        language={appShellSettings.appLanguage}
+                        client={props.commandClient}
+                        defaultProjectId={planImport.projectId}
+                        projects={snapshot.projects.filter((project) => project.id !== temporaryWorkspaceId)}
+                        existingTasks={[...snapshot.tasks, ...planImport.tasks]}
+                        onImported={mergeTaskRecord}
+                        onOpen={(task) => {
+                          setPlanImport(null);
+                          openPlannedTask(task);
+                        }}
+                        onClose={() => setPlanImport(null)}
+                      />
+                    ) : planImport?.kind === 'items' ? (
+                      <PlanZentaoImportModal
+                        appearance={appShellSettings.appearance}
+                        instances={zentaoInstances}
+                        open
+                        language={appShellSettings.appLanguage}
+                        client={props.commandClient}
+                        projectId={planImport.projectId}
+                        projectName={snapshot.projects.find((project) => project.id === planImport.projectId)?.name}
+                        existingTasks={planImport.tasks}
+                        onImported={mergeTaskRecord}
+                        onClose={() => setPlanImport(null)}
+                      />
+                    ) : null}
+                  </Suspense>
+                </Activity>
               ) : null}
 
               {projectViewActive && snapshot.projects.length > 0 && (activeProjectSection === 'tasks' || activeProjectSection === 'sessions') ? (
@@ -2401,7 +2420,18 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               {activeNavTarget === 'settings' ? (
                 <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
                   <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria}>
-                    <Button unstyled type="button" className="settings-return-button" onClick={() => (isStandaloneSettingsWindow() ? window.close() : handleMainNavigate('projects'))}>
+                    <Button
+                      unstyled
+                      type="button"
+                      className="settings-return-button"
+                      onClick={() => {
+                        if (isStandaloneSettingsWindow()) return window.close();
+                        const intent = pendingImport.current;
+                        pendingImport.current = null;
+                        if (settingsOrigin === 'plan' && intent && zentaoInstances.length && snapshot.projects.some((project) => project.id === intent.projectId)) setPlanImport(intent);
+                        handleMainNavigate(settingsOrigin);
+                      }}
+                    >
                       <span aria-hidden="true">←</span>
                       <span>{settingsWorkspaceCopy.returnToApp}</span>
                     </Button>
@@ -2484,7 +2514,15 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           onRequestLeave={(leave) => requestWorkspaceLeaveRef.current(leave)}
                         />
                       ) : null}
-                      {settingsCategory === 'usage' ? <CodexUsageSettingsPane client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} refreshRevision={codexUsageRevision} /> : null}
+                      {settingsCategory === 'usage' ? (
+                        <CodexUsageSettingsPane
+                          client={props.nativeConversationClient ?? null}
+                          language={appShellSettings.appLanguage}
+                          refreshRevision={codexUsageRevision}
+                          taskClient={props.nativeConversationClient?.tasks ?? null}
+                          projects={orderedProjects.map((project) => ({ id: project.id, name: project.name }))}
+                        />
+                      ) : null}
                       {settingsCategory === 'memory' && props.nativeConversationClient ? (
                         <MemorySettingsPane
                           client={props.nativeConversationClient.memory}

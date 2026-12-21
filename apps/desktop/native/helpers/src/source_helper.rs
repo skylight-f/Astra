@@ -4,7 +4,7 @@
 //! 把目录遍历、忽略规则、文本匹配和资源索引扫描收敛到同一个 Rust 实现。
 
 use globset::Glob;
-use ignore::WalkBuilder;
+use ignore::{gitignore::Gitignore, WalkBuilder};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -88,6 +88,8 @@ struct SourceEntry {
     byte_length: u64,
     modified_at_ms: f64,
     accessible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ignored: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     symlink_target_inside_project: Option<bool>,
 }
@@ -477,6 +479,7 @@ fn describe_entry(
         modified_at_ms,
         accessible,
         symlink_target_inside_project,
+        ignored: None,
     })
 }
 
@@ -491,6 +494,17 @@ fn list_directory_entries(
             format!("无法读取目录：{error}"),
         )
     })?;
+    // 只读取项目范围内的普通规则文件，子目录规则优先，保留显式取消忽略的结果。
+    let mut rules = Vec::new();
+    for parent in directory.ancestors() {
+        if !parent.starts_with(root) {
+            break;
+        }
+        let path = parent.join(".gitignore");
+        if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            rules.push(Gitignore::new(path).0);
+        }
+    }
     let mut entries = Vec::new();
     for item in read_dir {
         let item = item.map_err(|error| {
@@ -504,7 +518,16 @@ fn list_directory_entries(
             continue;
         }
         let entry_relative = join_relative(relative_path, &name);
-        entries.push(describe_entry(root, &entry_relative, &item.path(), &name)?);
+        let mut entry = describe_entry(root, &entry_relative, &item.path(), &name)?;
+        let path = item.path();
+        for rule in &rules {
+            let matched = rule.matched(&path, entry.kind == "directory");
+            if !matched.is_none() {
+                entry.ignored = Some(matched.is_ignore());
+                break;
+            }
+        }
+        entries.push(entry);
     }
     Ok(entries)
 }

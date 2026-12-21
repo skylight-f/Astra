@@ -1619,9 +1619,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   // 文件变更审核、历史分页、过程与截断正文都是本地只读查询。会话只读时仍必须允许查看。
   const transcriptReadActionsEnabled = true;
   const realtimeExpected = sessionStateNeedsRealtime(props.state);
-  /** 初始化错误属于本地历史读取，冷历史没有实时订阅也必须可见。 */
+  /** 首屏快照读取失败时即使没有实时订阅，也要说明正文和设置未能恢复的原因。 */
   const transcriptPreparationError =
-    props.state?.transportState === 'failed' && ['ASTRA_CONVERSATION_TRANSCRIPT_INITIALIZATION_PENDING', 'ASTRA_CONVERSATION_TRANSCRIPT_INITIALIZATION_FAILED'].includes(props.state.error?.code ?? '') ? props.state.error : null;
+    props.state?.transportState === 'failed' && (!props.state.snapshot || ['ASTRA_CONVERSATION_TRANSCRIPT_INITIALIZATION_PENDING', 'ASTRA_CONVERSATION_TRANSCRIPT_INITIALIZATION_FAILED'].includes(props.state.error?.code ?? ''))
+      ? props.state.error
+      : null;
   // 空闲历史会话只读本地快照，不存在“连接失败”；只有真实轮次、排队或待处理请求需要实时连接时才报告连接错误。
   const transportError = !transcriptPreparationError && realtimeExpected && props.state?.transportState === 'failed' && props.state.error?.retryable === false ? (props.state.error ?? props.loadError ?? copy.failed) : null;
   /** 会话自身可恢复的失败留在会话工作面，不阻断用户操作其他会话。 */
@@ -1725,7 +1727,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }, [escapeController, navigationId]);
 
   useEffect(() => {
-    if (!props.state || legacy || composerRuntimeSettingsDirtyRef.current) return;
+    // 目录只记录上一轮的权限。完整快照到达前，不能用目录覆盖已确认的下一轮选择。
+    if (!props.state?.snapshot || legacy || composerRuntimeSettingsDirtyRef.current) return;
     const snapshotSettings = composerRuntimeSettingsFromState(props.state, props.capabilities, props.conversation);
     const projectId = props.state.projectId ?? props.conversation?.projectId;
     const conversationId = props.state.conversationId ?? props.conversation?.id;
@@ -1760,6 +1763,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     const conversationId = props.state?.conversationId ?? props.conversation?.id;
     if (!props.state || !projectId || !conversationId || legacy || composerReadOnly) return;
     settings = { ...composerRuntimeSettings, ...settings };
+    // 模型目录未就绪时输入框用空串表示未指定推理强度，缓存与提交接口都应省略该字段。
+    if (!settings.effort?.trim()) delete settings.effort;
     composerRuntimeSettingsDirtyRef.current = true;
     writeConversationNextTurnSettings(browserConversationStorage(), projectId, conversationId, settings);
     const preferenceKind = conversationRuntimePreferenceKind(owner, props.conversation?.title);
@@ -2946,8 +2951,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                           {props.language === 'zh-CN'
                             ? transcriptPreparationError.message
                             : transcriptPreparationError.retryable
-                              ? 'Conversation history is still being prepared. Try again later.'
-                              : 'Conversation history could not be prepared. View the error details.'}
+                              ? 'Conversation history could not be loaded. Please retry.'
+                              : 'Conversation history could not be loaded. View the error details.'}
                         </span>
                         {transcriptPreparationError.retryable && actions.onReconnect ? (
                           <Button unstyled type="button" onClick={() => actions.onReconnect?.()}>

@@ -223,6 +223,9 @@ export function PersonalScheduleWorkspace(props: {
   const planLabel = zh ? '计划排期' : 'Planned work';
   const detailTitle = selectedPlan ? (zh ? '计划详情' : 'Plan details') : zh ? '日程详情' : 'Event details';
   const outsideDingTalkRange = Boolean(snapshot?.range && (month < firstDisplayMonth || month >= endDisplayMonth));
+  // 已连接且账号未变时无需重新同步，连接异常时保留原账号的重试入口。
+  const sameProfile = snapshot?.account?.profile === selectedProfile;
+  const canConnect = Boolean(client && selectedProfile && !(sameProfile && (snapshot?.connected || snapshot?.syncing)));
   const connectionState = snapshot?.syncing ? 'syncing' : snapshot?.connected ? 'connected' : snapshot?.error ? 'error' : 'idle';
   const connectionText = snapshot?.syncing
     ? zh
@@ -686,15 +689,15 @@ export function PersonalScheduleWorkspace(props: {
         <FormDialog
           zh={zh}
           className="personal-schedule-sync-dialog"
-          title={snapshot?.account ? (zh ? '账号与同步' : 'Account and sync') : connectionLabel}
+          title={snapshot?.account ? (zh ? '同步设置' : 'Sync settings') : connectionLabel}
           description={zh ? '选择已授权的钉钉账号。Astra 只读取该账号的「我的日历」，可随时更换或断开。' : 'Choose an authorized DingTalk account. Astra reads My Calendar for that account and you can switch or disconnect at any time.'}
           busy={busy}
-          submitLabel={snapshot?.account ? (zh ? '保存' : 'Save') : zh ? '启用同步' : 'Enable sync'}
-          submitDisabled={!selectedProfile || !client}
+          submitLabel={snapshot?.account ? (sameProfile && !snapshot.connected && !snapshot.syncing ? (zh ? '重新连接' : 'Reconnect') : zh ? '保存更改' : 'Save changes') : zh ? '启用同步' : 'Enable sync'}
+          submitDisabled={!canConnect}
           onClose={closeSourceDialog}
           onSubmit={(event) => {
             event.preventDefault();
-            if (!client || !selectedProfile) return;
+            if (!client || !canConnect) return;
             void run(async () => {
               setSnapshot(await client.connectPersonalSchedule(selectedProfile));
               closeDetail();

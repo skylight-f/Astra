@@ -2110,6 +2110,13 @@ a {
   flex-shrink: 0;
 }
 
+.macos-ai-app .astra-form-footer-hint {
+  margin-inline-end: auto;
+  min-inline-size: 0;
+  font-size: var(--astra-text-small);
+  color: var(--astra-product-text);
+}
+
 .macos-ai-app .astra-form-dialog > footer {
   justify-content: flex-end;
   padding-block-start: 16px;

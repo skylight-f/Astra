@@ -234,10 +234,10 @@ export function AutomationRuleEditor({
     <FormDialog
       className="ma-dialog ma-rule-editor"
       title={isNew ? (zh ? '新建自动化' : 'New automation') : zh ? `编辑自动化${headingName ? ' · ' + headingName : ''}` : `Edit automation${headingName ? ' · ' + headingName : ''}`}
-      description={zh ? '先选哪些消息会触发，再设置处理步骤和执行动作。点「确定」后，记得「保存偏好」。' : 'Configure the trigger and actions. OK updates the list; save preferences to apply.'}
+      description={zh ? '先选哪些消息会触发，再设置处理步骤和执行动作。返回列表后保存偏好，规则才会生效。' : 'Configure the trigger and actions. Save preferences after returning to the list to apply changes.'}
       zh={zh}
       busy={false}
-      submitLabel={zh ? '确定' : 'OK'}
+      submitLabel={zh ? '确认并返回列表' : 'Apply to draft'}
       submitDisabled={errors.invalid || missingLibrary}
       onClose={onCancel}
       onSubmit={(event) => {

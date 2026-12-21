@@ -106,7 +106,9 @@ export function LibraryEditor({ zh, library, onClose, onSave }: ActionProps & { 
           </div>
           {directoryPath ? <p>{directoryPath}</p> : null}
           <p className="knowledge-hint">
-            {zh ? '可用现有目录及其子目录创建知识库，索引会在后台进行。文件变化后可手动刷新索引。' : 'Create a library from a folder and its subfolders. Indexing runs in the background; refresh the index when files change.'}
+            {zh
+              ? '可用现有目录及其子目录创建知识库，索引会在后台进行。文件变化后，点击「刷新目录」更新索引。'
+              : 'Create a library from a folder and its subfolders. Indexing runs in the background. Select “Refresh folder” to update the index after files change.'}
           </p>
           <ErrorMessage error={pickerError} />
         </div>

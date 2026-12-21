@@ -359,7 +359,7 @@
   }
 
   /* 原生按钮与已有 Button 共用尺寸；图标按钮和整行选择在下方声明对应布局。 */
-  .settings-content-column :where(button:not(.digital-employee-list-row):not(.task-field-tab):not(.employee-avatar-option), a.settings-action) {
+  .settings-content-column :where(button:not(.digital-employee-list-row):not(.task-field-tab):not(.employee-avatar-option):not(.astra-usage-provider-open):not(.astra-usage-tab-button):not(.astra-usage-segmented-button):not(.astra-usage-card-button):not(.astra-usage-provider-switch), a.settings-action) {
     box-sizing: border-box;
     display: inline-flex;
     justify-content: center;
@@ -384,10 +384,10 @@
       background-color 120ms,
       border-color 120ms;
   }
-  .settings-content-column :where(button):hover:not(:disabled):not([aria-disabled='true']) {
+  .settings-content-column :where(button:not(.astra-usage-provider-open):not(.astra-usage-tab-button):not(.astra-usage-segmented-button):not(.astra-usage-card-button):not(.astra-usage-provider-switch)):hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--astra-control-bg-hover);
   }
-  .settings-content-column :where(button):disabled {
+  .settings-content-column :where(button:not(.astra-usage-provider-open):not(.astra-usage-tab-button):not(.astra-usage-segmented-button):not(.astra-usage-card-button):not(.astra-usage-provider-switch)):disabled {
     opacity: 0.45;
     cursor: default;
   }
@@ -405,7 +405,7 @@
     border-color: color-mix(in srgb, var(--astra-danger-accent) 25%, transparent);
     background: transparent;
   }
-  .settings-content-column button > svg {
+  .settings-content-column button:not(.astra-usage-tab-button):not(.astra-usage-provider-switch) > svg {
     flex: 0 0 auto;
     inline-size: 16px;
     block-size: 16px;
@@ -452,7 +452,7 @@
   .settings-content-column label:has(> input[type='checkbox']) {
     align-items: center;
   }
-  .settings-content-column button[aria-pressed='true'] {
+  .settings-content-column button[aria-pressed='true']:not(.astra-usage-segmented-button):not(.astra-usage-provider-switch) {
     color: var(--astra-brand-text);
     border-color: var(--astra-product-accent);
     background: var(--astra-product-selected);

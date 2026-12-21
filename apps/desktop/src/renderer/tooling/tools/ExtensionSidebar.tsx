@@ -34,7 +34,7 @@ export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], mar
       };
       const present = state?.version || state?.broken;
       if (present) groups.plugins.push({ ...item, info: state.broken ? (zh ? '校验失败' : 'Invalid package') : [state.version, state.entry ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].join(' · ') });
-      groups.marketplaces.push({ ...item, info: [zh ? '官方预览' : 'Official preview', present ? (zh ? '已安装' : 'Installed') : ''].filter(Boolean).join(' · ') });
+      else groups.marketplaces.push({ ...item, info: zh ? '官方预览' : 'Official preview' });
     }
   }
   for (const { plugin, revision } of plugins)

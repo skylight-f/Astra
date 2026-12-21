@@ -11,6 +11,9 @@ export interface PlanTimelineItem {
   id: string;
   title: string;
   code?: string;
+  project?: { id: string; name: string };
+  /** 仅跨项目重号时显示，完整名称也用于操作按钮和时间条。 */
+  projectLabel?: string;
   kind: PlanKind;
   parentId?: string;
   schedule: TaskSchedule | null;
@@ -23,6 +26,10 @@ export interface PlanTimelineItem {
   onEdit?(): void;
   onDelete?(): void;
   onSave?(schedule: TaskSchedule): Promise<boolean>;
+}
+
+function timelineLabel(item: PlanTimelineItem) {
+  return [item.projectLabel, item.code, item.title].filter(Boolean).join(' · ');
 }
 
 export type PlanTimelineRow = { item: PlanTimelineItem; nested: boolean; expandable?: boolean; collapsed?: boolean };
@@ -193,8 +200,8 @@ export function TaskPlanTimeline(props: TimelineProps) {
 
   function itemTitle(item: PlanTimelineItem) {
     return (
-      <Button type="text" className="task-plan-item-title" title={item.title} aria-haspopup={item.sourceUrl ? undefined : 'dialog'} onClick={(event) => item.onOpen(event.currentTarget)}>
-        {item.code ? <small>{item.code}</small> : null}
+      <Button type="text" className="task-plan-item-title" title={timelineLabel(item)} aria-label={timelineLabel(item)} aria-haspopup={item.sourceUrl ? undefined : 'dialog'} onClick={(event) => item.onOpen(event.currentTarget)}>
+        {item.code ? <small>{item.projectLabel ? `${item.code} · ${item.projectLabel}` : item.code}</small> : null}
         <span>{item.title}</span>
       </Button>
     );
@@ -211,7 +218,7 @@ export function TaskPlanTimeline(props: TimelineProps) {
   function itemActions(item: PlanTimelineItem) {
     return (
       <div className="task-plan-chart-actions" role="cell">
-        <TaskPlanRowActions title={item.title} language={props.language} remote={Boolean(item.sourceUrl)} onEdit={item.onEdit ?? item.onOpen} onDelete={item.onDelete} />
+        <TaskPlanRowActions title={timelineLabel(item)} language={props.language} remote={Boolean(item.sourceUrl)} onEdit={item.onEdit ?? item.onOpen} onDelete={item.onDelete} />
       </div>
     );
   }
@@ -256,7 +263,7 @@ export function TaskPlanTimeline(props: TimelineProps) {
               <div className="task-plan-frozen" role="presentation">
                 <div className="task-plan-item-cell" data-nested={nested || undefined} role="cell">
                   {expandable ? (
-                    <Button type="text" aria-label={item.title} aria-expanded={!collapsed} className="task-plan-chevron" onClick={() => props.onToggle(item.id)}>
+                    <Button type="text" aria-label={timelineLabel(item)} aria-expanded={!collapsed} className="task-plan-chevron" onClick={() => props.onToggle(item.id)}>
                       {collapsed ? <CaretRightIcon size={13} /> : <CaretDownIcon size={13} />}
                     </Button>
                   ) : (
@@ -376,8 +383,8 @@ function ScheduleBar({ item, schedule, language, firstDay, lastDay, selected }: 
       data-draggable={draggable || undefined}
       data-derived={(!item.onSave && !item.sourceUrl) || undefined}
       data-dragging={Boolean(preview) || undefined}
-      title={item.title + ' · ' + dates}
-      aria-label={item.title + ' · ' + dates}
+      title={timelineLabel(item) + ' · ' + dates}
+      aria-label={timelineLabel(item) + ' · ' + dates}
       disabled={item.busy}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}

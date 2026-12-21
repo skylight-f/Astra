@@ -123,7 +123,6 @@ export function PermissionModeControl(props: PermissionModeControlProps) {
           title=""
           triggerLabel={effectiveLabel}
           triggerIcon={triggerIcon}
-          hideSelectedLabel={!props.showLabel}
           className="session-permission-dropdown"
           popoverClassName="session-permission-popover"
           value={props.value}

@@ -2040,16 +2040,14 @@ export function codeBuddyNativeSessionPath(cwd: string | null | undefined, sessi
   return existsSync(sessionPath) ? sessionPath : null;
 }
 
-/** 汇总同轮 ACP 用量事件，按服务端消息标识覆盖重复通知。 */
-function summarizeCodeBuddyUsage(stages?: Map<string, Record<string, unknown>>): Record<string, number> | undefined {
+/** 汇总同轮 ACP 用量事件，按服务端消息标识覆盖重复通知。历史回填与运行时共用同一映射。 */
+export function summarizeCodeBuddyUsage(stages?: Map<string, Record<string, unknown>>): Record<string, number> | undefined {
   if (!stages?.size) return undefined;
   const result: Record<string, number> = {};
   const fields = {
     prompt_tokens: 'input_tokens',
     completion_tokens: 'output_tokens',
     total_tokens: 'total_tokens',
-    cache_read_input_tokens: 'cached_read_tokens',
-    cache_creation_input_tokens: 'cached_write_tokens',
     completion_thinking_tokens: 'thought_tokens',
     credit: 'credit',
   } as const;
@@ -2059,11 +2057,32 @@ function summarizeCodeBuddyUsage(stages?: Map<string, Record<string, unknown>>):
       result[destination] = (values as number[]).reduce((total, value) => total + value, 0);
     }
   }
+  /** DeepSeek 系把缓存记在 prompt_cache_*，Anthropic 系记在 cache_*_input_tokens；任一阶段完全没报缓存分类才视为未上报。 */
+  for (const [destination, sources] of [
+    ['cached_read_tokens', ['prompt_cache_hit_tokens', 'prompt_tokens_details.cached_tokens', 'cache_read_input_tokens']],
+    ['cached_write_tokens', ['prompt_cache_write_tokens', 'cache_creation_input_tokens']],
+  ] as const) {
+    const values = [...stages.values()].map((stage) => codeBuddyCacheTokens(stage, sources));
+    if (values.every((value): value is number => value !== null)) {
+      result[destination] = values.reduce((total, value) => total + value, 0);
+    }
+  }
   return result;
 }
 
-/** ACP 的输入和输出包含缓存与推理子项，只有明确收到的分类才标为已知。 */
-function readAntigravityTurnUsage(value: unknown): AgentTurnUsage | undefined {
+/** 同一缓存分类有多个别名字段，取较大值：未使用命名的 0 不能掩盖同一分类的真实计数。 */
+function codeBuddyCacheTokens(stage: Record<string, unknown>, sources: readonly string[]): number | null {
+  let matched: number | null = null;
+  for (const source of sources) {
+    let value: unknown = stage;
+    for (const key of source.split('.')) value = record(value)[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) matched = matched === null ? value : Math.max(matched, value);
+  }
+  return matched;
+}
+
+/** ACP 的输入和输出包含缓存与推理子项，只有明确收到的分类才标为已知。历史回填与运行时共用同一解析。 */
+export function readAntigravityTurnUsage(value: unknown): AgentTurnUsage | undefined {
   const raw = record(value);
   /** Token 计数必须是非负整数，兼容 ACP 字段的两种命名方式。 */
   const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);

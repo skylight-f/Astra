@@ -229,6 +229,8 @@ export interface ConversationUnifiedSnapshot {
 export interface ConversationUsageSnapshot {
   conversationTotal: NullableUsage;
   turnTotal: NullableUsage;
+  /** 轮级运行时的即时上下文，缺失读数不能用整轮消耗补齐。 */
+  nativeContext?: { used: number | null; capacity: number | null };
   latestModelRequest: ConversationModelRequestUsageRecord | null;
   preflightEstimate: ConversationPreflightEstimate | null;
   latestContextCompaction: ConversationContextCompactionStatus | null;
@@ -2699,7 +2701,25 @@ export function readConversationUsageSnapshot(db: AstraDatabasePort, conversatio
     [conversationId],
   );
   // 压缩请求自身的 token 用量不是当前产品会话上下文规模，不能覆盖最新 inference/tool continuation 基线。
-  const latest = [...rows].reverse().find((row) => row.request_kind !== 'context_compaction');
+  const observation = [...rows].reverse().find((row) => row.request_kind !== 'context_compaction');
+  // ACP 吞吐样本包含整轮用量，只参与累计和性能统计。
+  const source = db.get<{ active_acp: number; native_session_id: string | null; provider_token_usage_json: string | null }>(
+    `SELECT c.agent_kind IN ('antigravity', 'codebuddy', 'doubao') AS active_acp,
+            c.native_session_id, c.provider_token_usage_json
+       FROM conversations c
+       LEFT JOIN conversation_runtime_segments s ON s.conversation_id = c.id AND s.id = ?
+      WHERE c.id = ? AND (c.agent_kind IN ('antigravity', 'codebuddy', 'doubao')
+                       OR s.runtime_kind IN ('antigravity', 'codebuddy', 'doubao'))`,
+    [observation?.segment_id ?? null, conversationId],
+  );
+  const snapshot = parseJsonRecord(source?.provider_token_usage_json);
+  const current = source?.native_session_id && source.native_session_id === snapshot.generationId;
+  const nativeContext = source?.active_acp
+    ? {
+        used: current && typeof snapshot.contextUsedTokens === 'number' && Number.isSafeInteger(snapshot.contextUsedTokens) && snapshot.contextUsedTokens >= 0 ? snapshot.contextUsedTokens : null,
+        capacity: current && typeof snapshot.modelContextWindow === 'number' && Number.isSafeInteger(snapshot.modelContextWindow) && snapshot.modelContextWindow > 0 ? snapshot.modelContextWindow : null,
+      }
+    : undefined;
   const estimateRow = db
     .select<ConfigEvidenceRow>(
       `SELECT * FROM conversation_config_evidence
@@ -2707,7 +2727,7 @@ export function readConversationUsageSnapshot(db: AstraDatabasePort, conversatio
         ORDER BY observed_at DESC, id DESC LIMIT 100`,
       [conversationId],
     )
-    .find((row) => parseJsonRecord(row.evidence_json).kind === 'context_request_estimate' && (!latest || row.observed_at > latest.occurred_at));
+    .find((row) => parseJsonRecord(row.evidence_json).kind === 'context_request_estimate' && (!observation || row.observed_at > observation.occurred_at));
   const latestCompaction = db.get<ProcessItemRow>(
     `SELECT * FROM conversation_process_items
       WHERE conversation_id = ? AND kind = 'context_compaction'
@@ -2719,7 +2739,8 @@ export function readConversationUsageSnapshot(db: AstraDatabasePort, conversatio
   return {
     conversationTotal: mergeNullableUsage(aggregateUsage(rows), rows.length > 0, aggregateAcpLedgerUsage(ledgerRows), ledgerRows.length > 0),
     turnTotal: turnId ? mergeNullableUsage(aggregateUsage(turnRequests), turnRequests.length > 0, aggregateAcpLedgerUsage(turnLedgerRows), turnLedgerRows.length > 0) : emptyNullableUsage(),
-    latestModelRequest: latest ? mapModelRequest(latest) : null,
+    ...(nativeContext ? { nativeContext } : {}),
+    latestModelRequest: !source && observation ? mapModelRequest(observation) : null,
     preflightEstimate: estimateRow ? parsePreflightEstimate(estimateRow) : null,
     latestContextCompaction: latestCompaction ? mapContextCompactionStatus(latestCompaction) : null,
   };

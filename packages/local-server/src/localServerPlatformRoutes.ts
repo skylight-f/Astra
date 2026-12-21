@@ -2663,7 +2663,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
             conversationStartReject(400, 'ASTRA_INVALID_CONVERSATION_START', 'workItemId must be a work item id.');
           }
           const task = tasks.getById(value.workItemId.trim());
-          if (!task || task.projectId !== project.id) conversationStartReject(404, 'ASTRA_TASK_NOT_FOUND', 'Work item was not found in the selected project.');
+          /** 会话可关联其他项目的工作项，与既有会话归属调整保持一致。 */
+          if (!task) conversationStartReject(404, 'ASTRA_TASK_NOT_FOUND', 'Work item was not found.');
           if (taskManagementStatusIsTerminal(task)) {
             conversationStartReject(409, 'ASTRA_TASK_REOPEN_REQUIRED', 'This task is completed or cancelled. Reopen the task before starting a new conversation.');
           }

@@ -658,7 +658,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </span>
           <span className="session-composer-trailing-actions">
             <span className="session-composer-runtime-settings">
-              <ContextUsageIndicator contextCapacityEvidence={props.state.snapshot?.contextCapacityEvidence} contextCapacityTokens={selectedCapacity} unifiedUsage={props.state.unifiedUsage} language={props.language} />
+              <ContextUsageIndicator
+                tokenUsage={props.state.tokenUsage}
+                contextCapacityEvidence={props.state.snapshot?.contextCapacityEvidence}
+                contextCapacityTokens={selectedCapacity}
+                unifiedUsage={props.state.unifiedUsage}
+                language={props.language}
+              />
               <ComposerModelPicker
                 language={props.language}
                 presentation={modelPresentation}

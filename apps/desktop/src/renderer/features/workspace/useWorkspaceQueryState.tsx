@@ -283,6 +283,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const restoringArchivedConversationId = conversationQuery.restoringConversationId;
   const archivedConversationRefreshPromiseRef = useRef<Promise<void> | null>(null);
   const [newConversationFocusRequest, setNewConversationFocusRequest] = useState(0);
+  /** 从工作项分组进入新建会话时预选的工作项；由项目入口创建并直接关联。 */
+  const [newConversationWorkItemId, setNewConversationWorkItemId] = useState<string | undefined>();
   const [nativeConversationRuntimeStates, setNativeConversationRuntimeStates] = useState<Record<string, ConversationTreeRuntimeState>>({});
   const [nativeConversationTaskRunStatuses, setNativeConversationTaskRunStatuses] = useState<Record<string, TaskAgentRunStatus>>({});
   const [nativeConversationStatusSyncState, setNativeConversationStatusSyncState] = useState<AstraRealtimeConnectionState | 'syncing' | 'stale'>(() => (props.onSubscribeRealtimeEvents ? 'connecting' : 'connected'));
@@ -1641,6 +1643,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       resolveTaskManagementStatus(effectiveNativeSessionTaskRecord) === nativeSessionTaskStatusConfig.roles.cancelledStatusId),
   );
   const nativeSessionTask: SessionWorkspaceTask | null = effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
+  const newConversationWorkItemRecord = newConversationWorkItemId ? snapshot.tasks.find((task) => task.id === newConversationWorkItemId) : undefined;
+  /** 新建项目会话预选的工作项（可来自其他项目），供需求选择器展示。 */
+  const nativeSessionDraftWorkItem: SessionWorkspaceTask | null = newConversationWorkItemRecord ? createSessionWorkspaceTask(newConversationWorkItemRecord, appShellSettings, appShellSettings.appLanguage) : null;
   /** 当前会话归属的需求：需求本身或任务链上的父需求，供顶栏展示需求身份和状态。 */
   const nativeSessionRequirementRecord = (() => {
     let current = effectiveNativeSessionTaskRecord;
@@ -1807,7 +1812,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     nativeSessionRequirement,
     nativeSessionTask,
     nativeSessionTaskReadOnly,
+    nativeSessionDraftWorkItem,
     newConversationFocusRequest,
+    newConversationWorkItemId,
+    setNewConversationWorkItemId,
     optimisticTerminalTaskStatuses,
     pendingTaskStatuses,
     orderedProjects,

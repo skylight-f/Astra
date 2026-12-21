@@ -101,6 +101,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     nativeSessionRequirement,
     nativeSessionTask,
     nativeSessionTaskReadOnly,
+    nativeSessionDraftWorkItem,
     newConversationFocusRequest,
     pendingSourceWorkspaceLeaveCancelRef,
     pendingSourceWorkspaceLeaveRef,
@@ -1791,6 +1792,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           historyOnly={Boolean(selectedNativeConversation && selectedNativeConversationPresentation === 'history')}
           task={nativeSessionTask}
           requirementTask={nativeSessionRequirement}
+          newConversationWorkItem={nativeSessionDraftWorkItem}
           owner={nativeSessionOwner}
           projectTerminalAvailable={Boolean(props.commandClient && selectedProject && (!selectedNativeConversation || selectedProject.id === selectedNativeConversation.projectId) && !isManagedWorkspaceId(selectedProject.id))}
           capabilities={props.nativeConversationClient && nativeSessionOwner ? readCachedCodexConversationCapabilities(props.nativeConversationClient, nativeSessionOwner.projectId) : null}

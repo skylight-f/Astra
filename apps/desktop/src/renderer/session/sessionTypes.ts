@@ -468,6 +468,8 @@ export interface NativeModelRequestUsageObservation extends Omit<NativeNullableU
 export interface NativeUnifiedUsageSnapshot {
   conversationTotal: NativeNullableUsageBreakdown;
   turnTotal: NativeNullableUsageBreakdown;
+  /** 轮级运行时的即时上下文，缺失读数不能用整轮消耗补齐。 */
+  nativeContext?: { used: number | null; capacity: number | null };
   latestModelRequest: NativeModelRequestUsageObservation | null;
   preflightEstimate: NativeContextPreflightEstimate | null;
   latestContextCompaction: NativeContextCompactionStatus | null;

@@ -2934,7 +2934,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
     }
     if (requestedWorkItemId) {
       const workItem = tasks.getById(requestedWorkItemId);
-      if (!workItem || workItem.projectId !== project.id) throw nativeApiError('ASTRA_TASK_NOT_FOUND', 'Work item was not found in the selected project.');
+      /** 会话可关联其他项目的工作项，与既有会话归属调整保持一致。 */
+      if (!workItem) throw nativeApiError('ASTRA_TASK_NOT_FOUND', 'Work item was not found.');
       if (taskManagementStatusIsTerminal(workItem)) throw nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', 'This task is completed or cancelled. Reopen the task before starting a new conversation.');
     }
     if (body.source !== undefined && body.source !== 'code_review' && body.source !== 'delivery_conflict') throw nativeApiError('ASTRA_INVALID_CODE_REVIEW', '不支持的项目会话来源。');
@@ -3070,7 +3071,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       permissionMode,
       collaborationMode,
       projectId: project.id,
-      taskId: deliveryWorkspace?.taskId ?? null,
+      taskId: deliveryWorkspace?.taskId ?? reservation.taskId ?? null,
       executionRoot,
     });
     const segmentLifecycle = conversationExecutionCoordinator.createLifecycle({

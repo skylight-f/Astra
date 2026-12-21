@@ -1,5 +1,14 @@
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import type { EstimatedMoney } from '@astra/shared';
+import type { NativeTokenUsageSnapshot, NativeUnifiedUsageSnapshot } from './sessionTypes.js';
+
+/** 实时事件优先，重开时读取持久化快照。显式空值表示引擎未报告。 */
+export function contextUsageReading(usage: NativeTokenUsageSnapshot | null | undefined, unified: NativeUnifiedUsageSnapshot | null) {
+  if (usage?.contextUsedTokens !== undefined) return { native: true, used: usage.contextUsedTokens, capacity: usage.modelContextWindow };
+  if (unified?.nativeContext) return { native: true, ...unified.nativeContext };
+  const request = unified?.latestModelRequest;
+  return { native: false, used: request?.totalTokens ?? null, capacity: request?.contextWindow ?? null };
+}
 
 const TOKEN_USAGE_UNITS = [
   { suffix: '', divisor: 1 },

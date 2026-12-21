@@ -131,6 +131,7 @@ import type { ComposerInputHandle } from './MarkdownComposerEditor.js';
 import { conversationAttachmentIdentity, ConversationComposerAttachments } from './ConversationComposerAttachments.js';
 import { useInputSuggestion } from './useInputSuggestion.js';
 import { InputSuggestionButton } from './InputSuggestionControl.js';
+import { contextUsageReading } from './tokenUsageFormat.js';
 import { ContextUsageIndicator } from './ContextUsageIndicator.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
@@ -1193,6 +1194,8 @@ export interface SessionWorkspaceProps {
   task: SessionWorkspaceTask | null;
   /** 当前会话所属的需求；有值时顶栏显示需求归属与需求状态。 */
   requirementTask?: SessionWorkspaceTask | null;
+  /** 新建项目会话预选的工作项，可来自其他项目。 */
+  newConversationWorkItem?: SessionWorkspaceTask | null;
   owner?: SessionConversationOwner;
   projectPath?: string;
   projectTerminalAvailable?: boolean;
@@ -3185,6 +3188,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           taskBranchPrefix={props.taskBranchPrefix}
           owner={owner}
           task={props.task}
+          initialWorkItem={props.newConversationWorkItem}
           tasks={props.tasks}
           projects={props.projects}
           autoFocus={props.autoFocusNewConversation}
@@ -3349,6 +3353,8 @@ export function NewConversationComposer(props: {
   taskBranchPrefix?: string;
   owner?: SessionConversationOwner;
   task: SessionWorkspaceTask | null;
+  /** 新建项目会话预选的工作项，可来自其他项目。 */
+  initialWorkItem?: SessionWorkspaceTask | null;
   /** 当前项目的任务/需求列表；项目新建会话可直接选择需求归属。 */
   tasks?: SessionWorkspaceTask[];
   projects?: readonly Pick<ProjectRecord, 'id' | 'name' | 'localPath'>[];
@@ -3486,14 +3492,17 @@ export function NewConversationComposer(props: {
     },
     [worktreeProjectId],
   );
-  /** 新会话可选的需求列表，只包含当前项目的需求事项。 */
+  /** 选中需求后仍按项目入口创建，只在提交时附带 workItemId。 */
+  const [selectedWorkItemId, setSelectedWorkItemId] = useState(() => props.initialWorkItem?.id ?? restoredDraft?.workItemId ?? '');
+  /** 新会话可选的需求列表，只包含当前项目的需求事项；工作项分组入口预选的其他项目工作项也保留为选项。 */
   const projectRequirements = useMemo(() => {
     const projectId = props.owner?.projectId;
     if (!projectId) return [];
-    return (props.tasks ?? []).filter((task) => task.projectId === projectId && task.taskType === 'requirement' && !task.terminal);
-  }, [props.owner?.projectId, props.tasks]);
-  /** 选中需求后仍按项目入口创建，只在提交时附带 workItemId。 */
-  const [selectedWorkItemId, setSelectedWorkItemId] = useState(() => restoredDraft?.workItemId ?? '');
+    const requirements = (props.tasks ?? []).filter((task) => task.projectId === projectId && task.taskType === 'requirement' && !task.terminal);
+    const initial = props.initialWorkItem;
+    if (!initial || initial.terminal || requirements.some((task) => task.id === initial.id)) return requirements;
+    return [...requirements, initial];
+  }, [props.initialWorkItem, props.owner?.projectId, props.tasks]);
   useLayoutEffect(() => {
     if (!props.tasks) return;
     setSelectedWorkItemId((current) => (current && projectRequirements.some((task) => task.id === current) ? current : ''));
@@ -4544,7 +4553,7 @@ function SessionRuntimeDetails(props: {
   const metrics = props.state.sessionMetrics ?? props.state.snapshot?.sessionMetrics ?? null;
   const unifiedUsage = metrics?.usage ?? props.state.unifiedUsage;
   const conversationUsage = unifiedUsage?.conversationTotal ?? null;
-  const latestRequest = unifiedUsage?.latestModelRequest ?? null;
+  const contextReading = contextUsageReading(usage, unifiedUsage);
   /** ACP 只提供整轮用量，合并账本可覆盖同一会话早先的其他引擎。 */
   const usageCount = (field: 'totalTokens' | 'inputTokens' | 'outputTokens' | 'reasoningOutputTokens' | 'cachedInputTokens') =>
     usage?.reportedTokenFields ? (usage.reportedTokenFields.includes(field) ? usage.total[field] : null) : (conversationUsage?.[field] ?? usage?.total[field] ?? null);
@@ -4584,11 +4593,11 @@ function SessionRuntimeDetails(props: {
       outputTokens: runtimeFact(outputTokens, props.language === 'zh-CN' ? '暂无累计输出用量。' : 'Total output usage is unavailable.'),
       reasoningOutputTokens: runtimeFact(reasoningTokens, props.language === 'zh-CN' ? '暂无累计推理用量。' : 'Total reasoning usage is unavailable.'),
       contextTokens: runtimeFact(
-        usage?.contextUsedTokens !== undefined ? usage.contextUsedTokens : (latestRequest?.totalTokens ?? usage?.last.totalTokens ?? null),
+        contextReading.native ? contextReading.used : (contextReading.used ?? usage?.last.totalTokens ?? null),
         props.language === 'zh-CN' ? '暂无最近请求的上下文用量。' : 'Context usage for the latest request is unavailable.',
       ),
       contextWindow: runtimeFact(
-        usage?.contextUsedTokens !== undefined ? usage.modelContextWindow : (latestRequest?.contextWindow ?? usage?.modelContextWindow ?? null),
+        contextReading.native ? contextReading.capacity : (contextReading.capacity ?? usage?.modelContextWindow ?? null),
         props.language === 'zh-CN' ? '尚未读取到模型可处理的最大长度。' : 'The model’s maximum context length is unavailable.',
       ),
       cacheHitRate: runtimeFact(cacheHitRate, props.language === 'zh-CN' ? '暂无缓存使用比例。' : 'The cache usage ratio is unavailable.'),

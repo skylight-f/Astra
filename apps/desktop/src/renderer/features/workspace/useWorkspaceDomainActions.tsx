@@ -258,6 +258,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setNativeLegacyMessageError,
     setNativeLegacyMessageLoadState,
     setNewConversationFocusRequest,
+    setNewConversationWorkItemId,
     setOptimisticTerminalTaskStatuses,
     setPendingTaskStatuses,
     setPendingProjectDeleteId,
@@ -2491,7 +2492,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           setConversationDraftOpen(false);
         },
         refresh: async (acceptedProjectId) => {
-          if (acceptedTaskId) await refreshNativeConversationChoices(acceptedTaskId);
+          /** 工作项可能属于其他项目；按会话所属项目的完整分组刷新，保留跨项目工作项下的全部会话。 */
+          if (acceptedTaskId) await reconcileNativeConversationProjectSnapshot(acceptedProjectId);
           else await refreshNativeProjectConversationChoices(acceptedProjectId);
         },
       });
@@ -2558,6 +2560,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       setTaskDetailPaneTaskId(undefined);
       setTaskSearchQuery('');
       setTaskTagFilter('');
+      setNewConversationWorkItemId(undefined);
       setTaskDetail(undefined);
       if (typeof window !== 'undefined') {
         window.history.replaceState(null, '', '#project-sessions');
@@ -2572,13 +2575,16 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
    * 在指定工作项（任务/需求/bug）下新建普通会话：选中该工作项并打开草稿，
    * 由会话页 composer 走原生任务会话入口创建，关联到该工作项。
    * 不再走「推送任务」弹窗，也不注入任务正文作为首条消息。
+   * 工作项分组显示在当前项目的会话列表中且工作项属于其他项目时，
+   * 保持当前项目，由项目入口创建会话并直接关联该工作项。
    */
-  function startWorkItemConversation(workItemId: string): void {
+  function startWorkItemConversation(workItemId: string, options?: { keepCurrentProject?: boolean }): void {
     const workItem = snapshot.tasks.find((candidate) => candidate.id === workItemId);
     if (!workItem) return;
+    const keepCurrentProject = Boolean(options?.keepCurrentProject && activeProjectIdRef.current && activeProjectIdRef.current !== workItem.projectId);
     void runAfterWorkspaceLeave(async () => {
       /** 工作项可能属于其他项目；任务会话在服务端按工作项所属项目创建，这里同步切换当前项目。 */
-      if (activeProjectIdRef.current !== workItem.projectId) {
+      if (!keepCurrentProject && activeProjectIdRef.current !== workItem.projectId) {
         const workItemProject = snapshot.projects.find((candidate) => candidate.id === workItem.projectId);
         if (workItemProject) {
           activeProjectIdRef.current = workItemProject.id;
@@ -2597,8 +2603,16 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       setConversationDrawer(undefined);
       setTaskSearchQuery('');
       setTaskTagFilter('');
-      /** composer 草稿据此绑定到该工作项；不展开工作项详情侧栏。 */
-      setTaskDetail(workItem);
+      if (keepCurrentProject) {
+        /** composer 走项目入口并在提交时附带该工作项，不切换当前项目。 */
+        setNewConversationWorkItemId(workItem.id);
+        setTaskDetail(undefined);
+        setTaskDetailPaneTaskId(undefined);
+      } else {
+        /** composer 草稿据此绑定到该工作项；不展开工作项详情侧栏。 */
+        setNewConversationWorkItemId(undefined);
+        setTaskDetail(workItem);
+      }
       if (typeof window !== 'undefined') {
         window.history.replaceState(null, '', '#project-sessions');
       }

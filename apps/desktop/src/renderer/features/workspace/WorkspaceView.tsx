@@ -1513,7 +1513,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           onPrepareConversation={state.prioritizeConversation}
           onBatchConversations={props.nativeConversationClient ? changeConversations : undefined}
           onArchiveConversation={props.nativeConversationClient ? archiveConversation : undefined}
-          onStartWorkItemConversation={startWorkItemConversation}
+          onStartWorkItemConversation={(workItemId) => startWorkItemConversation(workItemId, { keepCurrentProject: true })}
           onCompleteTask={props.onUpdateTaskManagementStatus ? completeSidebarTask : undefined}
           onRenameConversation={props.nativeConversationClient ? renameConversation : undefined}
           onAssignWorkItem={props.nativeConversationClient ? assignConversationWorkItem : undefined}

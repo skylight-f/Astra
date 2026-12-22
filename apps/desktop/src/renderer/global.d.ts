@@ -62,7 +62,7 @@ type TaskInputResourceBridge = {
 
 declare global {
   interface AstraDataStorageCategory {
-    key: 'updateDownloads' | 'skillSnapshots' | 'artifacts' | 'providers' | 'database' | 'localData' | 'electron' | 'commandLedger' | 'other';
+    key: 'updateDownloads' | 'skillSnapshots' | 'artifacts' | 'providers' | 'database' | 'backups' | 'localData' | 'electron' | 'commandLedger' | 'other';
     bytes: number;
     allocatedBytes: number;
     files: number;
@@ -81,7 +81,7 @@ declare global {
   interface AstraDataCleanupCandidate {
     path: string;
     relativePath: string;
-    kind: 'updateDownload' | 'skillSnapshot';
+    kind: 'updateDownload' | 'skillSnapshot' | 'backup';
     bytes: number;
     files: number;
     reason: string;

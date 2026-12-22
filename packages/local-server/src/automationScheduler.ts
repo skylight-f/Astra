@@ -63,6 +63,25 @@ export interface AutomationScheduler {
   close(): Promise<void>;
 }
 
+/** 每次发送独立核对，另一条成功回执不能掩盖失败或尚未确认的外部动作。 */
+export function robotDeliveryOutcome({ calls, reply }: ReturnType<AutomationRunRepository['readRobotDelivery']>) {
+  const receipts = new Map(calls.map((call) => [call.callId, call]));
+  let failed = false;
+  for (const call of receipts.values()) {
+    if (call.phase === 'started' || /(?:TIMEOUT|RESULT_UNKNOWN|CONNECT_FAILED)$/u.test(call.errorCode ?? '')) return 'unknown';
+    if (call.phase !== 'completed' || call.success !== 1) failed = true;
+  }
+  if (failed) return 'failed';
+  if (receipts.size) return 'sent';
+  // 工具未加载或调用前即被拒绝时没有审计回执，只识别本轮明确的交付结论。
+  const text = reply.replace(/[*_`]/gu, '');
+  if (/(?:无需|不需要|无须|不必)(?:再)?(?:发送|提醒|通知)|已报静默|已报备.{0,12}(?:静默|未发送)/u.test(text) && !/机器人发送(?:失败|结果未知)/u.test(text)) return 'not_required';
+  if (/(?:机器人|提醒|消息|通知|发送).{0,12}(?:结果未知|未能确认|无法确认)|(?:已成功发送|发送成功|已发送(?:群消息|提醒|通知))/u.test(text)) return 'unknown';
+  if (/(?:未能|无法|没有|未成功|未实际)发送|(?:应发|应提醒|机器人|群消息|通知|提醒).{0,8}未发送|发送(?:结果[（(：: ]*)?(?:失败|未成功)|(?:提醒|群消息|通知)未发出|astrarobot[. ]?send.{0,24}(?:不可用|未提供|未注入)/iu.test(text))
+    return 'failed';
+  return 'not_required';
+}
+
 const interactionConversationStages = new Set(['waiting_user', 'waiting_approval', 'paused', 'archived']);
 
 /** 排队中的提交不继承前一轮的审批，等待交互也不结束当前运行。 */
@@ -266,12 +285,12 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
     }
   }
 
-  function markOutcomeUnknown(run: AutomationRunRecord, message: string): void {
+  function markOutcomeUnknown(run: AutomationRunRecord, message: string, code = 'ASTRA_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN'): void {
     /** 已记为未知的运行只等待新结果，避免重复通知或再次暂停规则。 */
     if (run.status === 'outcome_unknown') return;
     // 结果未知时暂停后续调度，避免旧操作仍在执行而新队列继续产生副作用。
     if (options.tasks.getById(run.automationId)) options.tasks.setStatus(run.automationId, 'paused');
-    options.runs.setTerminal(run.id, 'outcome_unknown', 'ASTRA_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN', message);
+    options.runs.setTerminal(run.id, 'outcome_unknown', code, message);
     options.publish('automation.run.terminal', { automationId: run.automationId, runId: run.id, projectId: run.projectId, status: 'outcome_unknown', unread: true });
   }
 
@@ -357,7 +376,14 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
       }
       const status = automationConversationStatus(submission, conversation);
       if (status === 'failed') settle(run, status, 'ASTRA_AUTOMATION_DISPATCH_PROVIDER_FAILED', '模型运行失败。');
-      else if (status === 'succeeded' || status === 'cancelled') settle(run, status);
+      else if (status === 'succeeded') {
+        const prompt = options.tasks.getRevision(run.automationRevisionId)?.snapshot.prompt ?? '';
+        const evidence = submission.providerTurnId ? options.runs.readRobotDelivery(run.conversationId, submission.providerTurnId, submission.createdAt) : null;
+        const delivery = evidence && (evidence.calls.length || /astra_robot[._]send/iu.test(prompt)) ? robotDeliveryOutcome(evidence) : null;
+        if (delivery === 'unknown') markOutcomeUnknown(run, '机器人发送结果无法确认，请核对群消息后再恢复自动化，避免重复发送。', 'ASTRA_AUTOMATION_ROBOT_OUTCOME_UNKNOWN');
+        else if (delivery === 'failed') settle(run, 'failed', 'ASTRA_AUTOMATION_ROBOT_SEND_FAILED', '机器人消息发送失败，请查看本轮会话并检查机器人配置。');
+        else settle(run, status);
+      } else if (status === 'cancelled') settle(run, status);
       else {
         const waiting = status === 'waiting_input';
         if (waiting === (run.errorCode === automationInteractionRequiredCode)) continue;

@@ -10,6 +10,11 @@ export function createAutomationConversationDispatch(execute: ConversationOperat
     const event = run.sourceEvent;
     const context = [
       '这是自动化规则的一次执行。仅执行本轮指令，不重复执行历史轮次，不将历史确认作为本次授权，不自行创建或修改规则。',
+      ...(/astra_robot[._]send/iu.test(snapshot.prompt)
+        ? [
+            'astra_robot.send 对应本轮注册的 astra_robot_send（MCP 名称可能带服务器前缀）。仅按用户条件发送。应发送但工具不可用或调用失败时，明确回复“机器人发送失败”；结果无法确认时回复“机器人发送结果未知”，不要自动重发。无需发送时遵守用户的静默要求。',
+          ]
+        : []),
       '自动化名称：' + snapshot.name,
       '计划触发时间：' + run.scheduledAt + '，规则时区：' + snapshot.timezone,
       ...(event ? ['来源事件：' + JSON.stringify({ projectId: event.projectId, taskId: event.taskId, eventType: event.eventType })] : []),

@@ -101,11 +101,11 @@ function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; bra
   /** 多仓异名时优先显示分支名，完整的仓库映射可悬停查看。 */
   const value = copyableBranch ?? (props.branches?.some((entry) => entry.branch) ? props.branches.map((entry) => `${entry.branch ?? (props.zh ? '未记录' : 'Not recorded')} (${entry.repositoryRelativePath})`).join(' · ') : props.emptyLabel);
   return (
-    <div className="session-quick-actions-row is-static session-quick-actions-branch">
+    <div className="session-quick-actions-row is-static session-quick-actions-branch" data-icon-tooltip={value}>
       <WorkspaceIcon name={props.kind === 'source' ? 'sourceBranch' : 'branch'} />
       <span className="session-quick-actions-copy">
         <small>{label}</small>
-        <strong title={value}>{value}</strong>
+        <strong>{value}</strong>
       </span>
       {copyableBranch ? <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<WorkspaceIcon name="copy" />} /> : null}
     </div>

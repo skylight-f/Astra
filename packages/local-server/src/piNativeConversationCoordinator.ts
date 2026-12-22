@@ -100,7 +100,7 @@ import type { AstraConversationPluginRuntime, AstraPluginConversationPreparation
 import { emitPluginCompactionHook } from './codexConversationDispatchContext.js';
 import { createAstraPluginMcpApprovalEvidence, type AstraPluginDynamicTool, type AstraPluginMcpApprovalSource } from './astraPluginMcpBroker.js';
 import { pluginDispatchHookWaitLimitMs } from './astraPluginHookRuntime.js';
-import { createAstraToolBroker, isAstraNativeToolMutation, resolveAstraNativeToolName, type AstraToolAuditEvent } from './astraToolRegistry.js';
+import { createAstraToolBroker, isAstraNativeToolMutation, resolveAstraNativeToolName, type AstraToolAuditEvent, type AstraNativeToolNamespace } from './astraToolRegistry.js';
 import type { AcpNativeToolGateway } from './acpNativeToolGateway.js';
 import { searchPiWorkspace } from './piWorkspaceSearch.js';
 import { resolveConversationToolPath } from './conversationToolPolicy.js';
@@ -222,7 +222,7 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   executeSubagentTool: ReturnType<typeof createConversationApplicationOperations>['executeSubagentTool'];
   stopSubagents(conversationId: string): Promise<void>;
   browserAutomation?: BrowserAutomationPort;
-  /** ACP 会话通过本机 MCP 端点获得 Astra Computer Use；未提供时不声明额外工具。 */
+  /** ACP 会话通过本机 MCP 端点获得 Astra 原生工具；未提供时不声明额外工具。 */
   acpNativeToolGateway?: AcpNativeToolGateway;
   /** 与 Codex 共用操作模型委派入口。 */
   automationAgents?: Pick<BrowserAutomationPort, 'invoke'>;
@@ -427,17 +427,18 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents || options.robotTools
       ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents, robotTools: options.robotTools })
       : undefined;
-  /** ACP 原生供应商通过会话专属 MCP 端点拿到同一套 Astra Computer Use 工具。 */
+  /** ACP 原生供应商通过会话专属 MCP 端点拿到同一套 Astra 原生工具 工具。 */
   const acpNativeToolProvider =
     isAcpAgentKind(runtimeKind) && astraToolBroker && options.acpNativeToolGateway
       ? {
           issue({ getRunId }: { getRunId: (nativeSessionId: string) => string | null }) {
             return options.acpNativeToolGateway!.issue({
+              registry: astraToolBroker.registry,
               invoke: (nativeSessionId, call) => {
                 const runId = getRunId(nativeSessionId);
                 if (!runId) {
                   return Promise.resolve({
-                    text: JSON.stringify({ code: 'ASTRA_PI_RUN_NOT_ACTIVE', message: 'Astra Computer Use 只能在当前活动轮次中调用。' }),
+                    text: JSON.stringify({ code: 'ASTRA_PI_RUN_NOT_ACTIVE', message: 'Astra 原生工具 只能在当前活动轮次中调用。' }),
                     isError: true,
                   });
                 }
@@ -2777,6 +2778,51 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     });
   }
 
+  /** 所有 SDK 和 ACP 入口均使用原轮次身份，自动化变更与员工指派必须经同一审批。 */
+  async function invokeRegisteredTool(context: PiConversationContext, activeRun: PiRunContext, nativeTool: { namespace: AstraNativeToolNamespace; tool: string }, request: PiAstraToolRequest): Promise<PiAstraToolResult> {
+    if (nativeTool.namespace !== 'astra_work' && context.permissionMode === 'read-only' && isAstraNativeToolMutation(nativeTool.namespace, nativeTool.tool, request.args)) {
+      throw piError('ASTRA_PI_TOOL_READ_ONLY', '当前轮次为只读模式，已拒绝该工具的写入操作。');
+    }
+    if (nativeTool.namespace === 'astra_conversation' && ['automation_create', 'automation_update'].includes(nativeTool.tool)) {
+      const response = await requestInteraction(context, request, 'command', { ...automationChangeApproval(request.toolCallId, nativeTool.tool, request.args), availableDecisions: ['accept', 'decline', 'cancel'] });
+      if (!readApprovalDecision(response)) throw piError('ASTRA_AUTOMATION_CHANGE_DECLINED', '未确认本次自动化变更。');
+    }
+    // 员工指派复用当前会话审批，但不能由自动权限审查代替用户决定。
+    if (nativeTool.namespace === 'astra_work' && nativeTool.tool === 'assign') {
+      const response = await requestInteraction(context, request, 'command', {
+        ...taskWorkAssignmentApproval(request.toolCallId, request.args),
+        availableDecisions: ['accept', 'decline', 'cancel'],
+      });
+      if (!readApprovalDecision(response)) throw piError('ASTRA_TASK_DISCUSSION_ASSIGNMENT_DECLINED', '用户未确认数字员工指派。请继续在当前会话处理原请求。');
+    }
+    if (runs.get(request.nativeRunId) !== activeRun || interruptedRuns.has(activeRun.providerTurnId) || request.signal?.aborted) throw piError('ASTRA_PI_RUN_NOT_ACTIVE', '本轮已结束，未执行工具。');
+    // 与 Codex 共用原生宿主的全局开关，不按本轮输入框标签重复授权。
+    const result = await astraToolBroker!.invokePi({
+      conversationId: context.conversationId,
+      threadId: request.session.nativeSessionId,
+      turnId: activeRun.providerTurnId,
+      callId: request.toolCallId,
+      toolName: request.toolName,
+      arguments: request.args,
+    });
+    const contentItems = result.contentItems.flatMap<PiAstraToolContentItem>((item) => {
+      if (item.type === 'inputText') return [{ type: 'text', text: item.text }];
+      const parsed = parseImageDataUrl(item.imageUrl);
+      return parsed ? [{ type: 'image', data: parsed.data, mimeType: parsed.mimeType }] : [{ type: 'text', text: 'Astra 工具返回了 Provider 无法序列化的图片引用。' }];
+    });
+    const text =
+      result.contentItems
+        .filter((item): item is Extract<(typeof result.contentItems)[number], { type: 'inputText' }> => item.type === 'inputText')
+        .map((item) => item.text)
+        .join('\n') || 'Astra 原生工具返回了图片结果。';
+    return {
+      text,
+      contentItems,
+      details: { namespace: nativeTool.namespace, tool: nativeTool.tool },
+      isError: !result.success,
+    };
+  }
+
   /** ACP 原生工具调用复用 Pi 的原生注册表和轮次边界，不把旧轮次调用挂到新会话。 */
   async function invokeAcpNativeTool(input: { nativeSessionId: string; runId: string; toolName: string; arguments: Record<string, unknown>; callId: string }): Promise<PiAstraToolResult> {
     const nativeTool = astraToolBroker?.registry.resolvePiTool(input.toolName) ?? null;
@@ -2784,31 +2830,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const context = contexts.get(input.nativeSessionId);
     const run = runs.get(input.runId);
     if (!context || !run || run.providerThreadId !== input.nativeSessionId) {
-      return { text: JSON.stringify({ code: 'ASTRA_PI_RUN_NOT_ACTIVE', message: 'Astra Computer Use 没有对应的活动轮次，未执行。' }), isError: true };
-    }
-    if (nativeTool.namespace !== 'astra_work' && context.permissionMode === 'read-only' && isAstraNativeToolMutation(nativeTool.namespace, nativeTool.tool, input.arguments)) {
-      return { text: JSON.stringify({ code: 'ASTRA_PI_TOOL_READ_ONLY', message: '当前轮次为只读模式，已拒绝该工具的写入操作。' }), isError: true };
+      return { text: JSON.stringify({ code: 'ASTRA_PI_RUN_NOT_ACTIVE', message: 'Astra 原生工具 没有对应的活动轮次，未执行。' }), isError: true };
     }
     try {
-      const result = await astraToolBroker!.invokePi({
-        conversationId: context.conversationId,
-        threadId: input.nativeSessionId,
-        turnId: run.providerTurnId,
-        callId: input.callId,
+      return await invokeRegisteredTool(context, run, nativeTool, {
+        requestId: input.callId,
+        toolCallId: input.callId,
+        session: context.session,
+        nativeRunId: input.runId,
         toolName: input.toolName,
-        arguments: input.arguments,
+        args: input.arguments,
       });
-      const contentItems = result.contentItems.flatMap<PiAstraToolContentItem>((item) => {
-        if (item.type === 'inputText') return [{ type: 'text', text: item.text }];
-        const parsed = parseImageDataUrl(item.imageUrl);
-        return parsed ? [{ type: 'image', data: parsed.data, mimeType: parsed.mimeType }] : [{ type: 'text', text: 'Astra 工具返回了 Provider 无法序列化的图片引用。' }];
-      });
-      const text =
-        result.contentItems
-          .filter((item): item is Extract<(typeof result.contentItems)[number], { type: 'inputText' }> => item.type === 'inputText')
-          .map((item) => item.text)
-          .join('\n') || 'Astra 原生工具返回了图片结果。';
-      return { text, contentItems, details: { namespace: nativeTool.namespace, tool: nativeTool.tool }, isError: !result.success };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { text: JSON.stringify({ code: 'ASTRA_NATIVE_TOOL_FAILED', message: message.slice(0, 1800) }), isError: true };
@@ -3032,50 +3064,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       if (pluginTool) return executePluginTool(context, request, pluginTool);
     }
     const nativeTool = astraToolBroker?.registry.resolvePiTool(request.toolName) ?? null;
-    if (nativeTool) {
-      const activeRun = [...runs.values()].reverse().find((candidate) => candidate.providerThreadId === request.session.nativeSessionId);
-      if (!activeRun) throw piError('ASTRA_PI_RUN_NOT_ACTIVE', 'Pi 原生工具没有对应的活动轮次。');
-      if (nativeTool.namespace !== 'astra_work' && context.permissionMode === 'read-only' && isAstraNativeToolMutation(nativeTool.namespace, nativeTool.tool, request.args)) {
-        throw piError('ASTRA_PI_TOOL_READ_ONLY', '当前轮次为只读模式，已拒绝该工具的写入操作。');
-      }
-      if (nativeTool.namespace === 'astra_conversation' && ['automation_create', 'automation_update'].includes(nativeTool.tool)) {
-        const response = await requestInteraction(context, request, 'command', { ...automationChangeApproval(request.toolCallId, nativeTool.tool, request.args), availableDecisions: ['accept', 'decline', 'cancel'] });
-        if (!readApprovalDecision(response)) throw piError('ASTRA_AUTOMATION_CHANGE_DECLINED', '未确认本次自动化变更。');
-      }
-      // 员工指派复用当前会话审批，但不能由自动权限审查代替用户决定。
-      if (nativeTool.namespace === 'astra_work' && nativeTool.tool === 'assign') {
-        const response = await requestInteraction(context, request, 'command', {
-          ...taskWorkAssignmentApproval(request.toolCallId, request.args),
-          availableDecisions: ['accept', 'decline', 'cancel'],
-        });
-        if (!readApprovalDecision(response)) throw piError('ASTRA_TASK_DISCUSSION_ASSIGNMENT_DECLINED', '用户未确认数字员工指派。请继续在当前会话处理原请求。');
-      }
-      // 与 Codex 共用原生宿主的全局开关，不按本轮输入框标签重复授权。
-      const result = await astraToolBroker!.invokePi({
-        conversationId: context.conversationId,
-        threadId: request.session.nativeSessionId,
-        turnId: activeRun.providerTurnId,
-        callId: request.toolCallId,
-        toolName: request.toolName,
-        arguments: request.args,
-      });
-      const contentItems = result.contentItems.flatMap<PiAstraToolContentItem>((item) => {
-        if (item.type === 'inputText') return [{ type: 'text', text: item.text }];
-        const parsed = parseImageDataUrl(item.imageUrl);
-        return parsed ? [{ type: 'image', data: parsed.data, mimeType: parsed.mimeType }] : [{ type: 'text', text: 'Astra 工具返回了 Provider 无法序列化的图片引用。' }];
-      });
-      const text =
-        result.contentItems
-          .filter((item): item is Extract<(typeof result.contentItems)[number], { type: 'inputText' }> => item.type === 'inputText')
-          .map((item) => item.text)
-          .join('\n') || 'Astra 原生工具返回了图片结果。';
-      return {
-        text,
-        contentItems,
-        details: { namespace: nativeTool.namespace, tool: nativeTool.tool },
-        isError: !result.success,
-      };
-    }
+    if (nativeTool) return invokeRegisteredTool(context, activeRun, nativeTool, request);
     if (request.toolName === 'bash') {
       const command = stringArg(request.args.command, '命令');
       const escalated = request.args.sandbox_permissions === 'require_escalated';

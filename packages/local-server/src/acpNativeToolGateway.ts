@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import type { AcpMcpServerConfig, AcpMcpToolBinding, AcpMcpToolCall, PiAstraToolResult } from '@astra/ai-runtime';
-import { astraComputerDynamicTools } from './computerDynamicTools.js';
+import type { AstraToolRegistry } from './astraToolRegistry.js';
 
 const mcpProtocolFallbackVersion = '2025-03-26';
 const astraMcpServerName = 'astra';
@@ -10,6 +10,7 @@ const astraMcpServerName = 'astra';
 const acpMcpStdioBridgePath = fileURLToPath(new URL('./acpMcpStdioBridge.js', import.meta.url));
 
 interface AcpNativeToolEndpoint {
+  tools: ReturnType<typeof acpMcpTools>;
   token: string;
   nativeSessionId: string | null;
   invoke: (nativeSessionId: string, call: AcpMcpToolCall) => Promise<PiAstraToolResult>;
@@ -17,21 +18,20 @@ interface AcpNativeToolEndpoint {
 
 export interface AcpNativeToolGateway {
   /** 为一次 ACP session/new 或 session/load 签发专属令牌与 MCP 配置。 */
-  issue(input: { invoke: AcpNativeToolEndpoint['invoke'] }): AcpMcpToolBinding;
+  issue(input: { registry: AstraToolRegistry; invoke: AcpNativeToolEndpoint['invoke'] }): AcpMcpToolBinding;
   /** 注册仅凭会话令牌访问的本机 MCP 入口；路径不属于本地 API 的 Bearer 鉴权范围。 */
   registerRoute(server: FastifyInstance): void;
   close(): void;
 }
 
-/** Astra Computer Use 的 ACP MCP 网关：只暴露后台窗口工具，并绑定到具体原生会话。 */
+/** ACP MCP 网关按会话暴露已注册的原生工具，并绑定到具体原生会话。 */
 export function createAcpNativeToolGateway(options: { baseUrl: () => string | null; serverVersion?: string }): AcpNativeToolGateway {
   const endpoints = new Map<string, AcpNativeToolEndpoint>();
-  const tools = astraComputerMcpTools();
   const serverVersion = options.serverVersion?.trim() || '0.0.0';
 
-  function issue(input: { invoke: AcpNativeToolEndpoint['invoke'] }): AcpMcpToolBinding {
+  function issue(input: { registry: AstraToolRegistry; invoke: AcpNativeToolEndpoint['invoke'] }): AcpMcpToolBinding {
     const token = randomBytes(32).toString('base64url');
-    const endpoint: AcpNativeToolEndpoint = { token, nativeSessionId: null, invoke: input.invoke };
+    const endpoint: AcpNativeToolEndpoint = { token, tools: acpMcpTools(input.registry), nativeSessionId: null, invoke: input.invoke };
     endpoints.set(token, endpoint);
     const baseUrl = options.baseUrl();
     const mcpServers: AcpMcpServerConfig[] = baseUrl
@@ -125,6 +125,7 @@ export function createAcpNativeToolGateway(options: { baseUrl: () => string | nu
   }
 
   async function handleMcpRequest(endpoint: AcpNativeToolEndpoint, method: string, params: Record<string, unknown>): Promise<unknown> {
+    const { tools } = endpoint;
     if (method === 'initialize') {
       return {
         protocolVersion: typeof params.protocolVersion === 'string' && params.protocolVersion.trim() ? params.protocolVersion : mcpProtocolFallbackVersion,
@@ -137,7 +138,7 @@ export function createAcpNativeToolGateway(options: { baseUrl: () => string | nu
     if (method === 'tools/list') return { tools: tools.tools };
     if (method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : '';
-      if (!toolName || !tools.toolNames.has(toolName)) throw Object.assign(new Error(`Astra Computer Use 工具不存在：${toolName || '<empty>'}`), { code: -32602 });
+      if (!toolName || !tools.toolNames.has(toolName)) throw Object.assign(new Error(`Astra MCP 工具不存在：${toolName || '<empty>'}`), { code: -32602 });
       if (!endpoint.nativeSessionId) throw Object.assign(new Error('Astra MCP 会话尚未绑定到原生会话。'), { code: -32602 });
       const args = record(params.arguments);
       const callId = `acp-mcp:${randomUUID()}`;
@@ -151,21 +152,22 @@ export function createAcpNativeToolGateway(options: { baseUrl: () => string | nu
   return { issue, registerRoute, close: () => endpoints.clear() };
 }
 
-function astraComputerMcpTools(): {
-  instructions: string;
-  tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown>; _meta: Record<string, unknown> }>;
-  toolNames: Set<string>;
-} {
-  const namespace = astraComputerDynamicTools().find((spec) => spec.type === 'namespace' && spec.name === 'astra_computer');
-  if (!namespace || namespace.type !== 'namespace') return { instructions: '', tools: [], toolNames: new Set() };
-  const tools = namespace.tools.map((tool) => ({
-    name: `${namespace.name}_${tool.name}`,
-    description: `${namespace.description}\n\n${tool.description}`,
-    inputSchema: record(tool.inputSchema),
-    // Antigravity 与 CodeBuddy 都会延迟加载 MCP 工具；Astra 原生操作需直接进入模型工具面。
-    _meta: { 'antigravity/alwaysLoad': true, alwaysLoad: true },
-  }));
-  return { instructions: namespace.description, tools, toolNames: new Set(tools.map((tool) => tool.name)) };
+function acpMcpTools(registry: AstraToolRegistry) {
+  const instructions: string[] = [];
+  const tools = registry.codexTools.flatMap((namespace) => {
+    if (namespace.type !== 'namespace') return [];
+    instructions.push(namespace.description);
+    return namespace.tools
+      .filter((tool) => registry.resolvePiTool(`${namespace.name}_${tool.name}`))
+      .map((tool) => ({
+        name: `${namespace.name}_${tool.name}`,
+        description: `${namespace.description}\n\n${tool.description}`,
+        inputSchema: record(tool.inputSchema),
+        // Antigravity 与 CodeBuddy 默认延迟加载 MCP 工具。
+        _meta: { 'antigravity/alwaysLoad': true, alwaysLoad: true },
+      }));
+  });
+  return { instructions: instructions.join('\n'), tools, toolNames: new Set(tools.map((tool) => tool.name)) };
 }
 
 function mcpContent(result: PiAstraToolResult): Array<Record<string, unknown>> {

@@ -6,8 +6,8 @@ interface StorageAnalysisPaneProps {
   language: 'zh-CN' | 'en-US';
 }
 
-/** 清理候选的两种类别；数据库整理单独走「下次启动整理」，不走文件删除。 */
-type ReleaseKind = 'updateDownload' | 'skillSnapshot';
+/** 清理候选的类别；数据库整理单独走「下次启动整理」，不走文件删除。 */
+type ReleaseKind = 'updateDownload' | 'skillSnapshot' | 'backup';
 
 interface ReleaseTarget {
   kind: ReleaseKind;
@@ -36,6 +36,7 @@ const copy = {
       artifacts: '会话附件与产物',
       providers: 'Provider 原生数据',
       database: '主数据库',
+      backups: '备份',
       localData: '本地配置与日志',
       electron: 'Electron 资料',
       commandLedger: '主命令账本',
@@ -45,6 +46,7 @@ const copy = {
     analyzingCandidates: '检查中…',
     emptyUpdate: '没有可安全清理的旧版本更新包。',
     emptySnapshot: '没有未被引用的 Skill 快照。',
+    emptyBackup: '没有可安全清理的数据库备份。',
     errorCandidates: '分析清理候选失败。',
     cleanupTitle: '确认清理',
     cleanupDescription: (bytes: string, count: number, label: string) => `将删除 ${count} 项、约 ${bytes} 的${label}。删除后不可恢复，最新版本的更新包会被保留。`,
@@ -80,6 +82,7 @@ const copy = {
       artifacts: 'Conversation attachments & artifacts',
       providers: 'Provider native data',
       database: 'Main database',
+      backups: 'Backups',
       localData: 'Local config & logs',
       electron: 'Electron profile',
       commandLedger: 'Main command ledger',
@@ -89,6 +92,7 @@ const copy = {
     analyzingCandidates: 'Checking…',
     emptyUpdate: 'No old update packages can be safely cleaned.',
     emptySnapshot: 'No unreferenced skill snapshots.',
+    emptyBackup: 'No database backups can be safely cleaned.',
     errorCandidates: 'Failed to analyze cleanup candidates.',
     cleanupTitle: 'Confirm cleanup',
     cleanupDescription: (bytes: string, count: number, label: string) => `This removes ${count} ${label} item(s), about ${bytes}. The operation cannot be undone. The latest update package is kept.`,
@@ -179,12 +183,12 @@ export function StorageAnalysisPane(props: StorageAnalysisPaneProps) {
       const plan = await window.astra.getDataStorageCleanupPlan();
       const candidates = plan.candidates.filter((candidate) => candidate.kind === kind);
       if (candidates.length === 0) {
-        setResult(kind === 'updateDownload' ? text.emptyUpdate : text.emptySnapshot);
+        setResult(kind === 'updateDownload' ? text.emptyUpdate : kind === 'skillSnapshot' ? text.emptySnapshot : text.emptyBackup);
         return;
       }
       setReleaseTarget({
         kind,
-        label: kind === 'updateDownload' ? text.categories.updateDownloads : text.categories.skillSnapshots,
+        label: kind === 'updateDownload' ? text.categories.updateDownloads : kind === 'skillSnapshot' ? text.categories.skillSnapshots : text.categories.backups,
         token: plan.confirmationToken,
         paths: candidates.map((candidate) => candidate.path),
         bytes: candidates.reduce((sum, candidate) => sum + candidate.bytes, 0),
@@ -240,14 +244,14 @@ export function StorageAnalysisPane(props: StorageAnalysisPaneProps) {
   /** 真实可释放量来自清理计划候选，而不是整个类别大小。 */
   function reclaimableBytes(category: AstraDataStorageCategory): number {
     if (!cleanupPlan) return 0;
-    const kind: ReleaseKind | null = category.key === 'updateDownloads' ? 'updateDownload' : category.key === 'skillSnapshots' ? 'skillSnapshot' : null;
+    const kind: ReleaseKind | null = category.key === 'updateDownloads' ? 'updateDownload' : category.key === 'skillSnapshots' ? 'skillSnapshot' : category.key === 'backups' ? 'backup' : null;
     if (!kind) return 0;
     return cleanupPlan.candidates.filter((candidate) => candidate.kind === kind).reduce((sum, candidate) => sum + candidate.bytes, 0);
   }
 
   function releaseCell(category: AstraDataStorageCategory & { label: string }): ReactNode {
-    if (category.key === 'updateDownloads' || category.key === 'skillSnapshots') {
-      const kind: ReleaseKind = category.key === 'updateDownloads' ? 'updateDownload' : 'skillSnapshot';
+    if (category.key === 'updateDownloads' || category.key === 'skillSnapshots' || category.key === 'backups') {
+      const kind: ReleaseKind = category.key === 'updateDownloads' ? 'updateDownload' : category.key === 'skillSnapshots' ? 'skillSnapshot' : 'backup';
       const bytes = reclaimableBytes(category);
       if (bytes <= 0) return <span>—</span>;
       return (

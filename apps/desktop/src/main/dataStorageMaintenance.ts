@@ -11,7 +11,7 @@ import { compareSemverLike } from '@astra/local-server/release-core';
  * 只读分析不写盘，清理沿用离线维护的作用域、租约和审计约定。
  */
 
-export type DataStorageCategoryKey = 'updateDownloads' | 'skillSnapshots' | 'artifacts' | 'providers' | 'database' | 'localData' | 'electron' | 'commandLedger' | 'other';
+export type DataStorageCategoryKey = 'updateDownloads' | 'skillSnapshots' | 'artifacts' | 'providers' | 'database' | 'backups' | 'localData' | 'electron' | 'commandLedger' | 'other';
 
 export interface DataStorageCategory {
   key: DataStorageCategoryKey;
@@ -37,7 +37,7 @@ export interface DataStorageUsage {
   scannedAt: string;
 }
 
-export type CleanupCandidateKind = 'updateDownload' | 'skillSnapshot';
+export type CleanupCandidateKind = 'updateDownload' | 'skillSnapshot' | 'backup';
 
 export interface CleanupCandidate {
   path: string;
@@ -96,7 +96,8 @@ const analysisCacheTtlMs = 60_000;
 const freeSpaceReserveBytes = 512 * 1024 * 1024;
 const skillSnapshotPattern = /^[a-f0-9]{64}$/u;
 const updateVersionPattern = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/u;
-const categoryKeys: DataStorageCategoryKey[] = ['updateDownloads', 'skillSnapshots', 'artifacts', 'providers', 'database', 'localData', 'electron', 'commandLedger', 'other'];
+const categoryKeys: DataStorageCategoryKey[] = ['updateDownloads', 'skillSnapshots', 'artifacts', 'providers', 'database', 'backups', 'localData', 'electron', 'commandLedger', 'other'];
+const backupFilePattern = /\.(?:db|bak)$/iu;
 
 let cachedAnalysis: { root: string; expiresAt: number; value: DataStorageUsage } | null = null;
 
@@ -162,7 +163,7 @@ function categoryFor(relativePath: string, layout: AstraDataLayout): DataStorage
   if (top === 'runtime') return parts[1] === 'updates' && parts[2] === 'downloads' ? 'updateDownloads' : 'other';
   if (top === 'artifacts') return parts[1] === 'skill-resources' ? 'skillSnapshots' : 'artifacts';
   if (top === 'providers' || top === 'tool-runtimes' || top === 'antigravity' || top === 'codebuddy' || top === 'doubao' || top === 'copilot') return 'providers';
-  if (top === 'backups' && parts[1] === 'database') return 'database';
+  if (top === 'backups') return 'backups';
   if (top === 'data') {
     const databaseName = basename(layout.database);
     const isDatabase = parts.length === 2 && (parts[1] === databaseName || parts[1] === `${databaseName}-wal` || parts[1] === `${databaseName}-shm`);
@@ -323,6 +324,37 @@ function readSkillSnapshotCandidates(layout: AstraDataLayout): {
   return { candidates, kept: 0, referenced: 0 };
 }
 
+function readBackupCandidates(layout: AstraDataLayout): CleanupCandidate[] {
+  /** 旧平铺布局的 backupsDirectory 就是数据根，不能按目录整体扫描。 */
+  if (layout.kind !== 'layered') return [];
+  const directories = [
+    { path: layout.backupsDirectory, reason: '数据库备份文件，仅用于人工恢复' },
+    { path: layout.databaseBackups, reason: '数据库迁移前的备份文件，仅用于人工恢复' },
+  ];
+  const seen = new Set<string>();
+  const candidates: CleanupCandidate[] = [];
+  for (const { path: directory, reason } of directories) {
+    if (!existsSync(directory)) continue;
+    requireDirectory(directory);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !backupFilePattern.test(entry.name)) continue;
+      const path = join(directory, entry.name);
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const facts = scanPath(path);
+      candidates.push({
+        path,
+        relativePath: relative(layout.root, path),
+        kind: 'backup',
+        bytes: facts.bytes,
+        files: facts.files,
+        reason,
+      });
+    }
+  }
+  return candidates;
+}
+
 function identityOf(path: string): { path: string; device: string; inode: string; modifiedAtMs: string } {
   const stats = lstatSync(path, { bigint: true });
   return { path: resolve(path), device: String(stats.dev), inode: String(stats.ino), modifiedAtMs: String(stats.mtimeMs) };
@@ -342,7 +374,8 @@ export function planDataStorageCleanup(layout: AstraDataLayout, currentVersion?:
   requireDirectory(layout.root);
   const updates = partitionUpdateDownloads(layout, updateDownloadEntries(layout), currentVersion);
   const snapshots = readSkillSnapshotCandidates(layout);
-  const candidates = [...updates.candidates, ...snapshots.candidates].sort((left, right) => left.path.localeCompare(right.path));
+  const backups = readBackupCandidates(layout);
+  const candidates = [...updates.candidates, ...snapshots.candidates, ...backups].sort((left, right) => left.path.localeCompare(right.path));
   return {
     root: layout.root,
     candidates,
@@ -464,7 +497,8 @@ export async function applyDataStorageCleanup(layout: AstraDataLayout, token: st
   if (!plan.candidates.length) throw new Error('没有可清理的项目；请重新分析。');
   if (token !== plan.confirmationToken) throw new Error('清理确认与当前候选不一致，请重新分析后再执行。');
   const requested = expected ? new Set(expected) : null;
-  const candidates = requested ? plan.candidates.filter((candidate) => requested.has(candidate.path)) : plan.candidates;
+  // 旧调用方未列出具体目标时，绝不能把用户备份纳入默认清理。
+  const candidates = plan.candidates.filter((candidate) => (requested ? requested.has(candidate.path) : candidate.kind !== 'backup'));
   if (!candidates.length) throw new Error('清理目标不在当前候选中，请重新分析。');
   return removeCleanupCandidates(layout, candidates, 'manual');
 }

@@ -1050,6 +1050,26 @@ function normalizeRevisionSnapshot(value: string): AutomationDefinitionSnapshot 
 export class AutomationRunRepository {
   constructor(private readonly db: AstraDatabasePort) {}
 
+  /** 仅核对此次提交的机器人发送回执，不读取工具参数或历史轮次的消息。 */
+  readRobotDelivery(conversationId: string, turnId: string, since: string) {
+    const calls = this.db.select<{ callId: string; phase: string; success: number | null; errorCode: string | null }>(
+      `SELECT json_extract(payload_json, '$.callId') AS callId, json_extract(payload_json, '$.phase') AS phase,
+              json_extract(payload_json, '$.success') AS success, json_extract(payload_json, '$.errorCode') AS errorCode
+       FROM audit_logs WHERE action IN ('native_tool.started','native_tool.completed','native_tool.failed')
+       AND created_at >= ? AND actor_type = 'astra_native_tool' AND resource_id = ?
+       AND json_extract(payload_json, '$.turnId') = ? AND json_extract(payload_json, '$.namespace') = 'astra_robot'
+       AND json_extract(payload_json, '$.tool') = 'send' ORDER BY created_at, rowid`,
+      [since, conversationId, turnId],
+    );
+    const reply =
+      this.db.select<{ content: string }>(
+        `SELECT content FROM conversation_messages WHERE conversation_id = ? AND provider_turn_id = ?
+       AND role = 'assistant' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        [conversationId, turnId],
+      )[0]?.content ?? '';
+    return { calls, reply };
+  }
+
   /** 派发时读取当前预算，已排队或恢复的旧修订同样受规则的最新上限约束。 */
   assertDailyTokenBudget(automationId: string, at: string): void {
     /** 内容修订继续冻结，预算和时区作为整条规则的当前运行约束。 */

@@ -839,17 +839,16 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       });
   const executionHostDispatchMayResume = !readOnlyValidation && executionHostHandoffRecovery.outcome !== 'recovery_required';
   const server = Fastify({ logger: false });
-  /** ACP 原生供应商通过会话专属 MCP 令牌复用同一套 Astra Computer Use 后台工具。 */
-  const acpNativeToolGateway =
-    options.browserAutomation && !readOnlyValidation
-      ? createAcpNativeToolGateway({
-          serverVersion: executionHostAppVersion,
-          baseUrl: () => {
-            const address = server.server.address();
-            return address && typeof address === 'object' ? `http://${astraLocalServerHost}:${address.port}` : null;
-          },
-        })
-      : undefined;
+  /** ACP 原生供应商通过会话专属 MCP 令牌调用已注册的原生工具。 */
+  const acpNativeToolGateway = !readOnlyValidation
+    ? createAcpNativeToolGateway({
+        serverVersion: executionHostAppVersion,
+        baseUrl: () => {
+          const address = server.server.address();
+          return address && typeof address === 'object' ? `http://${astraLocalServerHost}:${address.port}` : null;
+        },
+      })
+    : undefined;
   const apiPerformance = new LocalApiPerformanceCollector();
   const executionHostMutationFence = new ExecutionHostMutationAdmissionFence(readOnlyValidation || executionHostDispatchMayResume ? 'open' : 'recovery_required');
   server.addHook('onRequest', async (request, reply) => {

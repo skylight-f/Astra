@@ -1304,7 +1304,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         ) : null}
       </MotionPresence>
 
-      <div className="window-drag-strip" aria-hidden="true" />
+      <div className="window-drag-strip" aria-hidden="true">
+        {activeNavTarget === 'settings' && isStandaloneSettingsWindow() ? (appShellSettings.appLanguage === 'zh-CN' ? '设置' : 'Settings') : null}
+      </div>
       {/* 常规连接和同步不占用全局提示；只有列表可能过期时说明数据新鲜度。 */}
       {nativeConversationStatusSyncState === 'stale' || nativeConversationStatusSyncState === 'reconnecting' ? (
         <output className="conversation-status-sync-indicator" data-state={nativeConversationStatusSyncState} role="status" aria-live="polite" aria-atomic="true">

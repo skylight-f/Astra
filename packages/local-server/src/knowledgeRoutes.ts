@@ -84,7 +84,7 @@ export function registerKnowledgeRoutes(options: {
   secrets: SecretStore;
   ocrExecutable?: string;
   models: ModelConnectionService;
-  loadModels(modelId?: string): Promise<Array<KnowledgeModelOption & { supportedReasoningEfforts?: string[] }>>;
+  loadModels(modelId?: string): Promise<KnowledgeModelOption[]>;
   codexOptions(): CodexTextGenerationOptions;
   redact(text: string): string;
   readOnly: boolean;
@@ -333,9 +333,7 @@ export function registerKnowledgeRoutes(options: {
     const model = field(record(request.body).model, '图谱模型', 512);
     return reply.code(202).send(startIndex(id, 'graph', (signal) => buildKnowledgeGraph(repository, id, (system, text, stepSignal) => generate(model, system, text, stepSignal), options.redact, signal, requireWritable)));
   });
-  server.get(`${base}/models`, async (): Promise<KnowledgeModelOption[]> => {
-    return (await options.loadModels()).map(({ id, label }) => ({ id, label }));
-  });
+  server.get(`${base}/models`, async (): Promise<KnowledgeModelOption[]> => options.loadModels());
   server.post<{ Body: unknown }>(`${base}/ask`, async (request, reply) => {
     if (answering) return reply.code(409).send({ message: '已有知识库问题正在生成答案。', code: 'ASTRA_KNOWLEDGE_ANSWER_BUSY' });
     const input = record(request.body);

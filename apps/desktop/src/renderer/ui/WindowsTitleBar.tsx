@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isWindowsPlatform } from '../platform.js';
 import './windowsTitleBar.css';
 
@@ -21,6 +21,22 @@ export function hasDesktopWindowsTitleBar(): boolean {
 export function WindowsTitleBar(props: { appearance: 'light' | 'dark' | 'system'; language: 'zh-CN' | 'en-US' }) {
   const [items, setItems] = useState<WindowTitleBarMenuItem[]>([]);
   const bridge = window.astra;
+  const menus = useRef<HTMLElement>(null);
+
+  // 原生菜单随语言和字体变化，按实际宽度给同一行的导航按钮留位。
+  useLayoutEffect(() => {
+    const nav = menus.current;
+    if (!nav) return;
+    const root = nav.ownerDocument.documentElement;
+    const measure = () => root.style.setProperty('--astra-windows-menu-width', nav.offsetWidth + 'px');
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    measure();
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--astra-windows-menu-width');
+    };
+  }, []);
 
   useEffect(() => {
     if (!bridge?.getWindowTitleBarMenuModel) return;
@@ -50,7 +66,7 @@ export function WindowsTitleBar(props: { appearance: 'light' | 'dark' | 'system'
 
   return (
     <header className={`astra-windows-titlebar theme-${props.appearance}`} data-astra-windows-titlebar="true">
-      <nav className="astra-windows-titlebar-menus" aria-label={props.language === 'zh-CN' ? '应用程序菜单' : 'Application menu'}>
+      <nav ref={menus} className="astra-windows-titlebar-menus" aria-label={props.language === 'zh-CN' ? '应用程序菜单' : 'Application menu'}>
         {items.map((item) =>
           item.kind === 'app' ? (
             <button key={item.index} type="button" className="astra-windows-titlebar-app" aria-label={item.label} title={item.label} disabled={!item.enabled} onClick={(event) => openMenu(item.index, event.currentTarget)}>

@@ -377,6 +377,12 @@ button.knowledge-citation {
   max-width: 100%;
 }
 
+.knowledge-model > .astra-select {
+  inline-size: min(320px, 100%);
+  min-inline-size: 0;
+  min-width: 0;
+}
+
 .knowledge-sidebar .knowledge-filters > select {
   flex: 1 1 0;
   min-width: 0;

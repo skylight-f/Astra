@@ -87,7 +87,7 @@ export async function listDingTalkFriends(cli: string, profile: string, cursor?:
     const nick = text(row.nick) || text(row.name);
     if (!nick) continue;
     seen.add(openDingTalkId);
-    items.push({ name: nick, nick, userId: text(row.userId), openDingTalkId });
+    items.push({ name: text(row.name) || nick, nick, userId: text(row.userId), openDingTalkId });
   }
   const rawCursor = data.cursor;
   const nextCursor = data.hasMore === true && typeof rawCursor === 'number' ? String(rawCursor) : undefined;
@@ -128,7 +128,7 @@ export async function listDingTalkDepartmentMembers(cli: string, profile: string
     const userId = info.userId === undefined || info.userId === null ? '' : String(info.userId).trim();
     if (!name || !userId || seen.has(userId)) continue;
     seen.add(userId);
-    items.push({ name, userId });
+    items.push({ name, userId, nick: text(info.nick) || undefined });
   }
   return { items };
 }

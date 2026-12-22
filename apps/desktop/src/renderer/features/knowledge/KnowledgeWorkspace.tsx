@@ -12,6 +12,7 @@ import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
 import { UploadSimpleIcon } from '@phosphor-icons/react/dist/csr/UploadSimple';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AstraSelect } from '../../AstraSelect.js';
+import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { KnowledgeDocumentTree } from './KnowledgeDocumentTree.js';
 import { Button } from '../../ui/Button.js';
@@ -717,17 +718,23 @@ function KnowledgeQuery({
       >
         {ask ? (
           <>
-            <label className="knowledge-model">
+            <div className="knowledge-model">
               <span>{zh ? '回答模型' : 'Answer model'}</span>
-              <select required value={modelId} disabled={busy || !models?.length} onChange={(event) => setModelId(event.target.value)}>
-                <option value="">{zh ? '选择模型' : 'Choose a model'}</option>
-                {models?.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <SettingsModelSelect
+                zh={zh}
+                ariaLabel={zh ? '回答模型' : 'Answer model'}
+                placeholder={zh ? '选择模型' : 'Choose a model'}
+                models={models ?? []}
+                loading={!models && !modelError}
+                value={modelId}
+                disabled={busy || !models?.length}
+                onChange={(value) => {
+                  setModelId(value);
+                  setCancelled(false);
+                  setError('');
+                }}
+              />
+            </div>
             <p className="knowledge-hint" role={modelError ? 'alert' : undefined}>
               {modelError ||
                 (models?.length === 0

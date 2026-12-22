@@ -74,6 +74,7 @@ export interface DingTalkDepartment {
   name: string;
 }
 export interface DingTalkDepartmentMember {
+  nick?: string;
   name: string;
   userId: string;
 }
@@ -106,6 +107,10 @@ export interface MessageEdits {
   libraryId: string;
 }
 export interface MessageThread extends MessageEntry, MessageEdits {
+  /** 仅用于当前账号通讯录精确匹配，发送仍由服务端解析收件人。 */
+  directContactId?: string | null;
+  contactName?: string;
+  contactNick?: string;
   /** 最新来信仍是回复目标。若其后有回复，收件箱显示最后一条回复。 */
   sentReply: string | null;
   repliedAt: number | null;

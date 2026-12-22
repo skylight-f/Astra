@@ -1,3 +1,4 @@
+import { contactLabel } from './messageAssistantModel.js';
 import { useEffect, useRef, useState } from 'react';
 import type { DingTalkContact } from '@astra/shared';
 import { FormDialog } from '../../ui/FormDialog.js';
@@ -174,12 +175,9 @@ export function StartConversation({ zh, client, profile, appearance, source, ini
                 setSelected(item);
               }}
             >
-              <MessageAvatar name={item.name} />
+              <MessageAvatar name={item.nick || item.name} />
               <span className="ma-contact-meta">
-                <strong>
-                  {item.name}
-                  {item.nick && item.nick !== item.name ? ` · ${item.nick}` : ''}
-                </strong>
+                <strong>{contactLabel(item, zh)}</strong>
                 <small>{[item.title, item.userId].filter(Boolean).join(' · ')}</small>
               </span>
             </Button>
@@ -193,7 +191,7 @@ export function StartConversation({ zh, client, profile, appearance, source, ini
       )}
       {selected && (
         <div className="ma-start-note">
-          <p>{zh ? `将向 ${selected.name} 发起私聊。` : `Start a direct chat with ${selected.name}.`}</p>
+          <p>{zh ? `将向 ${contactLabel(selected, zh)} 发起私聊。` : `Start a direct chat with ${contactLabel(selected, zh)}.`}</p>
           <label>
             {zh ? '首条消息' : 'First message'}
             <textarea rows={4} maxLength={16000} placeholder={zh ? '输入要发送的内容…' : 'Type your message…'} value={draft} onChange={(event) => setDraft(event.target.value)} />

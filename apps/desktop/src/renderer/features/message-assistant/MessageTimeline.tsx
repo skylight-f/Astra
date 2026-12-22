@@ -1,3 +1,7 @@
+import { DotsThreeIcon } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { MenuSurface } from '../../ui/MenuSurface.js';
+import { createPortal } from 'react-dom';
+import { SidebarSimpleIcon } from '@phosphor-icons/react/dist/csr/SidebarSimple';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { MessageEntry, MessageHistory, MessageThread, ReplyTarget } from '@astra/shared';
 import type { MessageAssistantApiClient } from './messageAssistantApiClient.js';
@@ -12,6 +16,9 @@ import { buildMessageTaskDraft, messageDeliveryLabels, type MessageTaskDraft, ty
 import { conversationName } from './messageAssistantModel.js';
 
 type Props = {
+  todoHost: HTMLDivElement | null;
+  assistant: boolean | null;
+  onAssistant(open: boolean): void;
   client: MessageAssistantApiClient;
   item: MessageThread;
   zh: boolean;
@@ -26,7 +33,8 @@ type Props = {
   selfName: string;
 };
 
-export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, onPrivateReply, onBack, onRemove, onSetPriority, saveImages, onCreateTask, selfName }: Props) {
+export function MessageTimeline({ todoHost, assistant, onAssistant, client, item, zh, replyTarget, onPickTarget, onPrivateReply, onBack, onRemove, onSetPriority, saveImages, onCreateTask, selfName }: Props) {
+  const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const [selected, setSelected] = useState<Set<number> | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [priorityBusy, setPriorityBusy] = useState<number | null>(null);
@@ -39,7 +47,10 @@ export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, o
   const body = useRef<HTMLDivElement>(null);
   const [locating, setLocating] = useState(false);
   const todoRow = useRef<HTMLDivElement>(null);
-  const latestTodo = history?.entries.findLast((entry) => !entry.delivery && entry.analysis && entry.analysis.priority !== 'ignore');
+  const todos = history?.entries.filter((entry) => !entry.delivery && entry.analysis && entry.analysis.priority !== 'ignore') ?? [];
+  const latestTodo = todos.at(-1);
+  const [picked, setPicked] = useState<number[]>([]);
+  const pickedTodos = todos.filter((entry) => picked.includes(entry.sequence));
   const scroll = useRef<'bottom' | number | null>('bottom');
   const { id, lastSequence } = item;
   const deliveryLabels = messageDeliveryLabels(zh);
@@ -178,18 +189,42 @@ export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, o
   }
   return (
     <>
+      {todoHost &&
+        createPortal(
+          <section>
+            <h3>
+              {zh ? '待办事项' : 'To do'} <span className="ma-total">{item.todoCount}</span>
+            </h3>
+            {!item.todoCount && <small>{zh ? '暂无待办事项' : 'Nothing pending'}</small>}
+            {todos.map((entry) => (
+              <label key={entry.sequence} className="ma-todo">
+                <input type="checkbox" checked={picked.includes(entry.sequence)} onChange={(e) => setPicked(e.target.checked ? [...picked, entry.sequence] : picked.filter((n) => n !== entry.sequence))} />
+                {entry.analysis?.intent || entry.text}
+              </label>
+            ))}
+            {history?.more && item.todoCount > todos.length && (
+              <Button size="compact" onClick={earlier}>
+                {zh ? '加载更早消息' : 'Load earlier'}
+              </Button>
+            )}
+            {todos.length > 0 && (
+              <Button size="compact" disabled={preparing || !!selected} onClick={() => createTask(pickedTodos.length ? pickedTodos : todos)}>
+                {zh ? '＋ 创建任务' : '＋ Create task'} ({pickedTodos.length || todos.length})
+              </Button>
+            )}
+          </section>,
+          todoHost,
+        )}
       <header className="ma-row" data-selecting={Boolean(selected)} onKeyDown={escapeSelection}>
         <Button className="ma-back" aria-label={zh ? '返回收件箱' : 'Back to inbox'} size="compact" onClick={onBack}>
           <ArrowLeftIcon />
         </Button>
         <div className="ma-from">
-          <MessageAvatar name={conversationName(item, zh)} size="lg" />
           <div className="ma-from-text">
-            <h2>{conversationName(item, zh)}</h2>
+            <h2 title={conversationName(item, zh)}>{conversationName(item, zh)}</h2>
             <small>
               {item.origin === 'manual' ? (zh ? '手动添加' : 'Manual') : item.origin === 'outbound' ? (zh ? '发起会话' : 'Started') : zh ? '钉钉' : 'DingTalk'}
-              {item.kind === 'mention' && ' · ' + (zh ? '群聊' : 'Group')} · {item.count}
-              {zh ? ' 条消息' : ' messages'}
+              {item.kind === 'mention' && ' · ' + (zh ? '群聊' : 'Group')}
             </small>
             {item.analysisState === 'working' || item.analysisState === 'waiting' ? (
               <small>{zh ? '分析中…' : 'Analyzing…'}</small>
@@ -228,14 +263,54 @@ export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, o
           </>
         ) : (
           <>
-            <Button size="compact" onClick={() => setSelected(new Set())}>
-              {zh ? '多选转任务' : 'Select for task'}
+            <Button unstyled className="ma-icon" aria-label={zh ? '更多操作' : 'More actions'} aria-haspopup="menu" aria-expanded={!!menu} onClick={(e) => setMenu(menu ? null : e.currentTarget)}>
+              <DotsThreeIcon size={21} weight="bold" />
             </Button>
-            <Button size="compact" onClick={onRemove}>
-              {zh ? '移除' : 'Remove'}
-            </Button>
+            {menu &&
+              createPortal(
+                <MenuSurface
+                  className="astra-context-menu"
+                  role="menu"
+                  toggleAnchor={menu}
+                  style={{ position: 'fixed', left: menu.getBoundingClientRect().right - 160, top: menu.getBoundingClientRect().bottom + 4, minWidth: 160 }}
+                  onClose={() => setMenu(null)}
+                >
+                  <Button
+                    unstyled
+                    role="menuitem"
+                    onClick={() => {
+                      setMenu(null);
+                      setSelected(new Set());
+                    }}
+                  >
+                    {zh ? '多选转任务' : 'Select for task'}
+                  </Button>
+                  <Button
+                    unstyled
+                    role="menuitem"
+                    data-danger
+                    onClick={() => {
+                      setMenu(null);
+                      onRemove();
+                    }}
+                  >
+                    {zh ? '移除' : 'Remove'}
+                  </Button>
+                </MenuSurface>,
+                document.body,
+              )}
           </>
         )}
+        <Button
+          unstyled
+          className="ma-icon ma-assist-toggle"
+          data-open={assistant ?? 'auto'}
+          aria-label={zh ? '切换 AI 助理' : 'Toggle AI assistant'}
+          title={zh ? 'AI 助理' : 'AI assistant'}
+          onClick={() => onAssistant(!todoHost?.closest('aside')?.getClientRects().length)}
+        >
+          <SidebarSimpleIcon size={18} style={{ transform: 'scaleX(-1)' }} />
+        </Button>
       </header>
       <div
         className="ma-timeline"
@@ -258,6 +333,13 @@ export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, o
         )}
         <div ref={body}>
           {entries.map((entry) => {
+            if (entry.origin === 'outbound' && !entry.delivery && !entry.text && !entry.imageParts?.length)
+              return (
+                <div className="ma-started-note" key={entry.sequence}>
+                  {zh ? '已建立会话' : 'Conversation started'} · {new Date(entry.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                </div>
+              );
+            const displaySender = entry.kind === 'direct' ? conversationName(item, zh) : entry.sender;
             const quoteEligible = entry.origin === 'dingtalk' && !entry.delivery;
             const privateEligible = entry.kind === 'mention' && entry.origin === 'dingtalk' && !entry.delivery;
             const taskEligible = Boolean(entry.text.trim());
@@ -279,17 +361,16 @@ export function MessageTimeline({ client, item, zh, replyTarget, onPickTarget, o
                     : undefined
                 }
               >
-                {!selected && <MessageAvatar name={entry.delivery ? selfName || (zh ? '我' : 'Me') : entry.sender} size="sm" className="ma-message-avatar" />}
+                {!selected && <MessageAvatar name={entry.delivery ? selfName || (zh ? '我' : 'Me') : displaySender} size="sm" className="ma-message-avatar" />}
                 {selected && <input type="checkbox" checked={selected.has(entry.sequence)} disabled={preparing} aria-label={(zh ? '选择消息 ' : 'Select message ') + entry.text.slice(0, 60)} onChange={() => toggle(entry.sequence)} />}
                 <div className="ma-row ma-message-meta">
                   <small>
-                    {entry.delivery ? (zh ? '我' : 'Me') : entry.sender} · <time>{new Date(entry.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
+                    {entry.delivery ? (zh ? '我' : 'Me') : displaySender} · <time>{new Date(entry.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
                     {entry.delivery && ' · ' + deliveryLabels[entry.delivery]}
                   </small>
                 </div>
                 <div className="ma-message-line">
                   <blockquote>
-                    {entry.origin === 'outbound' && !entry.delivery && !entry.text && <span className="ma-started-note">{zh ? '已建立会话 · 发送给 ' + entry.sender : 'Conversation started · to ' + entry.sender}</span>}
                     {entry.imageParts
                       ? entry.imageParts.map((part, index) => (
                           <Fragment key={index}>

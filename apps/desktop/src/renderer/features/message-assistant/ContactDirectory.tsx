@@ -1,3 +1,4 @@
+import { contactLabel } from './messageAssistantModel.js';
 import { useEffect, useRef, useState } from 'react';
 import type { DingTalkContact, DingTalkDepartment, DingTalkDepartmentMember } from '@astra/shared';
 import { Tree, type TreeDataNode } from '@skylight-f/tl-design';
@@ -254,8 +255,8 @@ export function ContactDirectory({ zh, client, profile, appearance, selected, on
                     const busy = resolving?.key === item.key;
                     return (
                       <span className="ma-tree-member">
-                        <MessageAvatar name={member.name} size="sm" />
-                        <strong>{member.name}</strong>
+                        <MessageAvatar name={member.nick || member.name} size="sm" />
+                        <strong>{contactLabel(member, zh)}</strong>
                         <small>{busy ? (zh ? '正在匹配钉钉发送身份…' : 'Resolving send identity…') : member.userId}</small>
                       </span>
                     );
@@ -326,9 +327,9 @@ export function ContactDirectory({ zh, client, profile, appearance, selected, on
                 className="ma-contact-item"
                 onClick={() => onSelect(friend)}
               >
-                <MessageAvatar name={friend.name} />
+                <MessageAvatar name={friend.nick || friend.name} />
                 <span className="ma-contact-meta">
-                  <strong>{friend.name}</strong>
+                  <strong>{contactLabel(friend, zh)}</strong>
                   <small>{zh ? '钉钉好友' : 'Friend'}</small>
                 </span>
               </Button>

@@ -580,6 +580,7 @@ export class MessageAssistantStore {
       .select<Omit<MessageThread, 'relatedIds' | 'analysis' | 'replyStyle' | 'todoCount' | 'latestTodoIntent'> & { styleJson: string | null; links: string; incomingAnalysis: string | null; outgoingSequence: number | null }>(
         `SELECT t.reply_model AS replyModel, t.reply_style AS styleJson, t.library_id AS libraryId, ((e.original_id IS NOT NULL AND e.sender_id IS NOT NULL) OR (t.origin='outbound' AND e.sender_id IS NOT NULL)) AS canReply,
       e.analysis_json AS incomingAnalysis,o.sequence AS outgoingSequence,
+      CASE WHEN e.kind='direct' AND t.origin IN ('dingtalk','outbound') AND e.sender_id NOT LIKE 'direct:%' THEN e.sender_id END AS directContactId,
       coalesce((SELECT max(a.updated_at) FROM message_assistant_automations a WHERE a.thread_id=t.id),0) AS automationUpdatedAt,
       t.id,t.origin,t.status,t.project_id AS projectId,t.notes,t.draft,t.related_json AS links,
       t.message_count AS count,t.has_direct AS hasDirect,t.has_mention AS hasMention,t.last_sequence AS lastSequence,e.body AS text,d.body AS sentReply,o.created_at AS repliedAt,${fields}

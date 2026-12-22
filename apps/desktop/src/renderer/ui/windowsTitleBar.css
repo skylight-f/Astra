@@ -131,3 +131,47 @@
   block-size: calc(100vh - var(--astra-windows-titlebar-height, 35px));
   inset-block-start: var(--astra-windows-titlebar-height, 35px);
 }
+
+/* 宽窗口中菜单、导航、搜索和系统按钮共用首行。独立设置窗口没有全局工具栏。 */
+@media (min-width: 980px) {
+  .astra-windows-titlebar:has(~ .astra-windows-custom-titlebar > .workspace-global-bar) {
+    inset-inline-end: auto;
+    padding-inline-end: 0;
+    block-size: 40px;
+    background: transparent;
+  }
+
+  .macos-ai-app.astra-shell.ai-native-shell.astra-platform-windows.astra-windows-custom-titlebar.project-navigation-rail-shell:has(> .workspace-global-bar) {
+    padding-block-start: 0;
+  }
+
+  .macos-ai-app.astra-shell.astra-windows-custom-titlebar > .workspace-global-bar {
+    --window-buttons-width: max(138px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+    grid-template-columns: minmax(max-content, 1fr) minmax(150px, min(32vw, 520px)) minmax(max-content, 1fr);
+    column-gap: 12px;
+  }
+
+  .macos-ai-app.astra-shell.astra-windows-custom-titlebar > .workspace-global-bar > .workspace-global-actions:first-child {
+    padding-inline-start: calc(var(--astra-windows-menu-width, 240px) + 8px);
+  }
+
+  .macos-ai-app.astra-shell.astra-windows-custom-titlebar > .workspace-global-bar > .workspace-global-actions:last-child {
+    padding-inline-end: calc(var(--window-buttons-width) + 8px);
+  }
+
+  .macos-ai-app.astra-shell.ai-native-shell.astra-platform-windows.astra-windows-custom-titlebar.project-navigation-rail-shell:has(> .workspace-global-bar) > .window-drag-strip {
+    inset-block-start: 0;
+    height: 40px;
+  }
+}
+
+/* 分隔线终止于工作区卡片下沿，保留完整的拖动热区。 */
+.macos-ai-app.astra-shell.astra-windows-custom-titlebar.project-navigation-rail-shell > .project-sidebar-resizer::after {
+  inset-block-end: 6px;
+}
+
+@media (min-width: 980px) and (max-width: 1120px) {
+  .macos-ai-app.astra-shell.astra-windows-custom-titlebar > .workspace-global-bar kbd {
+    display: none;
+  }
+}

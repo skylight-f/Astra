@@ -40,20 +40,32 @@ export function WorkspaceHeaderSlot({ title }: { title: string }) {
 }
 
 /** 由各页面保留切换逻辑。独立显示时就地渲染，隐藏的页面不能占用其他菜单的顶栏。 */
-export function WorkspaceHeaderTabs<T extends string>(props: { menu: Menu; label: string; value: T; options: readonly { value: T; label: string; icon?: ReactNode }[]; onChange: (value: T) => void }) {
+export function WorkspaceHeaderTabs<T extends string>(props: {
+  menu: Menu;
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string; icon?: ReactNode; badge?: number }[];
+  inline?: boolean;
+  actions?: ReactNode;
+  onChange: (value: T) => void;
+}) {
   const header = useContext(HeaderContext);
-  if (header && (header.active !== props.menu || !header.host)) return null;
+  if (header && (header.active !== props.menu || (!props.inline && !header.host))) return null;
   const tabs = (
-    <nav className="project-workspace-project-slots" aria-label={props.label}>
-      {props.options.map(({ value, label, icon }) => (
-        <span key={value} className={`project-workspace-project-slot${props.value === value ? ' is-active' : ''}`}>
-          <Button unstyled type="button" className="project-workspace-project-slot-primary" aria-pressed={props.value === value} onClick={() => props.onChange(value)}>
-            {icon}
-            {label}
-          </Button>
-        </span>
-      ))}
-    </nav>
+    <>
+      <nav className="project-workspace-project-slots" aria-label={props.label}>
+        {props.options.map(({ value, label, icon, badge }) => (
+          <span key={value} className={`project-workspace-project-slot${props.value === value ? ' is-active' : ''}`}>
+            <Button unstyled type="button" className="project-workspace-project-slot-primary" aria-pressed={props.value === value} onClick={() => props.onChange(value)}>
+              {icon}
+              {label}
+              {badge ? <span className="workspace-tab-count">{badge}</span> : null}
+            </Button>
+          </span>
+        ))}
+      </nav>
+      {props.actions}
+    </>
   );
-  return header?.host ? createPortal(tabs, header.host) : tabs;
+  return !props.inline && header?.host ? createPortal(tabs, header.host) : tabs;
 }

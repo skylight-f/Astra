@@ -1,3 +1,4 @@
+import { conversationName } from './messageAssistantModel.js';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { SparkleIcon } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { ImageIcon } from '@phosphor-icons/react/dist/csr/Image';
@@ -187,10 +188,53 @@ export function MessageReplyComposer({ zh, item, inbox, client, configured, defa
     editor.current.focus();
   }
 
+  const generateButton = (
+    <Button
+      unstyled
+      className="ma-generate"
+      disabled={busy || item.delivery === 'sending'}
+      title={configured ? disclosure : undefined}
+      aria-description={configured ? disclosure : undefined}
+      onClick={() => {
+        if (!configured) return onSettings();
+        setDismissed(null);
+        setPreview(!!item.draft);
+        return onAnalyze(replyTarget?.sequence ?? null);
+      }}
+    >
+      <SparkleIcon size={16} />
+      {actionLabel()}
+    </Button>
+  );
   return (
     <div className="ma-composer session-codex-parity-v1">
       {failed && <p role="alert">{zh ? '生成失败，请检查模型连接后重试。原有建议和草稿已保留。' : 'Generation failed. Check your model and retry. Existing content was kept.'}</p>}
       {imageError && <p role="alert">{imageError}</p>}
+      {!configured && !suggestion && !item.draft && (
+        <div className="ma-suggestion-preview ma-recommend">
+          <div className="ma-row ma-wrap">
+            <SparkleIcon size={16} />
+            <strong>{zh ? '建议回复' : 'Suggested reply'}</strong>
+            <div className="ma-spacer" />
+            {generateButton}
+          </div>
+          <p className="ma-hint">{zh ? '设置模型后可生成回复建议，也可以直接写回复。' : 'Set up a model for suggestions, or write your own reply.'}</p>
+        </div>
+      )}
+      {suggestion && (
+        <div className="ma-suggestion-preview ma-recommend">
+          <div className="ma-row ma-wrap">
+            <SparkleIcon size={16} />
+            <strong>{zh ? '建议回复' : 'Suggested reply'}</strong>
+            <div className="ma-spacer" />
+            {generateButton}
+            <Button size="compact" onClick={() => accept()}>
+              {zh ? '采用' : 'Accept'} <kbd>Tab</kbd>
+            </Button>
+          </div>
+          <p>{suggestion}</p>
+        </div>
+      )}
       {canPreview && preview && (
         <div className="ma-suggestion-preview">
           <p>{reply}</p>
@@ -254,12 +298,8 @@ export function MessageReplyComposer({ zh, item, inbox, client, configured, defa
             ))}
           </div>
         )}
-        <div
-          className="ma-reply-editor"
-          onClick={(event) => {
-            if (suggestion && event.target instanceof Element && event.target.closest('.cm-placeholder')) accept();
-          }}
-        >
+        <div className="ma-reply-editor">
+          {' '}
           <MarkdownComposerEditor
             inputRef={editor}
             value={item.draft}
@@ -279,10 +319,10 @@ export function MessageReplyComposer({ zh, item, inbox, client, configured, defa
                     ? '建议无需回复，仍可在这里写回复…'
                     : 'No reply needed. You can still write one…'
                   : zh
-                    ? '写回复…'
-                    : 'Write a reply…'
+                    ? '回复' + conversationName(item, zh) + '…'
+                    : 'Reply to ' + conversationName(item, zh) + '…'
             }
-            suggestion={suggestion}
+            suggestion={null}
             onChange={(draft) => {
               clearFeedback();
               setPreview(false);
@@ -318,28 +358,7 @@ export function MessageReplyComposer({ zh, item, inbox, client, configured, defa
           />
         </div>
         <div className="ma-row ma-wrap ma-reply-tools">
-          <Button
-            unstyled
-            className="ma-generate"
-            disabled={busy || item.delivery === 'sending'}
-            title={configured ? disclosure : undefined}
-            aria-description={configured ? disclosure : undefined}
-            onClick={() => {
-              if (!configured) return onSettings();
-              setDismissed(null);
-              setPreview(!!item.draft);
-              return onAnalyze(replyTarget?.sequence ?? null);
-            }}
-          >
-            <SparkleIcon size={16} />
-            {actionLabel()}
-          </Button>
-          {suggestion && (
-            <Button unstyled className="ma-accept" onClick={() => accept()}>
-              <kbd>Tab</kbd>
-              {zh ? '采纳' : 'Accept'}
-            </Button>
-          )}
+          {!suggestion && (configured || !!item.draft) && generateButton}
           {canPreview && (
             <Button unstyled aria-expanded={preview} onClick={() => setPreview(!preview)}>
               {preview ? (zh ? '收起建议' : 'Hide suggestion') : zh ? '查看建议' : 'View suggestion'}

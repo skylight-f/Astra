@@ -1,3 +1,5 @@
+import type { InputSuggestionModelOption } from './inputSuggestion.js';
+
 export const knowledgeDocumentKinds = ['document', 'faq'] as const;
 export type KnowledgeDocumentKind = (typeof knowledgeDocumentKinds)[number];
 
@@ -152,10 +154,8 @@ export interface KnowledgeAnswer {
   sources: KnowledgeMatch[];
 }
 
-export interface KnowledgeModelOption {
-  id: string;
-  label: string;
-}
+/** 知识库模型入口与会话、设置共用同一模型目录字段。 */
+export type KnowledgeModelOption = InputSuggestionModelOption;
 
 /** 建库请求只返回库编号，目录扫描与落库在后台进行。 */
 export interface KnowledgeDirectoryCreateResult {

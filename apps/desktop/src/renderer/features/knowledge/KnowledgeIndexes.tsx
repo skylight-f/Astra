@@ -3,6 +3,8 @@ import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } fro
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '../../ui/Button.js';
+import { AstraSelect } from '../../AstraSelect.js';
+import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
 import type { DocumentTarget } from './KnowledgeDialogs.js';
 import type { KnowledgeApiClient } from './knowledgeApiClient.js';
 
@@ -103,15 +105,18 @@ export function KnowledgeVectorIndex({ client, libraryId, zh }: { client: Knowle
           if (model) void run(model);
         }}
       >
-        <label className="knowledge-model">
+        <div className="knowledge-model">
           <span>{zh ? '本机 Ollama 模型' : 'Local Ollama model'}</span>
-          <select disabled={busy || !models?.length} value={model} onChange={(event) => setSelected(event.target.value)}>
-            <option value="">{zh ? '选择向量模型' : 'Choose an embedding model'}</option>
-            {models?.map((entry) => (
-              <option key={entry}>{entry}</option>
-            ))}
-          </select>
-        </label>
+          <AstraSelect
+            size="regular"
+            ariaLabel={zh ? '本机 Ollama 模型' : 'Local Ollama model'}
+            value={model}
+            options={(models ?? []).map((entry) => ({ value: entry, label: entry }))}
+            disabled={busy || !models?.length}
+            searchable
+            onChange={setSelected}
+          />
+        </div>
         <Button type="submit" busy={busy} disabled={!model || !snapshot?.total}>
           {zh ? '更新向量索引' : 'Update vector index'}
         </Button>
@@ -161,17 +166,19 @@ export function KnowledgeGraph({ client, libraryId, zh, openDocument }: { client
           if (model) void run(model);
         }}
       >
-        <label className="knowledge-model">
+        <div className="knowledge-model">
           <span>{zh ? '提取模型' : 'Extraction model'}</span>
-          <select disabled={busy || !models?.length} value={model} onChange={(event) => setModel(event.target.value)}>
-            <option value="">{zh ? '选择模型' : 'Choose a model'}</option>
-            {models?.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {entry.label}
-              </option>
-            ))}
-          </select>
-        </label>
+          <SettingsModelSelect
+            zh={zh}
+            ariaLabel={zh ? '提取模型' : 'Extraction model'}
+            placeholder={zh ? '选择模型' : 'Choose a model'}
+            models={models ?? []}
+            loading={!models && !failed}
+            value={model}
+            disabled={busy || !models?.length}
+            onChange={setModel}
+          />
+        </div>
         <Button type="submit" variant="primary" busy={busy} disabled={!model || !snapshot?.total || snapshot.total === snapshot.indexed}>
           {zh ? (snapshot?.indexed ? '继续提取关系' : '提取实体关系') : snapshot?.indexed ? 'Continue extraction' : 'Extract relationships'}
         </Button>

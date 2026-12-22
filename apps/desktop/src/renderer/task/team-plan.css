@@ -14,7 +14,7 @@
   --side: clamp(452px, 39cqw, 600px);
   --muted: var(--astra-product-muted);
 }
-.team-plan :where(.team-step, .team-modes, .team-scroll) button:not(.tl-btn, .tl-switch) {
+:is(.team-plan :where(.team-step, .team-scroll), .team-modes) button:not(.tl-btn, .tl-switch) {
   font: inherit;
   background: transparent;
   color: inherit;
@@ -23,7 +23,6 @@
   padding: 0;
   text-align: inherit;
 }
-.team-top,
 .team-controls,
 .team-modes,
 .team-step,
@@ -34,13 +33,14 @@
   align-items: center;
   gap: 10px;
 }
-.team-top,
 .team-controls {
   flex-wrap: wrap;
 }
-.team-top h2 {
-  font-size: 18px;
-  margin: 0 10px 0 0;
+.team-modes {
+  font-size: 13px;
+  white-space: nowrap;
+  max-inline-size: 100%;
+  overflow-x: auto;
 }
 .team-modes,
 .team-step,
@@ -53,13 +53,14 @@
 .team-step {
   gap: 0;
 }
-.team-plan .team-modes button:not(.tl-btn) {
-  padding: 8px 15px;
+.task-plan .team-modes button:not(.tl-btn) {
+  padding: 6px 12px;
+  line-height: 18px;
   border-radius: 7px;
   font-weight: 550;
   gap: 7px;
 }
-.team-plan .team-modes button[aria-pressed='true']:not(.tl-btn) {
+.task-plan .team-modes button[aria-pressed='true']:not(.tl-btn) {
   background: var(--astra-accent);
   color: white;
 }
@@ -69,7 +70,7 @@
   text-align: center;
   height: 30px;
 }
-.team-plan :where(.team-step, .team-modes, .team-scroll) button:not(.tl-btn):hover {
+:is(.team-plan :where(.team-step, .team-scroll), .team-modes) button:not(.tl-btn):hover {
   color: var(--astra-accent);
 }
 .team-step span {
@@ -198,12 +199,6 @@
 .team-days span {
   border-right: 1px solid var(--plan-line);
 }
-.team-plan [data-rest] {
-  background: color-mix(in srgb, var(--astra-product-text) 5%, transparent);
-}
-.team-plan [data-today] {
-  background: color-mix(in srgb, var(--astra-accent) 7%, transparent);
-}
 .team-head,
 .team-head .team-side,
 .team-release h3 {
@@ -214,20 +209,6 @@
   position: sticky;
   top: 0;
   z-index: 5;
-}
-.team-days span {
-  padding-block: 7px;
-  text-align: center;
-  font-size: 12px;
-}
-.team-days small {
-  display: block;
-  font-size: 11px;
-}
-.team-days span[data-today],
-.team-days span[data-today] small {
-  background: var(--astra-accent);
-  color: white;
 }
 .team-track,
 .team-plan .team-role:not(.tl-btn) {
@@ -357,12 +338,6 @@
   }
 }
 @container (max-width:650px) {
-  .team-top h2 {
-    display: none;
-  }
-  .team-plan .team-modes button:not(.tl-btn) {
-    padding: 7px;
-  }
   .team-side {
     position: static;
   }

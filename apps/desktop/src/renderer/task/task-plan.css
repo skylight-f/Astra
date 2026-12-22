@@ -372,7 +372,7 @@
 }
 
 .task-plan-timeline[data-scale='month'] {
-  --plan-min-day: 36px;
+  --plan-min-day: 48px;
 }
 
 @container (width < 760px) {
@@ -402,7 +402,7 @@
   position: sticky;
   z-index: 3;
   inset-block-start: 0;
-  min-block-size: 54px;
+  min-block-size: 48px;
   background: var(--plan-subtle);
   color: var(--astra-product-muted);
   font-weight: 620;
@@ -443,40 +443,47 @@
 
 .task-plan-day {
   grid-row: 1;
-  display: grid;
-  justify-items: center;
-  align-content: end;
-  gap: 1px;
   min-inline-size: 0;
   border-inline-end: 1px solid var(--plan-line);
-  white-space: nowrap;
 }
 
-.task-plan-chart-header .task-plan-day {
-  padding-block: 3px 7px;
+/* 团队、个人和项目时间轴共用同一套日历表头和列底色。 */
+.task-plan .plan-calendar-head {
+  background: var(--plan-surface);
+  color: var(--astra-product-text);
 }
-
-.task-plan-day[data-weekend] {
-  background: color-mix(in srgb, var(--astra-accent) 5%, transparent);
+.task-plan :is(.plan-calendar-head, .plan-calendar-column)[data-rest] {
+  background: color-mix(in srgb, var(--astra-product-text) 5%, transparent);
 }
-
-.task-plan-day[data-today] {
-  border-inline-start: 1px solid var(--astra-accent);
-  color: var(--astra-accent);
+.task-plan .plan-calendar-column[data-today] {
+  background: color-mix(in srgb, var(--astra-accent) 7%, transparent);
 }
-
-.task-plan-day .task-plan-month {
-  color: var(--astra-product-muted);
-  font-size: var(--astra-text-micro);
-}
-
-.task-plan-day small {
-  padding: 1px 4px;
-  border-radius: 4px;
+.task-plan .plan-calendar-head[data-today] {
   background: var(--astra-accent);
-  color: var(--astra-button-primary-text, white);
-  font-size: var(--astra-text-caption);
-  font-weight: 640;
+  color: white;
+}
+.task-plan .plan-day-label {
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  block-size: 47px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.task-plan .plan-day-label small {
+  display: block;
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 14px;
+}
+.task-plan [data-today] > .plan-day-label small {
+  color: inherit;
 }
 
 .task-plan-item-cell {

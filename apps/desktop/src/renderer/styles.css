@@ -26415,112 +26415,189 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     color: var(--astra-product-text);
   }
 
-  /* 项目工具沿用外壳轨道，共用右侧宽度。 */
-  .macos-ai-app.astra-shell.project-navigation-rail-shell,
-  .macos-ai-app.astra-shell[data-project-tools-visible='true'] {
-    --astra-project-activity-rail-width: 40px;
-    --astra-workspace-right-rail-width: 40px;
-    --astra-workspace-tool-icon-size: 20px;
-    /* 底部工具区尚无内容，保留挂载位置并释放空白。 */
-    --astra-workspace-status-bar-height: 0px;
-    background: var(--astra-page-background) !important;
+  /* 全局标题栏与模块标签各占一行；菜单和右侧工作面共享上下边界。 */
+  .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell {
+    --astra-project-activity-rail-width: 54px;
+    --astra-workspace-tool-icon-size: 19px;
+    --workspace-frame: color-mix(in srgb, var(--astra-product-muted) 8%, var(--astra-page-background));
+    --workspace-edge: 1px solid var(--astra-card-border);
+    background: var(--workspace-frame) !important;
   }
 
-  /* 四边工具区属于应用外壳，页面内容滚动时不跟随移动。 */
-  .macos-ai-app.astra-shell .project-workspace-tool-rail,
-  .macos-ai-app.astra-shell .project-workspace-status-bar {
+  .macos-ai-app.astra-shell .workspace-global-bar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    display: grid;
+    grid-template-columns: 1fr min(38vw, 520px) 1fr;
     align-items: center;
-    background: var(--astra-page-background);
-    box-sizing: border-box;
+    min-width: 0;
+    -webkit-app-region: drag;
+    z-index: 33;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-actions {
     display: flex;
-    gap: 6px;
-    min-block-size: 0;
-    min-inline-size: 0;
+    align-items: center;
+    gap: 2px;
+    justify-self: start;
+    padding-inline-start: 8px;
+  }
+
+  .macos-ai-app.astra-shell:not(.astra-platform-windows) .workspace-global-actions:first-child {
+    padding-inline-start: 92px;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-actions:last-child {
+    justify-self: end;
+    padding-inline: 0 10px;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-bar button {
     -webkit-app-region: no-drag;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    width: 30px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    color: var(--astra-product-muted);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-bar .project-workspace-search-trigger {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 10px;
+    gap: 8px;
+    font-size: var(--astra-font-size-ui);
+    background: color-mix(in srgb, var(--astra-card-background) 72%, transparent);
+    border: var(--workspace-edge);
+    white-space: nowrap;
+  }
+
+  .workspace-global-bar kbd {
+    margin-inline-start: auto;
+    font: inherit;
+    opacity: 0.8;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-bar button:hover:not(:disabled),
+  .macos-ai-app.astra-shell .workspace-global-bar button[aria-expanded='true']:not(.project-menu-toggle) {
+    background: var(--astra-source-list-hover);
+    color: var(--astra-product-text);
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-bar button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .macos-ai-app.astra-shell .workspace-global-bar button[hidden],
+  .macos-ai-app.astra-shell .project-workspace-project-switcher .project-workspace-tool-rail[hidden],
+  .macos-ai-app.astra-shell .project-workspace-status-bar,
+  .macos-ai-app.astra-shell.settings-dedicated-shell > .project-workspace-project-switcher,
+  .macos-ai-app.astra-shell.settings-standalone-window > .workspace-global-bar,
+  .macos-ai-app.astra-shell.settings-dedicated-shell .workspace-global-actions > button:not(.automation-notification-trigger) {
+    display: none;
   }
 
   .macos-ai-app.astra-shell .project-workspace-tool-rail {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    padding: 4px 8px;
+    margin-inline: 6px;
+    background: var(--astra-card-background);
+    border: var(--workspace-edge);
+    border-radius: 10px 10px 0 0;
+    position: relative;
+    z-index: 31;
+    -webkit-app-region: no-drag;
+  }
+
+  .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-mode-rail {
+    grid-column: 1;
+    grid-row: 2 / -1;
+    display: flex;
     flex-direction: column;
-    grid-column: -2 / -1;
-    grid-row: 2 / -2;
+    align-items: center;
+    box-sizing: border-box;
+    min-block-size: 0;
+    min-inline-size: 0;
+    position: relative;
+    z-index: 32;
+    -webkit-app-region: no-drag;
+    background: var(--astra-card-background);
+    border: var(--workspace-edge);
+    border-radius: 10px;
+    margin: 0 0 6px 6px;
+    padding: 8px 5px;
+    gap: 6px;
     overflow-y: auto;
-    padding: 10px 4px;
-  }
-
-  .macos-ai-app.astra-shell .project-workspace-status-bar {
-    border: 0;
-    grid-column: 1 / -1;
-    grid-row: -2 / -1;
-    justify-content: space-between;
-    padding-inline: 10px;
-  }
-
-  .macos-ai-app.astra-shell.project-navigation-rail-shell > .window-drag-strip {
-    height: 44px;
+    scrollbar-width: none;
   }
 
   @media (min-width: 760px) {
-    .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(:where(.settings-dedicated-shell)) {
+    .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) {
       block-size: 100vh;
-      grid-template-columns: var(--astra-project-activity-rail-width) var(--astra-project-sidebar-width) 1px minmax(0, 1fr) var(--astra-workspace-right-rail-width);
-      grid-template-rows: 44px minmax(0, 1fr) var(--astra-workspace-status-bar-height);
+      grid-template-columns: var(--astra-project-activity-rail-width) var(--astra-project-sidebar-width) 1px minmax(0, 1fr);
+      grid-template-rows: 40px 42px minmax(0, 1fr);
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
-      grid-column: 1 / -1;
-      grid-row: 1;
+    .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:has(> .workspace-global-bar[data-focused='true']) {
+      --astra-project-activity-rail-width: 0px;
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-mode-rail {
-      grid-column: 1;
-      grid-row: 2;
-      /* 可见侧栏还包含内容卡片前的 8px 沟槽，图标按完整宽度居中。 */
-      inline-size: calc(var(--astra-project-activity-rail-width) + 8px);
-      justify-self: start;
+    .macos-ai-app.astra-shell .workspace-global-bar[data-focused='true'] ~ .project-workspace-mode-rail {
+      display: none;
     }
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-first-sidebar {
-      block-size: auto;
       grid-column: 2;
-      grid-row: 2;
+      grid-row: 3;
+      block-size: auto;
       height: auto;
-      margin: var(--astra-project-content-top-gap) 0 8px 8px;
       min-block-size: 0;
+      margin: 0 0 6px 6px;
       padding-block-start: 8px !important;
-      padding-top: 8px !important;
+      background: var(--astra-card-background) !important;
+      border: var(--workspace-edge) !important;
+      border-block-start: 0 !important;
+      border-radius: 0 0 0 10px !important;
     }
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-sidebar-resizer {
       grid-column: 3;
-      grid-row: 2;
+      grid-row: 3;
       min-block-size: 0;
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace {
-      grid-column: 2 / -2;
-      grid-row: 2;
+    .macos-ai-app.astra-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) > .ai-workspace {
+      grid-column: 2 / -1;
+      grid-row: 3;
     }
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .ai-workspace {
       grid-column: 4;
-      grid-row: 2;
+      margin-inline-start: 0;
+      border-inline-start: 0;
+      border-end-start-radius: 0;
     }
-  }
-
-  .macos-ai-app.astra-shell .project-workspace-project-switcher {
-    align-items: center;
-    background: var(--astra-navigation-background, var(--astra-card-background));
-    border: 0;
-    box-sizing: border-box;
-    display: flex;
-    gap: 6px;
-    min-block-size: 44px;
-    min-inline-size: 0;
-    /* 为 macOS 红黄绿窗口按钮保留完整命中区和视觉呼吸空间。 */
-    padding: 5px 12px 5px 100px;
-    position: relative;
-    z-index: 31;
-    -webkit-app-region: drag;
   }
 
   .macos-ai-app.astra-shell .project-workspace-project-switcher-leading {
@@ -26532,30 +26609,33 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     -webkit-app-region: no-drag;
   }
 
-  .macos-ai-app.astra-shell .project-workspace-project-switcher .project-menu-toggle {
-    display: inline-flex;
-    flex: 0 0 32px;
-    block-size: 32px;
+  .macos-ai-app.astra-shell .source-project-empty {
+    margin: auto;
+    padding: 24px;
+    text-align: center;
+    color: var(--astra-product-muted);
+  }
+
+  .macos-ai-app.astra-shell .workspace-header-slot {
+    display: flex;
+    min-inline-size: 0;
     align-items: center;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    border-radius: var(--astra-radius-control);
-    color: var(--agentdesk-text-secondary);
-    background: transparent;
   }
 
-  .macos-ai-app.astra-shell .project-workspace-project-switcher .project-menu-toggle:hover {
-    background: var(--astra-control-hover, color-mix(in srgb, currentColor 8%, transparent));
+  .macos-ai-app.astra-shell .workspace-header-title {
+    padding-inline: 10px;
+    font-size: var(--astra-font-size-ui);
+    font-weight: 600;
+    color: var(--astra-product-text);
   }
 
-  .macos-ai-app.astra-shell .project-workspace-project-switcher .project-menu-toggle:focus-visible {
-    outline: 2px solid var(--agentdesk-accent);
-    outline-offset: -2px;
+  .macos-ai-app.astra-shell .workspace-header-slot:has(nav) .workspace-header-title {
+    display: none;
   }
 
-  .macos-ai-app.astra-shell .project-workspace-project-switcher :where(button, input) {
-    -webkit-app-region: no-drag;
+  .macos-ai-app.astra-shell .workspace-header-slot .project-workspace-project-slots {
+    max-inline-size: 100%;
+    white-space: nowrap;
   }
 
   .macos-ai-app.astra-shell .project-workspace-project-slots {
@@ -26563,7 +26643,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     display: flex;
     flex: 0 1 auto;
     gap: 6px;
-    max-inline-size: calc(100% - 38px);
+    max-inline-size: 100%;
     min-inline-size: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -26722,24 +26802,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     inline-size: 18px;
   }
 
-  .macos-ai-app.astra-shell .project-workspace-mode-rail {
-    align-items: center;
-    background: var(--astra-card-background);
-    border: 1px solid var(--astra-card-border);
-    border-radius: 10px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 8px 4px 8px 6px;
-    min-block-size: 0;
-    overflow: visible;
-    padding: 6px 0;
-    position: relative;
-    z-index: 32;
-    -webkit-app-region: no-drag;
-  }
-
   .macos-ai-app.astra-shell :is(.project-workspace-mode-rail, .project-workspace-tool-rail) > button {
     align-items: center;
     appearance: none;
@@ -26815,9 +26877,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
 
   .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-first-sidebar {
-    background: color-mix(in srgb, var(--astra-product-text) 2.2%, var(--astra-surface-sidebar)) !important;
-    border: 1px solid var(--astra-card-border) !important;
-    border-radius: 12px !important;
     box-shadow: none !important;
     gap: var(--astra-space-8);
     overflow: hidden;
@@ -26904,38 +26963,28 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     stroke-width: 1.45;
   }
 
-  /* 原横向模式栏移出工作区后，项目页采用 IDE 式大卡片工作面。 */
-  .macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace {
-    --project-frame-gap: 8px;
-    /* 工作区位于标题栏下方，不能继续沿用旧壳层的 100vh，否则底部输入框会被窗口裁切。 */
-    block-size: auto !important;
-    background: var(--astra-page-background) !important;
+  .macos-ai-app.astra-shell.project-navigation-rail-shell:not(:where(.settings-dedicated-shell)) > .ai-workspace {
+    background: var(--astra-card-background) !important;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 4px !important;
     height: auto !important;
+    block-size: auto !important;
     min-block-size: 0;
     min-inline-size: 0;
     overflow: hidden;
-    padding: var(--project-frame-gap) !important;
-  }
-
-  @media (min-width: 760px) {
-    .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell {
-      --astra-project-content-top-gap: 8px;
-    }
-
-    .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .ai-workspace {
-      padding-block-start: var(--astra-project-content-top-gap) !important;
-    }
+    padding: 0 !important;
+    margin: 0 6px 6px;
+    border: var(--workspace-edge);
+    border-block-start: 0;
+    border-radius: 0 0 10px 10px;
   }
 
   .macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace > .project-tools-layout > .project-main-content > .workspace-view {
     background: var(--astra-card-background) !important;
     block-size: auto !important;
-    border: 1px solid var(--astra-card-border) !important;
-    border-radius: 12px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
     box-sizing: border-box;
     flex: 1 1 0 !important;
@@ -26956,8 +27005,8 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     > :is(.task-plan, .personal-schedule, .ma-workspace, .knowledge-workspace, .digital-employee-settings-pane, .digital-team-workspace) {
     background: var(--astra-card-background) !important;
     block-size: auto !important;
-    border: 1px solid var(--astra-card-border) !important;
-    border-radius: 12px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
     box-sizing: border-box;
     flex: 1 1 0 !important;
@@ -26979,7 +27028,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
 
   /* 任务、Git、源码、命令及会话共用连续底色；源码和命令共用代码工作区，外层不绘制卡片边缘。 */
-  .macos-ai-app.astra-shell .ai-workspace:has(.session-workspace-root, .workspace-view-project-sessions, .workspace-view-project-tasks, .workspace-view-project-git, .workspace-view-project-code),
   .macos-ai-app.astra-shell.project-navigation-rail-shell
     > .ai-workspace
     > .project-tools-layout
@@ -27016,63 +27064,53 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
 
   @media (max-width: 759px) {
-    .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(:where(.settings-dedicated-shell)) {
-      --astra-workspace-right-rail-width: 36px;
-      grid-template-columns: minmax(0, 1fr) var(--astra-workspace-right-rail-width);
-      grid-template-rows: 44px 44px minmax(0, 1fr) var(--astra-workspace-status-bar-height);
+    .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: 40px auto 42px minmax(0, 1fr);
     }
 
     .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell.project-session-source-list-shell {
-      grid-template-rows: 44px 44px auto minmax(0, 1fr) var(--astra-workspace-status-bar-height);
+      grid-template-rows: 40px auto 42px auto minmax(0, 1fr);
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
-      grid-column: 1 / -1;
-      grid-row: 1;
-      padding-inline-start: 100px;
+    .macos-ai-app.astra-shell .workspace-global-bar {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 6px;
     }
 
-    .macos-ai-app.astra-shell .project-workspace-project-slots {
-      flex: 1 1 auto;
-    }
-
-    .macos-ai-app.astra-shell .project-workspace-project-slot {
-      flex-basis: auto;
-      inline-size: fit-content;
+    .macos-ai-app.astra-shell .workspace-global-bar kbd,
+    .macos-ai-app.astra-shell .workspace-global-actions:last-child > button[aria-controls='project-navigation-menu'] {
+      display: none;
     }
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-mode-rail {
       flex-direction: row;
-      grid-column: 1 / -1;
       grid-row: 2;
+      margin-inline: 6px;
       justify-content: safe center;
       overflow-x: auto;
       padding: 3px 6px;
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-first-sidebar {
+    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
       grid-column: 1;
       grid-row: 3;
-      margin: 4px 8px;
+    }
+
+    .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-first-sidebar {
+      grid-column: 1;
+      grid-row: 4;
+      margin: 0 6px;
       padding-block-start: 8px !important;
-      padding-top: 8px !important;
     }
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .project-sidebar-resizer {
       display: none;
     }
 
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace {
+    .macos-ai-app.astra-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) > .ai-workspace {
       grid-column: 1;
-      grid-row: 3;
-    }
-
-    .macos-ai-app.astra-shell.project-navigation-rail-shell.project-session-source-list-shell > .ai-workspace {
-      grid-row: 4;
-    }
-
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-tool-rail {
-      grid-row: 3 / -2;
+      grid-row: -2;
     }
   }
 
@@ -27091,62 +27129,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   .macos-ai-app.astra-shell .workspace-view-project-code .project-source-workspace {
     border: 0 !important;
     box-shadow: none !important;
-  }
-
-  /* 截图反馈：项目槽位、活动栏和会话内容轴统一为轻量桌面工作区层级。 */
-  .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
-    /* 顶栏与工作区共用主题底色，保持连续的平面。 */
-    background: var(--astra-page-background);
-    /* 在项目标签溢出时仍为搜索入口预留独立空间。 */
-    padding-inline-end: calc(var(--astra-workspace-right-rail-width) + 8px);
-    padding-inline-start: 92px;
-  }
-
-  @media (min-width: 760px) {
-    /* 统一搜索已迁入右侧工具栏，标题网格只保留项目槽位。 */
-    .macos-ai-app.astra-shell .project-workspace-project-switcher {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      /* 下方内容区另有 8px 顶部留白，控件下移其一半，使距窗口顶部与内容区的间距相等。 */
-      padding-block: 9px 1px;
-    }
-
-    .macos-ai-app.astra-shell .project-workspace-project-switcher-leading {
-      grid-column: 1;
-      grid-row: 1;
-    }
-
-    .macos-ai-app.astra-shell .project-workspace-project-slots {
-      max-inline-size: 100%;
-    }
-  }
-
-  .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-mode-rail {
-    /* 活动栏留在外层工作台，不再伪装成第三张卡片。 */
-    background: transparent;
-    border: 0;
-    border-radius: 0;
-    gap: 6px;
-    margin: 0;
-    padding: 2px 6px;
-  }
-
-  /* 桌面两侧首项与会话标题居中，窄窗口保留横向滚动和首项。 */
-  @media (min-width: 760px) {
-    .macos-ai-app.astra-shell.project-navigation-rail-shell {
-      --astra-workspace-right-rail-width: 44px;
-    }
-
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > :is(.project-workspace-mode-rail, .project-workspace-tool-rail:not(.project-workspace-search-rail)) {
-      overflow-y: auto;
-      padding-block: 14px;
-      scrollbar-width: none;
-    }
-
-    .macos-ai-app.astra-shell.project-navigation-rail-shell > .project-workspace-tool-rail.project-workspace-search-rail {
-      block-size: 52px;
-      padding-block: 8px;
-    }
   }
 
   /* 两张大卡片之间由底层沟槽分隔；拖拽线仅在交互时出现。 */
@@ -27246,23 +27228,10 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     }
   }
 
-  /* 右侧按钮尺寸跟随轨道，窄窗口仍保留独立的键盘焦点与点击区域。 */
   .macos-ai-app.astra-shell .project-workspace-tool-rail > button {
-    border-radius: 8px;
-    flex-basis: calc(var(--astra-workspace-right-rail-width) - 8px);
-    inline-size: calc(var(--astra-workspace-right-rail-width) - 8px);
-    min-block-size: calc(var(--astra-workspace-right-rail-width) - 8px);
-  }
-
-  /* 搜索固定在内容区最右上角；Windows 原生标题栏位于页面之外。 */
-  .macos-ai-app.astra-shell > .project-workspace-tool-rail.project-workspace-search-rail {
-    position: fixed;
-    inset: 0 0 auto auto;
-    z-index: 32;
-    inline-size: var(--astra-workspace-right-rail-width);
-    block-size: 44px;
-    padding: 6px 4px;
-    overflow: visible;
+    flex-basis: 32px;
+    inline-size: 32px;
+    min-block-size: 32px;
   }
 
   /* 分栏顶栏必须与正文共用完整宽度，不能再叠加普通标题栏的左右留白。 */
@@ -27412,11 +27381,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     }
   }
 
-  /* 项目标签栏左侧留白原为 macOS 红绿灯预留（100px/92px）；Windows 使用系统标题栏，
-     恢复常规内边距。必须留在 @scope 内并提高特异性，同特异性下 @scope 内规则会压过外部覆盖。 */
-  .macos-ai-app.astra-shell.astra-platform-windows.project-navigation-rail-shell > .project-workspace-project-switcher {
-    padding-inline-start: 12px;
-  }
 }
 
 /* Windows 平台标题栏避让收窄：Windows 使用系统标题栏，没有 macOS 红绿灯按钮

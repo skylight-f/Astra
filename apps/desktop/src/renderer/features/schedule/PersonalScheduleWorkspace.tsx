@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
 import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
 import { UserIcon } from '@phosphor-icons/react/dist/csr/User';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
@@ -348,7 +349,7 @@ export function PersonalScheduleWorkspace(props: {
 }) {
   const { client, language } = props;
   const zh = language === 'zh-CN';
-  const [view, setView] = useState<ScheduleView>('calendar');
+  const [view, setView] = useWorkspaceTab<ScheduleView>('schedule', 'calendar');
   const [month, setMonth] = useState(() => monthStart(new Date()));
   const [snapshot, setSnapshot] = useState<PersonalScheduleSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -725,16 +726,16 @@ export function PersonalScheduleWorkspace(props: {
           </Button>
           <Button onClick={() => selectMonth(monthStart(today))}>{zh ? '今天' : 'Today'}</Button>
         </div>
-        <div className="personal-schedule-switch" role="group" aria-label={zh ? '视图' : 'View'}>
-          <Button unstyled type="button" aria-pressed={view === 'board'} onClick={() => selectView('board')}>
-            <ColumnsIcon size={14} aria-hidden="true" />
-            {zh ? '看板' : 'Board'}
-          </Button>
-          <Button unstyled type="button" aria-pressed={view === 'calendar'} onClick={() => selectView('calendar')}>
-            <CalendarBlankIcon size={14} aria-hidden="true" />
-            {zh ? '日历' : 'Calendar'}
-          </Button>
-        </div>
+        <WorkspaceHeaderTabs<ScheduleView>
+          menu="schedule"
+          label={zh ? '日程视图' : 'Schedule views'}
+          value={view}
+          onChange={selectView}
+          options={[
+            { value: 'board', label: zh ? '看板' : 'Board', icon: <ColumnsIcon size={14} aria-hidden="true" /> },
+            { value: 'calendar', label: zh ? '日历' : 'Calendar', icon: <CalendarBlankIcon size={14} aria-hidden="true" /> },
+          ]}
+        />
       </div>
       {!sourceOpen && snapshot?.error === 'cli_missing' && client ? (
         <div className="personal-schedule-error">

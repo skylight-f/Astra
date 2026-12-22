@@ -5,7 +5,8 @@ import { taskScheduleDate, taskScheduleDay, type TaskSchedule } from '@astra/sha
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { TrashIcon } from '@phosphor-icons/react/dist/csr/Trash';
-import { formatPlanDate, formatPlanRange, planDays, type planPeriod, type PlanKind } from './taskPlanModel.js';
+import { PlanDayLabel } from './PlanDayLabel.js';
+import { formatPlanRange, planDays, type planPeriod, type PlanKind } from './taskPlanModel.js';
 
 export interface PlanTimelineItem {
   id: string;
@@ -224,21 +225,23 @@ export function TaskPlanTimeline(props: TimelineProps) {
   }
 
   const dayCells = useMemo(() => {
-    const month = new Intl.DateTimeFormat(props.language, { month: 'short', timeZone: 'UTC' });
     function cells(header: boolean) {
-      return days.map(({ date, weekend }, index) => (
-        <span key={date} className="task-plan-day" title={header ? date : undefined} style={{ gridColumn: index + 1 }} data-weekend={weekend || undefined} data-today={date === props.today || undefined} aria-hidden={!header || undefined}>
-          {header ? (
-            <>
-              {date === props.today ? <small>{zh ? '今天' : 'Today'}</small> : date.endsWith('-01') ? <span className="task-plan-month">{month.format(new Date(date))}</span> : null}
-              {props.period.scale === 'week' ? formatPlanDate(date, props.language, true) : date.slice(-2)}
-            </>
-          ) : null}
+      return days.map((day, index) => (
+        <span
+          key={day.date}
+          className={header ? 'task-plan-day plan-calendar-head' : 'task-plan-day plan-calendar-column'}
+          title={header ? day.date : undefined}
+          style={{ gridColumn: index + 1 }}
+          data-rest={day.rest || undefined}
+          data-today={day.date === props.today || undefined}
+          aria-hidden={!header || undefined}
+        >
+          {header && <PlanDayLabel day={day} zh={zh} />}
         </span>
       ));
     }
     return { header: cells(true), row: cells(false) };
-  }, [days, props.language, props.period.scale, props.today, zh]);
+  }, [days, props.today, zh]);
 
   return (
     <div ref={scrollRef} className="task-plan-scroll task-plan-timeline-scroll" tabIndex={0} role="region" aria-label={zh ? '排期时间轴' : 'Schedule timeline'}>

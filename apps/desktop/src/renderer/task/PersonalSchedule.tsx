@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, type ReactNode, type PointerEvent, type CSSProperties } from 'react';
+import { useMemo, useState, useRef, useEffect, useLayoutEffect, type ReactNode, type PointerEvent, type CSSProperties } from 'react';
 import { taskScheduleDate, taskScheduleDay } from '@astra/shared';
 import { CaretLeftIcon } from '@phosphor-icons/react/dist/csr/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
@@ -7,7 +7,8 @@ import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowC
 import { FlagIcon } from '@phosphor-icons/react/dist/csr/Flag';
 import { Input, Select, Button } from '@skylight-f/tl-design';
 import { TaskPlanTypeTag } from './TaskPlanTimeline.js';
-import { planPeriod, todayForPlan, formatPlanRange, type PlanKind } from './taskPlanModel.js';
+import { PlanDayLabel } from './PlanDayLabel.js';
+import { planDays, planPeriod, todayForPlan, formatPlanRange, type PlanKind } from './taskPlanModel.js';
 import {
   adjust,
   setHours,
@@ -45,10 +46,6 @@ const weekdayWidth = 72;
 const initialPastWeeks = 2;
 const initialFutureWeeks = 6;
 const extendWeeks = 4;
-const isWeekendDay = (d: number) => {
-  const day = new Date(taskScheduleDate(d) + 'T00:00:00Z').getUTCDay();
-  return day === 0 || day === 6;
-};
 const dayWidth = () => weekdayWidth;
 const daysWidth = (from: number, to: number) => {
   let width = 0;
@@ -97,6 +94,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
   const weekEnd = weekStart + 6;
   const chosenDay = quickDay ?? today;
   const quickLabel = chosenDay === today ? (zh ? '今天' : 'Today') : dateLabel(chosenDay);
+  const calendar = useMemo(() => planDays(dateRange.start, dateRange.end - dateRange.start + 1), [dateRange.start, dateRange.end]);
   const days = Array.from({ length: dateRange.end - dateRange.start + 1 }, (_, k) => dateRange.start + k);
   const current = preview?.next ?? data;
   const active = items.filter((i) => !data.ignored[i.group]);
@@ -116,13 +114,12 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     })
     .filter(({ remaining }) => remaining.length);
   const pendingCount = pending.reduce((sum, group) => sum + group.remaining.length, 0);
-  const daily = new Map<number, number>();
+  let weekHours = 0;
   for (const item of filtered) {
     for (const row of shown(item)) {
-      for (const [date, hours] of Object.entries(row.hours)) daily.set(+date, (daily.get(+date) ?? 0) + hours);
+      for (let day = weekStart; day <= weekEnd; day++) weekHours += row.hours[day] ?? 0;
     }
   }
-  const weekHours = Array.from({ length: 7 }, (_, i) => daily.get(weekStart + i) ?? 0).reduce((a, b) => a + b, 0);
   const formatHours = (n: number) => Number(n.toFixed(2)) + 'h';
   const unresolved = filtered.filter((item) => {
     const rows = workFor(item, current);
@@ -479,7 +476,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
         {days.map((d, k) => {
           const reference = !child && item.start != null && item.end != null && d >= item.start && d <= item.end;
           return (
-            <div className="ps-cell" key={d} style={{ gridColumn: k + 2 }} data-today={d === today || undefined} data-active={target === d || undefined} data-weekend={isWeekendDay(d) || undefined}>
+            <div className="ps-cell plan-calendar-column" key={d} style={{ gridColumn: k + 2 }} data-today={d === today || undefined} data-active={target === d || undefined} data-rest={calendar[k].rest || undefined}>
               {!summary && (
                 <button aria-label={name + ' ' + taskScheduleDate(d)} onClick={() => edit(item, w, d)}>
                   +
@@ -600,27 +597,25 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
               </strong>
               <small>{zh ? '筛选范围内' : 'Filtered'}</small>
             </div>
-            {days.map((d) => {
-              const dow = new Date(taskScheduleDate(d) + 'T00:00:00Z').getUTCDay();
-              const weekend = dow === 0 || dow === 6;
+            {days.map((d, index) => {
+              const day = calendar[index];
               return (
                 <button
                   type="button"
                   key={d}
-                  className="ps-day"
+                  className="ps-day plan-calendar-head"
                   title={zh ? '设为快捷排期日' : 'Select quick scheduling date'}
-                  aria-label={(zh ? '快捷排期日 ' : 'Quick date ') + taskScheduleDate(d) + ' · ' + formatHours(daily.get(d) ?? 0)}
+                  aria-label={(zh ? '快捷排期日 ' : 'Quick date ') + day.date}
                   aria-pressed={chosenDay === d}
                   onClick={() => {
                     setQuickDay(d === today ? null : d);
                     setSide(true);
                   }}
                   data-today={d === today || undefined}
-                  data-weekend={weekend || undefined}
+                  data-rest={day.rest || undefined}
                   data-active={target === d || undefined}
                 >
-                  <span>{d === today ? (zh ? '今天' : 'Today') : zh ? '周' + '日一二三四五六'[dow] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dow]}</span> <b>{Number(taskScheduleDate(d).slice(-2))}</b>
-                  <small data-over={(daily.get(d) ?? 0) > data.limit || undefined}>{target === d ? '+' + formatHours(quickHours) : daily.has(d) ? formatHours(daily.get(d)!) : '—'}</small>
+                  <PlanDayLabel day={day} zh={zh} />
                 </button>
               );
             })}

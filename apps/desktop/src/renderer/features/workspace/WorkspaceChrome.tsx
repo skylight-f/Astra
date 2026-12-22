@@ -1,3 +1,8 @@
+import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { CornersOutIcon } from '@phosphor-icons/react/dist/csr/CornersOut';
+import { CornersInIcon } from '@phosphor-icons/react/dist/csr/CornersIn';
+import { WorkspaceHeaderSlot } from './WorkspaceHeaderTabs.js';
 import { SidebarSimpleIcon } from '@phosphor-icons/react/dist/csr/SidebarSimple';
 import { useOfficialWorkbench } from '../git/officialWorkbench.js';
 /** 删除确认依赖 tl-design 气泡组件，仅在打开项目菜单时加载。 */
@@ -369,6 +374,9 @@ export function ProjectRenameDialog(props: {
 }
 
 type ProjectWorkspaceNavigationProps = {
+  search: ReactNode;
+  notifications: ReactNode;
+  tools: ReactNode;
   gitOpen: boolean;
   closeGit: () => void;
   pendingMessages: number;
@@ -796,7 +804,8 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     }
   }
   const local = props.project && !isManagedWorkspaceId(props.project.id);
-  const active = props.activeNavTarget === 'projects' || props.activeNavTarget === 'conversations';
+  const target = props.activeNavTarget;
+  const active = target === 'projects' || target === 'conversations';
   const globalEntry = (id: 'messages' | 'plan' | 'schedule' | 'knowledge', label: string, icon: ReactNode): RailItem => ({
     id,
     label,
@@ -825,9 +834,9 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     globalEntry('schedule', zh ? '日程' : 'Schedule', <CalendarDotsIcon size={20} weight="duotone" />),
     globalEntry('knowledge', zh ? '知识库' : 'Knowledge base', <BooksIcon size={20} weight="duotone" />),
   ];
-  if (local)
+  if (props.project)
     for (const item of installed.navigation ?? []) {
-      if (item.placement !== 'left') continue;
+      if (item.placement !== 'left' || (!local && item.surface !== 'project.source')) continue;
       const git = item.surface === 'project.git';
       entries.push({
         id: 'plugin:' + item.id,
@@ -855,30 +864,82 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     }
   };
   const initialized = useRef(false);
-  const switching = useRef<string | undefined>(undefined);
+  const [focused, setFocused] = useState(false);
+  const focusLabel = focused ? (zh ? '显示菜单' : 'Show navigation') : zh ? '隐藏菜单' : 'Hide navigation';
+  // 仅记录已切换成功的模块，避免离开确认被取消时推进历史。
+  const page: WorkspaceViewId = active ? (props.section === 'code' ? 'projects' : 'conversations') : target;
+  const [trail, setTrail] = useState<{ pages: WorkspaceViewId[]; index: number }>({ pages: [page], index: 0 });
+  const pendingIndex = useRef<number | null>(null);
+  useEffect(() => {
+    if (page === trail.pages[trail.index]) return;
+    const index = pendingIndex.current;
+    pendingIndex.current = null;
+    if (index !== null && trail.pages[index] === page) {
+      setTrail({ ...trail, index });
+    } else {
+      const pages = [...trail.pages.slice(0, trail.index + 1), page].slice(-50);
+      setTrail({ pages, index: pages.length - 1 });
+    }
+  }, [page, trail]);
+  function visit(index: number) {
+    const destination = trail.pages[index];
+    if (!destination) return;
+    pendingIndex.current = index;
+    props.closeGit();
+    if (destination === 'projects' || destination === 'conversations') props.onOpen(destination === 'projects' ? 'code' : 'sessions');
+    else props.onNavigate(destination);
+  }
+  const titles = {
+    messages: zh ? '消息助理' : 'Message assistant',
+    plan: zh ? '计划' : 'Plan',
+    schedule: zh ? '日程' : 'Schedule',
+    knowledge: zh ? '知识库' : 'Knowledge base',
+    automations: zh ? '自动化' : 'Automations',
+    skills: zh ? '扩展管理' : 'Extensions',
+    'digital-employees': zh ? '数字员工' : 'Digital employees',
+    'digital-teams': zh ? '数字团队' : 'Digital teams',
+    settings: zh ? '设置' : 'Settings',
+  };
+  const title = active ? (props.project?.name ?? (zh ? '项目' : 'Projects')) : titles[target];
   useEffect(() => {
     if (!installed.ready || !props.project) return;
-    const switched = switching.current === props.project.id;
-    if (initialized.current && !switched) return;
+    if (initialized.current) return;
     initialized.current = true;
-    switching.current = undefined;
     if (!local || !active || props.section !== 'sessions' || props.gitOpen) return;
     const first = entries[0];
     if (first && first.id !== 'sessions') first.open(false);
   }, [installed.ready, props.project, props.section, props.gitOpen, local, active, entries]);
   return (
     <>
-      <header className="project-workspace-project-switcher" aria-label={props.project?.name ?? (zh ? '项目' : 'Projects')}>
-        <div className="project-workspace-project-switcher-leading">
-          <Button unstyled type="button" className="project-menu-toggle" aria-controls="project-navigation-menu" aria-label={toggleLabel} data-icon-tooltip={toggleLabel} aria-expanded={expanded} onClick={toggleMenu}>
+      <header className="workspace-global-bar" data-focused={focused} aria-label={zh ? '全局工具栏' : 'Global toolbar'}>
+        <div className="workspace-global-actions">
+          <Button unstyled type="button" className="project-menu-toggle" aria-controls="project-navigation-menu" aria-label={toggleLabel} data-icon-tooltip={toggleLabel} aria-expanded={expanded} onClick={toggleMenu} hidden={focused}>
             <SidebarSimpleIcon size={19} weight={expanded ? 'duotone' : 'regular'} aria-hidden="true" />
           </Button>
-          {props.project ? (
+          <Button unstyled type="button" aria-label={zh ? '后退' : 'Back'} disabled={!trail.index} onClick={() => visit(trail.index - 1)}>
+            <ArrowLeftIcon size={17} />
+          </Button>
+          <Button unstyled type="button" aria-label={zh ? '前进' : 'Forward'} disabled={trail.index + 1 >= trail.pages.length} onClick={() => visit(trail.index + 1)}>
+            <ArrowRightIcon size={17} />
+          </Button>
+        </div>
+        {props.search}
+        <div className="workspace-global-actions">
+          <Button unstyled type="button" aria-label={focusLabel} data-icon-tooltip={focusLabel} aria-controls="project-navigation-menu" aria-pressed={focused} onClick={() => setFocused(!focused)}>
+            {focused ? <CornersInIcon size={18} /> : <CornersOutIcon size={18} />}
+          </Button>
+          {props.notifications}
+        </div>
+      </header>
+      <header className="project-workspace-project-switcher" aria-label={title}>
+        <div className="project-workspace-project-switcher-leading">
+          {!active ? (
+            <WorkspaceHeaderSlot title={title} />
+          ) : props.project ? (
             <OpenProjectSlots
               {...props}
               project={props.project}
               onSelectProject={(project) => {
-                switching.current = project.id;
                 props.closeGit();
                 props.onSelectProject(project);
               }}
@@ -896,6 +957,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
             </>
           )}
         </div>
+        {props.tools}
       </header>
       <nav id="project-navigation-menu" className="project-workspace-mode-rail" data-expanded={expanded} aria-label={zh ? '项目工作区' : 'Project workspace'} data-icon-tooltip-placement="right">
         {entries.map((item, index) => (

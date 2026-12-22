@@ -4,7 +4,7 @@ import { CalendarBlankIcon } from '@phosphor-icons/react/dist/csr/CalendarBlank'
 import { UsersIcon } from '@phosphor-icons/react/dist/csr/Users';
 import { FlagIcon } from '@phosphor-icons/react/dist/csr/Flag';
 import { taskScheduleDate, taskScheduleDay } from '@astra/shared';
-import { queryChineseHoliday } from '../features/schedule/chineseHolidays.js';
+import { PlanDayLabel } from './PlanDayLabel.js';
 import { planDays, planPeriod, type PlanItem } from './taskPlanModel.js';
 import { ScheduleBar, type PlanTimelineItem } from './TaskPlanTimeline.js';
 import './team-plan.css';
@@ -102,14 +102,10 @@ function groupsFor(entries: Entry[], today: string, zh: boolean) {
   }
   return [...roots.values()];
 }
-function dayInfo(day: ReturnType<typeof planDays>[number]) {
-  const mark = queryChineseHoliday(new Date(day.date + 'T12:00:00'));
-  return { ...day, mark: mark.text, rest: mark.kind === 'rest' || mark.kind === 'festival' || (day.weekend && mark.kind !== 'work') };
-}
 const modes = [
-  ['需求排期总表', '需求排期', 'Requirements', CalendarBlankIcon],
-  ['人员排期', '人员负荷', 'Workload', UsersIcon],
-  ['上线计划', '上线跟进', 'Releases', FlagIcon],
+  ['需求排期', 'Requirements', CalendarBlankIcon],
+  ['人员负荷', 'Workload', UsersIcon],
+  ['上线跟进', 'Releases', FlagIcon],
 ] as const;
 function caption(row: Entry) {
   return [row.code, row.title].filter(Boolean).join(' ');
@@ -117,7 +113,21 @@ function caption(row: Entry) {
 function dayLabel(date: string) {
   return date.slice(5).replace('-', '/');
 }
+export function TeamPlanModes({ zh, mode, setMode }: { zh: boolean; mode: number; setMode: (mode: number) => void }) {
+  return (
+    <div className="team-modes" role="group" aria-label={zh ? '团队排期视图' : 'Team schedule views'}>
+      {modes.map(([cn, en, Icon], i) => (
+        <button key={en} aria-pressed={mode === i} onClick={() => setMode(i)}>
+          <Icon size={16} />
+          {zh ? cn : en}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface Props {
+  mode: number;
   toolbar: ReactNode;
   hasProjects: boolean;
   rows: TeamRow[];
@@ -129,13 +139,12 @@ interface Props {
   filters: boolean;
   onFilters(): void;
 }
-export function TeamPlan({ toolbar, hasProjects, rows, today, zh, selectedId, query, onQuery, filters, onFilters }: Props) {
-  const [mode, setMode] = useState(0);
+export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selectedId, query, onQuery, filters, onFilters }: Props) {
   const [riskOnly, setRiskOnly] = useState(false);
   const [closed, setClosed] = useState(new Set<string>());
   const [anchor, setAnchor] = useState(today);
   const first = planPeriod(anchor, 'week').first;
-  const days = planDays(first, 14).map(dayInfo);
+  const days = planDays(first, 14);
   const last = first + days.length - 1;
   const start = days[0].date,
     end = days[days.length - 1].date;
@@ -293,18 +302,7 @@ export function TeamPlan({ toolbar, hasProjects, rows, today, zh, selectedId, qu
     );
   }
   return (
-    <section className="team-plan">
-      <div className="team-top">
-        <h2>{modes[mode][zh ? 0 : 2]}</h2>
-        <div className="team-modes">
-          {modes.map(([, cn, en, Icon], i) => (
-            <button key={en} aria-pressed={mode === i} onClick={() => setMode(i)}>
-              <Icon size={16} />
-              {zh ? cn : en}
-            </button>
-          ))}
-        </div>
-      </div>
+    <section className="team-plan" aria-label={modes[mode][zh ? 0 : 1]}>
       <div className="team-controls">
         {mode !== 2 && (
           <>
@@ -367,7 +365,7 @@ export function TeamPlan({ toolbar, hasProjects, rows, today, zh, selectedId, qu
           <div className="team-sheet" style={{ '--count': days.length } as CSSProperties}>
             <div className="team-columns">
               {days.map((d) => (
-                <div key={d.date} data-rest={d.rest || undefined} data-today={d.date === today || undefined} />
+                <div className="plan-calendar-column" key={d.date} data-rest={d.rest || undefined} data-today={d.date === today || undefined} />
               ))}
             </div>
             <div className="team-row team-head">
@@ -378,9 +376,8 @@ export function TeamPlan({ toolbar, hasProjects, rows, today, zh, selectedId, qu
               </div>
               <div className="team-days">
                 {days.map((d) => (
-                  <span key={d.date} data-rest={d.rest || undefined} data-today={d.date === today || undefined}>
-                    {dayLabel(d.date)}
-                    <small>{zh && d.mark ? d.mark : new Date(d.date + 'T12:00:00').toLocaleDateString(zh ? 'zh-CN' : 'en-US', { weekday: 'short' })}</small>
+                  <span className="plan-calendar-head" key={d.date} data-rest={d.rest || undefined} data-today={d.date === today || undefined}>
+                    <PlanDayLabel day={d} zh={zh} />
                   </span>
                 ))}
               </div>

@@ -28,12 +28,12 @@
   outline: 2px solid var(--astra-brand-primary);
   outline-offset: 2px;
 }
-/* 弹窗贴在铃铛左侧并与其底边对齐，宽高受左上方可用空间限制。 */
+/* 通知入口位于全局标题栏右侧，弹窗向左下展开。 */
 .automation-notification-popover {
   position: fixed;
   position-anchor: --astra-notification-trigger;
-  position-area: left span-top;
-  place-self: end;
+  position-area: bottom span-left;
+  place-self: start end;
   inset: auto;
   margin: 8px 8px 0;
   padding: 0;

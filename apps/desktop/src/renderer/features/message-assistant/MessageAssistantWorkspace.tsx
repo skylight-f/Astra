@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
 import { MessageSources } from './MessageSources.js';
 import { MessageReplyComposer } from './MessageReplyComposer.js';
 import { useMessageModels, type MessageModels } from './useMessageModels.js';
@@ -98,7 +99,7 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
   const [adding, setAdding] = useState(false);
   const [starting, setStarting] = useState(false);
   const [privateSource, setPrivateSource] = useState<{ threadId: string; sequence: number; sender: string; draft: string } | null>(null);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useWorkspaceTab<Filter>('messages', 'all');
   const [kind, setKind] = useState<'all' | InboxMessage['kind']>('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -217,22 +218,17 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
                 ))}
               </select>
             </div>
-            <div className="ma-segments">
-              {(['all', 'unread', 'read', 'todo'] as const).map((key) => (
-                <Button
-                  key={key}
-                  type="button"
-                  unstyled
-                  aria-pressed={filter === key}
-                  onClick={() => {
-                    setSelectedId(null);
-                    setFilter(key);
-                  }}
-                >
-                  {labels[key]}
-                </Button>
-              ))}
-            </div>
+            <WorkspaceHeaderTabs<Filter>
+              menu="messages"
+              label={zh ? '消息筛选' : 'Message filter'}
+              value={filter}
+              options={(['all', 'unread', 'read', 'todo'] as const).map((value) => ({ value, label: labels[value] }))}
+              onChange={(value) => {
+                setSelectedId(null);
+                setFilter(value);
+                setShowDetail(false);
+              }}
+            />
           </div>
           <div className="ma-list">
             {visible.map((item) => (

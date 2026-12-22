@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../features/workspace/WorkspaceHeaderTabs.js';
 import {
   formatTaskManagementStatusLabel,
   normalizeTaskSchedule,
@@ -36,7 +37,7 @@ import { buildScheduleItems, localScheduleItemId, scheduleIdentity, splitProject
 import { PersonalSchedule } from './PersonalSchedule.js';
 import { ScheduleProjectSelect, TaskProjectSplitSelect } from './TaskProjectSplitSelect.js';
 import './task-plan.css';
-import { TeamPlan, TeamFields, type TeamRow } from './TeamPlan.js';
+import { TeamPlan, TeamPlanModes, TeamFields, type TeamRow } from './TeamPlan.js';
 
 type Language = 'zh-CN' | 'en-US';
 type PlanView = 'team' | PlanKind | 'personal' | 'all' | 'gantt';
@@ -106,10 +107,11 @@ function usesLocalRequirementTitle(item: PlanItem): boolean {
 export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const lang = props.language;
   const zh = lang === 'zh-CN';
-  const [view, setView] = useState<PlanView>('team');
+  const [view, setView] = useWorkspaceTab<PlanView>('plan', 'team');
   const team = view === 'team';
   const timeline = team || view === 'gantt';
   const [teamQuery, setTeamQuery] = useState('');
+  const [teamMode, setTeamMode] = useState(0);
   const [teamFilters, setTeamFilters] = useState(false);
   const personal = view === 'personal';
   const schedule = usePersonalSchedule();
@@ -690,18 +692,18 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       <header className="task-plan-heading">
         <div className="task-plan-heading-main">
           <h1>{zh ? '计划' : 'Plan'}</h1>
-          <div className="task-view-tabs">
-            <Segmented<PlanView>
-              aria-label={zh ? '计划视图' : 'Planning views'}
-              value={view === 'personal' || timeline ? view : 'all'}
-              options={views.map((value) => ({ value, label: viewLabels[lang][value] }))}
-              onChange={(value) => {
-                closeDetails();
-                setView(value);
-                if (value === 'personal') feed.setScope('assigned');
-              }}
-            />
-          </div>
+          {team && <TeamPlanModes zh={zh} mode={teamMode} setMode={setTeamMode} />}
+          <WorkspaceHeaderTabs<PlanView>
+            menu="plan"
+            label={zh ? '计划视图' : 'Planning views'}
+            value={view === 'personal' || timeline ? view : 'all'}
+            options={views.map((value) => ({ value, label: viewLabels[lang][value] }))}
+            onChange={(value) => {
+              closeDetails();
+              setView(value);
+              if (value === 'personal') feed.setScope('assigned');
+            }}
+          />
         </div>
         <div className="task-plan-heading-actions">
           <ZentaoPlanRefreshAction instances={props.zentaoInstances} feed={feed} language={lang} onOpenSettings={props.onOpenZentaoSettings} />
@@ -749,6 +751,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       <div className="task-plan-content" data-view={view}>
         {team ? (
           <TeamPlan
+            mode={teamMode}
             hasProjects={!!projects.length}
             toolbar={toolbar}
             rows={teamRows}

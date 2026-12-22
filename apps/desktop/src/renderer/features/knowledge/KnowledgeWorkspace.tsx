@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
 import type { KnowledgeAnswer, KnowledgeDirectoryProgress, KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, KnowledgeLibrary, KnowledgeMatch, KnowledgeModelOption, KnowledgeSearchMode } from '@astra/shared';
 import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ChatCircleTextIcon } from '@phosphor-icons/react/dist/csr/ChatCircleText';
@@ -81,7 +82,7 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
   const [libraries, setLibraries] = useState<KnowledgeLibrary[]>();
   const [libraryId, setLibraryId] = useState('');
   const [listing, setListing] = useState<{ key: string; documents?: KnowledgeDocumentSummary[]; error?: string }>();
-  const [view, setView] = useState<View>('documents');
+  const [view, setView] = useWorkspaceTab<View>('knowledge', 'documents');
   const [kind, setKind] = useState<'all' | KnowledgeDocumentSummary['kind']>('all');
   const [tag, setTag] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -279,16 +280,7 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                 </div>
               ) : null}
             </header>
-            {library ? (
-              <div className="knowledge-view-switch knowledge-shortcuts" role="group" aria-label={zh ? '知识库快捷入口' : 'Library shortcuts'}>
-                {tools.map(({ value, label, icon }) => (
-                  <Button key={value} unstyled aria-pressed={view === value} aria-label={label} onClick={() => setView(value)}>
-                    {icon}
-                    {value === 'graph' ? (zh ? '图谱' : 'Graph') : label}
-                  </Button>
-                ))}
-              </div>
-            ) : null}
+            {library ? <WorkspaceHeaderTabs<View> menu="knowledge" label={toolsLabel} value={view} options={[{ value: 'documents', label: viewLabels.documents, icon: <FileTextIcon size={16} /> }, ...tools]} onChange={setView} /> : null}
             {documents?.length ? (
               <div className="knowledge-filters">
                 <input
@@ -388,18 +380,6 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                 </span>
               )}
               <div className="knowledge-actions">
-                {library ? (
-                  <AstraSelect<View>
-                    className="knowledge-tools"
-                    size="regular"
-                    ariaLabel={toolsLabel}
-                    triggerLabel={toolsLabel}
-                    searchable={false}
-                    value={view}
-                    options={[{ value: 'documents', label: viewLabels.documents, icon: <FileTextIcon size={16} /> }, ...tools]}
-                    onChange={setView}
-                  />
-                ) : null}
                 {library?.directoryPath ? (
                   <Button size="compact" disabled={libraryActionsDisabled} busyLabel={zh ? '正在提交…' : 'Starting…'} onClick={() => refreshDirectory(library)}>
                     {directoryBusy ? (zh ? '正在索引…' : 'Indexing…') : zh ? '刷新目录' : 'Refresh folder'}

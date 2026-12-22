@@ -1,10 +1,11 @@
 import { parseZentaoSourceLink, taskScheduleDate, taskScheduleDay, type TaskSchedule } from '@astra/shared';
+import { queryChineseHoliday } from '../features/schedule/chineseHolidays.js';
 import type { TaskRecord } from '../features/tasks/taskContracts.js';
 import { readSourceContext } from './ZentaoSyncModal.js';
 
 export type PlanKind = 'requirement' | 'task' | 'defect';
 export type PlanScale = 'week' | 'month';
-export type PlanDay = { date: string; weekend: boolean };
+export type PlanDay = { date: string; weekday: number; mark: string; rest: boolean };
 export type PlanItem = {
   task: TaskRecord;
   kind: PlanKind;
@@ -74,8 +75,11 @@ export function planPeriod(anchor: string, scale: PlanScale, step: -1 | 0 | 1 = 
 export function planDays(first: number, length: number): PlanDay[] {
   return Array.from({ length }, (_, index) => {
     const day = taskScheduleDate(first + index);
-    const weekday = calendarDate(day).getUTCDay();
-    return { date: day, weekend: weekday === 0 || weekday === 6 };
+    const local = new Date(day + 'T12:00:00');
+    const weekday = local.getDay();
+    const { kind, text } = queryChineseHoliday(local);
+    const rest = kind === 'festival' || kind === 'rest' || ((weekday === 0 || weekday === 6) && kind !== 'work');
+    return { date: day, weekday, mark: text, rest };
   });
 }
 

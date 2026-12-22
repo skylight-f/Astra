@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
 import { ExtensionSidebar, useExtensionGroups, type ExtensionItem } from './ExtensionSidebar.js';
 import { OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';
@@ -59,7 +60,7 @@ export function ExtensionsWorkspace(props: {
 }) {
   const zh = props.language === 'zh-CN';
   const [selected, setSelected] = useState<string>();
-  const [tab, changeTab] = useState<Tab>('plugins');
+  const [tab, changeTab] = useWorkspaceTab<Tab>('skills', 'plugins');
   const [mcpRefreshRevision, setMcpRefreshRevision] = useState(0);
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [dangerousHookTrustBypass, setDangerousHookTrustBypass] = useState(false);
@@ -224,13 +225,13 @@ export function ExtensionsWorkspace(props: {
               </Button>
             ) : null}
           </div>
-          <nav className="extension-tabs" aria-label={zh ? '扩展类型' : 'Extension type'}>
-            {(['plugins', 'mcp', 'skills', 'marketplaces'] as const).map((value) => (
-              <Button unstyled key={value} type="button" className={tab === value ? 'is-active' : ''} aria-current={tab === value ? 'page' : undefined} onClick={() => setTab(value)}>
-                {tabLabel(value, zh)}
-              </Button>
-            ))}
-          </nav>
+          <WorkspaceHeaderTabs<Tab>
+            menu="skills"
+            label={zh ? '扩展类型' : 'Extension type'}
+            value={tab}
+            options={(['plugins', 'mcp', 'skills', 'marketplaces'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))}
+            onChange={setTab}
+          />
         </header>
 
         {error ? (

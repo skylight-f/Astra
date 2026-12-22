@@ -121,9 +121,8 @@
   min-height: 0;
 }
 
-/* 顶部拖拽条和右上角搜索入口随内容区下移到标题栏下方。 */
-.macos-ai-app.astra-shell.ai-native-shell.astra-platform-windows.astra-windows-custom-titlebar.project-navigation-rail-shell > .window-drag-strip,
-.macos-ai-app.astra-shell.ai-native-shell.astra-platform-windows.astra-windows-custom-titlebar.project-navigation-rail-shell > .project-workspace-tool-rail.project-workspace-search-rail {
+/* 顶部拖拽条随内容区下移到标题栏下方。 */
+.macos-ai-app.astra-shell.ai-native-shell.astra-platform-windows.astra-windows-custom-titlebar.project-navigation-rail-shell > .window-drag-strip {
   inset-block-start: var(--astra-windows-titlebar-height, 35px);
 }
 

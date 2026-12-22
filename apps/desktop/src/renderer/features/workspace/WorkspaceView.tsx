@@ -1,3 +1,4 @@
+import { WorkspaceHeaderProvider } from './WorkspaceHeaderTabs.js';
 import { SettingsTransferDialog } from '../../settings/SettingsTransferDialog.js';
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
 import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } from './ProjectLocationNotice.js';
@@ -568,11 +569,19 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       ? `${appShellSettings.appLanguage === 'zh-CN' ? '需求' : 'Requirement'} ${taskDetailPaneTask.taskCode?.trim() || taskDetailPaneTask.id}`
       : `${taskWorkspaceCopy.taskCodeLabel ?? (appShellSettings.appLanguage === 'zh-CN' ? '任务编码' : 'Task code')} ${taskDetailPaneTask.taskCode?.trim() || taskDetailPaneTask.id}`
     : taskWorkspaceCopy.detailPaneLabel;
+  const lastConversationByProject = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (activeNavTarget === 'conversations' && selectedNativeConversation?.projectId === activeProjectId && selectedNativeConversation) {
+      lastConversationByProject.current.set(selectedNativeConversation.projectId, selectedNativeConversation.id);
+    }
+  }, [activeNavTarget, activeProjectId, selectedNativeConversation]);
   const openProjectView: typeof openProjectSection = (project, section, codeMode = 'source') => {
     if (section === 'sessions') {
       const group = nativeConversationGroups.find((item) => item.projectId === project.id);
       const conversations = [...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])];
-      const latest = conversations.filter((conversation) => conversation.projectId === project.id && !conversation.archived).sort(compareConversationWorkStartedDesc)[0];
+      const available = conversations.filter((conversation) => conversation.projectId === project.id && !conversation.archived);
+      const previous = lastConversationByProject.current.get(project.id);
+      const latest = available.find((conversation) => conversation.id === previous) ?? available.sort(compareConversationWorkStartedDesc)[0];
       if (latest) {
         void selectNativeConversation(latest).then(
           (selected) => {
@@ -939,7 +948,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [projectCodeGitSnapshot, setProjectCodeGitSnapshot] = useState<ProjectGitWorkbenchSnapshot | null>(null);
   /** 项目终端按项目共享，同一项目内所有会话共用同一组终端。 */
   const [terminalOpen, setTerminalOpen] = useProjectTerminalVisibility(selectedProject?.id);
-  const projectTerminalOpen = Boolean(selectedProject && terminalOpen && !projectGitOpen);
+  const projectTerminalOpen = Boolean(projectViewActive && selectedProject && terminalOpen && !projectGitOpen);
   /** 终端门户挂在工作区覆盖层，保持主页面尺寸。 */
   const [terminalHost, setTerminalHost] = useState<HTMLDivElement | null>(null);
   /** 终端与 Git 共用底部区域，后打开的一方收起另一方。 */
@@ -976,7 +985,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     if (gitDisabled && projectGitOpen) closeProjectGit();
   }, [gitDisabled, projectGitOpen, closeProjectGit]);
   const projectToolRail = (
-    <nav className="project-workspace-tool-rail" data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
+    <nav className="project-workspace-tool-rail" hidden={!projectViewActive || !projectToolsVisible} data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
       {projectToolsVisible && selectedProject ? (
         <>
           {!gitDisabled && gitEntry?.placement !== 'left' && (
@@ -1045,18 +1054,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           )}
         </>
       ) : null}
-      <NotificationCenter
-        model={notifications}
-        language={appShellSettings.appLanguage}
-        pendingApprovals={state.nativeConversationChoices.filter(
-          (choice) =>
-            !choice.archived &&
-            !choice.taskPushCreating &&
-            choice.listingScope !== 'subagent_internal' &&
-            choice.listingScope !== 'expert_internal' &&
-            resolveConversationTreeRuntimeState(choice, state.nativeConversationRuntimeStates) === 'pending_approval',
-        )}
-      />
     </nav>
   );
 
@@ -1118,7 +1115,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
   /** 搜索提示与读屏名称共用平台快捷键。 */
   const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
-  /** 各工作区共用右上角的搜索入口。 */
+  /** 标题栏沿用全局搜索和现有快捷键。 */
   const workspaceSearchTrigger = (
     <Button
       unstyled
@@ -1132,7 +1129,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       aria-haspopup="dialog"
       aria-expanded={searchOpen}
     >
-      <WorkspaceIcon name="search" size={20} weight="duotone" />
+      <WorkspaceIcon name="search" size={16} weight="duotone" />
+      <span>{codeWorkspaceZh ? '全局搜索' : 'Search everywhere'}</span>
+      <kbd>{platformShortcutLabel('⇧⌘F')}</kbd>
     </Button>
   );
 
@@ -1462,6 +1461,22 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         ) : null}
       </MotionPresence>
       <ProjectWorkspaceNavigation
+        search={workspaceSearchTrigger}
+        tools={projectToolRail}
+        notifications={
+          <NotificationCenter
+            model={notifications}
+            language={appShellSettings.appLanguage}
+            pendingApprovals={state.nativeConversationChoices.filter(
+              (choice) =>
+                !choice.archived &&
+                !choice.taskPushCreating &&
+                choice.listingScope !== 'subagent_internal' &&
+                choice.listingScope !== 'expert_internal' &&
+                resolveConversationTreeRuntimeState(choice, state.nativeConversationRuntimeStates) === 'pending_approval',
+            )}
+          />
+        }
         gitOpen={gitPage}
         closeGit={closeProjectGit}
         pendingMessages={inbox.data?.unread ?? 0}
@@ -1469,7 +1484,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         onRevealLocationIssue={location.reveal}
         project={selectedProject}
         projects={orderedProjects}
-        onSelectProject={(project) => openProjectView(project, 'sessions')}
+        onSelectProject={(project) => openProjectView(project, sourceVisible ? 'code' : 'sessions')}
         canCreateProject={projectCreationReady && !creatingProjectBusy}
         createProjectBusy={creatingProjectBusy}
         activeNavTarget={activeNavTarget}
@@ -1565,7 +1580,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             onClose={closeProjectGit}
           >
             {!projectSessionSourceListVisible && locationNotice}
-            {sourceVisible && selectedProject && ProjectSourceWorkspace ? (
+            {sourceVisible && selectedProject && !projectToolsVisible ? (
+              <section className="workspace-view workspace-view-project-code">
+                <div className="source-project-empty">
+                  <p>{codeWorkspaceZh ? '当前会话没有项目目录，请切换到本地项目查看源码。' : 'This conversation has no project folder. Switch to a local project to view source.'}</p>
+                  <Button onClick={openProjectCreateDialog} disabled={!projectCreationReady || creatingProjectBusy}>
+                    {codeWorkspaceZh ? '创建本地项目' : 'Create local project'}
+                  </Button>
+                </div>
+              </section>
+            ) : sourceVisible && selectedProject && ProjectSourceWorkspace ? (
               <section className="workspace-view workspace-view-project-code project-code-workspace" aria-label={codeWorkspaceZh ? '项目源码' : 'Project source'}>
                 <div className="project-code-mode-host">
                   <div className="project-code-mode-pane">
@@ -3058,17 +3082,13 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           </ProjectToolsWorkspace>
         </ProjectLocationContext.Provider>
       </section>
-      <nav className="project-workspace-tool-rail project-workspace-search-rail" aria-label={codeWorkspaceZh ? '全局搜索' : 'Global search'}>
-        {workspaceSearchTrigger}
-      </nav>
-      {projectToolRail}
     </main>
   );
   return (
     <AccentColorContext.Provider value={appShellSettings.accentColor}>
       <GitDeliveryCommandRunContext.Provider value={props.commandClient ? setCommandRunTarget : null}>
         {customWindowsTitleBar ? <WindowsTitleBar appearance={appShellSettings.appearance} language={appShellSettings.appLanguage} /> : null}
-        {workspace}
+        <WorkspaceHeaderProvider active={activeNavTarget}>{workspace}</WorkspaceHeaderProvider>
       </GitDeliveryCommandRunContext.Provider>
     </AccentColorContext.Provider>
   );

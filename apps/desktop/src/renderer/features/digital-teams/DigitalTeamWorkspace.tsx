@@ -1,3 +1,4 @@
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
 import { WorkflowPrimitiveFields } from './WorkflowPrimitiveFields.js';
 import { WorkflowWaitResponse } from './WorkflowWaitResponse.js';
 import {
@@ -125,7 +126,7 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
   /** 初始项目优先沿用当前工作区。 */
   const [projectId, setProjectId] = useState(() => validInitialProjectId(props.projects, props.task?.projectId ?? props.initialProjectId));
   /** 运行记录入口直接进入运行视图，其余入口从流程视图继续。 */
-  const [view, setView] = useState<DigitalTeamView>(() => (props.initialSelection?.kind === 'run' ? 'runs' : 'editor'));
+  const [view, setView] = useWorkspaceTab<DigitalTeamView>('digital-teams', 'editor', props.initialSelection ? (props.initialSelection.kind === 'run' ? 'runs' : 'editor') : undefined);
   /** 团队定义来自唯一全局目录，运行项目不决定编辑作用域。 */
   const [templates, setTemplates] = useState<DigitalTeamWorkflowTemplateRecord[]>([]);
   /** 状态选择来自全局任务目录，不由节点自行创造状态。 */
@@ -872,14 +873,16 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
               返回任务
             </Button>
           ) : null}
-          <div className="digital-team-view-switch" aria-label={zh ? '数字团队视图' : 'Digital team view'}>
-            <Button unstyled type="button" aria-pressed={view === 'editor'} onClick={() => setView('editor')}>
-              {zh ? '团队流程' : 'Workflow'}
-            </Button>
-            <Button unstyled type="button" aria-pressed={view === 'runs'} onClick={() => setView('runs')}>
-              {zh ? '执行记录' : 'Runs'}
-            </Button>
-          </div>
+          <WorkspaceHeaderTabs<DigitalTeamView>
+            menu="digital-teams"
+            label={zh ? '数字团队视图' : 'Digital team view'}
+            value={view}
+            options={[
+              { value: 'editor', label: zh ? '团队流程' : 'Workflow' },
+              { value: 'runs', label: zh ? '执行记录' : 'Runs' },
+            ]}
+            onChange={setView}
+          />
           <AstraSelect
             ariaLabel={zh ? '任务运行项目' : 'Task project'}
             disabled={Boolean(props.task) || busy || loading}

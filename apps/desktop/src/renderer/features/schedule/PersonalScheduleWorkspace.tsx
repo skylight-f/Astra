@@ -136,7 +136,7 @@ function MeetingDetails({ event, profile, client, zh, labels }: { event: Persona
   const host = hosts.length === 1 ? hosts[0] : undefined;
   const ordered = host ? [host, ...people.filter((person) => person !== host)] : people;
   const status = (person: (typeof people)[number]) => (person.self ? (event.selfResponseStatus ?? person.response) : person.response);
-  const accepted = people.filter((person) => person !== host && status(person) === 'accepted').length;
+  const accepted = people.filter((person) => status(person) === 'accepted').length;
   const available = event.sourceStatus === 'available';
   const code = event.meetingCode;
   const url = event.meetingUrl;
@@ -165,7 +165,7 @@ function MeetingDetails({ event, profile, client, zh, labels }: { event: Persona
               <UserIcon />
               <span>
                 {event.organizer && <strong>{event.organizer} </strong>}
-                {host ? (zh ? `邀请 ${people.length - 1} 人` : `invited ${people.length - 1}`) : zh ? `参会人 ${people.length} 人` : `${people.length} attendees`}
+                {host ? (zh ? `邀请 ${people.length} 人` : `invited ${people.length}`) : zh ? `参会人 ${people.length} 人` : `${people.length} attendees`}
                 {zh ? `，${accepted} 人已接受` : ` · ${accepted} accepted`}
               </span>
               <small>{zh ? '查看全部' : 'View all'}</small>
@@ -177,13 +177,14 @@ function MeetingDetails({ event, profile, client, zh, labels }: { event: Persona
                 return (
                   <span key={index} title={[person.name, response && labels[response]].filter(Boolean).join(' · ')}>
                     <b data-response={response}>
+                      {person === host && <span className="schedule-host-badge">{zh ? '组织人' : 'Host'}</span>}
                       {Array.from(person.name)[0] || '?'}
                       {response === 'accepted' && <CheckCircleIcon weight="fill" />}
                       {response === 'tentative' && <QuestionIcon weight="fill" />}
                       {response === 'declined' && <MinusCircleIcon weight="fill" />}
                     </b>
                     <span>{person.name || '?'}</span>
-                    <small>{person === host ? (zh ? '组织人' : 'Host') : person.optional ? (zh ? '可选' : 'Optional') : ''}</small>
+                    {person !== host && person.optional && <small>{zh ? '可选' : 'Optional'}</small>}
                   </span>
                 );
               })}
@@ -355,6 +356,7 @@ export function PersonalScheduleWorkspace(props: {
   const [selection, setSelection] = useState<ScheduleSelection | null>(null);
   const detailId = useId();
   const moreId = useId();
+  const responseId = useId();
   const detailAnchor = `--schedule-event-${detailId.replace(/[^\w-]/gu, '')}`;
   const detailPopover = useRef<HTMLDivElement>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -569,6 +571,24 @@ export function PersonalScheduleWorkspace(props: {
   const boardColumns: readonly ScheduleBoardColumn[] = [...personalScheduleStages, 'cancelled', 'missing'];
   const visibleColumns = boardColumns.filter((column) => showInactive || (column !== 'cancelled' && column !== 'missing'));
 
+  const currentResponse = selected?.selfResponseStatus;
+  const hasResponded = currentResponse === 'accepted' || currentResponse === 'tentative';
+  const responseActions = selected?.isMeeting && selected.sourceStatus === 'available' && (
+    <>
+      {(['declined', 'tentative', 'accepted'] as const).map((response) => {
+        if (response === currentResponse) return null;
+        const Icon = response === 'accepted' ? CheckCircleIcon : response === 'declined' ? MinusCircleIcon : QuestionIcon;
+        const label = response === 'accepted' ? (zh ? '接受' : 'Accept') : response === 'declined' ? (zh ? '拒绝' : 'Decline') : zh ? '暂定' : 'Tentative';
+        return (
+          <Button key={response} unstyled disabled={busy} popoverTarget={hasResponded ? responseId : undefined} popoverTargetAction={hasResponded ? 'hide' : undefined} onClick={() => respond(selected, response)}>
+            <Icon data-response={response} />
+            {label}
+          </Button>
+        );
+      })}
+    </>
+  );
+
   const detailContent = selected ? (
     <>
       <div className="schedule-detail-body" key={selected.id}>
@@ -616,21 +636,20 @@ export function PersonalScheduleWorkspace(props: {
             </Button>
             {projectNames.size === 0 ? <p className="personal-schedule-hint">{zh ? '当前没有可用的代码项目，暂时无法转为任务。' : 'No code project is available, so a task cannot be created yet.'}</p> : null}
           </PopoverSurface>
-          {selected.isMeeting && (
+          {selected.isMeeting && hasResponded ? (
             <>
-              <Button unstyled disabled={busy} onClick={() => respond(selected, 'declined')}>
-                <MinusCircleIcon data-response="declined" />
-                {zh ? '拒绝' : 'Decline'}
+              <Button unstyled className="schedule-current-response" data-status={currentResponse} popoverTarget={responseId} aria-haspopup="dialog" disabled={busy}>
+                {currentResponse === 'accepted' ? <CheckCircleIcon data-response="accepted" /> : <QuestionIcon data-response="tentative" />}
+                {responseLabels[currentResponse]}
+                <CaretDownIcon />
               </Button>
-              <Button unstyled aria-pressed={selected.selfResponseStatus === 'tentative'} disabled={busy || selected.selfResponseStatus === 'tentative'} onClick={() => respond(selected, 'tentative')}>
-                <QuestionIcon data-response="tentative" />
-                {zh ? '暂定' : 'Tentative'}
-              </Button>
-              <Button unstyled aria-pressed={selected.selfResponseStatus === 'accepted'} disabled={busy || selected.selfResponseStatus === 'accepted'} onClick={() => respond(selected, 'accepted')}>
-                <CheckCircleIcon data-response="accepted" />
-                {zh ? '接受' : 'Accept'}
-              </Button>
+              <PopoverSurface id={responseId} popover="auto" role="dialog" aria-label={zh ? '修改日程状态' : 'Change response'} className="schedule-response-panel">
+                <span>{zh ? '修改日程状态为' : 'Change response to'}</span>
+                {responseActions}
+              </PopoverSurface>
             </>
+          ) : (
+            responseActions
           )}
         </footer>
       )}

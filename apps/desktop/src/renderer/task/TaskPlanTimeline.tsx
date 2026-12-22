@@ -311,6 +311,7 @@ export function TaskPlanTimeline(props: TimelineProps) {
 type DragMode = 'move' | 'start' | 'end';
 
 interface ScheduleBarProps {
+  label?: string;
   item: PlanTimelineItem;
   schedule: TaskSchedule;
   language: TimelineProps['language'];
@@ -319,7 +320,7 @@ interface ScheduleBarProps {
   selected: boolean;
 }
 
-function ScheduleBar({ item, schedule, language, firstDay, lastDay, selected }: ScheduleBarProps) {
+export function ScheduleBar({ label, item, schedule, language, firstDay, lastDay, selected }: ScheduleBarProps) {
   const start = taskScheduleDay(schedule.startDate)!;
   const end = taskScheduleDay(schedule.endDate)!;
   const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
@@ -397,7 +398,7 @@ function ScheduleBar({ item, schedule, language, firstDay, lastDay, selected }: 
       }}
     >
       {draggable && displayStart >= firstDay ? <span className="task-plan-bar-handle" data-edge="start" data-selected={selected || undefined} aria-hidden="true" /> : null}
-      <span className="task-plan-bar-label">{dates}</span>
+      <span className="task-plan-bar-label">{label ?? dates}</span>
       {draggable && displayEnd <= lastDay ? <span className="task-plan-bar-handle" data-edge="end" data-selected={selected || undefined} aria-hidden="true" /> : null}
     </Button>
   );

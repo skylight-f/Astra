@@ -36,9 +36,10 @@ import { buildScheduleItems, localScheduleItemId, scheduleIdentity, splitProject
 import { PersonalSchedule } from './PersonalSchedule.js';
 import { ScheduleProjectSelect, TaskProjectSplitSelect } from './TaskProjectSplitSelect.js';
 import './task-plan.css';
+import { TeamPlan, TeamFields, type TeamRow } from './TeamPlan.js';
 
 type Language = 'zh-CN' | 'en-US';
-type PlanView = PlanKind | 'personal' | 'all' | 'gantt';
+type PlanView = 'team' | PlanKind | 'personal' | 'all' | 'gantt';
 type PlanProject = { id: string; name: string };
 type PlanSource = 'all' | 'zentao' | 'imported' | 'local';
 type PlanColumn = 'title' | 'source' | 'project' | 'requirement' | 'severity' | 'status' | 'priority' | 'dates' | 'startDate' | 'endDate' | 'actions';
@@ -61,13 +62,13 @@ function PlanFilterSelect<Value extends string>({ options, ...props }: SelectPro
 }
 
 const planKinds: readonly PlanKind[] = ['requirement', 'task', 'defect'];
-const views: readonly PlanView[] = ['personal', 'all', 'gantt'];
+const views: readonly PlanView[] = ['team', 'personal', 'all', 'gantt'];
 const zentaoKinds: Record<PlanKind, ZentaoLinkKind> = { requirement: 'story', task: 'task', defect: 'bug' };
 const participationBatchSize = 40;
 const planKindsByZentao: Record<ZentaoLinkKind, PlanKind> = { story: 'requirement', task: 'task', bug: 'defect' };
 const viewLabels = {
-  'zh-CN': { personal: '我的排期', all: '事项清单', requirement: '需求池', task: '任务', defect: 'Bug', gantt: '项目甘特图' },
-  'en-US': { personal: 'My schedule', all: 'Items', requirement: 'Backlog', task: 'Tasks', defect: 'Bugs', gantt: 'Gantt' },
+  'zh-CN': { team: '团队排期', personal: '我的排期', all: '事项清单', requirement: '需求池', task: '任务', defect: 'Bug', gantt: '项目甘特图' },
+  'en-US': { team: 'Team', personal: 'My schedule', all: 'Items', requirement: 'Backlog', task: 'Tasks', defect: 'Bugs', gantt: 'Gantt' },
 };
 
 interface TaskPlanWorkspaceProps {
@@ -105,7 +106,11 @@ function usesLocalRequirementTitle(item: PlanItem): boolean {
 export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const lang = props.language;
   const zh = lang === 'zh-CN';
-  const [view, setView] = useState<PlanView>('personal');
+  const [view, setView] = useState<PlanView>('team');
+  const team = view === 'team';
+  const timeline = team || view === 'gantt';
+  const [teamQuery, setTeamQuery] = useState('');
+  const [teamFilters, setTeamFilters] = useState(false);
   const personal = view === 'personal';
   const schedule = usePersonalSchedule();
   const [projectFilter, setProjectFilter] = useState('');
@@ -146,7 +151,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const showZentao = (personal || (sourceFilter !== 'local' && sourceFilter !== 'imported')) && Boolean(props.zentaoClient);
   /** 三按钮常驻渲染，仅用已认证实例数决定点击走原流程还是进入设置。 */
   const hasZentaoInstances = props.zentaoInstances.length > 0;
-  const remoteKind = showZentao ? (view === 'personal' || view === 'all' || view === 'gantt' ? 'all' : zentaoKinds[view]) : undefined;
+  const remoteKind = showZentao ? (view === 'personal' || view === 'all' || timeline ? 'all' : zentaoKinds[view]) : undefined;
   const feed = useZentaoPlanFeed(props.zentaoClient, props.zentaoInstances, remoteKind);
   const remoteItems = useMemo(() => new Map(feed.items.map((item) => [zentaoPlanKey(item), item])), [feed.items]);
   const identity = useMemo(() => scheduleIdentity(props.zentaoInstances), [props.zentaoInstances]);
@@ -182,7 +187,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const linkedKeys = new Set(items.map(remoteKeyOf));
   const snapshotOf = (item: PlanItem) => (item.kind === 'requirement' && !item.fromZentao ? undefined : remoteItems.get(remoteKeyOf(item)));
   // 按编号导入的需求已归入 Astra 项目，即使禅道当前范围未返回原单也要保留。
-  const isInZentaoScope = (item: PlanItem) => view === 'gantt' || sourceFilter === 'imported' || feed.scope === 'project' || !item.fromZentao || item.source?.kind === 'story' || Boolean(snapshotOf(item));
+  const isInZentaoScope = (item: PlanItem) => timeline || sourceFilter === 'imported' || feed.scope === 'project' || !item.fromZentao || item.source?.kind === 'story' || Boolean(snapshotOf(item));
   const statuses = useMemo(() => new Map(props.statusDefinitions.map((status) => [status.id, formatTaskManagementStatusLabel(status, lang)])), [lang, props.statusDefinitions]);
   const remoteStatuses = new Map(feed.items.map((item) => [item.status, zentaoStatusLabel(item, lang)]));
   const hasLocalStatuses = sourceFilter !== 'zentao' || scopedItems.some((item) => (view === 'all' || item.kind === view) && item.fromZentao && !snapshotOf(item));
@@ -196,15 +201,15 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     const status = resolveTaskManagementStatus(item.task);
     return statuses.get(status) ?? status;
   };
-  const search = query.trim().toLocaleLowerCase();
+  const search = (team ? '' : query).trim().toLocaleLowerCase();
   const filtered = scopedItems.filter((item) => {
     const { task, source } = item;
     const remote = snapshotOf(item);
     return (
       (sourceFilter === 'all' || item.fromZentao === (sourceFilter !== 'local')) &&
       isInZentaoScope(item) &&
-      (view === 'gantt' || !status || (remote ? `zentao:${remote.status}` : `local:${resolveTaskManagementStatus(task)}`) === status) &&
-      (view === 'gantt' || !priorityFilter || (remote ? zentaoPlanPriority(remote.priority) : task.priority) === priorityFilter) &&
+      (timeline || !status || (remote ? `zentao:${remote.status}` : `local:${resolveTaskManagementStatus(task)}`) === status) &&
+      (timeline || !priorityFilter || (remote ? zentaoPlanPriority(remote.priority) : task.priority) === priorityFilter) &&
       (!search || [remote?.title, task.title, task.taskCode, source?.objectId && `#${source.objectId}`, projectNames.get(task.projectId)].some((word) => word?.toLocaleLowerCase().includes(search)))
     );
   });
@@ -220,11 +225,11 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       !excluded.has(identity.issue(feed.instanceId, item.kind, item.objectId)) &&
       !linkedKeys.has(zentaoPlanKey(item)) &&
       (view !== 'requirement' || requirementFilter === 'all' || !item.schedule) &&
-      (view === 'gantt' || !status || `zentao:${item.status}` === status) &&
-      (view === 'gantt' || !priorityFilter || zentaoPlanPriority(item.priority) === priorityFilter) &&
+      (timeline || !status || `zentao:${item.status}` === status) &&
+      (timeline || !priorityFilter || zentaoPlanPriority(item.priority) === priorityFilter) &&
       (!search || [item.title, `#${item.objectId}`, item.projectName ?? feed.project?.name].some((word) => word?.toLocaleLowerCase().includes(search))),
   );
-  const listKinds = view === 'all' ? planKinds : personal || view === 'gantt' ? [] : [view];
+  const listKinds = view === 'all' ? planKinds : personal || timeline ? [] : [view];
   const listGroups = listKinds.map((kind) => {
     const localRows = list.filter((item) => item.kind === kind);
     const remoteRows = remoteList.filter((item) => planKindsByZentao[item.kind] === kind);
@@ -240,7 +245,8 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const year = today.slice(0, 4);
   const timelineById = new Map<string, PlanTimelineItem>();
   const timelineItems: PlanTimelineItem[] = [];
-  if (view === 'gantt') {
+  const teamRows: TeamRow[] = [];
+  if (timeline) {
     const linkedStories = new Map<string, string>();
     for (const item of scopedItems) {
       const { task, source } = item;
@@ -265,7 +271,11 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         onSave: task.schedule ? (dates) => saveSchedule(item, dates) : undefined,
       });
     }
-    for (const item of filtered) timelineItems.push(timelineById.get(item.task.id)!);
+    for (const item of filtered) {
+      const row = timelineById.get(item.task.id)!;
+      timelineItems.push(row);
+      if (team) teamRows.push({ ...row, tags: item.task.tags, priority: item.task.priority, conversations: props.conversationsByTask?.get(row.id)?.length });
+    }
     for (const item of remoteList) {
       if (item.kind === 'story') linkedStories.set(item.objectId, 'zentao:' + zentaoPlanKey(item));
     }
@@ -287,6 +297,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       };
       timelineById.set(row.id, row);
       timelineItems.push(row);
+      if (team) teamRows.push({ ...row, priority: zentaoPlanPriority(item.priority) });
     }
   }
   const awaiting = timelineItems.filter((item) => !item.complete && !item.schedule);
@@ -313,7 +324,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   }
   const selectedItem = selectedId ? byId.get(selectedId) : undefined;
   const selected = selectedItem && isInZentaoScope(selectedItem) ? selectedItem : undefined;
-  const hasDetails = Boolean(selected);
+  const hasDetails = !team && Boolean(selected);
   const selectedChildren = selected?.kind === 'requirement' ? items.filter((item) => item.requirementId === selected.task.id) : [];
   const sameProjectRequirements = selected && selected.kind !== 'requirement' ? items.filter((item) => item.kind === 'requirement' && item.task.projectId === selected.task.projectId) : [];
 
@@ -539,83 +550,80 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     return rows;
   });
 
-  const workspace = (
-    <section className="task-plan" aria-label={zh ? '计划工作区' : 'Planning workspace'}>
-      <header className="task-plan-heading">
-        <div className="task-plan-heading-main">
-          <h1>{zh ? '计划' : 'Plan'}</h1>
-          <div className="task-view-tabs">
-            <Segmented<PlanView>
-              aria-label={zh ? '计划视图' : 'Planning views'}
-              value={view === 'personal' || view === 'gantt' ? view : 'all'}
-              options={views.map((value) => ({ value, label: viewLabels[lang][value] }))}
-              onChange={(value) => {
-                closeDetails();
-                setView(value);
-                if (value === 'personal') feed.setScope('assigned');
-              }}
-            />
-          </div>
-        </div>
-        <div className="task-plan-heading-actions">
-          <ZentaoPlanRefreshAction instances={props.zentaoInstances} feed={feed} language={lang} onOpenSettings={props.onOpenZentaoSettings} />
-          {importProject && (personal || view === 'all' || view === 'requirement') ? (
-            <Button onClick={() => (hasZentaoInstances ? props.onImportStory?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'story', projectId: importProject, tasks }))}>
-              {zh ? '按编号导入需求' : 'Import requirement by ID'}
-            </Button>
-          ) : null}
-          {importProject && view !== 'requirement' ? (
-            <Button onClick={() => (hasZentaoInstances ? props.onImport?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'items', projectId: importProject, tasks }))}>
-              {zh ? '导入禅道任务 / Bug' : 'Import ZenTao tasks / bugs'}
-            </Button>
-          ) : null}
-          <Button
-            type="primary"
-            disabled={!projects.length}
-            onClick={() => {
-              props.onCreate(view === 'personal' || view === 'all' || view === 'gantt' ? 'requirement' : view, createProject);
-            }}
-          >
-            {zh ? '新建' : 'New'}
-          </Button>
-        </div>
-      </header>
-      {!personal && (
-        <div className="task-plan-toolbar">
-          {view !== 'gantt' && (
-            <Segmented<PlanView>
-              aria-label={zh ? '事项类型' : 'Item type'}
-              value={view}
-              options={(['all', ...planKinds] as PlanView[]).map((value) => ({ value, label: value === 'all' ? (zh ? '全部' : 'All') : viewLabels[lang][value] }))}
-              onChange={(value) => {
-                closeDetails();
-                setView(value);
-              }}
-            />
-          )}
-          <PlanFilterSelect
-            aria-label={zh ? '代码项目' : 'Code project'}
-            value={scope}
-            options={[{ value: '', label: zh ? '全部代码项目' : 'All code projects' }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
-            onChange={(value) => {
-              setProjectFilter(value);
-              if (selected && !matchesProject(localScheduleItemId(selected, identity), value)) closeDetails();
-            }}
+  const details = selected ? (
+    <PlanDetails
+      key={selected.task.id}
+      teamFields={
+        team ? (
+          <TeamFields
+            key={JSON.stringify(selected.task.tags)}
+            zh={zh}
+            item={selected}
+            busy={busyIds.has(selected.task.id)}
+            onSave={(tags) => save(selected, (expectedUpdatedAt) => props.onUpdateContent(selected.task.id, { expectedUpdatedAt, tags }))}
           />
-          <PlanFilterSelect<PlanSource>
-            aria-label={zh ? '来源' : 'Source'}
-            value={sourceFilter}
-            options={[
-              { value: 'all', label: zh ? '全部来源' : 'All sources' },
-              { value: 'zentao', label: zh ? '禅道' : 'ZenTao' },
-              { value: 'imported', label: zh ? '已导入的禅道事项' : 'Imported ZenTao items' },
-              { value: 'local', label: 'Astra' },
-            ]}
-            onChange={(value) => {
-              setSourceFilter(value);
-              setStatusFilter('');
-            }}
-          />
+        ) : null
+      }
+      item={selected}
+      language={lang}
+      project={projectNames.get(selected.task.projectId)}
+      status={statusLabel(selected)}
+      children={selectedChildren}
+      requirements={sameProjectRequirements}
+      busy={busyIds.has(selected.task.id)}
+      onClose={() => {
+        closeDetails();
+        detailOpener?.focus();
+      }}
+      onSelect={selectItem}
+      onCreate={(kind) => props.onCreate(kind, selected.task.projectId, selected.task)}
+      onOpen={() => props.onOpen(selected.task)}
+      onOpenSource={openSource}
+      onContinue={() => props.onContinue(selected.task)}
+      onSave={(dates) => saveSchedule(selected, dates)}
+      onLink={(parentTaskId) => save(selected, (expectedUpdatedAt) => props.onUpdateRelationship(selected.task.id, { expectedUpdatedAt, parentTaskId }))}
+      conversations={props.conversationsByTask?.get(selected.task.id) ?? []}
+      onOpenConversation={(conversation) => props.onOpenConversation?.(conversation)}
+    />
+  ) : null;
+  const toolbar = !personal && (!team || teamFilters) && (
+    <div className="task-plan-toolbar">
+      {!timeline && (
+        <Segmented<PlanView>
+          aria-label={zh ? '事项类型' : 'Item type'}
+          value={view}
+          options={(['all', ...planKinds] as PlanView[]).map((value) => ({ value, label: value === 'all' ? (zh ? '全部' : 'All') : viewLabels[lang][value] }))}
+          onChange={(value) => {
+            closeDetails();
+            setView(value);
+          }}
+        />
+      )}
+      <PlanFilterSelect
+        aria-label={zh ? '代码项目' : 'Code project'}
+        value={scope}
+        options={[{ value: '', label: zh ? '全部代码项目' : 'All code projects' }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
+        onChange={(value) => {
+          setProjectFilter(value);
+          if (selected && !matchesProject(localScheduleItemId(selected, identity), value)) closeDetails();
+        }}
+      />
+      <PlanFilterSelect<PlanSource>
+        aria-label={zh ? '来源' : 'Source'}
+        value={sourceFilter}
+        options={[
+          { value: 'all', label: zh ? '全部来源' : 'All sources' },
+          { value: 'zentao', label: zh ? '禅道' : 'ZenTao' },
+          { value: 'imported', label: zh ? '已导入的禅道事项' : 'Imported ZenTao items' },
+          { value: 'local', label: 'Astra' },
+        ]}
+        onChange={(value) => {
+          setSourceFilter(value);
+          setStatusFilter('');
+        }}
+      />
+      {!team && (
+        <>
           <Input
             className="task-plan-search"
 
@@ -672,9 +680,53 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
               <PlanFilterSelect aria-label={zh ? '优先级' : 'Priority'} value={priorityFilter} options={[{ value: '', label: zh ? '全部优先级' : 'All priorities' }, ...priorityOptions]} onChange={setPriorityFilter} />
             </>
           )}
-          {showZentao ? <ZentaoPlanScopeFields instances={props.zentaoInstances} feed={feed} language={lang} showSetupHint={sourceFilter === 'zentao'} onScopeChange={closeDetails} /> : null}
-        </div>
+        </>
       )}
+      {showZentao ? <ZentaoPlanScopeFields instances={props.zentaoInstances} feed={feed} language={lang} showSetupHint={sourceFilter === 'zentao'} onScopeChange={closeDetails} /> : null}
+    </div>
+  );
+  const workspace = (
+    <section className="task-plan" aria-label={zh ? '计划工作区' : 'Planning workspace'}>
+      <header className="task-plan-heading">
+        <div className="task-plan-heading-main">
+          <h1>{zh ? '计划' : 'Plan'}</h1>
+          <div className="task-view-tabs">
+            <Segmented<PlanView>
+              aria-label={zh ? '计划视图' : 'Planning views'}
+              value={view === 'personal' || timeline ? view : 'all'}
+              options={views.map((value) => ({ value, label: viewLabels[lang][value] }))}
+              onChange={(value) => {
+                closeDetails();
+                setView(value);
+                if (value === 'personal') feed.setScope('assigned');
+              }}
+            />
+          </div>
+        </div>
+        <div className="task-plan-heading-actions">
+          <ZentaoPlanRefreshAction instances={props.zentaoInstances} feed={feed} language={lang} onOpenSettings={props.onOpenZentaoSettings} />
+          {importProject && (team || personal || view === 'all' || view === 'requirement') ? (
+            <Button onClick={() => (hasZentaoInstances ? props.onImportStory?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'story', projectId: importProject, tasks }))}>
+              {zh ? '按编号导入需求' : 'Import requirement by ID'}
+            </Button>
+          ) : null}
+          {importProject && view !== 'requirement' ? (
+            <Button onClick={() => (hasZentaoInstances ? props.onImport?.(importProject, tasks) : props.onOpenZentaoSettings({ kind: 'items', projectId: importProject, tasks }))}>
+              {zh ? '导入禅道任务 / Bug' : 'Import ZenTao tasks / bugs'}
+            </Button>
+          ) : null}
+          <Button
+            type="primary"
+            disabled={!projects.length}
+            onClick={() => {
+              props.onCreate(view === 'personal' || view === 'all' || timeline ? 'requirement' : view, createProject);
+            }}
+          >
+            {team ? (zh ? '+ 新建排期' : '+ New plan') : zh ? '新建' : 'New'}
+          </Button>
+        </div>
+      </header>
+      {!team && toolbar}
       {loading || failed || feedback ? (
         <Alert
           className="task-plan-feedback"
@@ -695,7 +747,20 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         </nav>
       ) : null}
       <div className="task-plan-content" data-view={view}>
-        {personal ? (
+        {team ? (
+          <TeamPlan
+            hasProjects={!!projects.length}
+            toolbar={toolbar}
+            rows={teamRows}
+            today={today}
+            zh={zh}
+            selectedId={selectedId}
+            query={teamQuery}
+            onQuery={setTeamQuery}
+            filters={teamFilters}
+            onFilters={() => setTeamFilters(!teamFilters)}
+          />
+        ) : personal ? (
           <PersonalSchedule
             zh={zh}
             items={projectedItems}
@@ -745,6 +810,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
             />
           </div>
         )}
+        {team && selected && <aside className="team-inspector">{details}</aside>}
       </div>
       <PopoverSurface
         ref={detailPopover}
@@ -758,31 +824,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
           if (!event.currentTarget.matches(':popover-open')) closeDetails();
         }}
       >
-        {selected ? (
-          <PlanDetails
-            key={selected.task.id}
-            item={selected}
-            language={lang}
-            project={projectNames.get(selected.task.projectId)}
-            status={statusLabel(selected)}
-            children={selectedChildren}
-            requirements={sameProjectRequirements}
-            busy={busyIds.has(selected.task.id)}
-            onClose={() => {
-              closeDetails();
-              detailOpener?.focus();
-            }}
-            onSelect={selectItem}
-            onCreate={(kind) => props.onCreate(kind, selected.task.projectId, selected.task)}
-            onOpen={() => props.onOpen(selected.task)}
-            onOpenSource={openSource}
-            onContinue={() => props.onContinue(selected.task)}
-            onSave={(dates) => saveSchedule(selected, dates)}
-            onLink={(parentTaskId) => save(selected, (expectedUpdatedAt) => props.onUpdateRelationship(selected.task.id, { expectedUpdatedAt, parentTaskId }))}
-            conversations={props.conversationsByTask?.get(selected.task.id) ?? []}
-            onOpenConversation={(conversation) => props.onOpenConversation?.(conversation)}
-          />
-        ) : null}
+        {!team && details}
       </PopoverSurface>
     </section>
   );
@@ -979,6 +1021,7 @@ interface PlanDetailsProps {
   language: Language;
   project?: string;
   status: string;
+  teamFields?: ReactNode;
   children: PlanItem[];
   requirements: PlanItem[];
   busy: boolean;
@@ -1061,6 +1104,7 @@ function PlanDetails(props: PlanDetailsProps) {
           {props.status}
         </Tag>
       </div>
+      {props.teamFields}
       <Form className="task-plan-date-form" onFinish={() => void submit()}>
         <label>
           {zh ? '计划开始' : 'Planned start'}

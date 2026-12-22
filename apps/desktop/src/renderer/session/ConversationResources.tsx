@@ -25,6 +25,9 @@ import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatVisibleApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { pendingResourceDisplayName } from '../ui/pendingResourcePolicy.js';
+import { MenuSurface } from '../ui/MenuSurface.js';
+import { copyText } from '../ui/clipboard.js';
+import { isMacOSPlatform, isWindowsPlatform } from '../platform.js';
 import { Button } from '../ui/Button.js';
 
 export interface ConversationResourceInteraction {
@@ -188,6 +191,120 @@ async function loadPendingAttachmentPreview(
   return loadTaskPreview(attachment.localPath);
 }
 
+/** 应用包单击仅定位，启动需要用户明确选择。 */
+function isApplicationBundle(resource: ConversationResource): boolean {
+  return resource.kind === 'file' && isMacOSPlatform() && /\.app\/?$/iu.test(resource.projectRelativePath);
+}
+
+/** 行内引用和卡片共用打开状态，所有本机操作仍按会话资源身份授权。 */
+function useResourceActions({ resource, language, onOpenResource }: ConversationResourceInteraction & { resource: ConversationResource; language: SessionUiLanguage }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [anchor, setAnchor] = useState<{ left: number; top: number; host: Element; id: string } | null>(null);
+  const zh = language === 'zh-CN';
+
+  async function open(target = defaultOpenTarget(resource)): Promise<void> {
+    if (!onOpenResource || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onOpenResource(resource, target, resource.kind === 'file' ? resource.location : undefined);
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onContextMenu(event: React.MouseEvent<HTMLButtonElement>) {
+    if (resource.kind !== 'file' || !onOpenResource || busy) return;
+    event.preventDefault();
+    const button = event.currentTarget;
+    const rect = button.getBoundingClientRect();
+    const keyboard = !event.clientX && !event.clientY;
+    setAnchor({ left: keyboard ? rect.left : event.clientX, top: keyboard ? rect.bottom : event.clientY, host: button.closest(':popover-open, [role="dialog"], .macos-ai-app') ?? button.ownerDocument.body, id: resource.id });
+  }
+
+  function close() {
+    setAnchor(null);
+  }
+
+  useEffect(() => {
+    const view = anchor?.host.ownerDocument.defaultView;
+    if (!view) return;
+    view.addEventListener('blur', close);
+    return () => view.removeEventListener('blur', close);
+  }, [anchor]);
+
+  const menu =
+    anchor?.id === resource.id && resource.kind === 'file'
+      ? createPortal(
+          <MenuSurface className="astra-context-menu" aria-label={zh ? '文件操作' : 'File actions'} style={{ left: anchor.left, top: anchor.top }} onClose={close}>
+            <FileResourceActions
+              resource={resource}
+              language={language}
+              onSelect={(target) => {
+                close();
+                if (target === 'name' || target === 'relative') {
+                  const path = resource.projectRelativePath;
+                  void copyText(target === 'name' ? path.split(/[\\/]/u).filter(Boolean).at(-1) || resource.displayName : path).then(
+                    (ok) => setError(ok ? null : new Error(zh ? '复制失败，请重试。' : 'Could not copy. Please try again.')),
+                    setError,
+                  );
+                } else void open(target);
+              }}
+            />
+          </MenuSurface>,
+          anchor.host,
+        )
+      : null;
+  return { busy, error, open, onContextMenu, menu };
+}
+
+/** 复制名称和相对路径不依赖磁盘，即使文件已移动也可使用。 */
+function FileResourceActions({ resource, language, onSelect }: { resource: Extract<ConversationResource, { kind: 'file' }>; language: SessionUiLanguage; onSelect: (target: ConversationOpenTarget | 'name' | 'relative') => void }) {
+  const zh = language === 'zh-CN';
+  const bundle = isApplicationBundle(resource);
+  const [apps, setApps] = useState<ConversationResourceOpenTarget[]>([]);
+  useEffect(() => {
+    if (bundle || resource.externalReference) return;
+    let active = true;
+    void listConversationResourceOpenTargetsInMain({ astra: window.astra, projectId: resource.projectId, conversationId: resource.conversationId, resourceId: resource.id }).then(
+      ({ targets }) => {
+        if (active) setApps(targets.filter((t) => t.available && (t.id.startsWith('editor:') || t.id.startsWith('terminal:') || t.id === 'astra_browser')));
+      },
+      () => {
+        /* 探测失败仍保留基础操作，实际打开时显示具体错误。 */
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [bundle, resource.externalReference, resource.projectId, resource.conversationId, resource.id]);
+  function item(target: Parameters<typeof onSelect>[0], label: string, Icon: typeof Copy) {
+    return (
+      <button key={target} type="button" role="menuitem" onClick={() => onSelect(target)}>
+        <Icon aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <>
+      {!bundle && !resource.externalReference ? item('astra_source', zh ? '在 Astra 中预览' : 'Preview in Astra', FileCode) : null}
+      {item('file_manager', fileManagerLabel(language), FolderOpen)}
+      {item('system_default', bundle ? (zh ? '启动应用' : 'Launch app') : zh ? '使用默认应用打开' : 'Open with default app', AppWindow)}
+      <hr />
+      {item('name', zh ? '复制文件名' : 'Copy file name', Copy)}
+      {!resource.externalReference ? item('relative', zh ? '复制相对路径' : 'Copy relative path', Copy) : null}
+      {item('copy_path', zh ? '复制绝对路径' : 'Copy absolute path', Copy)}
+      {apps.length ? <hr /> : null}
+      {apps.map((app) => item(app.id, app.label, app.id.startsWith('terminal:') ? TerminalWindow : AppWindow))}
+    </>
+  );
+}
+
 /** 消息文件引用显示真实文件名，点击仍使用登记资源和本次行号。 */
 export function ConversationInlineResource(
   props: ConversationResourceInteraction & {
@@ -196,10 +313,7 @@ export function ConversationInlineResource(
     language: SessionUiLanguage;
   },
 ) {
-  /** 打开完成前阻止重复请求，不把处理中状态当作打开成功。 */
-  const [busy, setBusy] = useState(false);
-  /** 本次打开失败沿用消息中的可见错误说明。 */
-  const [error, setError] = useState<unknown>(null);
+  const { busy, error, open, onContextMenu, menu } = useResourceActions(props);
   /** 文件位置使用统一英文格式，与文件名分开显示。 */
   const rawLocation = props.resource.kind === 'file' ? locationLabel(props.resource) : null;
   /** 文件引用显示真实文件名，说明性链接文字不覆盖文件身份。 */
@@ -209,28 +323,15 @@ export function ConversationInlineResource(
   /** 完整路径或网址作为提示，原文件名不承担访问授权。 */
   const title = props.resource.kind === 'file' ? props.resource.projectRelativePath : props.resource.kind === 'website' ? props.resource.url : props.resource.displayName;
 
-  /** 打开沿用资源身份和当前点击的位置，不按显示名称读取文件。 */
-  async function open(): Promise<void> {
-    if (!props.onOpenResource || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await props.onOpenResource(props.resource, defaultOpenTarget(props.resource), props.resource.kind === 'file' ? props.resource.location : undefined);
-    } catch (openError) {
-      setError(openError);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <span className="session-inline-resource-shell" data-resource-kind={props.resource.kind}>
       <Button
         unstyled
         type="button"
         className="session-inline-resource"
+        onContextMenu={onContextMenu}
         data-file-path={props.resource.kind === 'file' ? props.resource.projectRelativePath : undefined}
-        data-icon-tooltip={props.resource.kind === 'file' ? (props.resource.externalReference ?? label) : title}
+        data-icon-tooltip={props.resource.kind === 'file' ? (props.resource.externalReference ?? title) : title}
         aria-label={`${label}${location ? ` ${location}` : ''}`}
         aria-busy={busy || undefined}
         data-error={Boolean(error) || undefined}
@@ -246,6 +347,7 @@ export function ConversationInlineResource(
           </>
         ) : null}
       </Button>
+      {menu}
       {error ? <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} /> : null}
     </span>
   );
@@ -576,27 +678,21 @@ export function ConversationResourceCard(
     compact?: boolean;
   },
 ) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const { busy, error, open, onContextMenu, menu } = useResourceActions(props);
   const subtitle = resourceSubtitle(props.resource, props.language);
-
-  /** 读取错误就地显示，打开目标仍由受控资源决定。 */
-  async function open(target = defaultOpenTarget(props.resource)): Promise<void> {
-    if (!props.onOpenResource || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await props.onOpenResource(props.resource, target);
-    } catch (openError) {
-      setError(openError);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <article className="session-resource-card" data-resource-kind={props.resource.kind} data-web-page={isWebPageResource(props.resource) || undefined} data-compact={props.compact || undefined} data-error={Boolean(error) || undefined}>
-      <Button unstyled type="button" className="session-resource-card-main" data-file-name={props.resource.displayName} data-icon-tooltip={props.resource.displayName} aria-busy={busy || undefined} onClick={() => open()}>
+      <Button
+        unstyled
+        type="button"
+        className="session-resource-card-main"
+        onContextMenu={onContextMenu}
+        data-file-name={props.resource.displayName}
+        data-icon-tooltip={props.resource.displayName}
+        aria-busy={busy || undefined}
+        onClick={() => open()}
+      >
         <span className="session-resource-card-icon">
           <ResourceIcon resource={props.resource} />
         </span>
@@ -607,6 +703,7 @@ export function ConversationResourceCard(
       </Button>
       {/* 附件卡只保留默认预览入口，外部应用操作由文件预览承载。 */}
       {props.resource.kind !== 'attachment' ? <OpenWithMenu resource={props.resource} language={props.language} disabled={busy} onOpen={(target) => open(target)} /> : null}
+      {menu}
       {error ? <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} /> : null}
     </article>
   );
@@ -874,6 +971,7 @@ function focusAdjacentDocumentControl(trigger: HTMLButtonElement | null, backwar
 /** 会话文件交由统一入口选择预览容器；网页和本地 HTML 由主进程按浏览器设置解析 `preferred`，邮件链接交给邮件应用。 */
 export function defaultOpenTarget(resource: ConversationResource): ConversationOpenTarget {
   if (resource.kind === 'website') return resource.url.startsWith('mailto:') ? 'system_default' : 'preferred';
+  if (isApplicationBundle(resource)) return 'file_manager';
   if (resource.kind === 'file' && resource.externalReference) return 'system_default';
   return resource.iconKind === 'html' ? 'preferred' : 'astra_source';
 }
@@ -892,6 +990,7 @@ function isWebPageResource(resource: ConversationResource): boolean {
 
 /** 文件和附件共用类型图标，网址显示站点标识。 */
 export function ResourceIcon(props: { resource: ConversationResource; size?: number }) {
+  if (isApplicationBundle(props.resource)) return <AppWindow aria-hidden="true" size={props.size} />;
   if (props.resource.kind === 'website') {
     return props.resource.domain.toLocaleLowerCase().replace(/^www\./u, '') === 'github.com' ? <GithubLogo aria-hidden="true" weight="regular" /> : <GlobeSimple aria-hidden="true" weight="regular" />;
   }
@@ -955,13 +1054,19 @@ function resourceSubtitle(resource: ConversationResource, language: SessionUiLan
   return (language === 'zh-CN' ? zh : en)[kind];
 }
 
+function fileManagerLabel(language: SessionUiLanguage): string {
+  const zh = language === 'zh-CN';
+  const manager = isMacOSPlatform() ? 'Finder' : isWindowsPlatform() ? (zh ? '文件资源管理器' : 'File Explorer') : zh ? '文件管理器' : 'File Manager';
+  return zh ? `在${isMacOSPlatform() ? ' Finder ' : manager}中显示` : `Show in ${manager}`;
+}
+
 function localizedTargetLabel(target: ConversationResourceOpenTarget, language: SessionUiLanguage): ReactNode {
   if (language !== 'zh-CN') return target.label;
   const labels: Partial<Record<ConversationOpenTarget, string>> = {
     astra_source: '在 Astra 中预览',
     astra_browser: '在 Astra 浏览器中打开',
     system_default: '使用系统默认应用',
-    file_manager: '在 Finder 中显示',
+    file_manager: fileManagerLabel(language),
     copy_link: '复制链接',
     copy_path: '复制路径',
   };

@@ -48,7 +48,7 @@ type ExtensionsClient = Pick<
   | 'setPluginMcpPolicy'
 >;
 
-type Tab = 'plugins' | 'mcp' | 'skills' | 'marketplaces';
+type Tab = 'plugins' | 'mcp' | 'skills';
 
 /** 扩展管理统一承载插件、MCP、技能、来源目录及操作状态。 */
 export function ExtensionsWorkspace(props: {
@@ -59,15 +59,15 @@ export function ExtensionsWorkspace(props: {
   onOpenDirectory?: (path: string) => Promise<{ opened: boolean; path?: string; error?: string }>;
 }) {
   const zh = props.language === 'zh-CN';
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<{ group: 'plugins' | 'marketplaces'; id: string }>();
   const [tab, changeTab] = useWorkspaceTab<Tab>('skills', 'plugins');
   const [mcpRefreshRevision, setMcpRefreshRevision] = useState(0);
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [dangerousHookTrustBypass, setDangerousHookTrustBypass] = useState(false);
   const [marketplaces, setMarketplaces] = useState<PluginMarketplaceCatalog[]>([]);
-  const officialMarket = useWorkbenchCatalog(tab === 'marketplaces');
+  const officialMarket = useWorkbenchCatalog(tab === 'plugins');
   const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog);
-  const active = tab === 'plugins' || tab === 'marketplaces' ? groups[tab].find((item) => item.id === selected) : undefined;
+  const active = tab === 'plugins' && selected ? groups[selected.group].find((item) => item.id === selected.id) : undefined;
   function setTab(next: Tab) {
     setSelected(undefined);
     changeTab(next);
@@ -166,7 +166,7 @@ export function ExtensionsWorkspace(props: {
       } catch (reason) {
         if (!(reason instanceof AstraApiError) || reason.error !== 'ASTRA_PLUGIN_SOURCE_IS_MARKETPLACE') throw reason;
         await props.client!.addPluginMarketplace({ scope, projectId: scope === 'project' ? props.projectId : null, source: installSource });
-        setTab('marketplaces');
+        setSelected(undefined);
       }
     });
     if (succeeded) {
@@ -180,6 +180,7 @@ export function ExtensionsWorkspace(props: {
     event.preventDefault();
     const succeeded = await mutate('marketplace-add', () => props.client!.addPluginMarketplace({ scope, projectId: scope === 'project' ? props.projectId : null, source: directSource() }));
     if (succeeded) {
+      setSelected(undefined);
       setMarketplaceOpen(false);
       setSource(emptyExtensionSource());
     }
@@ -192,13 +193,13 @@ export function ExtensionsWorkspace(props: {
         groups={groups}
         active={active}
         busy={Boolean(busyKey) || !props.client}
-        refresh={() => {
-          officialMarket.refresh();
-          void load();
+        settings={() => {
+          setError(null);
+          setSource({ ...emptyExtensionSource(), kind: 'git' });
+          setMarketplaceOpen(true);
         }}
         select={(group, item) => {
-          changeTab(group);
-          setSelected(item.id);
+          setSelected({ group, id: item.id });
           setExpanded(item.pluginId ?? null);
         }}
       />
@@ -225,16 +226,10 @@ export function ExtensionsWorkspace(props: {
               </Button>
             ) : null}
           </div>
-          <WorkspaceHeaderTabs<Tab>
-            menu="skills"
-            label={zh ? '扩展类型' : 'Extension type'}
-            value={tab}
-            options={(['plugins', 'mcp', 'skills', 'marketplaces'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))}
-            onChange={setTab}
-          />
+          <WorkspaceHeaderTabs<Tab> menu="skills" label={zh ? '扩展类型' : 'Extension type'} value={tab} options={(['plugins', 'mcp', 'skills'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))} onChange={setTab} />
         </header>
 
-        {error ? (
+        {error && !installOpen && !marketplaceOpen ? (
           <p className="skills-inline-error" role="alert">
             {error}
           </p>
@@ -268,7 +263,7 @@ export function ExtensionsWorkspace(props: {
             onOpenDirectory={props.onOpenDirectory}
           />
         ) : null}
-        {tab === 'plugins' ? (
+        {tab === 'plugins' && (!active || selected?.group === 'plugins') ? (
           <PluginCatalog
             active={active}
             plugins={active ? plugins.filter(({ plugin }) => plugin.id === active.pluginId) : plugins}
@@ -282,7 +277,7 @@ export function ExtensionsWorkspace(props: {
             onOpenDirectory={props.onOpenDirectory ? openDirectory : undefined}
           />
         ) : null}
-        {tab === 'marketplaces' ? (
+        {tab === 'plugins' && (!active || selected?.group === 'marketplaces') ? (
           <MarketplaceCatalog
             official={officialMarket.catalog}
             active={active}
@@ -290,7 +285,6 @@ export function ExtensionsWorkspace(props: {
             plugins={plugins}
             zh={zh}
             busyKey={busyKey}
-            onAdd={() => setMarketplaceOpen(true)}
             onMutate={mutate}
             client={props.client}
           />
@@ -300,8 +294,9 @@ export function ExtensionsWorkspace(props: {
       <MotionPresence>
         {installOpen || marketplaceOpen ? (
           <SourceDialog
-            title={marketplaceOpen ? (zh ? '添加插件市场' : 'Add marketplace') : zh ? '安装插件' : 'Install plugin'}
-            submitLabel={marketplaceOpen ? (zh ? '添加' : 'Add') : zh ? '安装' : 'Install'}
+            error={error}
+            title={marketplaceOpen ? (zh ? '插件市场设置' : 'Marketplace settings') : zh ? '安装插件' : 'Install plugin'}
+            submitLabel={marketplaceOpen ? (zh ? '添加来源' : 'Add source') : zh ? '安装' : 'Install'}
             zh={zh}
             source={source}
             scope={scope}
@@ -707,7 +702,6 @@ function MarketplaceCatalog(props: {
   client: ExtensionsClient | null;
   zh: boolean;
   busyKey: string | null;
-  onAdd(): void;
   onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean>;
 }) {
   /** 删除市场只移除目录来源，保留已安装插件。 */
@@ -717,11 +711,8 @@ function MarketplaceCatalog(props: {
       <div className="skills-section-heading">
         <div>
           <h2>{props.active?.name ?? (props.zh ? '插件市场' : 'Plugin marketplaces')}</h2>
-          <p>{props.active?.description ?? (props.zh ? '添加来源，浏览并按需安装其中的插件。' : 'Add a marketplace.json catalog from a local folder or Git repository to browse and install its plugins.')}</p>
+          <p>{props.active?.description ?? (props.zh ? '浏览并安装插件，可在左侧齿轮中配置市场地址。' : 'Add a marketplace.json catalog from a local folder or Git repository to browse and install its plugins.')}</p>
         </div>
-        <Button variant="primary" size="regular" onClick={props.onAdd} disabled={!props.client || Boolean(props.busyKey)}>
-          <Plus aria-hidden="true" /> {props.zh ? '添加来源' : 'Add source'}
-        </Button>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
       {!officialWorkbench && props.marketplaces.length === 0 ? (
@@ -818,6 +809,7 @@ function MarketplaceCatalog(props: {
 
 /** 插件与市场复用来源表单，作用范围沿用全局选择控件。 */
 function SourceDialog(props: {
+  error: string | null;
   title: string;
   submitLabel: string;
   zh: boolean;
@@ -835,6 +827,11 @@ function SourceDialog(props: {
   const valid = (props.scope === 'personal' || props.projectAvailable) && Boolean(props.source.kind === 'local' ? props.source.path.trim() : props.source.repositoryUrl.trim());
   return (
     <FormDialog title={props.title} zh={props.zh} busy={props.busy} submitLabel={props.submitLabel} submitDisabled={!valid} onClose={props.onClose} onSubmit={(event) => props.onSubmit(event)}>
+      {props.error && (
+        <p className="skills-inline-error" role="alert">
+          {props.error}
+        </p>
+      )}
       <ExtensionSourceFields source={props.source} zh={props.zh} busy={props.busy} localLabel={props.zh ? '来源目录' : 'Source directory'} onSource={props.onSource} onChoosePath={props.onChoosePath} />
       <div className="extension-form-field">
         <span>{props.zh ? '使用范围' : 'Available to'}</span>
@@ -858,7 +855,6 @@ function SourceDialog(props: {
 function tabLabel(tab: Tab, zh: boolean): string {
   if (tab === 'mcp') return zh ? 'MCP 服务' : 'MCP servers';
   if (tab === 'plugins') return zh ? '插件' : 'Plugins';
-  if (tab === 'marketplaces') return zh ? '插件市场' : 'Marketplaces';
   return zh ? '技能' : 'Skills';
 }
 

@@ -18,7 +18,7 @@ export function ChannelTag({ channel, zh }: { channel: WorkbenchChannel; zh: boo
 }
 
 type Release = { channel?: WorkbenchChannel; version?: string; bytes?: number; sequence?: number };
-type Listing = { release?: Release; failed?: boolean };
+type Listing = { release?: Release; failed?: boolean; needsUpdate?: boolean };
 export type WorkbenchCatalog = Partial<Record<Workbench, Listing>>;
 
 // 同一窗口切换列表和详情时共用在途请求，两个插件独立显示加载结果。
@@ -30,7 +30,7 @@ function discover(id: Workbench) {
     .request('discover', undefined, id === 'git' ? 'astra-git' : 'astra-source')
     .then(
       (release) => ({ release }),
-      () => ({ failed: true }),
+      (error: unknown) => ({ failed: true, needsUpdate: String(error).includes('请先更新 Astra') || String(error).includes('请更新 Astra') }),
     )
     .finally(() => pending.delete(id));
   pending.set(id, request);
@@ -71,19 +71,21 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
   const version = market ? release?.version : state.version;
   const [busy, setBusy] = useState(false);
   const [authorization, authorize] = useState(false);
+  const [rollback, setRollback] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   if (!officialWorkbench || (!market && !state.version && !state.broken)) return null;
-  async function run(action: 'install' | 'disable' | 'enable' | 'remove') {
+  async function run(action: 'rollback' | 'install' | 'disable' | 'enable' | 'remove') {
     setBusy(true);
     setError('');
     try {
-      await officialWorkbench!.request(action, action === 'install' ? release?.sequence : undefined, source ? 'astra-source' : 'astra-git');
+      await officialWorkbench!.request(action, action === 'install' ? release?.sequence : action === 'rollback' ? installed.sequence : undefined, source ? 'astra-source' : 'astra-git');
     } catch (reason) {
       setError((zh ? '操作失败，请重试。' : 'Operation failed. Try again. ') + String(reason).replace(/^Error: Error invoking remote method .*?: Error: /, ''));
     } finally {
       setBusy(false);
       setConfirm(false);
+      setRollback(false);
       authorize(false);
     }
   }
@@ -117,7 +119,7 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
       {market && !listing ? <small role="status">{zh ? '正在获取版本…' : 'Loading version…'}</small> : null}
       {market && listing?.failed ? (
         <p className="skills-inline-error" role="alert">
-          {zh ? '无法获取插件版本，请刷新重试。' : 'Could not load the plugin version. Refresh to retry.'}
+          {listing.needsUpdate ? (zh ? '当前 Astra 不支持此插件版本，请先更新 Astra。' : 'Update Astra to use this plugin version.') : zh ? '无法获取插件版本，请刷新重试。' : 'Could not load the plugin version. Refresh to retry.'}
         </p>
       ) : null}
       {busy ? (
@@ -152,6 +154,12 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
               {zh ? '自动抓取远程更新（下次打开生效）' : 'Auto-fetch on next open'}
             </label>
           ) : null}
+          {!source && installed.previousVersion ? (
+            <Button size="compact" variant="secondary" disabled={busy} onClick={() => setRollback(true)}>
+              {zh ? '回退到 ' : 'Roll back to '}
+              {installed.previousVersion}
+            </Button>
+          ) : null}
           {state.version ? (
             <Button size="compact" variant="secondary" disabled={busy} onClick={() => run(state.entry ? 'disable' : 'enable')}>
               {state.entry ? (zh ? '停用' : 'Disable') : zh ? '启用' : 'Enable'}
@@ -162,6 +170,20 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
           </Button>
         </div>
       ) : null}
+      {rollback && !source && installed.previousVersion ? (
+        <FormDialog
+          title={zh ? `回退到 Astra Git ${installed.previousVersion}？` : `Roll back to Astra Git ${installed.previousVersion}?`}
+          description={zh ? '将关闭当前 Git 工作台并恢复上一个已安装的插件版本。不会回退仓库内容。' : 'Close the Git workbench and restore the previous plugin. Repository contents will not change.'}
+          zh={zh}
+          submitLabel={zh ? '回退' : 'Roll back'}
+          busy={busy}
+          onClose={() => setRollback(false)}
+          onSubmit={(e) => {
+            e.preventDefault();
+            return run('rollback');
+          }}
+        />
+      ) : null}
       {authorization ? (
         <FormDialog
           title={source ? (zh ? '允许 Astra 源码读写项目文件？' : 'Allow Astra Source to edit project files?') : zh ? '允许 Astra Git 访问项目仓库？' : 'Allow Astra Git to access project repositories?'}
@@ -171,8 +193,8 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
                 ? '允许查看、搜索、新建、编辑、移动和移除当前工作区中的文件。启用后可从左侧菜单或 ⌘/Ctrl+3 打开。'
                 : 'Read, search, create, edit, move and remove workspace files. Open from the left menu or Ctrl/Cmd+3.'
               : zh
-                ? '此版本可读取和修改文件、暂存、提交、切换分支、操作远端、调用 Git 工具和打开文件。使用 AI 生成提交说明或评审时，会将选定内容发送给配置的模型。权限适用于启用插件的所有项目。'
-                : 'Read and change files, stage, commit, switch branches, access remotes, invoke Git tools and open files. AI messages and reviews send selected content to your configured model. Applies across projects.'
+                ? '安装后，Astra 将以当前用户权限在独立进程中运行插件自带的 Git 服务。此服务可读取和修改文件、暂存、提交、切换分支、操作远端、调用 Git 工具和打开文件。使用 AI 生成提交说明或评审时，会将选定内容发送给配置的模型。权限适用于启用插件的所有项目。'
+                : 'Astra will run the bundled Git service in a separate process with your user privileges. It can read and change files, stage, commit, switch branches, access remotes, invoke Git tools and open files. AI messages and reviews send selected content to your configured model. Applies across projects.'
           }
           zh={zh}
           busy={busy}

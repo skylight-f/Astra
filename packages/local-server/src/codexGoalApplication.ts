@@ -10,6 +10,8 @@ interface CodexGoalApplicationOptions {
   goalControls?: ConversationRuntimeRepository;
   providerCommands: CodexProviderCommandApplicationService;
   prepareConversation(conversationId: string): Promise<{ threadId: string }>;
+  /** 只读读取目标只需要已有线程身份，不能为打开会话接管写入锁。 */
+  prepareConversationReadOnly?(conversationId: string): Promise<{ threadId: string }>;
   projectGoal(conversationId: string, goal: CodexThreadGoal, providerTurnId: string | null, occurredAt: string): AstraConversationGoalRecord;
   persist(): Promise<void>;
   broadcast(event: string, payload: unknown): void;
@@ -120,7 +122,7 @@ export function createCodexGoalApplication(options: CodexGoalApplicationOptions)
 
   async function readGoal(input: { conversationId: string }) {
     if (options.goalControls?.getGoalControl(input.conversationId)?.source === 'handoff') return options.goals.get(input.conversationId) ?? null;
-    const { threadId } = await options.prepareConversation(input.conversationId);
+    const { threadId } = await (options.prepareConversationReadOnly ?? options.prepareConversation)(input.conversationId);
     const goal = await options.manager.readThreadGoal({ threadId });
     if (!goal) {
       options.goals.clear({ conversationId: input.conversationId, providerThreadId: threadId, occurredAt: options.now() });

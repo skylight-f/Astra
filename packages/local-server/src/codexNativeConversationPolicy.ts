@@ -1283,6 +1283,24 @@ export function isProviderThreadArchivedError(error: unknown): boolean {
   return /\bis archived\b[\s\S]*\bunarchive\b/i.test(error instanceof Error ? error.message : String(error));
 }
 
+/** 官方线程被其他 Codex 客户端占用写锁时只读历史仍可读取，不能当作会话损坏。 */
+export function isProviderThreadWriterBusyError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let current: unknown = error, depth = 0; current && depth < 4 && !seen.has(current); depth += 1) {
+    seen.add(current);
+    if (isRecord(current)) {
+      if (current.code === 'ASTRA_CODEX_THREAD_WRITER_BUSY') return true;
+      const message = typeof current.message === 'string' ? current.message : '';
+      if (/\balready has an active writer\b/i.test(message)) return true;
+      current = current.cause;
+    } else if (typeof current === 'string') {
+      if (/\bASTRA_CODEX_THREAD_WRITER_BUSY\b|\balready has an active writer\b/i.test(current)) return true;
+      break;
+    } else break;
+  }
+  return false;
+}
+
 export function isProviderThreadAlreadyAvailableError(error: unknown): boolean {
   return /\bno archived rollout found for thread id\b/i.test(error instanceof Error ? error.message : String(error));
 }

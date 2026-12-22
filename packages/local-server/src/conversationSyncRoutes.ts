@@ -20,7 +20,8 @@ export interface ConversationSyncRoutePorts {
   isNativeConversation(conversationId: string, projectId?: string): boolean;
   /** 当前打开的会话按 Provider 水位补齐移动端新轮次与遗漏终态。 */
   synchronizeConversation?(conversationId: string): Promise<void>;
-  needsInitialProviderHistory?(conversationId: string): boolean;
+  /** 打开会话时尝试接管线程写锁并订阅实时事件；被占用时保持只读同步。 */
+  attachConversation?(conversationId: string): Promise<void>;
   serverIdentity(): { app: string; host: string; port: number };
 }
 
@@ -72,9 +73,10 @@ export function registerConversationSyncRoutes(ports: ConversationSyncRoutePorts
             catchUpInFlight = false;
           });
       };
-      // 首次打开只有身份绑定的会话时，立即补读官方正文。其他会话先回放耐久事件，
-      // 后续沿用周期兜底，避免让普通续聊和 Provider 历史扫描争用连接。
-      if (conversationId && ports.needsInitialProviderHistory?.(conversationId)) catchUp();
+      // 打开会话时尝试接管写锁；若被其他 Codex 客户端占用，由只读同步继续补齐历史并展示占用提示。
+      if (conversationId && ports.attachConversation) void ports.attachConversation(conversationId).catch(() => undefined);
+      // 打开会话先回放耐久事件，再立即做一次有界只读追赶；周期兜底继续处理后续外部改动。
+      if (conversationId && ports.synchronizeConversation) catchUp();
       const catchUpTimer = conversationId && ports.synchronizeConversation ? setInterval(catchUp, providerCatchUpIntervalMs) : null;
       catchUpTimer?.unref?.();
       subscriber.on('close', () => {

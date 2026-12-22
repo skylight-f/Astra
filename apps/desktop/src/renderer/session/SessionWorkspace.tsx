@@ -27,6 +27,7 @@ import {
   temporaryWorkspaceId,
   isConversationWorktreeOptions,
   offlineNetworkNotice,
+  describeUserFacingError,
   userFacingErrorCause,
   userFacingNetworkIssue,
   type ConversationWorktreeOptions,
@@ -51,6 +52,7 @@ import {
 } from 'react';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
+import { LockSimpleIcon as LockSimple } from '@phosphor-icons/react/dist/csr/LockSimple';
 import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
 import { TargetIcon as Target } from '@phosphor-icons/react/dist/csr/Target';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
@@ -1438,6 +1440,46 @@ function LegacyConversationTranscript(props: { label: string; children: ReactNod
   );
 }
 
+/** 会话线程被其他 Codex 客户端占用写锁时，保留历史同步并阻止写入；释放后可重试继续。 */
+function ProviderThreadOccupiedNotice(props: { language: SessionUiLanguage; onRetry?: () => void | Promise<void> }): ReactNode {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const zh = props.language === 'zh-CN';
+  async function retry(): Promise<void> {
+    if (pending || !props.onRetry) return;
+    setPending(true);
+    setError(null);
+    try {
+      await props.onRetry();
+    } catch (retryError) {
+      setError(retryError);
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <section className="session-composer-shell session-composer-occupied" role="status" aria-live="polite">
+      <span className="session-composer-occupied-icon" aria-hidden="true">
+        <LockSimple weight="regular" />
+      </span>
+      <div className="session-composer-occupied-copy">
+        <strong>{zh ? '已在另一个应用中打开' : 'Opened in another app'}</strong>
+        <span>{zh ? '请先在那边关闭会话，才能在这里继续。' : 'Close the conversation there before continuing here.'}</span>
+        {error ? (
+          <span className="session-composer-occupied-error" role="alert">
+            {describeUserFacingError(error, zh ? 'zh-CN' : 'en').message}
+          </span>
+        ) : null}
+      </div>
+      <div className="session-composer-occupied-actions">
+        <Button unstyled type="button" disabled={pending || !props.onRetry} onClick={() => void retry()}>
+          {pending ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试' : 'Retry'}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function SessionWorkspace(props: SessionWorkspaceProps) {
   const copy = labels[props.language];
   const actions = props.actions ?? {};
@@ -2405,6 +2447,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           ) : null}
         </section>
       );
+    }
+    if (props.state.queue?.waitReason === 'provider_thread_occupied') {
+      return <ProviderThreadOccupiedNotice language={props.language} onRetry={actions.onRecoverQueue} />;
     }
     const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing';
     const recoveredInputBlocked = hasUnclaimedRecoveredRequestUserInput(props.state);

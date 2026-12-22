@@ -2137,7 +2137,21 @@
   color: var(--astra-accent);
   background: var(--ma-selected);
 }
+.ma-todo-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.ma-todo-row .ma-priority-toggle {
+  white-space: nowrap;
+  color: var(--ma-muted);
+}
+.ma-todo-row .ma-priority-toggle:hover {
+  color: var(--astra-accent);
+}
 .ma-todo {
+  min-width: 0;
   display: flex;
   gap: 8px;
   align-items: flex-start;

@@ -74,6 +74,7 @@ import {
   isProviderThreadAlreadyAvailableError,
   isProviderThreadArchivedError,
   isProviderThreadLifecycleExplicitRejection,
+  isProviderThreadWriterBusyError,
   isProviderThreadMissingError,
   isProviderTurnAlreadyEndedSteerError,
   isRecord,
@@ -135,6 +136,10 @@ export type { CreateCodexNativeConversationCoordinatorOptions } from './codexNat
 export interface CodexNativeConversationRuntime extends CodexNativeConversationCoordinator {
   /** 供快照与实时投影读取实际恢复阶段。 */
   isRecovering(conversationId: string): boolean;
+  /** 当前会话的 Provider 线程是否被其他 Codex 客户端占用写锁。 */
+  providerThreadOccupied(conversationId: string): boolean;
+  /** 打开会话时尝试取得线程写锁并订阅实时事件；占用只记录状态，不影响只读同步。 */
+  attachOpenConversation(input: { conversationId: string }): Promise<void>;
   waitForTurnResult(input: WaitForNativeTurnResultInput): Promise<NativeTurnResult>;
   /** 仅依据已持久的终态轮次和精确消息身份收口历史提交，不连接 Provider。 */
   reconcilePersistedTerminalSubmissions(): Promise<number>;
@@ -160,6 +165,37 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   const { requireConversation, requireProductConversation, requireOwnedSubmission } = createCodexNativeConversationAccess(options);
   const { planActions, goals, resources, receipts, syncCheckpoints } = options;
   const runStates = new Map<string, NativeConversationRunState>();
+  /** 被其他 Codex 客户端占用写锁的线程只影响写入；占用状态不写入 Provider 恢复状态。 */
+  const occupiedProviderThreads = new Map<string, { providerThreadId: string; detectedAt: string }>();
+  function providerThreadOccupied(conversationId: string): boolean {
+    const occupied = occupiedProviderThreads.get(conversationId);
+    if (!occupied) return false;
+    const conversation = options.conversations.getRecordById(conversationId);
+    if (
+      !conversation ||
+      conversation.agentKind !== 'codex' ||
+      conversation.providerThreadId !== occupied.providerThreadId ||
+      conversation.archived ||
+      conversation.providerState === 'archived' ||
+      conversation.providerState === 'closed' ||
+      conversation.providerState === 'failed'
+    ) {
+      occupiedProviderThreads.delete(conversationId);
+      return false;
+    }
+    return true;
+  }
+  function markProviderThreadOccupied(conversationId: string, providerThreadId: string): void {
+    if (closing || closed) return;
+    const existing = occupiedProviderThreads.get(conversationId);
+    if (existing?.providerThreadId === providerThreadId) return;
+    occupiedProviderThreads.set(conversationId, { providerThreadId, detectedAt: now() });
+    options.broadcast('conversation.queue.changed', { conversationId, providerThreadId });
+  }
+  function clearProviderThreadOccupied(conversationId: string): void {
+    if (!occupiedProviderThreads.delete(conversationId) || closing || closed) return;
+    options.broadcast('conversation.queue.changed', { conversationId });
+  }
   const { markConversationProviderArchived, markConversationRecoveryRequired, markSubmissionRecoveryRequired } = createCodexRecoveryStateApplication({
     conversations: options.conversations,
     submissions: options.submissions,
@@ -669,6 +705,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   }
 
   function queueWaitReason(conversationId: string, state: NativeConversationRunState, entries: readonly AstraConversationSubmissionRecord[]): NativeQueueWaitReason {
+    // 占用期间重试接管也会短暂进入恢复态；保持占用提示避免输入框反复闪现。
+    if (providerThreadOccupied(conversationId)) return 'provider_thread_occupied';
     if (isRecovering(conversationId)) return 'conversation_restoring';
     if (state.type === 'active') return 'current_turn';
     if (state.type === 'dispatching') return entries.find((submission) => submission.id === state.submissionId)?.pausedReason === 'plugin_hook' ? 'plugin_hook' : 'dispatching';
@@ -1056,12 +1094,21 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     return { conversation, threadId: conversation.providerThreadId };
   }
 
+  /** 只读读取目标不恢复写锁归属；被其他客户端占用时仍可读取当前目标。 */
+  async function requireGoalConversationForRead(conversationId: string) {
+    assertOpen();
+    const conversation = requireConversation(conversationId);
+    if (!conversation.providerThreadId) throw coordinatorError('ASTRA_CODEX_GOAL_THREAD_REQUIRED', '创建目标前必须先建立原生会话。');
+    return { conversation, threadId: conversation.providerThreadId };
+  }
+
   const { setGoal, readGoal, pauseGoal, resumeGoal, clearGoal } = createCodexGoalApplication({
     goalControls: options.goalControls,
     manager: options.manager,
     providerCommands,
     goals,
     prepareConversation: requireGoalConversation,
+    prepareConversationReadOnly: requireGoalConversationForRead,
     projectGoal,
     persist,
     broadcast: options.broadcast,
@@ -2053,6 +2100,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   async function archiveConversation(input: ArchiveConversationInput): Promise<NativeQueueSnapshot> {
     assertOpen();
     let conversation = requireConversation(input.conversationId);
+    occupiedProviderThreads.delete(conversation.id);
     if (conversation.archived) return toQueueSnapshot(conversation.id);
     /** 内存中正在准备的派发也必须阻止本地归档，不能只看尚未绑定的记录。 */
     const state = runStates.get(conversation.id) ?? inferRunState(conversation);
@@ -2155,6 +2203,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     if (closing || closed || restoringArchivedConversations.has(conversationId)) return;
     const conversation = options.conversations.getById(conversationId);
     if (!conversation || conversation.archived || conversation.agentKind !== 'codex' || conversation.providerThreadId !== providerThreadId) return;
+    occupiedProviderThreads.delete(conversationId);
     if (conversationArchiveBlocker(conversation)) {
       // 目录扫描稍后重试。明确的 Provider 回执仍须暂停在途提交，保留可见的待处理消息。
       if (providerError && conversation.providerState !== 'archived') {
@@ -2170,6 +2219,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   async function deleteConversation(input: DeleteConversationInput): Promise<NativeQueueSnapshot> {
     assertOpen();
     const conversation = requireConversation(input.conversationId);
+    occupiedProviderThreads.delete(conversation.id);
     const providerThreadId = conversation.providerThreadId;
     if (!providerThreadId) {
       /** 未绑定 Provider 线程的会话没有外部对象；本地记录由删除路由负责移除。 */
@@ -2914,6 +2964,11 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
           });
         } catch (error) {
           if (closing || closed) throw error;
+          const record = options.conversations.getRecordById(conversationId);
+          if (isProviderThreadWriterBusyError(error) && record?.providerThreadId && record.agentKind === 'codex') {
+            markProviderThreadOccupied(conversationId, record.providerThreadId);
+            return;
+          }
           markConversationRecoveryRequired(conversationId, { code: 'ASTRA_NATIVE_UNKNOWN_DISPATCH_WINDOW', cause: serializeError(error) });
           await persist();
         }
@@ -3160,11 +3215,17 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
         assertOpen();
         if (currentGeneration() !== generationId) return;
         restoreRecoverableInteractionState(conversation.id);
+        clearProviderThreadOccupied(conversation.id);
       } catch (error) {
         if (closing || closed) throw error;
         if (currentGeneration() !== generationId) return;
         if (isProviderThreadArchivedError(error) && conversation.providerThreadId) {
           await archiveRemovedThread({ conversationId: conversation.id, providerThreadId: conversation.providerThreadId }, error);
+          throw error;
+        }
+        // 被其他 Codex 客户端占用写锁只阻止接管与发送，历史仍按只读同步；占用释放后可直接继续。
+        if (isProviderThreadWriterBusyError(error) && conversation.providerThreadId) {
+          markProviderThreadOccupied(conversation.id, conversation.providerThreadId);
           throw error;
         }
         const recoveryPaused = markConversationRecoveryRequired(conversation.id, error);
@@ -3358,6 +3419,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     executeSessionCommand,
     inferRunState,
     markConversationProviderArchived,
+    markProviderThreadOccupied,
     nextTurnSettingsFromContext,
     persistProviderReportedServiceTierDowngrade,
     persistSubmissionDispatchContext,
@@ -3432,7 +3494,13 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
         if (threadId && (await options.manager.ensureOfficialThreadReady?.(threadId))) continue;
         managedConversationIds.push(conversationId);
       }
-      await ensureGenerationReconciled(managedConversationIds);
+      if (managedConversationIds.length === 0) return;
+      try {
+        await ensureGenerationReconciled(managedConversationIds);
+      } catch (error) {
+        // 写锁被其他客户端占用时仍继续只读历史同步，不能把周期同步整体打断。
+        if (!isProviderThreadWriterBusyError(error)) throw error;
+      }
     },
     reconcile: (conversation) => enqueueProviderTurnReconciliation(conversation, { priority: 'control' }),
     persist,
@@ -3443,7 +3511,37 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     return Boolean(checkpoint && checkpoint.baselineTurnId === null && checkpoint.lastSyncedTurnId === null);
   }
 
+  async function attachOpenConversation(input: { conversationId: string }): Promise<void> {
+    assertOpen();
+    const conversation = options.conversations.getById(input.conversationId);
+    if (
+      !conversation ||
+      conversation.agentKind !== 'codex' ||
+      conversation.archived ||
+      conversation.providerState === 'archived' ||
+      conversation.providerState === 'closed' ||
+      conversation.providerState === 'failed' ||
+      !conversation.providerThreadId
+    ) {
+      clearProviderThreadOccupied(input.conversationId);
+      return;
+    }
+    try {
+      // 占用期间世代对账已失败的记录不会复用；重试必须重新尝试接管写锁。
+      if (providerThreadOccupied(conversation.id)) reconciledConversationGenerations.delete(conversation.id);
+      await ensureGenerationReconciled([conversation.id]);
+      clearProviderThreadOccupied(conversation.id);
+    } catch (error) {
+      if (!isProviderThreadWriterBusyError(error)) throw error;
+      if (conversation.providerThreadId) markProviderThreadOccupied(conversation.id, conversation.providerThreadId);
+    }
+  }
+
   async function synchronizeOpenConversation(input: { conversationId: string }): Promise<void> {
+    // 被占用期间继续按只读连接同步历史；周期检查时顺便重试接管，释放后自动恢复可写输入。
+    if (providerThreadOccupied(input.conversationId)) {
+      await attachOpenConversation({ conversationId: input.conversationId }).catch(() => undefined);
+    }
     if (providerStopRecovery.hasPendingEvidence(input.conversationId)) {
       await providerStopRecovery.recoverForNewSubmission(input.conversationId);
       return;
@@ -3518,6 +3616,24 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     // 关闭和终态提交的迟到错误不能重新暂停会话或复活队列。
     const current = options.submissions.getById(submission.id);
     if (closing || closed || !current || current.status === 'cancelled' || current.status === 'deleted') return accepted(current ?? submission, 'interrupted', conversation.providerThreadId, null);
+    if (isProviderThreadWriterBusyError(error)) {
+      // 写锁被其他 Codex 客户端占用只暂停这条消息并提示重试，不把会话本身标成恢复失败。
+      if (conversation.providerThreadId) markProviderThreadOccupied(conversation.id, conversation.providerThreadId);
+      markSubmissionRecoveryRequired(current, error);
+      runStates.set(conversation.id, { type: 'idle' });
+      await persist();
+      options.broadcast('conversation.native.queue_dispatch_failed', {
+        conversationId: conversation.id,
+        providerThreadId: conversation.providerThreadId,
+        submissionId: submission.id,
+        error: serializeError(error),
+      });
+      options.broadcast('conversation.queue.changed', {
+        conversationId: conversation.id,
+        submissionId: submission.id,
+      });
+      return accepted(options.submissions.getById(submission.id) ?? submission, 'recovery_required', conversation.providerThreadId, null);
+    }
     markConversationRecoveryRequired(conversation.id, error);
     await persist();
     const failure = serializeError(error);
@@ -3731,6 +3847,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
 
   return {
     isRecovering,
+    providerThreadOccupied,
+    attachOpenConversation,
     startTaskConversation,
     startProjectConversation,
     waitForTurnResult,
@@ -3748,6 +3866,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     forgetConversationRuntime(input: { conversationId: string }): void {
       contexts.delete(input.conversationId);
       runStates.delete(input.conversationId);
+      occupiedProviderThreads.delete(input.conversationId);
     },
     archiveConversation,
     archiveRemovedThread,

@@ -6,8 +6,8 @@ import { useSyncExternalStore } from 'react';
 
 import type { ProjectNavigationContribution } from '@astra/shared';
 type PluginState = { channel?: 'preview' | 'stable'; css?: string; version?: string; entry?: string; broken?: boolean };
-type State = PluginState & { source?: PluginState; ready?: boolean; navigation?: ProjectNavigationContribution[]; apiVersion?: number; removed?: boolean };
-type Operation = 'state' | 'discover' | 'install' | 'disable' | 'enable' | 'remove';
+type State = PluginState & { previousVersion?: string; sequence?: number; source?: PluginState; ready?: boolean; navigation?: ProjectNavigationContribution[]; apiVersion?: number; removed?: boolean };
+type Operation = 'state' | 'discover' | 'rollback' | 'install' | 'disable' | 'enable' | 'remove';
 declare global {
   interface Window {
     officialWorkbench?: {

@@ -150,16 +150,23 @@ export function useMessageInbox(client: MessageAssistantApiClient | null, subscr
     }
     await refresh();
   }
-  async function setPriority(item: MessageThread, sequence: number, priority: NonNullable<MessageThread['analysis']>['priority']) {
-    if (!client || !data) return;
+  async function setPriority(item: MessageThread, sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']) {
+    const saved = new Set<number>();
+    if (!client || !data) return saved;
     await pending.current;
-    try {
-      await client.setMessagePriority(item.id, data.settings.profile, sequence, priority);
-      setError(null);
-    } catch {
-      setError('write');
+    for (const sequence of sequences) {
+      try {
+        const { analysis } = await client.setMessagePriority(item.id, data.settings.profile, sequence, priority);
+        if (analysis?.priority === priority) saved.add(sequence);
+      } catch {
+        // 中断后保留未保存的勾选，避免重复提交已成功的消息。
+        break;
+      }
     }
     await refresh();
+    if (saved.size !== sequences.length) setError('write');
+    else setError((prev) => (prev === 'write' ? null : prev));
+    return saved;
   }
   async function configure(input: MessageSourceSettings & { ai: MessageAiSettings }) {
     if (!client) throw new Error('消息服务未连接');

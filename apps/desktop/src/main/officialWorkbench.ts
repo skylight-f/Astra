@@ -1,3 +1,4 @@
+import { decodeGitRuntime, launchGitRuntime } from './gitPluginRuntime.js';
 import workbench from './workbenchRelease.json' with { type: 'json' };
 import { readProjectNavigation } from '@astra/shared';
 import { app, BrowserWindow, ipcMain, protocol } from 'electron';
@@ -23,7 +24,7 @@ const linksMarket = 'MCowBQYDK2VwAyEA5TtTHsEAWlnTzQ4HLUalAP0E6peWEiQOfNZZ5L4Pm3A
 const publisher = 'MCowBQYDK2VwAyEA89YY1LPus61Ps40YxVXiLyhiU3Jng+LzKNJhsJLGlck=';
 const linksPublisher = 'MCowBQYDK2VwAyEAS16L8rKo+ywIxHZDP22DO389VhEeKI/yRpo+SLt5i/Q=';
 const capabilities = ['git.read', 'git.write', 'git.remote', 'git.message', 'git.review', 'git.tools', 'editor.open'];
-const indexUrl = 'https://api.github.com/repos/skylight-f/AstraPlugins/contents/catalog/workbench-v2-auto.json?ref=main';
+const indexUrl = 'https://api.github.com/repos/skylight-f/AstraPlugins/contents/catalog/workbench-runtime-v1.json?ref=main';
 const types = { 'index.html': 'text/html', 'plugin.css': 'text/css', 'plugin.js': 'text/javascript' };
 type Asset = keyof typeof types;
 type Envelope = { payload: string; signature: string };
@@ -40,7 +41,8 @@ type Release = {
   artifact: { path: string; bytes: number; sha256: string; contentSha256: string };
 };
 type Index = { host?: { digest: string }; channel: string; sequence: number; expires: number; revoked: { id: string; version: string; sha256: string }[]; release: Envelope };
-type Installation = { index: Envelope; data: string; enabled: boolean };
+type Snapshot = { index: Envelope; data: string; enabled: boolean };
+type Installation = Snapshot & { previous?: Snapshot };
 const limit = 16 * 1024 * 1024;
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error('Astra Git 签名、内容或兼容性检查失败');
@@ -61,7 +63,7 @@ function inspect(index: Envelope, online: boolean) {
   check(legacy || transition || firstV2 || links || originalHost || automated);
   const catalog: Index = JSON.parse(Buffer.from(index.payload, 'base64').toString());
   check(catalog.channel === 'preview' && Number.isSafeInteger(catalog.sequence) && (!online || (catalog.expires > Date.now() && catalog.sequence <= Date.now() + 300000)));
-  if (automated && online && catalog.host?.digest !== workbench.digest) throw Error('请先更新 Astra，再更新 Astra Git 插件。');
+
   check(signedBy(catalog.release, initial ? initialPublisher : previous ? previousPublisher : transition ? transitionPublisher : firstV2 ? firstV2Publisher : links ? linksPublisher : originalHost ? publisher : workbench.publisher));
   const r: Release = JSON.parse(Buffer.from(catalog.release.payload, 'base64').toString());
   if (legacy) check(r.version === (initial ? '0.1.0' : '0.1.1'));
@@ -72,7 +74,10 @@ function inspect(index: Envelope, online: boolean) {
   else check(/^0\.1\.\d+$/.test(r.version));
   const [major, minor, patch] = distributionVersion.split('.').map(Number);
   const minimum = legacy ? 108 : transition || firstV2 ? 109 : links ? 110 : 111;
-  check(r.hostRange === `>=0.1.${minimum} <0.2.0` && major === 0 && minor === 1 && patch >= minimum);
+  // 旧版只允许复验本地安装。新发行同时要求当前双签名和独立进程协议。
+  const independent = automated && r.hostRange === 'astra-git-runtime/1';
+  if (online && !independent) throw Error('请更新 Astra 以运行此插件。');
+  if (!independent) check(r.hostRange === `>=0.1.${minimum} <0.2.0` && major === 0 && minor === 1 && patch >= minimum);
   check(
     r.repository === 'skylight-f/AstraGit' &&
       /^[a-f0-9]{40}$/.test(r.sourceCommit) &&
@@ -84,7 +89,7 @@ function inspect(index: Envelope, online: boolean) {
   );
   check(/^\d+\.\d+\.\d+$/.test(r.version) && r.artifact.path === '/v1/plugins/astra-git/' + r.version + '/astra-git-' + r.version + '.astraplugin' && r.artifact.bytes > 0 && r.artifact.bytes <= limit);
   check(!catalog.revoked.some((item) => (item.id === r.id && item.version === r.version) || item.sha256 === r.artifact.sha256));
-  return { channel: catalog.channel, apiVersion: r.apiVersion, capabilities: r.capabilities, version: r.version, bytes: r.artifact.bytes, sequence: catalog.sequence, artifact: r.artifact };
+  return { independent, channel: catalog.channel, apiVersion: r.apiVersion, capabilities: r.capabilities, version: r.version, bytes: r.artifact.bytes, sequence: catalog.sequence, artifact: r.artifact };
 }
 const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
 function validate(record: Installation) {
@@ -92,7 +97,7 @@ function validate(record: Installation) {
   const info = inspect(record.index, false);
   const bytes = Buffer.from(record.data, 'base64');
   check(bytes.length === info.bytes && digest(bytes) === info.artifact.sha256);
-  const { manifest, files } = JSON.parse(bytes.toString());
+  const { manifest, files, runtime } = JSON.parse(bytes.toString());
   check(
     manifest.name === 'astra-git' &&
       manifest.version === info.version &&
@@ -103,7 +108,7 @@ function validate(record: Installation) {
   );
   check(Object.keys(files).length === 3 && Object.keys(types).every((name) => typeof files[name] === 'string') && digest(JSON.stringify(files)) === info.artifact.contentSha256);
   const navigation = readProjectNavigation(manifest.name, manifest.workbench.surface, manifest.workbench.navigation);
-  return { info, navigation, files: files as Record<Asset, string>, record };
+  return { info, navigation, runtime: info.independent ? decodeGitRuntime(runtime) : undefined, files: files as Record<Asset, string>, record };
 }
 async function requestAsset(url: URL, signal: AbortSignal, redirects: number): Promise<Response> {
   check(['api.github.com', 'raw.githubusercontent.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'].includes(url.host) && url.protocol === 'https:' && !url.username && !url.password);
@@ -172,7 +177,7 @@ function readInstalled(path: string): Installation | null | undefined {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    check(stat.isFile() && stat.size < limit * 2);
+    check(stat.isFile() && stat.size < limit * 3);
     return JSON.parse(readFileSync(fd, 'utf8'));
   } finally {
     closeSync(fd);
@@ -192,6 +197,17 @@ function persist(path: string, record: Installation | null) {
 export function registerOfficialWorkbench(trusted: (window: BrowserWindow) => boolean, lookup: (id: string) => Promise<ProjectGitProjectIdentity>, config: import('./gitWorkbenchHost.js').HostConfig, canChangeSource: () => boolean) {
   const path = join(app.getPath('userData'), 'official-git.json');
   let active: ReturnType<typeof validate> | undefined;
+  function previousVersion() {
+    const previous = active?.record.previous;
+    if (!previous) return undefined;
+    try {
+      const info = inspect(previous.index, false);
+      if (info.apiVersion === 2 && info.sequence < active!.info.sequence) return info.version;
+    } catch {
+      // 上一版损坏不影响当前版本启动。
+    }
+    return undefined;
+  }
   let broken = false,
     removed = false,
     busy = false;
@@ -223,7 +239,13 @@ export function registerOfficialWorkbench(trusted: (window: BrowserWindow) => bo
     entry = active?.record.enabled === true ? 'astra-workbench://' + randomUUID() + '/index.html' : undefined;
   }
   activate();
-  const git = registerGitWorkbenchHost(trusted, lookup, () => (active?.info.apiVersion === 2 ? entry : undefined), config);
+  const git = registerGitWorkbenchHost(
+    trusted,
+    lookup,
+    () => (active?.info.apiVersion === 2 ? entry : undefined),
+    config,
+    () => active?.runtime,
+  );
   function state() {
     const navigation = entry && active?.navigation ? [active.navigation] : [];
     if (sourceEntry && source) navigation.push(source.navigation);
@@ -233,6 +255,8 @@ export function registerOfficialWorkbench(trusted: (window: BrowserWindow) => bo
       apiVersion: active?.info.apiVersion,
       channel: active?.info.channel,
       version: active?.info.version,
+      previousVersion: previousVersion(),
+      sequence: active?.info.sequence,
       entry,
       broken,
       removed,
@@ -312,7 +336,7 @@ export function registerOfficialWorkbench(trusted: (window: BrowserWindow) => bo
     }
     const bytes = await download(indexUrl, 65536).catch(async (error: unknown) => {
       try {
-        return await download('https://raw.githubusercontent.com/skylight-f/AstraPlugins/main/catalog/workbench-v2-auto.json', 65536);
+        return await download('https://raw.githubusercontent.com/skylight-f/AstraPlugins/main/catalog/workbench-runtime-v1.json', 65536);
       } catch {
         throw error;
       }
@@ -340,7 +364,28 @@ export function registerOfficialWorkbench(trusted: (window: BrowserWindow) => bo
         const info = inspect(candidate, true);
         check(info.sequence === sequence && info.sequence > (active?.info.sequence ?? 0));
         const data = await download('https://github.com/skylight-f/AstraPlugins/releases/download/astra-git-v' + info.version + '/astra-git-' + info.version + '.astraplugin', info.bytes);
-        save({ index: candidate, data: data.toString('base64'), enabled: active?.record.enabled ?? true });
+        const record = { index: candidate, data: data.toString('base64'), enabled: active?.record.enabled ?? true };
+        const next = validate(record);
+        check(next.runtime);
+        // 新进程加载成功后才替换原子快照，失败时保留旧版本与活动会话。
+        await launchGitRuntime(next.runtime);
+        check(candidates.get(win) === candidate && !win.isDestroyed());
+        const previous = active?.record;
+        save({ ...record, previous: previous && { index: previous.index, data: previous.data, enabled: previous.enabled } });
+      } else if (action === 'rollback') {
+        const previous = active?.record.previous;
+        check(active && previous && previousVersion() && sequence === active.info.sequence);
+        // 显式回退仅允许本地保留的一版，并按当前签名目录重新检查撤销状态。
+        await discover(win, 'astra-git');
+        const current = candidates.get(win);
+        check(current);
+        inspect(current, true);
+        const catalog: Index = JSON.parse(Buffer.from(current.payload, 'base64').toString());
+        const restored = validate(previous);
+        check(!catalog.revoked.some((item) => (item.id === 'astra-git' && item.version === restored.info.version) || item.sha256 === restored.info.artifact.sha256));
+        if (restored.runtime) await launchGitRuntime(restored.runtime);
+        check(!win.isDestroyed());
+        save({ index: previous.index, data: previous.data, enabled: active.record.enabled });
       } else if (action === 'remove') {
         check(active || broken);
         save(null);

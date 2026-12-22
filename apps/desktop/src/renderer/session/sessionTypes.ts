@@ -344,6 +344,8 @@ export type NativeConversationRunState =
 export type NativeQueueWaitReason =
   /** 正在核对并恢复模型端会话，不等同于页面历史加载。 */
   | 'conversation_restoring'
+  /** 线程正被其他 Codex 客户端占用写锁；历史仍可同步，释放后可继续。 */
+  | 'provider_thread_occupied'
   | 'current_turn'
   | 'dispatching'
   | 'plugin_hook'

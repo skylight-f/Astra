@@ -1541,7 +1541,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   function inferNativeQueueWaitReason(conversation: AstraConversationRecord, state: ReturnType<typeof inferNativeConversationSnapshotState>, submissions: ReturnType<ConversationSubmissionRepository['listQueueByConversation']>) {
-    // HTTP 快照与实时 queue.changed 都从同一个恢复入口读取当前阶段。
+    // HTTP 快照与实时 queue.changed 都从同一个恢复入口读取当前阶段；占用优先，避免重试接管时提示闪烁。
+    if (conversation.agentKind === 'codex' && codexNativeCoordinator.providerThreadOccupied(conversation.id)) return 'provider_thread_occupied' as const;
     if (conversation.agentKind === 'codex' && codexNativeCoordinator.isRecovering(conversation.id)) return 'conversation_restoring' as const;
     if (state.type === 'active') return 'current_turn' as const;
     if (state.type === 'dispatching') return submissions.find((submission) => submission.id === state.submissionId)?.pausedReason === 'plugin_hook' ? ('plugin_hook' as const) : ('dispatching' as const);

@@ -20,6 +20,7 @@ import {
   defaultModeDeveloperInstructions,
   developerInstructionsFor,
   isProviderThreadArchivedError,
+  isProviderThreadWriterBusyError,
   parseJsonRecord,
   parseStoredConversationSubmissionDispatchEnvelope,
   providerPermissionProfile,
@@ -81,6 +82,9 @@ interface CodexNativeDispatchPipelineDependencies {
 
   markConversationProviderArchived(conversationId: string, error: unknown): void;
 
+  /** 写锁被其他 Codex 客户端占用时的非破坏性占用状态。 */
+  markProviderThreadOccupied(conversationId: string, providerThreadId: string): void;
+
   nextTurnSettingsFromContext(context: ConversationDispatchContext): ConversationNextTurnSettings;
 
   persistProviderReportedServiceTierDowngrade(conversationId: string, submission: AstraConversationSubmissionRecord, context: ConversationDispatchContext, actualServiceTier: string | null): void;
@@ -124,6 +128,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
     executeSessionCommand,
     inferRunState,
     markConversationProviderArchived,
+    markProviderThreadOccupied,
     nextTurnSettingsFromContext,
     options,
     persistProviderReportedServiceTierDowngrade,
@@ -251,6 +256,27 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       await segmentLifecycle?.fail(error, now());
       if (dispatchStopped(submission.id)) {
         return accepted(submission, 'interrupted', conversation.providerThreadId, null);
+      }
+      if (isProviderThreadWriterBusyError(error)) {
+        if (conversation.providerThreadId) markProviderThreadOccupied(conversation.id, conversation.providerThreadId);
+        options.submissions.updateStatus(submission.id, 'paused', {
+          pausedReason: 'recovery_required',
+          error: toRecoverySubmissionError(error),
+          updatedAt: now(),
+        });
+        runStates.set(conversation.id, { type: 'idle' });
+        await persist();
+        options.broadcast('conversation.native.queue_dispatch_failed', {
+          conversationId: conversation.id,
+          providerThreadId: conversation.providerThreadId,
+          submissionId: submission.id,
+          error: serializeError(error),
+        });
+        options.broadcast('conversation.queue.changed', {
+          conversationId: conversation.id,
+          submissionId: submission.id,
+        });
+        return accepted(options.submissions.getById(submission.id) ?? submission, 'recovery_required', conversation.providerThreadId, null);
       }
       // 写入前的目录失败沿用恢复入口；未知写入结果不能被通用恢复状态覆盖。
       if (!segmentLifecycle || options.submissions.getById(submission.id)?.pausedReason === 'preflight_failed') {
@@ -815,6 +841,20 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         runStates.set(conversation.id, inferRunState(requireConversation(conversation.id)));
         options.broadcast('conversation.queue.changed', { conversationId: conversation.id, submissionId: submission.id });
         return accepted(failedSwitch, 'recovery_required', conversation.providerThreadId, null);
+      }
+      if (isProviderThreadWriterBusyError(error)) {
+        // 写锁被占用只暂停本条提交，会话保持可用；释放后由重试或重新打开接管继续。
+        const currentThreadId = options.conversations.getById(conversation.id)?.providerThreadId ?? candidateProviderThreadId ?? conversation.providerThreadId;
+        if (currentThreadId) markProviderThreadOccupied(conversation.id, currentThreadId);
+        options.submissions.updateStatus(submission.id, 'paused', {
+          pausedReason: 'recovery_required',
+          error: toRecoverySubmissionError(error),
+          updatedAt: now(),
+        });
+        runStates.set(conversation.id, { type: 'idle' });
+        await persist();
+        options.broadcast('conversation.queue.changed', { conversationId: conversation.id, submissionId: submission.id });
+        return accepted(submission, 'recovery_required', currentThreadId ?? null, null);
       }
       if (providerWriteStarted && !explicitlyRejected) {
         // 写出后的未知结果优先于通用暂停或归档恢复，不能覆盖为可重试失败。

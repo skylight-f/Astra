@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { RunningGitServer } from '@astragit/workbench-host';
+import { launchGitRuntime, type GitService, type decodeGitRuntime } from './gitPluginRuntime.js';
 import type { ProjectGitProjectIdentity } from './projectGitWorkbench.js';
 
+type Backend = ReturnType<typeof decodeGitRuntime>;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 function requireValid(valid: unknown): asserts valid {
   if (!valid) throw Error('Astra Git 请求无效或工作台已关闭。');
@@ -60,10 +61,15 @@ function hostModels(projectId: string, config: HostConfig): NonNullable<Paramete
   };
 }
 
-async function start(project: ProjectGitProjectIdentity, root: string, key: string, config: HostConfig) {
+async function start(project: ProjectGitProjectIdentity, root: string, key: string, config: HostConfig, files?: Backend) {
   const runtime = await import('@astragit/workbench-host');
   const dataDirectory = join(app.getPath('userData'), 'git-workbench', key);
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+  if (files) {
+    const worker = await launchGitRuntime(files, { dataDirectory, root, name: project.name, models: hostModels(project.id, config) });
+    return { runtime, ...worker };
+  }
+  // 旧版离线插件仍由内置后端提供服务。
   const service = await runtime.startGitServer({
     dataDirectory,
     projectRoot: root,
@@ -72,7 +78,7 @@ async function start(project: ProjectGitProjectIdentity, root: string, key: stri
   });
   try {
     const local = service.projects.create({ localPath: root, name: project.name });
-    return { runtime, service, local };
+    return { runtime, service: service as GitService, local: { id: local.id }, exited: undefined };
   } catch (error) {
     await service.close();
     throw error;
@@ -202,7 +208,7 @@ function authorize(input: unknown, projectId: string): Query {
 }
 
 // 回环地址、鉴权及请求头由宿主生成。仅传输工作台业务数据，流式评审按块回传。
-function dispatch(service: RunningGitServer, query: Query, signal: AbortSignal, chunk: (bytes: Buffer) => void) {
+function dispatch(service: GitService, query: Query, signal: AbortSignal, chunk: (bytes: Buffer) => void) {
   return new Promise<{ status: number; data?: Buffer; retryAfter?: string }>((resolve, reject) => {
     const { path, verb, body, key } = query;
     const req = request(
@@ -240,8 +246,20 @@ function dispatch(service: RunningGitServer, query: Query, signal: AbortSignal, 
   });
 }
 
-export function registerGitWorkbenchHost(trusted: (win: BrowserWindow) => boolean, lookup: (id: string) => Promise<ProjectGitProjectIdentity>, entry: () => string | undefined, config: HostConfig) {
+export function registerGitWorkbenchHost(trusted: (win: BrowserWindow) => boolean, lookup: (id: string) => Promise<ProjectGitProjectIdentity>, entry: () => string | undefined, config: HostConfig, backend: () => Backend | undefined) {
   const servers = new Map<string, Promise<Runtime>>();
+  // 版本切换与空闲回收共用关闭路径。同一项目等前一个进程释放数据库后再启动。
+  const closing = new Map<string, Promise<void>>();
+  function shutdown(key: string) {
+    const pending = servers.get(key);
+    if (!pending) return;
+    servers.delete(key);
+    const stopped = pending.then((runtime) => runtime.service.close()).catch(() => undefined);
+    closing.set(key, stopped);
+    void stopped.then(() => {
+      if (closing.get(key) === stopped) closing.delete(key);
+    });
+  }
   type Session = { win: BrowserWindow; projectId: string; root: string; runtime: Runtime; actions: ReturnType<typeof nativeActions>; pending: Map<number, AbortController>; dispose: () => void };
   const sessions = new Map<string, Session>();
   // 最后一个窗口切走后释放该项目的数据库与监听端口，短期切换复用原服务。
@@ -258,8 +276,7 @@ export function registerGitWorkbenchHost(trusted: (win: BrowserWindow) => boolea
       runtime,
       setTimeout(() => {
         idle.delete(runtime);
-        servers.delete(key);
-        void runtime.service.close().catch(() => undefined);
+        shutdown(key);
       }, 30000).unref(),
     );
   }
@@ -281,15 +298,33 @@ export function registerGitWorkbenchHost(trusted: (win: BrowserWindow) => boolea
       requireValid(!current && value && typeof value === 'object' && 'entry' in value && typeof value.entry === 'string' && value.entry === entry() && 'projectId' in value && typeof value.projectId === 'string');
       const project = await lookup(value.projectId);
       const root = await realpath(project.localPath);
+      requireValid(value.entry === entry());
       const key = hash(project.id + '\0' + root);
       let starting = servers.get(key);
       if (!starting) {
-        starting = start(project, root, key, config);
+        starting = Promise.resolve(closing.get(key)).then(() => {
+          requireValid(value.entry === entry());
+          return start(project, root, key, config, backend());
+        });
         servers.set(key, starting);
-        void starting.catch(() => servers.delete(key));
+        const remove = () => {
+          if (servers.get(key) === starting) servers.delete(key);
+        };
+        void starting.then(
+          (runtime) =>
+            runtime.exited?.then(() => {
+              for (const [sessionId, session] of sessions) if (session.runtime === runtime) close(sessionId);
+              retain(runtime);
+              remove();
+            }),
+          remove,
+        );
       }
       const runtime = await starting;
-      requireValid(!win.isDestroyed() && value.entry === entry() && !sessions.has(id));
+      if (win.isDestroyed() || value.entry !== entry() || sessions.has(id)) {
+        if (servers.get(key) === starting) retire(runtime, project.id, root);
+        throw Error('Git 工作台已关闭。');
+      }
       retain(runtime);
       const contents = event.sender;
       const dispose = () => close(id);
@@ -352,8 +387,7 @@ export function registerGitWorkbenchHost(trusted: (win: BrowserWindow) => boolea
     for (const id of sessions.keys()) close(id);
     for (const timer of idle.values()) clearTimeout(timer);
     idle.clear();
-    for (const pending of servers.values()) void pending.then((runtime) => runtime.service.close()).catch(() => undefined);
-    servers.clear();
+    for (const key of servers.keys()) shutdown(key);
   }
   app.once('will-quit', release);
   return { release, canChange: () => writes === 0 };

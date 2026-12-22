@@ -1902,7 +1902,10 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       const conversation = conversations.getRecordById(conversationId);
       return Boolean(conversation && conversation.transportKind === 'codex_native' && (projectId === undefined || conversation.projectId === projectId));
     },
-    needsInitialProviderHistory: (conversationId) => !readOnlyValidation && codexNativeCoordinator.needsInitialProviderHistory(conversationId),
+    attachConversation: async (conversationId) => {
+      if (readOnlyValidation) return;
+      await codexNativeCoordinator.attachOpenConversation({ conversationId });
+    },
     synchronizeConversation: async (conversationId) => {
       if (readOnlyValidation) return;
       await codexNativeCoordinator.synchronizeOpenConversation({ conversationId });

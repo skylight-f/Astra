@@ -27,7 +27,7 @@ type Props = {
   onPrivateReply(entry: MessageEntry): void;
   onBack(): void;
   onRemove(): void;
-  onSetPriority(sequence: number, priority: NonNullable<MessageThread['analysis']>['priority']): Promise<void>;
+  onSetPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']): Promise<Set<number>>;
   saveImages: SaveMessageImages;
   onCreateTask(draft: MessageTaskDraft): void;
   selfName: string;
@@ -37,7 +37,7 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const [selected, setSelected] = useState<Set<number> | null>(null);
   const [preparing, setPreparing] = useState(false);
-  const [priorityBusy, setPriorityBusy] = useState<number | null>(null);
+  const [priorityBusy, setPriorityBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<MessageHistory | null>(null);
   const [error, setError] = useState(false);
@@ -77,13 +77,17 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
     setSelected(null);
   }
   useEffect(() => () => pending.current?.abort(), []);
-  async function setEntryPriority(sequence: number, priority: NonNullable<MessageThread['analysis']>['priority']) {
-    if (priorityBusy !== null) return;
-    setPriorityBusy(sequence);
+  async function setEntryPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']) {
+    if (priorityBusy || !sequences.length) return;
+    setPriorityBusy(true);
     try {
-      await onSetPriority(sequence, priority);
+      const saved = await onSetPriority(sequences, priority);
+      if (!saved.size) return;
+      setPicked((prev) => prev.filter((sequence) => !saved.has(sequence)));
+      // 刷新只会重取最近一页，更早的待办也要同步到原消息。
+      setHistory((prev) => prev && { ...prev, entries: prev.entries.map((entry) => (saved.has(entry.sequence) && entry.analysis ? { ...entry, analysis: { ...entry.analysis, priority } } : entry)) });
     } finally {
-      setPriorityBusy(null);
+      setPriorityBusy(false);
     }
   }
   async function createTask(messages: MessageEntry[]) {
@@ -153,7 +157,7 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
       const page = await client.loadMessageHistory(id, history.entries[0]?.sequence);
       if (token !== revision.current) return;
       scroll.current = box.current?.scrollHeight ?? 0;
-      setHistory({ entries: [...page.entries, ...history.entries], more: page.more, automations: page.automations ?? history.automations });
+      setHistory((prev) => (prev && prev.entries[0]?.sequence === history.entries[0]?.sequence ? { entries: [...page.entries, ...prev.entries], more: page.more, automations: page.automations ?? prev.automations } : prev));
       setError(false);
     } catch {
       if (token === revision.current) setError(true);
@@ -197,18 +201,44 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
             </h3>
             {!item.todoCount && <small>{zh ? '暂无待办事项' : 'Nothing pending'}</small>}
             {todos.map((entry) => (
-              <label key={entry.sequence} className="ma-todo">
-                <input type="checkbox" checked={picked.includes(entry.sequence)} onChange={(e) => setPicked(e.target.checked ? [...picked, entry.sequence] : picked.filter((n) => n !== entry.sequence))} />
-                {entry.analysis?.intent || entry.text}
-              </label>
+              <div className="ma-todo-row" key={entry.sequence}>
+                <label className="ma-todo">
+                  <input type="checkbox" disabled={priorityBusy} checked={picked.includes(entry.sequence)} onChange={(e) => setPicked(e.target.checked ? [...picked, entry.sequence] : picked.filter((n) => n !== entry.sequence))} />
+                  {entry.analysis?.intent || entry.text}
+                </label>
+                <Button
+                  unstyled
+                  type="button"
+                  className="ma-priority-toggle"
+                  disabled={priorityBusy || preparing}
+                  onClick={() => void setEntryPriority([entry.sequence], 'ignore')}
+                  aria-label={(zh ? '标为无需处理：' : 'Mark no action: ') + (entry.analysis?.intent || entry.text)}
+                >
+                  {zh ? '无需处理' : 'No action'}
+                </Button>
+              </div>
             ))}
             {history?.more && item.todoCount > todos.length && (
               <Button size="compact" onClick={earlier}>
                 {zh ? '加载更早消息' : 'Load earlier'}
               </Button>
             )}
+            {pickedTodos.length > 0 && (
+              <Button
+                size="compact"
+                disabled={priorityBusy || preparing}
+                onClick={() =>
+                  void setEntryPriority(
+                    pickedTodos.map((entry) => entry.sequence),
+                    'ignore',
+                  )
+                }
+              >
+                {zh ? '所选标为无需处理' : 'Mark selected as no action'} ({pickedTodos.length})
+              </Button>
+            )}
             {todos.length > 0 && (
-              <Button size="compact" disabled={preparing || !!selected} onClick={() => createTask(pickedTodos.length ? pickedTodos : todos)}>
+              <Button size="compact" disabled={priorityBusy || preparing || !!selected} onClick={() => createTask(pickedTodos.length ? pickedTodos : todos)}>
                 {zh ? '＋ 创建任务' : '＋ Create task'} ({pickedTodos.length || todos.length})
               </Button>
             )}
@@ -430,10 +460,10 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
                       unstyled
                       type="button"
                       className="ma-priority-toggle"
-                      disabled={priorityBusy !== null}
+                      disabled={priorityBusy}
                       onClick={() => {
                         const priority = entry.analysis?.priority;
-                        if (priority) void setEntryPriority(entry.sequence, priority === 'ignore' ? 'normal' : 'ignore');
+                        if (priority) void setEntryPriority([entry.sequence], priority === 'ignore' ? 'normal' : 'ignore');
                       }}
                     >
                       {entry.analysis.priority === 'ignore' ? (zh ? '设为需处理' : 'Mark to do') : zh ? '设为无需处理' : 'Mark no action'}

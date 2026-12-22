@@ -393,7 +393,7 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
             modelCatalog={modelCatalog}
             prefs={effectivePrefs}
             onAnalyze={(quotedSequence) => inbox.analyze(current, false, quotedSequence)}
-            onSetPriority={(sequence, priority) => inbox.setPriority(current, sequence, priority)}
+            onSetPriority={(sequences, priority) => inbox.setPriority(current, sequences, priority)}
             onSettings={setSettings}
             onBack={() => setShowDetail(false)}
             onUpdate={(patch) => inbox.save(current, patch)}
@@ -582,7 +582,7 @@ function MessageDetail({
   onBack(): void;
   onSettings(section: SettingsSection): void;
   onAnalyze(quotedSequence?: number | null): Promise<void>;
-  onSetPriority(sequence: number, priority: NonNullable<MessageThread['analysis']>['priority']): Promise<void>;
+  onSetPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']): Promise<Set<number>>;
   onPrivateReply(source: { threadId: string; sequence: number; sender: string; draft: string }): void;
 }) {
   const result = item.analysis;
@@ -627,7 +627,7 @@ function MessageDetail({
             setFeedback('');
             setDialog('delete');
           }}
-          onSetPriority={(sequence, priority) => onSetPriority(sequence, priority)}
+          onSetPriority={onSetPriority}
         />
         <div className="ma-reply-area">
           <MessageReplyComposer

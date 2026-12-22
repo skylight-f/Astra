@@ -5,7 +5,7 @@ import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { FileCodeIcon } from '@phosphor-icons/react/dist/csr/FileCode';
 import { PuzzlePieceIcon } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
-import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { GearIcon } from '@phosphor-icons/react/dist/csr/Gear';
 import { Button, officialWorkbench, useOfficialWorkbench, type PluginDescriptor, type PluginMarketplaceCatalog } from '../toolPageHost.js';
 
 type Group = 'plugins' | 'marketplaces';
@@ -64,27 +64,27 @@ export function ExtensionSidebar({
   zh,
   groups,
   active,
-  refresh,
+  settings,
   busy,
   select,
 }: {
   zh: boolean;
   groups: Record<Group, ExtensionItem[]>;
   active?: ExtensionItem;
-  refresh(): void;
+  settings(): void;
   busy: boolean;
   select(group: Group, item: ExtensionItem): void;
 }) {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState({ plugins: false, marketplaces: false });
   const term = query.trim().toLowerCase();
-  const refreshLabel = zh ? '刷新插件列表' : 'Refresh plugin list';
+  const settingsLabel = zh ? '插件市场设置' : 'Marketplace settings';
   return (
     <aside className="extension-browser" aria-label={zh ? '插件浏览器' : 'Plugin browser'}>
       <header>
         <strong>{zh ? '插件' : 'Plugins'}</strong>
-        <Button unstyled aria-label={refreshLabel} title={refreshLabel} disabled={busy} onClick={refresh}>
-          <ArrowClockwiseIcon size={16} />
+        <Button unstyled aria-label={settingsLabel} title={settingsLabel} disabled={busy} aria-haspopup="dialog" onClick={settings}>
+          <GearIcon size={16} />
         </Button>
       </header>
       <label>

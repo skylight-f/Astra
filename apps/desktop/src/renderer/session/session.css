@@ -6347,6 +6347,86 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   margin: 0;
 }
 
+/* 线程被其他 Codex 客户端占用时，用同宽提示卡替代输入框并保留重试入口。 */
+.session-codex-parity-v1 .session-composer-occupied {
+  align-items: center;
+  background: var(--session-control);
+  border: 1px solid color-mix(in srgb, var(--session-text-muted) 22%, var(--session-control));
+  border-radius: var(--astra-radius-floating);
+  box-shadow:
+    0 1px 3px var(--session-shadow-soft),
+    0 6px 20px color-mix(in srgb, var(--session-shadow-soft) 68%, transparent);
+  color: var(--session-text);
+  display: flex;
+  gap: 12px;
+  min-block-size: 84px;
+  padding: 14px 16px;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-icon {
+  align-items: center;
+  background: color-mix(in srgb, var(--session-text-muted) 12%, transparent);
+  border-radius: 999px;
+  display: inline-flex;
+  flex: none;
+  block-size: 34px;
+  inline-size: 34px;
+  justify-content: center;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-icon svg {
+  block-size: 18px;
+  inline-size: 18px;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-copy {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-copy strong {
+  font-size: var(--astra-text-ui);
+  font-weight: 600;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-copy span {
+  color: var(--session-text-muted);
+  font-size: var(--astra-text-ui);
+  line-height: 1.5;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-error {
+  color: var(--session-danger, #b42318);
+}
+
+.session-codex-parity-v1 .session-composer-occupied-actions {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-actions button {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--session-text);
+  cursor: pointer;
+  font: inherit;
+  padding: 6px 10px;
+}
+
+.session-codex-parity-v1 .session-composer-occupied-actions button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--session-text-muted) 10%, transparent);
+}
+
+.session-codex-parity-v1 .session-composer-occupied-actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .session-codex-parity-v1 .session-composer-stack > .session-queued-messages {
   inline-size: 100%;
   margin: 0;

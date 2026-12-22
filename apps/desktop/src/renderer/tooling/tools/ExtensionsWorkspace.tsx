@@ -1,4 +1,4 @@
-import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
+import { WorkspaceHeaderTabs, useWorkspaceTab } from '../toolPageHost.js';
 import { ExtensionSidebar, useExtensionGroups, type ExtensionItem } from './ExtensionSidebar.js';
 import { OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';

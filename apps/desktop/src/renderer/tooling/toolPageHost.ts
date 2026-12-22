@@ -1,5 +1,6 @@
 /** 工具页面唯一的宿主适配面：只导出控件、契约和现有客户端能力。 */
 export { MotionPresence } from '../ui/MotionPresence.js';
+export { WorkspaceHeaderTabs, useWorkspaceTab } from '../features/workspace/WorkspaceHeaderTabs.js';
 /** 工具页通过宿主识别内部临时工作区，沿用共享标识而不直接依赖系统包。 */
 export { temporaryWorkspaceId } from '@astra/shared';
 /** 自动化工具页通过宿主复用执行日校验和按规则时区转换时间的共享函数。 */

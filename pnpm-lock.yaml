@@ -128,8 +128,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/storage
       '@astragit/workbench-host':
-        specifier: https://github.com/skylight-f/AstraGit/releases/download/v0.1.57/workbench-host-0.1.57-host.1.tgz
-        version: https://github.com/skylight-f/AstraGit/releases/download/v0.1.57/workbench-host-0.1.57-host.1.tgz
+        specifier: https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz
+        version: https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz
       '@skylight-f/tl-design':
         specifier: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz
         version: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -439,9 +439,9 @@ packages:
       zod:
         optional: true
 
-  '@astragit/workbench-host@https://github.com/skylight-f/AstraGit/releases/download/v0.1.57/workbench-host-0.1.57-host.1.tgz':
-    resolution: {integrity: sha512-4h2rR9EWBmjULiciNRw4X7ll7BnKhG/PE9X0zwUtlLn1KDrHE1XRQwLaRzI5nHWuuWO0KOiWMweqdwjd4efWNA==, tarball: https://github.com/skylight-f/AstraGit/releases/download/v0.1.57/workbench-host-0.1.57-host.1.tgz}
-    version: 0.1.57-host.1
+  '@astragit/workbench-host@https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz':
+    resolution: {integrity: sha512-zliT44YwxgwbUft/zvnz/FsvPcStqchx3lMck+2HRj0RlxQfiqNoFMzz2NcTgFJW+cFuh9foNXVr4yfsrCuXeA==, tarball: https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz}
+    version: 0.1.59-host.1
 
   '@aws-sdk/client-bedrock-runtime@3.1127.0':
     resolution: {integrity: sha512-IDl/lrPb90aH+pZFHGNDmgH9nAUQj5PlZH1sJ3w7RikctyjHSnY3oNjZhrLoaBoQn/rNK0zsP6OHEqEhj2tdLA==, tarball: https://registry.npmjs.org/@aws-sdk/client-bedrock-runtime/-/client-bedrock-runtime-3.1127.0.tgz}
@@ -5196,7 +5196,7 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@astragit/workbench-host@https://github.com/skylight-f/AstraGit/releases/download/v0.1.57/workbench-host-0.1.57-host.1.tgz':
+  '@astragit/workbench-host@https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz':
     dependencies:
       fastify: 5.12.10
       ws: 8.22.0

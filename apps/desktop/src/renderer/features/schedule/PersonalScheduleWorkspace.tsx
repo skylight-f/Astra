@@ -1,3 +1,15 @@
+import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
+import { UserIcon } from '@phosphor-icons/react/dist/csr/User';
+import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CheckCircleIcon } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { MinusCircleIcon } from '@phosphor-icons/react/dist/csr/MinusCircle';
+import { QuestionIcon } from '@phosphor-icons/react/dist/csr/Question';
+import { DotsThreeCircleIcon } from '@phosphor-icons/react/dist/csr/DotsThreeCircle';
+import { VideoCameraIcon } from '@phosphor-icons/react/dist/csr/VideoCamera';
+import { CopyIcon } from '@phosphor-icons/react/dist/csr/Copy';
+import { MonitorIcon } from '@phosphor-icons/react/dist/csr/Monitor';
+import { MapPinIcon } from '@phosphor-icons/react/dist/csr/MapPin';
+import { MicrophoneIcon } from '@phosphor-icons/react/dist/csr/Microphone';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { CalendarBlankIcon } from '@phosphor-icons/react/dist/csr/CalendarBlank';
 import { CaretLeftIcon } from '@phosphor-icons/react/dist/csr/CaretLeft';
@@ -8,6 +20,7 @@ import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import {
   personalScheduleStages,
   temporaryWorkspaceId,
+  type ScheduleMinutes,
   type PersonalScheduleAccount,
   type PersonalScheduleEvent,
   type PersonalScheduleResponse,
@@ -114,6 +127,181 @@ function eventTime(event: PersonalScheduleEvent, language: string): string {
   return clockFormat(language).format(new Date(event.start));
 }
 
+function MeetingDetails({ event, profile, client, zh, labels }: { event: PersonalScheduleEvent; profile?: string; client: PersonalScheduleApiClient | null; zh: boolean; labels: Record<PersonalScheduleResponseStatus, string> }) {
+  const [minutes, setMinutes] = useState<ScheduleMinutes | 'loading' | 'error' | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const people = event.attendees ?? [];
+  // 日历列表不带人员 ID，只有姓名唯一时才标记名单中的组织人。
+  const hosts = people.filter((person) => event.organizer && person.name === event.organizer);
+  const host = hosts.length === 1 ? hosts[0] : undefined;
+  const ordered = host ? [host, ...people.filter((person) => person !== host)] : people;
+  const status = (person: (typeof people)[number]) => (person.self ? (event.selfResponseStatus ?? person.response) : person.response);
+  const accepted = people.filter((person) => person !== host && status(person) === 'accepted').length;
+  const available = event.sourceStatus === 'available';
+  const code = event.meetingCode;
+  const url = event.meetingUrl;
+  const failed = zh ? '打开失败，请检查钉钉客户端或浏览器' : 'Could not open DingTalk or browser';
+  async function search() {
+    if (!client || !profile) return;
+    setMinutes('loading');
+    try {
+      setMinutes(await client.searchScheduleMinutes(profile, event.id));
+    } catch {
+      setMinutes('error');
+    }
+  }
+  return (
+    <div className="schedule-meeting">
+      {event.organizer && !people.length && (
+        <div className="schedule-info">
+          <UserIcon />
+          {zh ? '组织人' : 'Organizer'} · {event.organizer}
+        </div>
+      )}
+      {people.length > 0 && (
+        <details>
+          <summary>
+            <span className="schedule-info">
+              <UserIcon />
+              <span>
+                {event.organizer && <strong>{event.organizer} </strong>}
+                {host ? (zh ? `邀请 ${people.length - 1} 人` : `invited ${people.length - 1}`) : zh ? `参会人 ${people.length} 人` : `${people.length} attendees`}
+                {zh ? `，${accepted} 人已接受` : ` · ${accepted} accepted`}
+              </span>
+              <small>{zh ? '查看全部' : 'View all'}</small>
+              <CaretDownIcon />
+            </span>
+            <span className="schedule-people-preview">
+              {ordered.slice(0, 5).map((person, index) => {
+                const response = status(person);
+                return (
+                  <span key={index} title={[person.name, response && labels[response]].filter(Boolean).join(' · ')}>
+                    <b data-response={response}>
+                      {Array.from(person.name)[0] || '?'}
+                      {response === 'accepted' && <CheckCircleIcon weight="fill" />}
+                      {response === 'tentative' && <QuestionIcon weight="fill" />}
+                      {response === 'declined' && <MinusCircleIcon weight="fill" />}
+                    </b>
+                    <span>{person.name || '?'}</span>
+                    <small>{person === host ? (zh ? '组织人' : 'Host') : person.optional ? (zh ? '可选' : 'Optional') : ''}</small>
+                  </span>
+                );
+              })}
+              {people.length > 5 && (
+                <span>
+                  <b>+{people.length - 5}</b>
+                </span>
+              )}
+            </span>
+          </summary>
+          <ul>
+            {ordered.map((person, index) => {
+              const response = status(person);
+              return (
+                <li key={index}>
+                  <b aria-hidden="true">{Array.from(person.name)[0] || '?'}</b>
+                  <strong>
+                    {person.name || (zh ? '未提供姓名' : 'Unnamed')}
+                    {person.self && (zh ? '（我）' : ' (me)')}
+                  </strong>
+                  <span>{person === host ? (zh ? '组织人' : 'Organizer') : person.optional ? (zh ? '可选' : 'Optional') : ''}</span>
+                  <span data-response={response}>{response ? labels[response] : zh ? '未知' : 'Unknown'}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+      {event.isMeeting && available && profile && client && !event.allDay && event.title && (
+        <>
+          <div className="schedule-info">
+            <MicrophoneIcon />
+            <span>{zh ? 'AI 听记' : 'AI minutes'}</span>
+            <Button unstyled disabled={minutes === 'loading'} onClick={search}>
+              {minutes === 'loading' ? (zh ? '查询中…' : 'Searching…') : zh ? '查找相关听记' : 'Find minutes'}
+              <CaretRightIcon />
+            </Button>
+          </div>
+          {minutes === 'error' && <span role="alert">{zh ? '听记查询失败，请重试' : 'Search failed. Try again.'}</span>}
+          {minutes && typeof minutes === 'object' && (
+            <>
+              <span>
+                {minutes.items.length ? (zh ? '同名且时间重叠的候选听记' : 'Matching title and time') : zh ? '未找到同名且时间重叠的听记' : 'No matching title and time'}
+                {!minutes.complete && (zh ? '（仅部分结果）' : ' (partial results)')}
+              </span>
+              {minutes.items.map((item) => (
+                <Button
+                  key={item.url}
+                  size="compact"
+                  onClick={async () => {
+                    const result = await window.astra?.openExternalHttpsUrl(item.url).catch(() => null);
+                    setFeedback(result?.opened ? '' : failed);
+                  }}
+                >
+                  {new Date(item.start).toLocaleTimeString()} · {item.title}
+                </Button>
+              ))}
+            </>
+          )}
+        </>
+      )}
+      {event.location && (
+        <div className="schedule-info">
+          <MapPinIcon />
+          <span>{event.location}</span>
+        </div>
+      )}
+      {!!event.rooms?.length && (
+        <div className="schedule-info">
+          <MonitorIcon aria-label={zh ? '会议室' : 'Rooms'} />
+          <span>{event.rooms.join('、')}</span>
+        </div>
+      )}
+      {(code || url) && (
+        <div>
+          <div className="schedule-info">
+            <VideoCameraIcon />
+            <span>{zh ? '钉钉视频会议' : 'DingTalk meeting'}</span>
+            {available && url && (
+              <Button
+                unstyled
+                className="schedule-join"
+                onClick={async () => {
+                  const opened = await window.astra?.joinScheduleMeeting?.(url).catch(() => false);
+                  setFeedback(opened ? '' : failed);
+                }}
+              >
+                {zh ? '加入会议' : 'Join'}
+                <CaretRightIcon />
+              </Button>
+            )}
+          </div>
+          {code && (
+            <div className="schedule-code">
+              {zh ? '会议号' : 'Meeting ID'} {code}
+              <Button
+                unstyled
+                aria-label={zh ? '复制会议号' : 'Copy meeting ID'}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(code.replace(/\s/gu, ''));
+                    setFeedback(zh ? '会议号已复制' : 'Meeting code copied');
+                  } catch {
+                    setFeedback(zh ? '复制失败' : 'Copy failed');
+                  }
+                }}
+              >
+                <CopyIcon />
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {feedback && <span role="status">{feedback}</span>}
+    </div>
+  );
+}
+
 /** 详情统一展示本地化日期与时间范围，避免斜杠格式或原始 ISO 日期混入。 */
 function eventRangeLabel(event: PersonalScheduleEvent, language: string): string {
   if (event.allDay) return `${shortDateFormat(language).format(new Date(`${eventDay(event.start)}T00:00:00`))} · ${language === 'zh-CN' ? '全天' : 'All day'}`;
@@ -123,8 +311,12 @@ function eventRangeLabel(event: PersonalScheduleEvent, language: string): string
   const endDate = shortDateFormat(language).format(end);
   const startTime = clockFormat(language).format(start);
   const endTime = clockFormat(language).format(end);
-  if (startDate === endDate) return `${startDate} ${startTime}–${endTime}`;
-  return `${startDate} ${startTime} – ${endDate} ${endTime}`;
+  const format = new Intl.DateTimeFormat(language, { weekday: 'short', timeZoneName: 'shortOffset' });
+  const part = (date: Date, type: string) => format.formatToParts(date).find((entry) => entry.type === type)?.value;
+  const zone = part(start, 'timeZoneName');
+  const endZone = part(end, 'timeZoneName');
+  if (startDate === endDate && zone === endZone) return `${startDate} ${part(start, 'weekday')} ${startTime}–${endTime} (${zone})`;
+  return `${startDate} ${startTime} (${zone}) – ${endDate} ${endTime} (${endZone})`;
 }
 
 function errorLabel(error: PersonalScheduleSnapshot['error'], zh: boolean): string {
@@ -162,6 +354,7 @@ export function PersonalScheduleWorkspace(props: {
   const [failure, setFailure] = useState('');
   const [selection, setSelection] = useState<ScheduleSelection | null>(null);
   const detailId = useId();
+  const moreId = useId();
   const detailAnchor = `--schedule-event-${detailId.replace(/[^\w-]/gu, '')}`;
   const detailPopover = useRef<HTMLDivElement>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -375,64 +568,71 @@ export function PersonalScheduleWorkspace(props: {
   const weekNames = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(language, { weekday: 'short' }).format(new Date(2026, 0, 5 + index)));
   const boardColumns: readonly ScheduleBoardColumn[] = [...personalScheduleStages, 'cancelled', 'missing'];
   const visibleColumns = boardColumns.filter((column) => showInactive || (column !== 'cancelled' && column !== 'missing'));
+
   const detailContent = selected ? (
     <>
-      <h2>{eventTitle(selected)}</h2>
-      <p>{eventRangeLabel(selected, language)}</p>
-      {selected.location ? <p>{selected.location}</p> : null}
-      {selected.sourceStatus === 'available' ? (
-        <>
-          {selected.isMeeting ? (
-            <div className="personal-schedule-response">
-              <div className="personal-schedule-response-status">
-                <span>{zh ? '当前状态' : 'Status'}</span>
-                <strong data-response={selected.selfResponseStatus ?? 'needsAction'}>{responseLabels[selected.selfResponseStatus ?? 'needsAction']}</strong>
-              </div>
-              <div className="personal-schedule-response-actions">
-                <Button disabled={busy || selected.selfResponseStatus === 'accepted'} onClick={() => respond(selected, 'accepted')}>
-                  {zh ? '接受' : 'Accept'}
-                </Button>
-                <Button disabled={busy} onClick={() => respond(selected, 'declined')}>
-                  {zh ? '拒绝' : 'Decline'}
-                </Button>
-                <Button disabled={busy || selected.selfResponseStatus === 'tentative'} onClick={() => respond(selected, 'tentative')}>
-                  {zh ? '待定' : 'Tentative'}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-          <label>
-            <span>{zh ? '看板状态' : 'Board status'}</span>
-            <select
-              disabled={busy}
-              value={selected.stage}
-              onChange={(event) => {
-                const stage = event.currentTarget.value as PersonalScheduleStage;
-                const profile = snapshot?.account?.profile;
-                if (client && profile) void run(async () => setSnapshot(await client.updatePersonalScheduleStage(profile, selected.id, stage)));
+      <div className="schedule-detail-body" key={selected.id}>
+        <div className="schedule-info">
+          <ClockIcon />
+          <strong>{eventRangeLabel(selected, language)}</strong>
+        </div>
+        <MeetingDetails key={JSON.stringify([snapshot?.account?.profile, selected.id, selected.start, selected.title])} event={selected} profile={snapshot?.account?.profile} client={client} zh={zh} labels={responseLabels} />
+        {selected.sourceStatus !== 'available' && <p>{eventStatus(selected)}</p>}
+      </div>
+      {selected.sourceStatus === 'available' && (
+        <footer className="schedule-footer">
+          <Button unstyled className="schedule-more" popoverTarget={moreId} aria-haspopup="dialog">
+            <DotsThreeCircleIcon />
+            {zh ? '更多' : 'More'}
+          </Button>
+          <PopoverSurface id={moreId} popover="auto" role="dialog" aria-label={zh ? '更多操作' : 'More actions'} className="schedule-more-panel">
+            <label>
+              <span>{zh ? '看板状态' : 'Board status'}</span>
+              <select
+                disabled={busy}
+                value={selected.stage}
+                onChange={(event) => {
+                  const stage = event.currentTarget.value as PersonalScheduleStage;
+                  const profile = snapshot?.account?.profile;
+                  if (client && profile) void run(async () => setSnapshot(await client.updatePersonalScheduleStage(profile, selected.id, stage)));
+                }}
+              >
+                {personalScheduleStages.map((stage) => (
+                  <option key={stage} value={stage}>
+                    {labels[stage]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              disabled={projectNames.size === 0}
+              title={projectNames.size === 0 ? (zh ? '请先创建代码项目后再转为任务' : 'Create a code project before turning this into a task') : undefined}
+              onClick={() => {
+                closeDetail();
+                props.onCreateTask(selected);
               }}
             >
-              {personalScheduleStages.map((stage) => (
-                <option key={stage} value={stage}>
-                  {labels[stage]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button
-            disabled={projectNames.size === 0}
-            title={projectNames.size === 0 ? (zh ? '请先创建代码项目后再转为任务' : 'Create a code project before turning this into a task') : undefined}
-            onClick={() => {
-              closeDetail();
-              props.onCreateTask(selected);
-            }}
-          >
-            {zh ? '转为任务' : 'Create task'}
-          </Button>
-          {projectNames.size === 0 ? <p className="personal-schedule-hint">{zh ? '当前没有可用的代码项目，暂时无法转为任务。' : 'No code project is available, so a task cannot be created yet.'}</p> : null}
-        </>
-      ) : (
-        <p>{eventStatus(selected)}</p>
+              {zh ? '转为任务' : 'Create task'}
+            </Button>
+            {projectNames.size === 0 ? <p className="personal-schedule-hint">{zh ? '当前没有可用的代码项目，暂时无法转为任务。' : 'No code project is available, so a task cannot be created yet.'}</p> : null}
+          </PopoverSurface>
+          {selected.isMeeting && (
+            <>
+              <Button unstyled disabled={busy} onClick={() => respond(selected, 'declined')}>
+                <MinusCircleIcon data-response="declined" />
+                {zh ? '拒绝' : 'Decline'}
+              </Button>
+              <Button unstyled aria-pressed={selected.selfResponseStatus === 'tentative'} disabled={busy || selected.selfResponseStatus === 'tentative'} onClick={() => respond(selected, 'tentative')}>
+                <QuestionIcon data-response="tentative" />
+                {zh ? '暂定' : 'Tentative'}
+              </Button>
+              <Button unstyled aria-pressed={selected.selfResponseStatus === 'accepted'} disabled={busy || selected.selfResponseStatus === 'accepted'} onClick={() => respond(selected, 'accepted')}>
+                <CheckCircleIcon data-response="accepted" />
+                {zh ? '接受' : 'Accept'}
+              </Button>
+            </>
+          )}
+        </footer>
       )}
     </>
   ) : selectedPlan ? (
@@ -670,6 +870,7 @@ export function PersonalScheduleWorkspace(props: {
           popover="auto"
           role="dialog"
           className="personal-schedule-detail"
+          data-event={selected ? true : undefined}
           aria-label={detailTitle}
           style={{ positionAnchor: detailAnchor }}
           onToggle={(event) => {
@@ -677,9 +878,19 @@ export function PersonalScheduleWorkspace(props: {
           }}
         >
           <header>
-            <span>{detailTitle}</span>
-            <Button size="compact" aria-label={zh ? '关闭详情' : 'Close details'} popoverTarget={detailId} popoverTargetAction="hide">
-              <XIcon size={15} aria-hidden="true" />
+            {selected ? (
+              <div>
+                <h2 title={eventTitle(selected)}>{eventTitle(selected)}</h2>
+                <span>
+                  {zh ? '我的日历' : 'My calendar'}
+                  {selected.isMeeting && selected.sourceStatus === 'available' && ` · ${responseLabels[selected.selfResponseStatus ?? 'needsAction']}`}
+                </span>
+              </div>
+            ) : (
+              <span>{detailTitle}</span>
+            )}
+            <Button unstyled={Boolean(selected)} size="compact" aria-label={zh ? '关闭详情' : 'Close details'} popoverTarget={detailId} popoverTargetAction="hide">
+              <XIcon size={selected ? 19 : 15} aria-hidden="true" />
             </Button>
           </header>
           {detailContent}

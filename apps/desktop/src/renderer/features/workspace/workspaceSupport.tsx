@@ -152,7 +152,7 @@ export const SETTINGS_CATEGORIES = [
   'release',
   'data',
 ] as const satisfies readonly SettingsCategory[];
-export type DataPortabilityStatusState = { kind: 'idle' } | { kind: 'exported'; target: string } | { kind: 'imported'; target: string; changedSettings: string[] };
+export type DataPortabilityStatusState = { kind: 'idle' } | { kind: 'exported'; target: string; encrypted?: boolean } | { kind: 'imported'; target: string; changedSettings: string[] };
 export type TaskBulkActionStatusState = { kind: 'idle' | 'running' | 'done' | 'failed'; message?: string };
 export type RuntimeLogExportStatusState = { kind: 'idle' } | { kind: 'empty' } | { kind: 'cancelled' } | { kind: 'saved'; filePath: string } | { kind: 'failed' };
 export type RuntimeLogCopyStatusState = { kind: 'idle' } | { kind: 'empty' } | { kind: 'copied' } | { kind: 'failed' };
@@ -1200,7 +1200,7 @@ export function getLanguageCopy(appLanguage: AppLanguage) {
 /** 数据导入导出状态存结构化事实，渲染时再按当前语言转成人话，避免切换语言后残留旧语言。 */
 export function formatDataPortabilityStatus(status: DataPortabilityStatusState, copy: ReturnType<typeof getLanguageCopy>['settingsWorkspace']['data']): string {
   if (status.kind === 'idle') return copy.notImportedExported;
-  if (status.kind === 'exported') return copy.exported(status.target);
+  if (status.kind === 'exported') return copy.exported(status.target, status.encrypted);
   return copy.imported(status.target, status.changedSettings.length > 0 ? status.changedSettings.join(', ') : copy.noSettingsChanged);
 }
 

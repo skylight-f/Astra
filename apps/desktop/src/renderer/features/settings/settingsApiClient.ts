@@ -19,8 +19,8 @@ export interface SettingsApiClient {
   /** 读取正式出口当前生效的代理，保存和导入后立即刷新。 */
   loadActiveNetworkProxy: () => Promise<NetworkProxySettings>;
   saveAppShellSettings: (input: UpdateAppShellSettingsRequest) => Promise<AppShellSettings>;
-  exportLocalSettings: () => Promise<LocalSettingsExportSnapshot>;
-  importLocalSettings: (input: ImportLocalSettingsRequest) => Promise<ImportLocalSettingsResult>;
+  exportLocalSettings: (password?: string) => Promise<LocalSettingsExportSnapshot>;
+  importLocalSettings: (input: ImportLocalSettingsRequest, password?: string) => Promise<ImportLocalSettingsResult>;
 }
 
 export function createSettingsApiClient(transport: LocalApiTransport): SettingsApiClient {
@@ -51,10 +51,11 @@ export function createSettingsApiClient(transport: LocalApiTransport): SettingsA
       appShellSaveQueue = result.catch(() => undefined);
       return result;
     },
-    exportLocalSettings: () => transport.request<LocalSettingsExportSnapshot>('/api/settings/export'),
-    importLocalSettings: async (input) => {
+    exportLocalSettings: (password) =>
+      password !== undefined ? transport.request<LocalSettingsExportSnapshot>('/api/settings/export/encrypted', jsonRequest('POST', { password })) : transport.request<LocalSettingsExportSnapshot>('/api/settings/export'),
+    importLocalSettings: async (input, password) => {
       const body = await buildSettingsCommandRequest({ commandType: settingsClientCommandTypes.settingsImport, scopeKind: 'settings', scopeId: 'local-settings-import', operationPrefix: 'settings_import', value: input });
-      return transport.request<ImportLocalSettingsResult>('/api/settings/import', jsonRequest('POST', body));
+      return transport.request<ImportLocalSettingsResult>('/api/settings/import', jsonRequest('POST', password === undefined ? body : { ...body, password }));
     },
   };
 }

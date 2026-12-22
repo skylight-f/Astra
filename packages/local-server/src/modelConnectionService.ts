@@ -107,7 +107,7 @@ export interface ModelConnectionService {
   loadRuntimeConnections(selectedModelRef?: string): Promise<Array<ModelConnectionRecord & { apiKey?: string }>>;
 }
 
-const modelConnectionsSettingKey = 'models.connections';
+export const modelConnectionsSettingKey = 'models.connections';
 
 /** 单次能力探测的模型上限；探测会产生真实用量，必须有明确上限。 */
 const maximumProbeModelCount = 12;
@@ -519,7 +519,7 @@ function withTemplateDefaults(input: SaveModelConnectionRequest): SaveModelConne
 }
 
 /** 价格密钥和推理密钥使用不同的本地保存身份。 */
-function pricingSecretAccount(id: string): string {
+export function pricingSecretAccount(id: string): string {
   return 'model-pricing:' + id;
 }
 

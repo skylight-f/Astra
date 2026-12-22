@@ -1580,7 +1580,7 @@ function CommandDefinitionModal(props: {
         {jenkins ? (
           <label className="wide">
             {zh ? 'Jenkins 流水线链接（可选）' : 'Jenkins pipeline link (optional)'}
-            <input maxLength={1024} value={jenkinsJobDefault} placeholder="http://jenkins.example.com/job/my-job/build" onChange={(event) => updateJenkinsJobDefault(event.currentTarget.value)} />
+            <input maxLength={1024} value={displayJenkinsJobUrl(jenkinsJobDefault)} placeholder="http://jenkins.example.com/job/my-job/build" onChange={(event) => updateJenkinsJobDefault(event.currentTarget.value)} />
             <small>{zh ? '打开运行窗口时自动读取该流水线的构建参数。' : 'Build parameters load automatically when the run dialog opens.'}</small>
           </label>
         ) : (
@@ -2100,6 +2100,18 @@ function jenkinsCommandTemplateWithShell(shell: CommandShell): { shell: CommandS
   return shell === 'powershell'
     ? { shell: 'powershell', command: `$env:ELECTRON_RUN_AS_NODE='1'; & $env:ASTRA_BUILTIN_NODE $env:ASTRA_BUILTIN_JENKINS; exit $LASTEXITCODE` }
     : { shell: 'sh', command: `ELECTRON_RUN_AS_NODE=1 "$ASTRA_BUILTIN_NODE" "$ASTRA_BUILTIN_JENKINS"` };
+}
+
+/** 仅展示时还原链接中的非 ASCII 字符，保留路径分隔符、百分号等转义和原始默认值。 */
+function displayJenkinsJobUrl(value: string): string {
+  if (!/^https?:\/\//iu.test(value)) return value;
+  return value.replace(/(?:%[89a-f][0-9a-f])+/giu, (encoded) => {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return encoded;
+    }
+  });
 }
 
 function ensureJenkinsParameters(parameters: CommandParameterDefinition[]): CommandParameterDefinition[] {

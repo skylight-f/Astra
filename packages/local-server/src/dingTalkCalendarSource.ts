@@ -3,7 +3,16 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import type { PersonalScheduleAccount, PersonalScheduleEvent, PersonalScheduleResponse, PersonalScheduleResponseStatus, PersonalScheduleSnapshot } from '@astra/shared';
+import {
+  isScheduleMeetingUrl,
+  type ScheduleMinutes,
+  type ScheduleParticipant,
+  type PersonalScheduleAccount,
+  type PersonalScheduleEvent,
+  type PersonalScheduleResponse,
+  type PersonalScheduleResponseStatus,
+  type PersonalScheduleSnapshot,
+} from '@astra/shared';
 
 export class DingTalkCalendarError extends Error {
   constructor(readonly code: NonNullable<PersonalScheduleSnapshot['error']>) {
@@ -95,19 +104,35 @@ export async function readDingTalkAccounts(signal?: AbortSignal): Promise<Person
 type SourceEvent = Omit<PersonalScheduleEvent, 'stage'> & { isMeeting: boolean; selfResponseStatus: PersonalScheduleResponseStatus | null };
 type ScheduleRange = NonNullable<PersonalScheduleSnapshot['range']>;
 
-/** 参会人对日程的响应体现在当前用户的参会响应上，日程本身的 status 仍是 confirmed。 */
-function selfResponseStatus(source: Record<string, unknown>): PersonalScheduleResponseStatus | null {
-  if (!Array.isArray(source.attendees)) return null;
-  for (const value of source.attendees) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-    const attendee = value as Record<string, unknown>;
-    if (attendee.self !== true) continue;
-    const status = string(attendee.responseStatus).toLowerCase();
-    if (status === 'accepted' || status === 'declined' || status === 'tentative') return status;
-    if (status === 'needsaction') return 'needsAction';
-    return null;
-  }
-  return null;
+function participants(values: unknown): ScheduleParticipant[] {
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((value): ScheduleParticipant[] => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const person = record(value);
+    const status = string(person.responseStatus).toLowerCase();
+    const response = status === 'accepted' || status === 'declined' || status === 'tentative' ? status : status === 'needsaction' ? 'needsAction' : null;
+    return [{ name: string(person.displayName), optional: person.optional === true, self: person.self === true, response }];
+  });
+}
+
+/** 听记没有日程关联 ID，只返回标题相同且录音时间重叠的候选。 */
+export async function searchScheduleMinutes(cli: string, profile: string, event: PersonalScheduleEvent, signal: AbortSignal): Promise<ScheduleMinutes> {
+  // 允许提前开始、延后结束的录音，仍按实际时间交集筛选。
+  const startWindow = new Date(Date.parse(event.start) - 3600000).toISOString();
+  const endWindow = new Date(Date.parse(event.end) + 3600000).toISOString();
+  const args = ['--profile', profile, 'minutes', '+search', '--scope', 'all', `--query=${event.title}`, '--start', startWindow, '--end', endWindow, '--page-all', '--page-limit', '3'];
+  const response = record(await readJson(cli, args, signal));
+  const data = record(response.data);
+  if (response.ok !== true || !Array.isArray(data.minutes)) throw new Error('听记查询失败');
+  const items = data.minutes.flatMap((value) => {
+    const item = record(value);
+    const url = string(item.url);
+    const start = Number(item.startTime);
+    if (string(item.title) !== event.title || !url.startsWith('https://shanji.dingtalk.com/')) return [];
+    if (!(start < Date.parse(event.end) && Number(item.endTime) > Date.parse(event.start))) return [];
+    return [{ title: event.title, url, start }];
+  });
+  return { items, complete: data.complete === true };
 }
 
 function eventTime(value: unknown): { value: string; allDay: boolean } {
@@ -127,7 +152,9 @@ function normalizeEvent(value: unknown): SourceEvent {
   const seriesId = string(source.seriesMasterId) || string(source.recurringEventId) || string(source.iCalUID) || string(source.iCalUid) || null;
   const rawStatus = string(source.status ?? source.eventStatus ?? source.event_status).toLowerCase();
   const location = typeof source.location === 'string' ? source.location : (source.location as { displayName?: unknown } | undefined)?.displayName;
-  const onlineMeeting = source.onlineMeetingInfo as { conferenceId?: unknown; url?: unknown } | null | undefined;
+  const onlineMeeting = source.onlineMeetingInfo as { conferenceId?: unknown; url?: unknown; extraInfo?: { roomCode?: unknown } } | null | undefined;
+  const attendees = participants(source.attendees);
+  const rooms = Array.isArray(source.meetingRooms) ? source.meetingRooms.map((room) => string(room?.roomName)).filter(Boolean) : [];
   // 钉钉会把组织者纳入参会列表，只有组织者的个人日程不算会议。
   const isMeeting = Boolean(string(onlineMeeting?.conferenceId) || string(onlineMeeting?.url) || (Array.isArray(source.meetingRooms) && source.meetingRooms.length > 0) || (Array.isArray(source.attendees) && source.attendees.length > 1));
   return {
@@ -141,7 +168,12 @@ function normalizeEvent(value: unknown): SourceEvent {
     location: string(location).slice(0, 2048),
     sourceStatus: rawStatus === 'cancelled' || rawStatus === 'canceled' ? 'cancelled' : 'available',
     isMeeting,
-    selfResponseStatus: selfResponseStatus(source),
+    organizer: string((source.organizer as { displayName?: unknown } | null)?.displayName),
+    attendees,
+    rooms,
+    meetingCode: string(onlineMeeting?.extraInfo?.roomCode),
+    meetingUrl: isScheduleMeetingUrl(onlineMeeting?.url) ? onlineMeeting.url : undefined,
+    selfResponseStatus: attendees.find((person) => person.self)?.response ?? null,
   };
 }
 

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { access, chmod, readFile } from 'node:fs/promises';
 import { constants as fsConstants, createWriteStream } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -30,7 +30,22 @@ delete env.ASTRA_RELEASE_BUILD;
 delete env.ASTRA_PACKAGE_VARIANT;
 // Electron 开发宿主必须进入桌面模式，不继承调用方的 Node 子进程开关。
 delete env.ELECTRON_RUN_AS_NODE;
-env.ASTRA_USER_DATA_DIR ||= resolve(root, `.tmp/electron-${mode}-data`);
+if (mode === 'development') {
+  // 开发服务退出后，分离启动的 Electron 仍可能存活。只匹配本工作树的桌面主进程。
+  if (process.platform === 'darwin') {
+    const command = `${createRequire(import.meta.url)('electron')} ${desktop}`;
+    const processes = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' });
+    const running = processes.split('\n').find((line) => line.trim().replace(/^\d+\s+/u, '') === command);
+    if (running) {
+      console.log(`Astra 开发版已在运行（PID ${running.trim().split(/\s+/u)[0]}），请使用现有窗口。`);
+      process.exit(0);
+    }
+  }
+  // 同一工作树共用 Electron 单实例锁，避免按任务传入不同目录绕过锁。
+  env.ASTRA_USER_DATA_DIR = resolve(root, '.tmp/astra-development-data');
+} else {
+  env.ASTRA_USER_DATA_DIR ||= resolve(root, '.tmp/electron-test-data');
+}
 // Swift 原生辅助程序的模块缓存放在项目临时目录，避免受外部缓存目录权限影响。
 env.CLANG_MODULE_CACHE_PATH ||= resolve(root, '.tmp/clang-module-cache');
 

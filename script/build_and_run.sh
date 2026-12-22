@@ -18,7 +18,7 @@ fi
 DESKTOP_DIR="$ROOT_DIR/apps/desktop"
 # 只从独立描述符读取路径；首次下载的标准输出继续作为日志，不能混入可执行文件名。
 ELECTRON_BIN="$(node -e "require('node:fs').writeSync(3, require('electron'))" 3>&1 1>&2)"
-export ASTRA_USER_DATA_DIR="${ASTRA_USER_DATA_DIR:-$ROOT_DIR/.tmp/electron-development-data}"
+export ASTRA_USER_DATA_DIR="${ASTRA_USER_DATA_DIR:-$ROOT_DIR/.tmp/astra-development-data}"
 export ASTRA_DESKTOP_DIR="$DESKTOP_DIR"
 export ASTRA_PROJECT_ROOT="$ROOT_DIR"
 mkdir -p "$ROOT_DIR/.tmp"

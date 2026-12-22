@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { personalScheduleResponses, personalScheduleStages, type PersonalScheduleAccount, type PersonalScheduleEvent, type PersonalScheduleResponse, type PersonalScheduleSnapshot, type PersonalScheduleStage } from '@astra/shared';
 import type { SettingRepository } from '@astra/storage';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { DingTalkCalendarError, findDingTalkCli, readDingTalkAccounts, readPrimaryDingTalkCalendar, respondPrimaryDingTalkEvent } from './dingTalkCalendarSource.js';
+import { DingTalkCalendarError, findDingTalkCli, readDingTalkAccounts, readPrimaryDingTalkCalendar, respondPrimaryDingTalkEvent, searchScheduleMinutes } from './dingTalkCalendarSource.js';
 import { restartDwsEventBusForConsumer, stopStaleDwsEventBus } from './dingTalkEventBus.js';
 
 interface CachedScheduleEvent extends PersonalScheduleEvent {
@@ -62,6 +62,11 @@ function visibleEvent(event: CachedScheduleEvent, now: number): PersonalSchedule
     end: event.end,
     allDay: event.allDay,
     location: event.location,
+    organizer: event.organizer,
+    attendees: event.attendees,
+    rooms: event.rooms,
+    meetingCode: event.meetingCode,
+    meetingUrl: event.meetingUrl,
     sourceStatus: event.sourceStatus,
     stage: event.stage,
     isMeeting: event.isMeeting,
@@ -330,6 +335,22 @@ export function registerPersonalScheduleRoutes(options: { server: FastifyInstanc
       startStream();
     }
     return snapshot();
+  });
+  server.post<{ Body: { profile: string; id: string } }>('/api/personal-schedule/minutes', async (request, reply) => {
+    if (!enabled) return unavailable(reply);
+    const input = request.body;
+    const event = cache.events.find(({ id }) => id === input?.id);
+    if (!account || account.profile !== input?.profile || !event?.title || event.sourceStatus !== 'available' || event.allDay) return reply.code(409).send({ code: 'ASTRA_SCHEDULE_EVENT_UNAVAILABLE' });
+    const cli = findDingTalkCli();
+    if (!cli) return unavailable(reply);
+    const signal = abort.signal;
+    try {
+      const result = await searchScheduleMinutes(cli, account.profile, event, signal);
+      if (signal.aborted) return unavailable(reply);
+      return result;
+    } catch {
+      return reply.code(502).send({ code: 'ASTRA_SCHEDULE_MINUTES_UNAVAILABLE' });
+    }
   });
   server.post('/api/personal-schedule/refresh', async (_, reply) => {
     if (!enabled) return unavailable(reply);

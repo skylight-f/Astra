@@ -17,6 +17,7 @@ import {
   type FilePreviewRequest,
   type FilePreviewSourceWorkspace,
   type MoveProjectSourceEntryInput,
+  isScheduleMeetingUrl,
   normalizeInputSuggestionUiDiagnostic,
   type ReadOnlyValidationDescriptor,
   type SaveProjectSourceFileInput,
@@ -1347,6 +1348,8 @@ async function createWindow(): Promise<void> {
       ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 16 } } : process.platform === 'win32' ? windowsMainWindowChrome() : { titleBarStyle: 'default' as const }),
       show: false,
       webPreferences: {
+        // 开发版后台验收时继续绘制被遮挡的主窗口，避免弹窗停在旧帧。
+        backgroundThrottling: !(!app.isPackaged && process.env.ASTRA_DEV_SERVER_URL && process.env.ASTRA_DEV_BACKGROUND_RENDER === '1'),
         preload: join(desktopRoot(), 'dist/preload/index.cjs'),
         contextIsolation: true,
         nodeIntegration: false,
@@ -2881,6 +2884,14 @@ function setupIpc(): void {
       return;
     }
     if (pendingTaskTableLayoutWindowCloseIds.delete(requestingWindow.id)) requestingWindow.close();
+  });
+  ipcMain.handle('astra:join-schedule-meeting', async (event, url: unknown) => {
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    if (!sender || sender.isDestroyed() || !windows.has(sender) || event.senderFrame !== sender.webContents.mainFrame || !isScheduleMeetingUrl(url)) return false;
+    return shell.openExternal(url).then(
+      () => true,
+      () => false,
+    );
   });
   ipcMain.handle('astra:open-external-https-url', (event, url: unknown) => {
     const requestingWindow = BrowserWindow.fromWebContents(event.sender);

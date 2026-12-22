@@ -3750,6 +3750,17 @@
   border-radius: 8px;
   font-size: var(--astra-text-small);
 }
+/* 多账号时优先收窄账号选择框，保持两侧操作在同一行。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions:has(> .codebuddy-account-select) {
+  flex-wrap: nowrap;
+  min-inline-size: 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-account-select {
+  flex: 0 1 150px;
+  inline-size: 150px;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+}
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-account-select,
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-login-method-select {
   max-inline-size: 150px;
@@ -4012,3 +4023,21 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.settings-transfer-dialog {
+  margin: auto;
+  inline-size: min(420px, 90vw);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 16px;
+  padding: 22px;
+  background: var(--astra-solid-surface-bg);
+  box-shadow: var(--astra-popover-shadow);
+  color: inherit;
+}
+.settings-transfer-dialog::backdrop {background: rgb(0 0 0 / 30%);}
+.settings-transfer-dialog form, .settings-transfer-dialog label, .settings-transfer-dialog form > div { display:grid; gap:10px; }
+.settings-transfer-dialog strong {font-size:var(--astra-text-title-3);}
+.settings-transfer-dialog p {margin:0;line-height:1.5;}
+.settings-transfer-dialog input {padding:8px 10px;border:1px solid var(--astra-product-line); border-radius:8px;background:transparent;color:inherit;}
+.settings-transfer-dialog footer {display:flex;justify-content:flex-end;gap:8px;margin-block:6px;}
+.settings-transfer-dialog form > div {border-top:1px solid var(--astra-product-line);padding-top:14px;justify-items:start;}

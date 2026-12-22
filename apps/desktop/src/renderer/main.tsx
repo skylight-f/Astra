@@ -245,8 +245,8 @@ async function renderWithClient(
             onInspectCodexConfigImport={() => client.inspectCodexConfigImport()}
             onImportCodexConfig={() => client.importCodexConfig()}
             onActivateCodexConfig={() => client.activateCodexConfig()}
-            onExportLocalSettings={() => client.settings.exportLocalSettings()}
-            onImportLocalSettings={(input) => client.settings.importLocalSettings(input)}
+            onExportLocalSettings={(password) => client.settings.exportLocalSettings(password)}
+            onImportLocalSettings={(input, password) => client.settings.importLocalSettings(input, password)}
             onExportSettingsFile={(snapshot) => window.astra?.exportSettingsSnapshotToFile?.(snapshot) ?? Promise.resolve({ saved: false, filePath: null })}
             onImportSettingsFile={() => window.astra?.importSettingsSnapshotFromFile?.() ?? Promise.resolve({ imported: false, filePath: null })}
             onLoadRuntimeAdapters={() => client.loadRuntimeAdapters()}

@@ -1,35 +1,84 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, FormDialog } from '../toolPageHost.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';
 
-export function OfficialWorkbenches({ zh, only, market = false }: { zh: boolean; only?: 'git' | 'source'; market?: boolean }) {
+type Workbench = 'git' | 'source';
+export type WorkbenchChannel = 'preview' | 'stable';
+
+export function channelLabel(channel: WorkbenchChannel, zh: boolean) {
+  return channel === 'preview' ? (zh ? '预览版' : 'Preview') : zh ? '正式版' : 'Stable';
+}
+
+export function ChannelTag({ channel, zh }: { channel: WorkbenchChannel; zh: boolean }) {
+  return (
+    <span className="extension-channel-tag" data-channel={channel}>
+      {channelLabel(channel, zh)}
+    </span>
+  );
+}
+
+type Release = { channel?: WorkbenchChannel; version?: string; bytes?: number; sequence?: number };
+type Listing = { release?: Release; failed?: boolean };
+export type WorkbenchCatalog = Partial<Record<Workbench, Listing>>;
+
+// 同一窗口切换列表和详情时共用在途请求，两个插件独立显示加载结果。
+const pending = new Map<Workbench, Promise<Listing>>();
+function discover(id: Workbench) {
+  const existing = pending.get(id);
+  if (existing) return existing;
+  const request = officialWorkbench!
+    .request('discover', undefined, id === 'git' ? 'astra-git' : 'astra-source')
+    .then(
+      (release) => ({ release }),
+      () => ({ failed: true }),
+    )
+    .finally(() => pending.delete(id));
+  pending.set(id, request);
+  return request;
+}
+
+export function useWorkbenchCatalog(open: boolean) {
+  const [catalog, setCatalog] = useState<WorkbenchCatalog>({});
+  const refresh = useCallback(() => {
+    if (!officialWorkbench || !open) return;
+    setCatalog({});
+    for (const id of ['git', 'source'] as const) {
+      void discover(id).then((listing) => setCatalog((current) => ({ ...current, [id]: listing })));
+    }
+  }, [open]);
+  useEffect(refresh, [refresh]);
+  return { catalog, refresh };
+}
+
+export function OfficialWorkbenches({ zh, only, catalog }: { zh: boolean; only?: Workbench; catalog?: WorkbenchCatalog }) {
   return (
     <>
-      {only !== 'source' && <WorkbenchCard zh={zh} market={market} source={false} />}
-      {only !== 'git' && <WorkbenchCard zh={zh} market={market} source />}
+      {only !== 'source' && <WorkbenchCard zh={zh} market={!!catalog} source={false} listing={catalog?.git} />}
+      {only !== 'git' && <WorkbenchCard zh={zh} market={!!catalog} source listing={catalog?.source} />}
     </>
   );
 }
 
-function WorkbenchCard({ zh, market, source }: { zh: boolean; market: boolean; source: boolean }) {
+function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: boolean; source: boolean; listing?: Listing }) {
   const installed = useOfficialWorkbench();
   const state = source ? (installed.source ?? {}) : installed;
   const name = source ? (zh ? 'Astra 源码' : 'Astra Source') : 'Astra Git';
   const summary = source ? (zh ? '项目文件读写 · 文件树、搜索和编辑器' : 'Project file access, tree, search and editor') : zh ? '分支、提交、暂存、贮藏、冲突处理和代码评审' : 'Branches, commits, staging, stash, conflicts and review';
   const autoFetchKey = 'astra.git.auto-fetch';
   const [autoFetch, setAutoFetch] = useState(() => localStorage.getItem(autoFetchKey) !== 'false');
-  const [release, setRelease] = useState<{ version?: string; bytes?: number; sequence?: number }>();
+  const release = listing?.release;
+  const channel = market ? release?.channel : state.channel;
+  const version = market ? release?.version : state.version;
   const [busy, setBusy] = useState(false);
   const [authorization, authorize] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   if (!officialWorkbench || (!market && !state.version && !state.broken)) return null;
-  async function run(action: 'discover' | 'install' | 'disable' | 'enable' | 'remove') {
+  async function run(action: 'install' | 'disable' | 'enable' | 'remove') {
     setBusy(true);
     setError('');
     try {
-      const response = await officialWorkbench!.request(action, action === 'install' ? release?.sequence : undefined, source ? 'astra-source' : 'astra-git');
-      if (action === 'discover') setRelease(response);
+      await officialWorkbench!.request(action, action === 'install' ? release?.sequence : undefined, source ? 'astra-source' : 'astra-git');
     } catch (reason) {
       setError((zh ? '操作失败，请重试。' : 'Operation failed. Try again. ') + String(reason).replace(/^Error: Error invoking remote method .*?: Error: /, ''));
     } finally {
@@ -42,17 +91,35 @@ function WorkbenchCard({ zh, market, source }: { zh: boolean; market: boolean; s
     <article className="extension-marketplace-source">
       <header>
         <span>
-          <strong>{market ? (zh ? '官方工作台 · 预览通道' : 'Official workbenches · Preview') : name + ' · ' + (state.version ?? '—')}</strong>
+          <strong>
+            {name}
+            {version ? ' · ' + version : ''}
+            {channel && <ChannelTag channel={channel} zh={zh} />}
+          </strong>
           <small>
-            {name} · {source ? (zh ? '左侧整页入口' : 'Left navigation') : zh ? '使用当前项目的仓库' : 'Current project repositories'}
+            {market
+              ? [zh ? '官方' : 'Official', release?.bytes ? Math.ceil(release.bytes / 1024) + ' KiB' : null, summary].filter(Boolean).join(' · ')
+              : source
+                ? zh
+                  ? '左侧整页入口'
+                  : 'Left navigation'
+                : zh
+                  ? '使用当前项目的仓库'
+                  : 'Current project repositories'}
           </small>
         </span>
-        {market ? (
-          <Button size="compact" variant="secondary" disabled={busy} onClick={() => run('discover')}>
-            {source && !release ? (zh ? '浏览源码插件' : 'Browse Astra Source') : release ? (zh ? '刷新预览' : 'Refresh preview') : zh ? '浏览预览插件' : 'Browse preview plugins'}
+        {market && release ? (
+          <Button size="compact" variant="primary" disabled={busy || state.version === release.version || state.broken} onClick={() => authorize(true)}>
+            {state.version === release.version ? (zh ? '已安装' : 'Installed') : state.version ? (zh ? '更新' : 'Update') : zh ? '安装' : 'Install'}
           </Button>
         ) : null}
       </header>
+      {market && !listing ? <small role="status">{zh ? '正在获取版本…' : 'Loading version…'}</small> : null}
+      {market && listing?.failed ? (
+        <p className="skills-inline-error" role="alert">
+          {zh ? '无法获取插件版本，请刷新重试。' : 'Could not load the plugin version. Refresh to retry.'}
+        </p>
+      ) : null}
       {busy ? (
         <div role="status" className="extension-component-row">
           {zh ? '正在处理…' : 'Working…'}
@@ -64,27 +131,12 @@ function WorkbenchCard({ zh, market, source }: { zh: boolean; market: boolean; s
         </p>
       ) : null}
       {state.broken ? <p role="alert">{zh ? '安装包校验失败，请卸载后重新安装。' : 'Verification failed. Remove and reinstall.'}</p> : null}
-      {market && release ? (
-        <div className="extension-component-row">
-          <span>
-            <strong>
-              {name} · {release.version}
-            </strong>
-            <small>
-              {Math.ceil((release.bytes ?? 0) / 1024)} KiB · {summary}
-            </small>
-          </span>
-          <Button size="compact" variant="primary" disabled={busy || state.version === release.version || state.broken} onClick={() => authorize(true)}>
-            {state.version === release.version ? (zh ? '已安装' : 'Installed') : (state.version ? (zh ? '更新 ' : 'Update ') : zh ? '安装 ' : 'Install ') + name}
-          </Button>
-        </div>
-      ) : null}
       {!market ? (
         <div className="extension-component-row">
           <span>
             <strong>{state.entry ? (zh ? '已启用 · ' : 'Enabled · ') + name : zh ? '已停用' : 'Disabled'}</strong>
             <small>
-              {source ? summary : installed.apiVersion === 2 ? (zh ? '读写与远端操作' : 'Read, write and remotes') : 'git.read'} · {zh ? '官方预览' : 'Official preview'}
+              {source ? summary : installed.apiVersion === 2 ? (zh ? '读写与远端操作' : 'Read, write and remotes') : 'git.read'} · {zh ? '官方' : 'Official'}
             </small>
           </span>
           {!source && installed.navigation?.some((item) => item.surface === 'project.git') ? (

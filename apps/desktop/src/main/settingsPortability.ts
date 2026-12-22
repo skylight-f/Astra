@@ -1,3 +1,4 @@
+import { isEncryptedSettingsFile, type EncryptedSettingsFile } from '@astra/shared';
 export interface SettingsSaveDialogResult {
   canceled: boolean;
   filePath?: string;
@@ -27,16 +28,19 @@ export interface ImportSettingsSnapshotInput {
 export interface ImportSettingsSnapshotResult {
   imported: boolean;
   filePath: string | null;
-  snapshot?: {
-    app: 'Astra';
-    schemaVersion: 1;
-    exportedAt: string;
-    redaction: { secretsRedacted: true };
-    settings: {
-      appShell?: Record<string, unknown>;
-      runtime?: Record<string, unknown>;
-    };
-  };
+  snapshot?:
+    | EncryptedSettingsFile
+    | {
+        app: 'Astra';
+        schemaVersion: 1;
+        exportedAt: string;
+        redaction: { secretsRedacted: true };
+        settings: {
+          appShell?: Record<string, unknown>;
+          runtime?: Record<string, unknown>;
+          configuration?: unknown;
+        };
+      };
 }
 
 export interface ImportBusinessDataSnapshotResult {
@@ -79,7 +83,7 @@ function assertRedactedAstraSnapshot(value: unknown): asserts value is {
 }
 
 /** 设置导入仍只接受 settings 结构，避免把业务数据快照误导入为本机偏好。 */
-function assertRedactedAstraSettingsSnapshot(value: unknown): asserts value is ImportSettingsSnapshotResult['snapshot'] & {
+function assertRedactedAstraSettingsSnapshot(value: unknown): asserts value is Exclude<ImportSettingsSnapshotResult['snapshot'], EncryptedSettingsFile> & {
   app?: 'Astra';
   redaction: { secretsRedacted: true };
 } {
@@ -106,26 +110,28 @@ function assertRedactedAstraBusinessDataSnapshot(value: unknown): asserts value 
   }
 }
 
-/** 将 renderer 从本地 API 取得的脱敏设置快照保存到用户选择的 JSON 文件。 */
+/** 只保存脱敏快照或已经完成加密的文件。 */
 export async function exportSettingsSnapshotToFile(input: ExportSettingsSnapshotInput): Promise<ExportSettingsSnapshotResult> {
-  assertRedactedAstraSnapshot(input.snapshot);
+  if (!isEncryptedSettingsFile(input.snapshot)) assertRedactedAstraSnapshot(input.snapshot);
   const target = await input.chooseFile();
   if (target.canceled || !target.filePath) return { saved: false, filePath: null };
   await input.writeTextFile(target.filePath, `${JSON.stringify(input.snapshot, null, 2)}\n`);
   return { saved: true, filePath: target.filePath };
 }
 
-/** 从用户选择的 JSON 文件读取 Astra 脱敏设置快照；导入应用仍由本地 API 完成。 */
+/** 文件桥接只识别格式，加密文件由本地服务验证密码并导入。 */
 export async function importSettingsSnapshotFromFile(input: ImportSettingsSnapshotInput): Promise<ImportSettingsSnapshotResult> {
   const selected = await input.chooseFile();
   const filePath = selected.filePaths[0];
   if (selected.canceled || !filePath) return { imported: false, filePath: null };
   const raw = await input.readTextFile(filePath);
   const parsed = JSON.parse(raw) as unknown;
+  if (isEncryptedSettingsFile(parsed)) return { imported: true, filePath, snapshot: parsed };
   assertRedactedAstraSettingsSnapshot(parsed);
   const settings = parsed.settings as {
     appShell?: Record<string, unknown>;
     runtime?: Record<string, unknown>;
+    configuration?: unknown;
   };
   return {
     imported: true,
@@ -139,6 +145,7 @@ export async function importSettingsSnapshotFromFile(input: ImportSettingsSnapsh
       settings: {
         appShell: settings.appShell,
         runtime: settings.runtime,
+        configuration: settings.configuration,
       },
     },
   };

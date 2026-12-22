@@ -315,7 +315,7 @@ function parseJson<T>(value: string, fallback: T): T {
   }
 }
 
-function normalizeSnapshot(input: CreateAutomationTaskInput | (Partial<CreateAutomationTaskInput> & AutomationDefinitionSnapshot), projectEmployeeIds?: Record<string, string>): AutomationDefinitionSnapshot {
+export function normalizeAutomationDefinition(input: CreateAutomationTaskInput | (Partial<CreateAutomationTaskInput> & AutomationDefinitionSnapshot), projectEmployeeIds?: Record<string, string>): AutomationDefinitionSnapshot {
   /** 会话动作只使用服务端分配的专属会话，不接受调用方传入原会话。 */
   const action = { ...(input.action ?? { kind: 'conversation', employeeId: null }) };
   /** 请求正文不得注入项目绑定；已有内部映射只从仓储原记录传入。 */
@@ -729,10 +729,27 @@ export class AutomationTaskRepository {
   }
 
   create(input: CreateAutomationTaskInput): AutomationTaskRecord {
-    const snapshot = normalizeSnapshot(input);
+    const snapshot = normalizeAutomationDefinition(input);
     /** 自动化会话始终不绑定项目。 */
     const projectIds = snapshot.action.kind === 'conversation' ? [] : stringArray(input.projectIds, '项目');
     validateConversationProjects(snapshot, projectIds);
+    return this.insertDefinition(input, snapshot, projectIds);
+  }
+
+  /** 跨设备只恢复规则草稿，不继承项目、执行授权或事件游标。 */
+  importPausedDefinition(input: CreateAutomationTaskInput): void {
+    const snapshot = normalizeAutomationDefinition(input);
+    this.db.transaction(() => {
+      const task = this.insertDefinition(input, snapshot, []);
+      this.setMigrationIssue(task.id, '从其他设备导入，请核对指令、执行员工和项目后保存，再启用。');
+    });
+  }
+
+  hasIdentity(id: string): boolean {
+    return Boolean(this.db.get('SELECT id FROM automation_tasks WHERE id = ?', [id]));
+  }
+
+  private insertDefinition(input: CreateAutomationTaskInput, snapshot: AutomationDefinitionSnapshot, projectIds: string[]): AutomationTaskRecord {
     const id = input.id ?? `automation_${randomId(12)}`;
     const revisionId = `automation_revision_${randomId(12)}`;
     const timestamp = nowIso();
@@ -758,7 +775,7 @@ export class AutomationTaskRepository {
       (input.action?.employeeId ?? existing.action.employeeId) === existing.action.employeeId
         ? Object.fromEntries(Object.entries(existing.action.projectEmployeeIds ?? {}).filter(([projectId]) => requestedProjectIds.includes(projectId)))
         : undefined;
-    const snapshot = normalizeSnapshot({ ...existing, ...input, projectIds: requestedProjectIds }, projectEmployeeIds);
+    const snapshot = normalizeAutomationDefinition({ ...existing, ...input, projectIds: requestedProjectIds }, projectEmployeeIds);
     /** 自动化会话始终不绑定项目。 */
     const projectIds = snapshot.action.kind === 'conversation' ? [] : requestedProjectIds;
     validateConversationProjects(snapshot, projectIds);

@@ -417,6 +417,7 @@ declare global {
         filePath: string | null;
         lineStart?: number | null;
       }>;
+      joinScheduleMeeting: (url: string) => Promise<boolean>;
       openExternalHttpsUrl: (url: string) => Promise<{ opened: boolean; url?: string; error?: string }>;
       /** 计划页原单通过系统默认浏览器打开，返回是否成功唤起。 */
       openThirdPartyTaskExternal: (url: string) => Promise<{ opened: boolean; url?: string; error?: string }>;

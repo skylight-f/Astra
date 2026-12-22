@@ -108,7 +108,8 @@ export type UpdateAppShellSettingsRequest = Partial<
   codeWorkspaceByProject?: Record<string, ProjectCodeWorkspacePreference>;
 };
 
-export interface LocalSettingsExportSnapshot {
+export type LocalSettingsExportSnapshot = RedactedSettingsSnapshot | import('@astra/shared').EncryptedSettingsFile;
+export interface RedactedSettingsSnapshot {
   app: 'Astra';
   schemaVersion: 1;
   exportedAt: string;
@@ -116,22 +117,28 @@ export interface LocalSettingsExportSnapshot {
     secretsRedacted: true;
   };
   settings: {
+    configuration?: unknown;
     appShell: AppShellSettings;
     /** 导出保留模型和程序路径，不包含可能携带凭据的执行文本。 */
     runtime: Pick<RuntimeSettings, 'defaultAdapterId' | 'adapterModels' | 'adapterCliPaths' | 'shell' | 'executionTimeoutSeconds' | 'logRetentionDays' | 'autoConfirmationPolicy'>;
   };
 }
 
-export interface ImportLocalSettingsRequest {
-  schemaVersion: 1;
-  settings: {
-    appShell?: UpdateAppShellSettingsRequest;
-    /** 省略字段由服务端保留本机已有值。 */
-    runtime?: Partial<RuntimeSettings>;
-  };
-}
+export type ImportLocalSettingsRequest =
+  | import('@astra/shared').EncryptedSettingsFile
+  | {
+      schemaVersion: 1;
+      settings: {
+        configuration?: unknown;
+        appShell?: UpdateAppShellSettingsRequest;
+        /** 省略字段由服务端保留本机已有值。 */
+        runtime?: Partial<RuntimeSettings>;
+      };
+    };
 
 export interface ImportLocalSettingsResult {
+  restoredCredentials?: number;
+  counts?: { added: number; paused: number; skipped: number };
   imported: boolean;
   importedSettings: string[];
   importedAt: string;

@@ -430,6 +430,7 @@ export interface LocalSettingsExportSnapshot {
     secretsRedacted: true;
   };
   settings: {
+    configuration?: unknown;
     appShell: AppShellSettingsSnapshot;
     /** 导出模型、程序路径与受限偏好，不携带可能含凭据的执行文本。 */
     runtime: Pick<RuntimeSettingsSnapshot, 'defaultAdapterId' | 'adapterModels' | 'adapterCliPaths' | 'shell' | 'executionTimeoutSeconds' | 'logRetentionDays' | 'autoConfirmationPolicy'>;
@@ -439,6 +440,7 @@ export interface LocalSettingsExportSnapshot {
 export interface ImportLocalSettingsBody {
   schemaVersion?: number;
   settings?: {
+    configuration?: unknown;
     appShell?: UpdateAppShellSettingsBody;
     /** 脱敏快照省略的执行配置保留本机已有值。 */
     runtime?: Partial<RuntimeSettingsSnapshot>;
@@ -446,6 +448,8 @@ export interface ImportLocalSettingsBody {
 }
 
 export interface ImportLocalSettingsResult {
+  restoredCredentials?: number;
+  counts?: { added: number; paused: number; skipped: number };
   imported: boolean;
   importedSettings: string[];
   importedAt: string;

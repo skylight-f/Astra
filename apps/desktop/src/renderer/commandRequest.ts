@@ -52,7 +52,7 @@ export async function prepareRendererCommandRequest(path: string, init: RequestI
     return { ...init, headers };
   }
   const scopeId = original.scope.id.replace(original.payload.operationIdentity, '{operation}');
-  const value = suppliedCommand ? body : Object.fromEntries(Object.entries(body as Record<string, unknown>).filter(([key]) => key !== 'command'));
+  const value = suppliedCommand ? body : Object.fromEntries(Object.entries(body as Record<string, unknown>).filter(([key]) => key !== 'command' && !(original.commandType === 'settings.import' && key === 'password')));
   const stableIdentity = await commandInputSha256({
     path,
     method: init.method ?? 'GET',

@@ -5,8 +5,8 @@ export const developmentGitEntry = entry && /^\/__workbench\/[a-f0-9-]{36}\/inde
 import { useSyncExternalStore } from 'react';
 
 import type { ProjectNavigationContribution } from '@astra/shared';
-type PluginState = { css?: string; version?: string; entry?: string; broken?: boolean };
-type State = { source?: PluginState; ready?: boolean; navigation?: ProjectNavigationContribution[]; apiVersion?: number; entry?: string; version?: string; broken?: boolean; removed?: boolean };
+type PluginState = { channel?: 'preview' | 'stable'; css?: string; version?: string; entry?: string; broken?: boolean };
+type State = PluginState & { source?: PluginState; ready?: boolean; navigation?: ProjectNavigationContribution[]; apiVersion?: number; removed?: boolean };
 type Operation = 'state' | 'discover' | 'install' | 'disable' | 'enable' | 'remove';
 declare global {
   interface Window {

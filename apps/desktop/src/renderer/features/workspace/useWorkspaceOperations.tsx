@@ -845,46 +845,94 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     }
   }
 
+  const [transferDialog, setTransferDialog] = useState<{ mode: 'export' } | { mode: 'import'; snapshot: import('@astra/shared').EncryptedSettingsFile; filePath: string | null } | null>(null);
+
   /** 仅在文件确实保存后更新最近导出状态，取消时结束本次操作。 */
-  async function exportLocalSettings(): Promise<void> {
+  async function exportLocalSettings(password?: string): Promise<void> {
     if (!props.onExportLocalSettings) return;
     setActionState('loading-runtime');
+    let snapshotReady = false;
     try {
-      const exported = await props.onExportLocalSettings();
+      const exported = await props.onExportLocalSettings(password);
+      if (password !== undefined && exported.schemaVersion !== 2) throw new Error('无法生成加密配置。');
+      snapshotReady = true;
+      setTransferDialog(null);
       const saved = props.onExportSettingsFile ? await props.onExportSettingsFile(exported) : { saved: false, filePath: null };
       if (!saved.saved || !saved.filePath) {
         setActionState('idle');
         return;
       }
-      setDataPortabilityStatus({ kind: 'exported', target: saved.filePath });
+      setDataPortabilityStatus({ kind: 'exported', target: saved.filePath, encrypted: exported.schemaVersion === 2 });
       setActionState('idle');
     } catch (error) {
+      if (!snapshotReady) {
+        setActionState('idle');
+        throw error;
+      }
       recordLocalError('renderer-action', error);
     }
   }
 
   /** 只提交用户选中的设置快照，取消选择不能触发配置写入。 */
-  async function importLocalSettings(): Promise<void> {
+  async function importLocalSettings(password?: string): Promise<void> {
     if (!props.onImportLocalSettings) return;
     setActionState('loading-runtime');
     try {
-      const selected = props.onImportSettingsFile ? await props.onImportSettingsFile() : { imported: false, filePath: null };
+      const selected = transferDialog?.mode === 'import' ? { ...transferDialog, imported: true } : props.onImportSettingsFile ? await props.onImportSettingsFile() : { imported: false, filePath: null };
       if (!selected.imported || !selected.snapshot) {
         setActionState('idle');
         return;
       }
-      const result = await props.onImportLocalSettings({
-        schemaVersion: 1,
-        settings: {
-          appShell: toSafeAppShellImport(selected.snapshot.settings.appShell),
-          runtime: selected.snapshot.settings.runtime,
-        },
-      });
+      if (selected.snapshot.schemaVersion === 2 && password === undefined) {
+        setTransferDialog({ mode: 'import', snapshot: selected.snapshot, filePath: selected.filePath });
+        setActionState('idle');
+        return;
+      }
+      const result = selected.snapshot.schemaVersion === 2 ? await props.onImportLocalSettings(selected.snapshot, password) : await props.onImportLocalSettings(portableInput(selected.snapshot));
+      setTransferDialog(null);
+      function portableInput(snapshot: import('../settings/settingsContracts.js').RedactedSettingsSnapshot): import('../settings/settingsContracts.js').ImportLocalSettingsRequest {
+        const { configuration, runtime } = snapshot.settings;
+        const appShell = toSafeAppShellImport(snapshot.settings.appShell);
+        // 目标电脑的项目、工作区和本地程序路径独立维护。
+        if (configuration !== undefined && appShell) {
+          for (const key of ['defaultProjectId', 'pinnedProjectIds', 'collapsedProjectIds', 'openProjectSlotIds', 'lastActiveProjectId', 'defaultTaskTemplateId', 'taskExpandedIdsByProject', 'codeWorkspaceByProject'] as const)
+            delete appShell[key];
+        }
+        return {
+          schemaVersion: 1,
+          settings: {
+            appShell,
+            ...(configuration === undefined
+              ? { runtime }
+              : {
+                  configuration,
+                  runtime: runtime && {
+                    adapterModels: runtime.adapterModels,
+                    defaultAdapterId: runtime.defaultAdapterId,
+                    executionTimeoutSeconds: runtime.executionTimeoutSeconds,
+                    logRetentionDays: runtime.logRetentionDays,
+                  },
+                }),
+          },
+        };
+      }
       if (props.onLoadAppShellSettings) setAppShellSettings(normalizeRendererAppShellSettings(await props.onLoadAppShellSettings()));
       if (props.onLoadRuntimeSettings) setRuntimeSettings(normalizeRuntimeSettings(await props.onLoadRuntimeSettings()));
-      setDataPortabilityStatus({ kind: 'imported', target: selected.filePath ?? result.importedAt, changedSettings: result.importedSettings });
+      const counts = result.counts;
+      const changedSettings = counts
+        ? [
+            appShellSettings.appLanguage === 'zh-CN'
+              ? `偏好已更新，新增 ${counts.added} 个连接或实例、${counts.paused} 条已暂停自动化，恢复 ${result.restoredCredentials ?? 0} 项凭据，跳过 ${counts.skipped} 个重复项`
+              : `Preferences updated. Added ${counts.added} connections or instances and ${counts.paused} paused automations. Restored ${result.restoredCredentials ?? 0} credentials. Skipped ${counts.skipped} duplicates.`,
+          ]
+        : result.importedSettings;
+      setDataPortabilityStatus({ kind: 'imported', target: selected.filePath ?? result.importedAt, changedSettings });
       setActionState('idle');
     } catch (error) {
+      if (password !== undefined) {
+        setActionState('idle');
+        throw error;
+      }
       recordLocalError('renderer-action', error);
     }
   }
@@ -1936,6 +1984,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     discardTaskTableLayoutAndLeave,
     executeConfirmedGitOperation,
     exportGitPatch,
+    transferDialog,
+    setTransferDialog,
     exportLocalSettings,
     exportRuntimeLogs,
     generateRuntimeSessionSummary,

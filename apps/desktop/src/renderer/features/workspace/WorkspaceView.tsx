@@ -1,3 +1,4 @@
+import { SettingsTransferDialog } from '../../settings/SettingsTransferDialog.js';
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
 import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } from './ProjectLocationNotice.js';
 import { ProjectSourceWorktreeSelect, SourceTreeVisibility } from '../../code/ProjectSourceWorktreeSelect.js';
@@ -495,6 +496,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     deleteTaskWithRelationshipStrategy,
     discardSourceWorkspaceAndLeave,
     discardTaskTableLayoutAndLeave,
+    transferDialog,
+    setTransferDialog,
     exportLocalSettings,
     exportRuntimeLogs,
     generateRuntimeSessionSummary,
@@ -2861,21 +2864,35 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                             <section className="settings-data-portability-row" aria-label={settingsWorkspaceCopy.data.portabilityAria}>
                               <span className="settings-row-copy">
                                 <strong>{settingsWorkspaceCopy.data.localLogDirectoryTitle}</strong>
-                                <small>{settingsWorkspaceCopy.data.localLogDirectoryDescription}</small>
+                              </span>
+                              <span className="settings-row-field">{appShellSettings.localLogDirectory}</span>
+                            </section>
+                            <section className="settings-data-portability-row" aria-label={settingsWorkspaceCopy.data.configurationTitle}>
+                              <span className="settings-row-copy">
+                                <strong>{settingsWorkspaceCopy.data.configurationTitle}</strong>
+                                <small>{settingsWorkspaceCopy.data.configurationDescription}</small>
                               </span>
                               <span className="settings-row-field">
-                                <span>{appShellSettings.localLogDirectory}</span>
-                                <small>{dataPortabilityStatusCopy}</small>
+                                <small role="status">{dataPortabilityStatusCopy}</small>
                               </span>
                               <span className="settings-row-action-rail">
-                                <Button unstyled type="button" onClick={exportLocalSettings} disabled={!props.onExportLocalSettings || loadingRuntimeBusy} {...controlBusyProps(loadingRuntimeBusy)}>
+                                <Button unstyled type="button" onClick={() => setTransferDialog({ mode: 'export' })} disabled={!props.onExportLocalSettings || loadingRuntimeBusy} {...controlBusyProps(loadingRuntimeBusy)}>
                                   {settingsWorkspaceCopy.data.exportSettings}
                                 </Button>
-                                <Button unstyled type="button" onClick={importLocalSettings} disabled={!props.onImportLocalSettings || loadingRuntimeBusy} {...controlBusyProps(loadingRuntimeBusy)}>
+                                <Button unstyled type="button" onClick={() => importLocalSettings()} disabled={!props.onImportLocalSettings || loadingRuntimeBusy} {...controlBusyProps(loadingRuntimeBusy)}>
                                   {settingsWorkspaceCopy.data.importSettings}
                                 </Button>
                               </span>
                             </section>
+                            {transferDialog && (
+                              <SettingsTransferDialog
+                                zh={appShellSettings.appLanguage === 'zh-CN'}
+                                mode={transferDialog.mode}
+                                busy={loadingRuntimeBusy}
+                                cancel={() => setTransferDialog(null)}
+                                submit={transferDialog.mode === 'export' ? exportLocalSettings : importLocalSettings}
+                              />
+                            )}
                             <section className="settings-data-portability-row" aria-label={settingsWorkspaceCopy.data.cacheAria}>
                               <span className="settings-row-copy">
                                 <strong>{settingsWorkspaceCopy.data.cacheTitle}</strong>

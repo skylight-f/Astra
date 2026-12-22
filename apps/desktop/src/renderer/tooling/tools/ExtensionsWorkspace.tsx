@@ -1,5 +1,5 @@
 import { ExtensionSidebar, useExtensionGroups, type ExtensionItem } from './ExtensionSidebar.js';
-import { OfficialWorkbenches } from './OfficialWorkbenches.js';
+import { OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';
 import { MotionPresence } from '../toolPageHost.js';
 import { Collapsible } from '../toolPageHost.js';
@@ -64,7 +64,8 @@ export function ExtensionsWorkspace(props: {
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [dangerousHookTrustBypass, setDangerousHookTrustBypass] = useState(false);
   const [marketplaces, setMarketplaces] = useState<PluginMarketplaceCatalog[]>([]);
-  const groups = useExtensionGroups(zh, plugins, marketplaces);
+  const officialMarket = useWorkbenchCatalog(tab === 'marketplaces');
+  const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog);
   const active = tab === 'plugins' || tab === 'marketplaces' ? groups[tab].find((item) => item.id === selected) : undefined;
   function setTab(next: Tab) {
     setSelected(undefined);
@@ -190,7 +191,10 @@ export function ExtensionsWorkspace(props: {
         groups={groups}
         active={active}
         busy={Boolean(busyKey) || !props.client}
-        refresh={() => void load()}
+        refresh={() => {
+          officialMarket.refresh();
+          void load();
+        }}
         select={(group, item) => {
           changeTab(group);
           setSelected(item.id);
@@ -210,6 +214,7 @@ export function ExtensionsWorkspace(props: {
                 size="regular"
                 busy={busyKey === 'load'}
                 onClick={() => {
+                  officialMarket.refresh();
                   setMcpRefreshRevision((value) => value + 1);
                   void load();
                 }}
@@ -278,6 +283,7 @@ export function ExtensionsWorkspace(props: {
         ) : null}
         {tab === 'marketplaces' ? (
           <MarketplaceCatalog
+            official={officialMarket.catalog}
             active={active}
             marketplaces={active ? marketplaces.filter((catalog) => catalog.marketplace.id === active.catalogId).map((catalog) => ({ ...catalog, entries: catalog.entries.filter((entry) => entry.name === active.entryName) })) : marketplaces}
             plugins={plugins}
@@ -693,6 +699,7 @@ function ConnectorDialog(props: {
 
 /** 市场条目直接读取已安装目录，安装、卸载和刷新后保持按钮状态一致。 */
 function MarketplaceCatalog(props: {
+  official: WorkbenchCatalog;
   active?: ExtensionItem;
   marketplaces: PluginMarketplaceCatalog[];
   plugins: PluginDescriptor[];
@@ -715,7 +722,7 @@ function MarketplaceCatalog(props: {
           <Plus aria-hidden="true" /> {props.zh ? '添加来源' : 'Add source'}
         </Button>
       </div>
-      {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} market only={props.active?.workbench} /> : null}
+      {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
       {!officialWorkbench && props.marketplaces.length === 0 ? (
         <div className="skills-empty-state">{props.zh ? '尚未添加来源。添加一个插件市场后，即可选择插件安装。' : 'No sources yet. Add a marketplace to browse its plugins.'}</div>
       ) : null}

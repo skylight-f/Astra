@@ -13,7 +13,7 @@ import type { SettingRepository } from '@astra/storage';
 import type { SecretStore } from './securityCore.js';
 
 /** 实例元数据的持久化键，不保存 API Token。 */
-const jenkinsInstancesSettingKey = 'jenkins.instances';
+export const jenkinsInstancesSettingKey = 'jenkins.instances';
 const jenkinsAccountMaxLength = 200;
 const jenkinsTokenMaxLength = 4_096;
 const jenkinsVerifyTimeoutMs = 12_000;
@@ -389,7 +389,7 @@ function normalizeJenkinsJobParameter(input: unknown): JenkinsJobParameterDefini
   };
 }
 
-function normalizeStoredJenkinsInstances(value: unknown): JenkinsInstanceRecord[] {
+export function normalizeStoredJenkinsInstances(value: unknown): JenkinsInstanceRecord[] {
   if (!Array.isArray(value)) return [];
   const instances: JenkinsInstanceRecord[] = [];
   for (const candidate of value) {

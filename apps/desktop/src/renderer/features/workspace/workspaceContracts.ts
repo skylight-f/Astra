@@ -124,8 +124,8 @@ export type WorkspacePageProps = {
   onImportCodexConfig?: () => Promise<CodexConfigImportResult>;
   onActivateCodexConfig?: () => Promise<CodexConfigActivationResult>;
   onSaveAppShellSettings?: (input: AppShellSettingsSavePayload) => Promise<AppShellSettings>;
-  onExportLocalSettings?: () => Promise<LocalSettingsExportSnapshot>;
-  onImportLocalSettings?: (input: ImportLocalSettingsRequest) => Promise<ImportLocalSettingsResult>;
+  onExportLocalSettings?: (password?: string) => Promise<LocalSettingsExportSnapshot>;
+  onImportLocalSettings?: (input: ImportLocalSettingsRequest, password?: string) => Promise<ImportLocalSettingsResult>;
   onExportSettingsFile?: (snapshot: LocalSettingsExportSnapshot) => Promise<{ saved: boolean; filePath: string | null }>;
   onImportSettingsFile?: () => Promise<{
     imported: boolean;

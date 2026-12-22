@@ -571,6 +571,7 @@ export function createDesktopApi(transport: DesktopTransport) {
     /** 打开具有明确来源的资源。 */
     openSource: (source: unknown) => transport.invoke('astra:open-source', source),
     /** 通过系统浏览器打开经宿主校验的 HTTPS 地址。 */
+    joinScheduleMeeting: (url: string) => transport.invoke('astra:join-schedule-meeting', url),
     openExternalHttpsUrl: (url: string) => transport.invoke('astra:open-external-https-url', url),
     /** 通过系统默认浏览器打开计划页的第三方任务原单。 */
     openThirdPartyTaskExternal: (url: string) => transport.invoke('astra:third-party-task:open-external', url),

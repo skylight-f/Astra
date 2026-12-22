@@ -1166,15 +1166,21 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
               ...turnBase.queue,
               throughEventSeq: payload.sequence,
               state: { type: 'active' as const, turnId, phase: 'prework' as const },
-              // 回显前的待确认展示仍由权威队列接管；不能仅凭轮次开始删除提交。
-              submissions: turnBase.queue.submissions,
+              // Pi 先通知轮次开始，再刷新队列。同步标记本轮提交，避免它短暂排在自己后面。
+              submissions: turnBase.queue.submissions.map((submission) =>
+                submission.id === turn.submissionId && !submission.providerTurnId && (submission.status === 'queued' || submission.status === 'dispatching') ? { ...submission, status: 'active', providerTurnId: turnId } : submission,
+              ),
             }
           : turnBase.queue;
-      const openingUserEntry = submissionId ? Object.entries(turnBase.items).find(([, item]) => item.optimistic && isUserMessageItem(item) && stringValue(item.payload.submissionId) === submissionId) : undefined;
+      // 接纳回执可能晚于轮次事件，此时本地气泡还只有客户端消息身份。
+      const openingSubmission = queue?.submissions.find((submission) => submission.id === turn.submissionId && submission.providerTurnId === turnId);
+      const openingUserEntry =
+        (openingSubmission?.clientUserMessageId ? optimisticUserItemEntry(turnBase, openingSubmission.clientUserMessageId) : undefined) ??
+        (turn.submissionId ? Object.entries(turnBase.items).find(([, item]) => item.optimistic && isUserMessageItem(item) && stringValue(item.payload.submissionId) === turn.submissionId) : undefined);
       let items = turnBase.items;
       if (openingUserEntry) {
         const [key, item] = openingUserEntry;
-        const nextPayload = { ...item.payload };
+        const nextPayload = openingSubmission ? mergeSubmissionUserMessagePayload(item.payload, openingSubmission) : { ...item.payload };
         delete nextPayload.pausedReason;
         delete nextPayload.error;
         items = {

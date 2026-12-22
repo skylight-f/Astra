@@ -1,3 +1,5 @@
+import { decryptSettings, encryptSettings, planCredentialImport } from './encryptedSettings.js';
+import { exportConfiguration, planConfigurationImport } from './portableConfiguration.js';
 import { registerAntigravityAccountRoutes } from './antigravityAccountRoutes.js';
 import { registerWorkBuddyAccountRoutes } from './workBuddyAccountRoutes.js';
 import { registerDoubaoCheckinRoutes } from './doubaoCheckinRoutes.js';
@@ -5268,7 +5270,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     }
   });
 
-  server.get('/api/settings/export', async (): Promise<LocalSettingsExportSnapshot> => {
+  function settingsSnapshot(configuration = exportConfiguration(settings, automationTasks)): LocalSettingsExportSnapshot {
     const exportedAt = new Date().toISOString();
     return {
       app: 'Astra',
@@ -5276,6 +5278,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       exportedAt,
       redaction: { secretsRedacted: true },
       settings: {
+        configuration,
         appShell: platformMutableState.appShellSettings,
         // 环境变量、CLI 参数和启动脚本可含凭据，仅导出模型、程序路径与受限偏好。
         runtime: {
@@ -5289,100 +5292,160 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         },
       },
     };
+  }
+  server.get('/api/settings/export', async () => settingsSnapshot());
+  // 限制并发密钥派生，避免两个窗口同时写入相同的系统凭据。
+  let encryptedTransferBusy = false;
+  server.post('/api/settings/export/encrypted', async (request: FastifyRequest<{ Body: { password: string } }>, reply) => {
+    if (encryptedTransferBusy) return reply.code(409).send({ error: 'ASTRA_SETTINGS_BUSY', message: '正在处理加密配置，请稍后重试。' });
+    encryptedTransferBusy = true;
+    try {
+      const configuration = exportConfiguration(settings, automationTasks, true);
+      return await encryptSettings(settingsSnapshot(configuration), configuration, settings, secretStore, request.body.password);
+    } catch {
+      return reply.code(400).send({ error: 'ASTRA_SETTINGS_ENCRYPT_FAILED', message: '无法加密导出，请检查密码、配置大小和系统凭据库权限。' });
+    } finally {
+      encryptedTransferBusy = false;
+    }
   });
 
-  server.post('/api/settings/import', async (request: FastifyRequest<{ Body: SettingsCommandRequest<ImportLocalSettingsBody> }>, reply): Promise<ImportLocalSettingsResult | unknown> => {
-    try {
-      const parsed = settingsCommands.parse<ImportLocalSettingsBody>({
-        value: request.body,
-        commandType: settingsCommandTypes.settingsImport,
-        scopeKind: 'settings',
-        expectedScopeId: () => 'local-settings-import',
-      });
-      if (parsed.input.schemaVersion !== 1 || !parsed.input.settings) return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: 'schemaVersion 1 and settings are required' });
+  server.post(
+    '/api/settings/import',
+    { bodyLimit: 34 * 1024 * 1024 },
+    async (request: FastifyRequest<{ Body: SettingsCommandRequest<ImportLocalSettingsBody> & { password?: string } }>, reply): Promise<ImportLocalSettingsResult | unknown> => {
+      let ownsTransfer = false;
+      let secrets: ReturnType<typeof planCredentialImport> | undefined;
+      try {
+        const { password, ...commandBody } = request.body;
+        const parsed = settingsCommands.parse<ImportLocalSettingsBody>({
+          value: commandBody,
+          commandType: settingsCommandTypes.settingsImport,
+          scopeKind: 'settings',
+          expectedScopeId: () => 'local-settings-import',
+        });
+        let unlocked: Awaited<ReturnType<typeof decryptSettings>> | undefined;
+        if (parsed.input.schemaVersion === 2) {
+          if (encryptedTransferBusy) return reply.code(409).send({ error: 'ASTRA_SETTINGS_BUSY', message: '正在处理加密配置，请稍后重试。' });
+          encryptedTransferBusy = true;
+          ownsTransfer = true;
+          try {
+            unlocked = await decryptSettings(parsed.input, password);
+          } catch {
+            return reply.code(400).send({ error: 'ASTRA_SETTINGS_DECRYPT_FAILED', message: '密码错误或配置文件已损坏，未导入任何内容。' });
+          }
+        }
+        const imported = unlocked?.input ?? parsed.input;
+        if (imported.schemaVersion !== 1 || !imported.settings) return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: 'schemaVersion 1 and settings are required' });
 
-      // 全部字段先完成 parse/normalize/关联约束计划，之后才允许写 Artifact、SQLite 或文件。
-      const plannedAppShell = parsed.input.settings.appShell ? patchAppShellSettings(platformMutableState.appShellSettings, parsed.input.settings.appShell, settingsIdentityCatalog) : null;
-      /** 导入不重新恢复项目偏好，历史数据由启动迁移旁路保存。 */
-      if (
-        ['taskManagementStatusByProject', 'taskTableColumnsByProject', 'taskStatusFilterByProject', 'taskViewModeByProject', 'taskPageViewByProject'].some((key) =>
-          Object.prototype.hasOwnProperty.call(parsed.input.settings?.appShell ?? {}, key),
-        )
-      ) {
-        return reply.code(400).send({ error: 'ASTRA_PROJECT_PREFERENCES_REMOVED', message: '导入内容包含已移除的项目独立设置，请使用全局设置。' });
-      }
-      /** 脱敏快照未携带的执行配置保留本机值，不能用空值覆盖已有凭据。 */
-      const plannedRuntime = parsed.input.settings.runtime
-        ? normalizeImportedRuntimeSettings({
-            ...platformMutableState.runtimeSettings,
-            ...parsed.input.settings.runtime,
-            // 旧快照携带脚本却没有解释器时，仍按原有 Unix 脚本语义校验。
-            ...(parsed.input.settings.runtime.terminalStartupCommand !== undefined ? { terminalStartupShell: parsed.input.settings.runtime.terminalStartupShell ?? 'sh' } : {}),
-          })
-        : null;
-      if (parsed.input.settings.runtime && !plannedRuntime) return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: 'runtime settings are invalid or unsafe' });
-      if (plannedAppShell && Object.prototype.hasOwnProperty.call(parsed.input.settings.appShell, 'taskManagementStatusTemplate')) {
-        for (const project of [...projects.list(), ...projects.listArchived()]) {
-          const previousConfig = platformMutableState.appShellSettings.taskManagementStatusTemplate;
-          const nextConfig = plannedAppShell.taskManagementStatusTemplate;
-          const nextStatusIds = new Set(nextConfig.statuses.map((status) => status.id));
-          for (const removedStatusId of previousConfig.statuses.map((status) => status.id).filter((statusId) => !nextStatusIds.has(statusId))) {
-            const taskCount = tasks.listByProject(project.id, { managementStatus: removedStatusId }).length + tasks.listArchivedByProject(project.id, { managementStatus: removedStatusId }).length;
-            if (taskCount > 0 || Object.values(previousConfig.roles).includes(removedStatusId)) {
-              return reply.code(409).send({
-                error: 'ASTRA_SETTINGS_IMPORT_STATUS_IN_USE',
-                message: 'Settings import cannot remove an in-use task management status without an explicit replacement.',
-                projectId: project.id,
-                statusId: removedStatusId,
-                taskCount,
-              });
+        // 全部字段先完成 parse/normalize/关联约束计划，之后才允许写 Artifact、SQLite 或文件。
+        const plannedAppShell = imported.settings.appShell ? patchAppShellSettings(platformMutableState.appShellSettings, imported.settings.appShell, settingsIdentityCatalog) : null;
+        /** 导入不重新恢复项目偏好，历史数据由启动迁移旁路保存。 */
+        if (
+          ['taskManagementStatusByProject', 'taskTableColumnsByProject', 'taskStatusFilterByProject', 'taskViewModeByProject', 'taskPageViewByProject'].some((key) =>
+            Object.prototype.hasOwnProperty.call(imported.settings?.appShell ?? {}, key),
+          )
+        ) {
+          return reply.code(400).send({ error: 'ASTRA_PROJECT_PREFERENCES_REMOVED', message: '导入内容包含已移除的项目独立设置，请使用全局设置。' });
+        }
+        /** 脱敏快照未携带的执行配置保留本机值，不能用空值覆盖已有凭据。 */
+        const plannedRuntime = imported.settings.runtime
+          ? normalizeImportedRuntimeSettings({
+              ...platformMutableState.runtimeSettings,
+              ...imported.settings.runtime,
+              // 旧快照携带脚本却没有解释器时，仍按原有 Unix 脚本语义校验。
+              ...(imported.settings.runtime.terminalStartupCommand !== undefined ? { terminalStartupShell: imported.settings.runtime.terminalStartupShell ?? 'sh' } : {}),
+            })
+          : null;
+        if (imported.settings.runtime && !plannedRuntime) return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: 'runtime settings are invalid or unsafe' });
+        if (plannedAppShell && Object.prototype.hasOwnProperty.call(imported.settings.appShell, 'taskManagementStatusTemplate')) {
+          for (const project of [...projects.list(), ...projects.listArchived()]) {
+            const previousConfig = platformMutableState.appShellSettings.taskManagementStatusTemplate;
+            const nextConfig = plannedAppShell.taskManagementStatusTemplate;
+            const nextStatusIds = new Set(nextConfig.statuses.map((status) => status.id));
+            for (const removedStatusId of previousConfig.statuses.map((status) => status.id).filter((statusId) => !nextStatusIds.has(statusId))) {
+              const taskCount = tasks.listByProject(project.id, { managementStatus: removedStatusId }).length + tasks.listArchivedByProject(project.id, { managementStatus: removedStatusId }).length;
+              if (taskCount > 0 || Object.values(previousConfig.roles).includes(removedStatusId)) {
+                return reply.code(409).send({
+                  error: 'ASTRA_SETTINGS_IMPORT_STATUS_IN_USE',
+                  message: 'Settings import cannot remove an in-use task management status without an explicit replacement.',
+                  projectId: project.id,
+                  statusId: removedStatusId,
+                  taskCount,
+                });
+              }
             }
           }
         }
+        let configuration: ReturnType<typeof planConfigurationImport> | undefined;
+        if (imported.settings.configuration !== undefined) {
+          try {
+            configuration = planConfigurationImport(imported.settings.configuration, settings, automationTasks, Boolean(unlocked));
+            if (unlocked) secrets = planCredentialImport(configuration.additions, unlocked.credentials, secretStore);
+          } catch {
+            return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: '连接、实例或自动化配置无效，请重新导出。' });
+          }
+        }
+        const importedSettings = [plannedAppShell && 'app-shell', plannedRuntime && 'runtime'].filter((value): value is string => typeof value === 'string');
+        const importedAt = now().toISOString();
+        const publicResult: ImportLocalSettingsResult = {
+          imported: true,
+          restoredCredentials: secrets?.count ?? 0,
+          importedSettings,
+          importedAt,
+          ...(configuration ? { counts: { added: configuration.added, paused: configuration.paused, skipped: configuration.skipped } } : {}),
+        };
+        const mutation = await settingsCommands.executeExternal({
+          parsed,
+          destinationId: 'settings_import_artifact',
+          resourceId: 'local-settings-import',
+          externalOperationId: `${parsed.operationIdentity}:artifact-and-retention`,
+          invoke: async () => {
+            const sourceArtifact = await settingsCommands.stageImportArtifact({ parsed: parsed as ParsedSettingsCommand<object>, value: parsed.input, kind: 'settings' });
+            await secrets?.write();
+            return {
+              publicResult,
+              sourceArtifact,
+              retention: plannedRuntime ? await runRuntimeLogRetention(plannedRuntime.logRetentionDays) : null,
+              planned: { appShell: plannedAppShell, runtime: plannedRuntime },
+            };
+          },
+          mutateAcceptedBusinessState: (result) => {
+            configuration?.apply();
+            if (result.planned.appShell) settings.setJson(appShellSettingsKey, result.planned.appShell);
+            if (result.planned.runtime) settings.setJson(runtimeSettingsKey, result.planned.runtime);
+            appendAuditLog({
+              actorType: 'local_api',
+              action: 'settings.data_import.completed',
+              resourceType: 'settings_import',
+              payload: {
+                schemaVersion: parsed.input.schemaVersion,
+                importedSettings: result.publicResult.importedSettings,
+                importedAt: result.publicResult.importedAt,
+                secretsAccepted: Boolean(secrets?.count),
+                sourceArtifactSha256: result.sourceArtifact.sha256,
+                retention: result.retention,
+              },
+            });
+          },
+        });
+        secrets = undefined;
+        // 重试只返回原回执，不能用旧快照覆盖之后修改的内存设置。
+        if (mutation.replayed) return mutation.result.publicResult;
+        if (mutation.result.planned.appShell) {
+          platformMutableState.appShellSettings = mutation.result.planned.appShell;
+          inputSuggestionService.settingsChanged();
+        }
+        if (mutation.result.planned.runtime) platformMutableState.runtimeSettings = mutation.result.planned.runtime;
+        return mutation.result.publicResult;
+      } catch (error) {
+        if (secrets && !(await secrets.rollback())) return reply.code(500).send({ error: 'ASTRA_SETTINGS_ROLLBACK_FAILED', message: '导入失败，部分新凭据未能清理，请检查系统凭据库。' });
+        const mapped = settingsCommandHttpError(error, redactSensitiveText);
+        return reply.code(mapped.statusCode).send(mapped.body);
+      } finally {
+        if (ownsTransfer) encryptedTransferBusy = false;
       }
-      const importedSettings = [plannedAppShell && 'app-shell', plannedRuntime && 'runtime'].filter((value): value is string => typeof value === 'string');
-      const importedAt = now().toISOString();
-      const publicResult: ImportLocalSettingsResult = { imported: true, importedSettings, importedAt };
-      const mutation = await settingsCommands.executeExternal({
-        parsed,
-        destinationId: 'settings_import_artifact',
-        resourceId: 'local-settings-import',
-        externalOperationId: `${parsed.operationIdentity}:artifact-and-retention`,
-        invoke: async () => ({
-          publicResult,
-          sourceArtifact: await settingsCommands.stageImportArtifact({ parsed: parsed as ParsedSettingsCommand<object>, value: parsed.input, kind: 'settings' }),
-          retention: plannedRuntime ? await runRuntimeLogRetention(plannedRuntime.logRetentionDays) : null,
-          planned: { appShell: plannedAppShell, runtime: plannedRuntime },
-        }),
-        mutateAcceptedBusinessState: (result) => {
-          if (result.planned.appShell) settings.setJson(appShellSettingsKey, result.planned.appShell);
-          if (result.planned.runtime) settings.setJson(runtimeSettingsKey, result.planned.runtime);
-          appendAuditLog({
-            actorType: 'local_api',
-            action: 'settings.data_import.completed',
-            resourceType: 'settings_import',
-            payload: {
-              schemaVersion: 1,
-              importedSettings: result.publicResult.importedSettings,
-              importedAt: result.publicResult.importedAt,
-              secretsAccepted: false,
-              sourceArtifactSha256: result.sourceArtifact.sha256,
-              retention: result.retention,
-            },
-          });
-        },
-      });
-      if (mutation.result.planned.appShell) {
-        platformMutableState.appShellSettings = mutation.result.planned.appShell;
-        inputSuggestionService.settingsChanged();
-      }
-      if (mutation.result.planned.runtime) platformMutableState.runtimeSettings = mutation.result.planned.runtime;
-      return mutation.result.publicResult;
-    } catch (error) {
-      const mapped = settingsCommandHttpError(error, redactSensitiveText);
-      return reply.code(mapped.statusCode).send(mapped.body);
-    }
-  });
+    },
+  );
 
   server.get('/api/data/export', async (): Promise<LocalDataExportSnapshot> => {
     const exportedAt = new Date().toISOString();

@@ -14,7 +14,7 @@ import type { SecretStore } from './securityCore.js';
 import type { SettingRepository } from '@astra/storage';
 
 /** 实例设置的持久化键，不保存登录令牌。 */
-const zentaoInstancesSettingKey = 'zentao.instances';
+export const zentaoInstancesSettingKey = 'zentao.instances';
 /** 禅道账号的输入长度上限。 */
 const zentaoAccountMaxLength = 200;
 /** 单次登录验证的最长等待毫秒数。 */
@@ -419,7 +419,7 @@ export function createZentaoCredentialService(options: { settings: SettingReposi
   };
 }
 
-function normalizeStoredZentaoInstances(value: unknown): ZentaoInstanceRecord[] {
+export function normalizeStoredZentaoInstances(value: unknown): ZentaoInstanceRecord[] {
   if (!Array.isArray(value)) return [];
   const instances: ZentaoInstanceRecord[] = [];
   for (const candidate of value) {

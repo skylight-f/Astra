@@ -1,3 +1,4 @@
+import { ChannelTag, channelLabel, type WorkbenchCatalog, type WorkbenchChannel } from './OfficialWorkbenches.js';
 import { useState } from 'react';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
@@ -14,12 +15,13 @@ export type ExtensionItem = {
   description: string;
   info: string;
   workbench?: 'git' | 'source';
+  channel?: WorkbenchChannel;
   pluginId?: string;
   catalogId?: string;
   entryName?: string;
 };
 
-export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[]) {
+export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[], official: WorkbenchCatalog) {
   const installed = useOfficialWorkbench();
   const groups: Record<Group, ExtensionItem[]> = { plugins: [], marketplaces: [] };
   if (officialWorkbench) {
@@ -33,8 +35,8 @@ export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], mar
         description: source ? (zh ? '浏览、搜索和编辑项目文件' : 'Browse, search and edit files') : zh ? '管理分支、提交与代码评审' : 'Branches, commits and code review',
       };
       const present = state?.version || state?.broken;
-      if (present) groups.plugins.push({ ...item, info: state.broken ? (zh ? '校验失败' : 'Invalid package') : [state.version, state.entry ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].join(' · ') });
-      else groups.marketplaces.push({ ...item, info: zh ? '官方预览' : 'Official preview' });
+      if (present) groups.plugins.push({ ...item, channel: state?.channel, info: state.broken ? (zh ? '校验失败' : 'Invalid package') : [state.version, state.entry ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].join(' · ') });
+      groups.marketplaces.push({ ...item, channel: official[workbench]?.release?.channel, info: [zh ? '官方' : 'Official', official[workbench]?.release?.version].filter(Boolean).join(' · ') });
     }
   }
   for (const { plugin, revision } of plugins)
@@ -90,7 +92,7 @@ export function ExtensionSidebar({
         <input type="search" aria-label={zh ? '搜索插件' : 'Search plugins'} placeholder={zh ? '搜索已安装和市场插件' : 'Search installed and marketplace'} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
       </label>
       {(['plugins', 'marketplaces'] as const).map((group) => {
-        const items = groups[group].filter((item) => [item.name, item.description, item.info, item.workbench].join(' ').toLowerCase().includes(term));
+        const items = groups[group].filter((item) => [item.name, item.description, item.info, item.workbench, item.channel && channelLabel(item.channel, zh)].join(' ').toLowerCase().includes(term));
         const open = !collapsed[group];
         return (
           <section key={group}>
@@ -108,7 +110,10 @@ export function ExtensionSidebar({
                     <Button unstyled key={item.id} aria-current={active === item ? 'true' : undefined} title={[item.name, item.description, item.info].join('\n')} onClick={() => select(group, item)}>
                       <Icon size={28} weight="duotone" />
                       <span>
-                        <strong>{item.name}</strong>
+                        <strong>
+                          {item.name}
+                          {item.channel && <ChannelTag channel={item.channel} zh={zh} />}
+                        </strong>
                         <small>{item.description}</small>
                         <small>{item.info}</small>
                       </span>

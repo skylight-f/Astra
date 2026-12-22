@@ -605,29 +605,327 @@
   margin: 14px 0 10px;
 }
 
-.personal-schedule-response {
-  display: grid;
-  gap: 8px;
-  margin: 14px 0 10px;
-  font-size: var(--astra-text-small);
+.personal-schedule .personal-schedule-detail[data-event] {
+  inline-size: min(402px, calc(100vw - 32px));
+  padding: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  --schedule-detail-height: min(600px, calc(100dvh - 32px));
 }
 
-.personal-schedule-response-status {
+.personal-schedule-detail[data-event]:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.personal-schedule-detail[data-event] > header {
+  padding: 18px 16px 16px 20px;
+  background: color-mix(in srgb, #5ca78b 10%, var(--astra-product-panel));
+  align-items: flex-start;
+}
+
+.personal-schedule-detail[data-event] h2 {
+  color: var(--astra-product-text);
+  margin: 0 0 6px;
+  border-color: #08b65b;
+  font-size: 17px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.personal-schedule-detail[data-event] header span {
+  padding-inline-start: 12px;
+}
+
+.personal-schedule-detail[data-event] header button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: inherit;
+  padding: 6px;
+  display: grid;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.personal-schedule-detail[data-event] header button:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.schedule-detail-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.schedule-meeting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 19px;
+}
+
+.schedule-meeting:not(:empty) {
+  margin-block-start: 19px;
+}
+
+.schedule-info,
+.schedule-code,
+.schedule-meeting li,
+.schedule-footer,
+.schedule-footer > button,
+.schedule-info button,
+.schedule-code button {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--astra-product-muted);
-}
-
-.personal-schedule-response-status strong {
-  color: var(--astra-product-text);
-  font-weight: 600;
-}
-
-.personal-schedule-response-actions {
-  display: flex;
-  flex-wrap: wrap;
   gap: 8px;
+}
+
+.schedule-info > svg,
+.schedule-code svg {
+  flex: none;
+  color: var(--astra-product-muted);
+  width: 16px;
+  height: 16px;
+}
+
+.schedule-info > span:first-of-type {
+  flex: 1;
+}
+
+.schedule-info strong {
+  font-weight: 550;
+}
+
+.schedule-meeting summary {
+  display: block;
+  cursor: pointer;
+  list-style: none;
+}
+
+.schedule-meeting summary::-webkit-details-marker {
+  display: none;
+}
+
+.schedule-meeting summary small,
+.schedule-meeting > span,
+.schedule-code,
+.schedule-meeting li span {
+  color: var(--astra-product-muted);
+  font-size: 12px;
+}
+
+.schedule-meeting details[open] summary small,
+.schedule-meeting details[open] .schedule-people-preview {
+  display: none;
+}
+
+.schedule-meeting details[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.schedule-people-preview {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  margin: 13px 0 0 20px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.schedule-people-preview > span > span,
+.schedule-people-preview small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.schedule-people-preview b {
+  display: grid;
+  place-items: center;
+  position: relative;
+  margin: 0 auto 6px;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  font-size: 15px;
+  color: var(--astra-accent);
+  background: color-mix(in srgb, var(--astra-accent) 11%, transparent);
+}
+
+.schedule-people-preview > span:nth-child(2n) b {
+  color: light-dark(#227561, #71dca2);
+  background: color-mix(in srgb, #2aad8c 13%, transparent);
+}
+
+.schedule-people-preview > span:nth-child(3n) b {
+  color: light-dark(#865a9c, #d2acf2);
+  background: color-mix(in srgb, #9869cd 13%, transparent);
+}
+
+.schedule-people-preview > span:first-child small {
+  color: var(--astra-accent);
+}
+
+.schedule-people-preview b svg {
+  position: absolute;
+  bottom: -3px;
+  right: -4px;
+  width: 16px;
+  height: 16px;
+  background: var(--astra-product-panel);
+  border-radius: 50%;
+}
+
+.schedule-meeting ul {
+  display: grid;
+  gap: 8px;
+  max-block-size: 180px;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0;
+  margin: 6px 0 0;
+  border-block: 1px solid var(--astra-product-line);
+}
+
+.schedule-meeting li b {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--astra-accent) 12%, transparent);
+  color: var(--astra-accent);
+}
+
+.schedule-meeting li strong {
+  flex: 1;
+  font-weight: 500;
+}
+
+.schedule-info button,
+.schedule-code button,
+.schedule-footer > button {
+  background: none;
+  border: 0;
+  padding: 0;
+  gap: 4px;
+  font: inherit;
+  color: var(--astra-product-muted);
+  cursor: pointer;
+}
+
+.schedule-info button {
+  font-size: 13px;
+}
+
+.schedule-info .schedule-join,
+.schedule-info button:hover,
+.schedule-code button:hover {
+  color: var(--astra-accent);
+}
+
+.schedule-code {
+  margin: 4px 0 0 24px;
+  font-size: 13px;
+}
+
+.schedule-footer {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--astra-product-line);
+}
+
+.schedule-footer > button {
+  justify-content: center;
+  color: var(--astra-product-text);
+  flex: 1;
+  min-height: 36px;
+  border-radius: 20px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.schedule-footer > button:hover,
+.schedule-footer > button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--astra-accent) 12%, transparent);
+}
+
+.schedule-footer > button:disabled {
+  cursor: default;
+}
+
+.schedule-footer > button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.schedule-footer > .schedule-more {
+  flex: none;
+  min-width: 40px;
+  flex-direction: column;
+  gap: 1px;
+  background: transparent;
+  font-size: 11px;
+  border-radius: 8px;
+}
+
+.schedule-footer [data-response='declined'],
+.schedule-people-preview [data-response='declined'] svg {
+  color: #fa5626;
+}
+
+.schedule-footer [data-response='tentative'],
+.schedule-people-preview [data-response='tentative'] svg {
+  color: #ed9200;
+}
+
+.schedule-footer [data-response='accepted'],
+.schedule-people-preview [data-response='accepted'] svg {
+  color: #09b75a;
+}
+
+.schedule-meeting li [data-response='accepted'] {
+  color: light-dark(#147344, #71dca2);
+}
+
+.schedule-more-panel {
+  position: fixed;
+  inset: auto;
+  position-area: top span-right;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  margin: 6px 0;
+  padding: 14px;
+  inline-size: min(228px, calc(100vw - 64px));
+  background: var(--astra-product-panel);
+  color: var(--astra-product-text);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 14px;
+  box-shadow: 0 6px 28px rgb(0 0 0 / 16%);
+}
+
+.schedule-more-panel label {
+  margin-top: 0;
+}
+
+.schedule-more-panel button {
+  width: 100%;
+}
+
+.schedule-more-panel .personal-schedule-hint {
+  margin-top: 8px;
 }
 
 .personal-schedule-hint {
@@ -639,11 +937,15 @@
 .personal-schedule .personal-schedule-detail {
   position: fixed;
   inset: auto;
-  position-area: right span-bottom;
-  position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block, --personal-schedule-detail-corner;
+  /* 给展开名单预留纵向空间，内容增高时只在原侧伸展。 */
+  --schedule-detail-height: min(700px, calc(100dvh - 32px));
+  position-area: right;
+  inset-block-start: clamp(16px, anchor(top), calc(100dvh - var(--schedule-detail-height) - 16px));
+  align-self: start;
+  position-try-fallbacks: flip-inline, --personal-schedule-detail-corner;
   box-sizing: border-box;
   inline-size: min(360px, calc(100vw - 32px));
-  max-block-size: min(420px, calc(100dvh - 32px));
+  max-block-size: var(--schedule-detail-height);
   margin: 0 8px;
   padding: 12px 16px 16px;
   overflow: auto;
@@ -665,7 +967,6 @@
   inset: auto 16px 16px auto;
   margin: 0;
 }
-
 
 .personal-schedule-sync-dialog .personal-schedule-dialog-actions {
   display: flex;

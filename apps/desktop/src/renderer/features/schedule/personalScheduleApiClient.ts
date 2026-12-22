@@ -1,7 +1,8 @@
-import type { DwsCliAuthStatus, DwsCliStatus, PersonalScheduleAccount, PersonalScheduleResponse, PersonalScheduleSnapshot, PersonalScheduleStage } from '@astra/shared';
+import type { ScheduleMinutes, DwsCliAuthStatus, DwsCliStatus, PersonalScheduleAccount, PersonalScheduleResponse, PersonalScheduleSnapshot, PersonalScheduleStage } from '@astra/shared';
 import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
 
 export interface PersonalScheduleApiClient {
+  searchScheduleMinutes(profile: string, id: string): Promise<ScheduleMinutes>;
   loadPersonalSchedule(): Promise<PersonalScheduleSnapshot>;
   loadPersonalScheduleAccounts(): Promise<{ accounts: PersonalScheduleAccount[]; error: PersonalScheduleSnapshot['error'] }>;
   connectPersonalSchedule(profile: string | null): Promise<PersonalScheduleSnapshot>;
@@ -19,6 +20,7 @@ export interface PersonalScheduleApiClient {
 export function createPersonalScheduleApiClient(transport: LocalApiTransport): PersonalScheduleApiClient {
   const base = '/api/personal-schedule';
   return {
+    searchScheduleMinutes: (profile, id) => transport.request(`${base}/minutes`, jsonRequest('POST', { profile, id })),
     loadPersonalSchedule: () => transport.request(base),
     loadPersonalScheduleAccounts: () => transport.request(`${base}/accounts`),
     connectPersonalSchedule: (profile) => transport.request(`${base}/connection`, jsonRequest('PUT', { profile })),

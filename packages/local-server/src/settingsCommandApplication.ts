@@ -68,7 +68,7 @@ export const settingsCommandRoutePolicy = {
     'POST /api/settings/import',
     'POST /api/data/import',
   ],
-  importBodyBudgets: { settingsBytes: 1024 * 1024, businessDataBytes: 32 * 1024 * 1024 },
+  importBodyBudgets: { settingsBytes: 32 * 1024 * 1024, businessDataBytes: 32 * 1024 * 1024 },
   runtimeRetentionFact: 'runtime.settings.logRetentionDays',
   runtimeRetentionDerivedOperation: 'rebuildable_runtime_log_retention',
   secretPersistence: 'hash-only-command-envelope-and-non-secret-result-artifact',

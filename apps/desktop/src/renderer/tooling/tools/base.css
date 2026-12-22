@@ -1001,10 +1001,26 @@
   flex: none;
   color: var(--agentdesk-accent-strong);
 }
-.macos-ai-app .extension-results button span {
+.macos-ai-app .extension-results button > span {
   display: grid;
   min-inline-size: 0;
   gap: 3px;
+}
+.macos-ai-app .extension-channel-tag {
+  display: inline-block;
+  vertical-align: middle;
+  margin-inline-start: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--agentdesk-accent-strong);
+  font-size: var(--astra-text-micro);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.macos-ai-app .extension-channel-tag[data-channel='stable'] {
+  color: var(--astra-status-success-text);
 }
 .macos-ai-app .extension-results :is(strong, small) {
   overflow: hidden;

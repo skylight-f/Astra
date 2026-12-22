@@ -12,6 +12,23 @@ export interface PersonalScheduleAccount {
   label: string;
 }
 
+export interface ScheduleParticipant {
+  name: string;
+  optional: boolean;
+  self: boolean;
+  response: PersonalScheduleResponseStatus | null;
+}
+
+export interface ScheduleMinutes {
+  items: { title: string; url: string; start: number }[];
+  complete: boolean;
+}
+
+/** 仅支持钉钉日历生成的入会链接，禁止透传任意客户端指令。 */
+export function isScheduleMeetingUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^dingtalk:\/\/dingtalkclient\/page\/videoConfFromCalendar\?confId=[\w-]{1,128}&calendarId=\d{1,32}$/u.test(value);
+}
+
 export interface PersonalScheduleEvent {
   id: string;
   sourceId: string;
@@ -21,6 +38,11 @@ export interface PersonalScheduleEvent {
   end: string;
   allDay: boolean;
   location: string;
+  organizer?: string;
+  attendees?: ScheduleParticipant[];
+  rooms?: string[];
+  meetingCode?: string;
+  meetingUrl?: string;
   sourceStatus: 'available' | 'cancelled' | 'missing';
   stage: PersonalScheduleStage;
   isMeeting?: boolean;

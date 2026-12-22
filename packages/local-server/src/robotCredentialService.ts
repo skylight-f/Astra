@@ -13,7 +13,7 @@ import type { SettingRepository } from '@astra/storage';
 import type { SecretStore } from './securityCore.js';
 
 /** 实例元数据持久化键，不保存 Webhook 地址或签名密钥。 */
-const robotInstancesSettingKey = 'robots.instances';
+export const robotInstancesSettingKey = 'robots.instances';
 const robotNameMaxLength = 120;
 const robotWebhookUrlMaxLength = 4_096;
 const robotSigningSecretMaxLength = 4_096;
@@ -279,7 +279,7 @@ export function createRobotCredentialService(options: { settings: SettingReposit
   };
 }
 
-function normalizeStoredRobotInstances(value: unknown): RobotInstanceRecord[] {
+export function normalizeStoredRobotInstances(value: unknown): RobotInstanceRecord[] {
   if (!Array.isArray(value)) return [];
   const instances: RobotInstanceRecord[] = [];
   for (const candidate of value) {

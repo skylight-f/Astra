@@ -16,9 +16,9 @@ export function registerZentaoSyncRoutes(options: {
 }): void {
   const { server } = options;
 
-  server.get('/api/zentao-instances/:instanceId/projects', async (request: FastifyRequest<{ Params: { instanceId: string } }>, reply) => {
+  server.get('/api/zentao-instances/:instanceId/projects', async (request: FastifyRequest<{ Params: { instanceId: string }; Querystring: { scope?: string } }>, reply) => {
     try {
-      return { items: await options.service.listProjects(request.params.instanceId) };
+      return { items: await options.service.listProjects(request.params.instanceId, request.query.scope === 'taskCreate' ? 'taskCreate' : 'doing') };
     } catch (error) {
       return sendZentaoError(reply, error, options.redactSensitiveText, '禅道项目读取失败。');
     }

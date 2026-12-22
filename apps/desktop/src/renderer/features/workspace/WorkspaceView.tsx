@@ -1,3 +1,4 @@
+import { WorkspaceBrowserProvider, WorkspaceBrowserPanel } from './WorkspaceBrowser.js';
 import { WorkspaceHeaderProvider } from './WorkspaceHeaderTabs.js';
 import { SettingsTransferDialog } from '../../settings/SettingsTransferDialog.js';
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
@@ -43,7 +44,8 @@ import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp'
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { useMessageInbox } from '../message-assistant/useMessageInbox.js';
 import { Activity, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
+import { ProjectBottomPanel } from './ProjectBottomPanel.js';
+import { ProjectToolsWorkspace, ProjectGitPanel } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord } from '../../apiClient.js';
 import { openThirdPartyTaskExternalInMain } from '../../appShellBridge.js';
 import { conversationDisplayTitle } from '../../session/conversationDisplayTitle.js';
@@ -858,9 +860,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const ProjectSourceWorkspace = useMemo(() => (sourceUrl ? lazy(() => import('../../code/sourcePluginHost.js').then((module) => module.activateSource(sourceUrl))) : null), [sourceUrl]);
   const gitEntry = navigation?.find((item) => item.surface === 'project.git');
   const sourceEntry = navigation?.find((item) => item.surface === 'project.source');
-  const gitPage = gitEntry?.placement === 'left' && projectGitOpen;
   const projectViewActive = activeNavTarget === 'projects' || activeNavTarget === 'conversations';
-  const projectSessionSourceListVisible = !gitPage && projectViewActive && Boolean(selectedProject) && activeProjectSection === 'sessions';
+  const projectSessionSourceListVisible = projectViewActive && Boolean(selectedProject) && activeProjectSection === 'sessions';
   const sessionCodexParityVisible = projectSessionSourceListVisible;
   const checkLocation = props.commandClient?.projects.checkProjectLocation;
   const location = useProjectLocation(activeNavTarget === 'projects' || activeNavTarget === 'conversations' ? selectedProject : undefined, checkLocation);
@@ -948,8 +949,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [projectCodeGitSnapshot, setProjectCodeGitSnapshot] = useState<ProjectGitWorkbenchSnapshot | null>(null);
   /** 项目终端按项目共享，同一项目内所有会话共用同一组终端。 */
   const [terminalOpen, setTerminalOpen] = useProjectTerminalVisibility(selectedProject?.id);
-  const projectTerminalOpen = Boolean(projectViewActive && selectedProject && terminalOpen && !projectGitOpen);
-  /** 终端门户挂在工作区覆盖层，保持主页面尺寸。 */
+  const gitDisabled = gitToolDisabled() || !props.nativeConversationClient;
+  const gitVisible = projectViewActive && projectToolsVisible && !gitDisabled && projectGitOpen;
+  const projectTerminalOpen = Boolean(projectViewActive && projectToolsVisible && props.commandClient && terminalOpen && !gitVisible);
+  const activeTool = gitVisible ? 'git' : projectTerminalOpen ? 'terminal' : null;
+  function closeBottomPanel() {
+    closeProjectGit();
+    setTerminalOpen(false);
+    document.querySelector<HTMLElement>(`[data-project-tool="${activeTool}"]`)?.focus({ preventScroll: true });
+  }
+  /** 终端与列表和正文共用项目网格，跨列停靠。 */
   const [terminalHost, setTerminalHost] = useState<HTMLDivElement | null>(null);
   /** 终端与 Git 共用底部区域，后打开的一方收起另一方。 */
   const previousTerminalOpenRef = useRef(terminalOpen);
@@ -980,7 +989,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   useEffect(() => {
     if (pluginsReady && !sourceEntry && selectedProject && activeProjectSection === 'code' && projectViewActive) openProjectSection(selectedProject, 'sessions');
   }, [pluginsReady, sourceEntry, selectedProject, activeProjectSection, projectViewActive, openProjectSection]);
-  const gitDisabled = gitToolDisabled();
   useEffect(() => {
     if (gitDisabled && projectGitOpen) closeProjectGit();
   }, [gitDisabled, projectGitOpen, closeProjectGit]);
@@ -988,7 +996,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     <nav className="project-workspace-tool-rail" hidden={!projectViewActive || !projectToolsVisible} data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
       {projectToolsVisible && selectedProject ? (
         <>
-          {!gitDisabled && gitEntry?.placement !== 'left' && (
+          {!gitDisabled && (
             <Button
               unstyled
               type="button"
@@ -1460,50 +1468,49 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           />
         ) : null}
       </MotionPresence>
-      <ProjectWorkspaceNavigation
-        search={workspaceSearchTrigger}
-        tools={projectToolRail}
-        notifications={
-          <NotificationCenter
-            model={notifications}
-            language={appShellSettings.appLanguage}
-            pendingApprovals={state.nativeConversationChoices.filter(
-              (choice) =>
-                !choice.archived &&
-                !choice.taskPushCreating &&
-                choice.listingScope !== 'subagent_internal' &&
-                choice.listingScope !== 'expert_internal' &&
-                resolveConversationTreeRuntimeState(choice, state.nativeConversationRuntimeStates) === 'pending_approval',
-            )}
-          />
-        }
-        gitOpen={gitPage}
-        closeGit={closeProjectGit}
-        pendingMessages={inbox.data?.unread ?? 0}
-        hasLocationIssue={location.hasIssue}
-        onRevealLocationIssue={location.reveal}
-        project={selectedProject}
-        projects={orderedProjects}
-        onSelectProject={(project) => openProjectView(project, sourceVisible ? 'code' : 'sessions')}
-        canCreateProject={projectCreationReady && !creatingProjectBusy}
-        createProjectBusy={creatingProjectBusy}
-        activeNavTarget={activeNavTarget}
-        section={selectedProject ? activeProjectSection : 'sessions'}
-        codeMode={projectCodeWorkspaceMode}
-        language={appShellSettings.appLanguage}
-        onOpen={(section, codeMode) => (selectedProject ? openProjectView(selectedProject, section, codeMode) : handleMainNavigate('projects'))}
-        onNavigate={(target) => {
-          if (gitPage) closeProjectGit();
-          handleMainNavigate(target);
-        }}
-        onCreateProject={openProjectCreateDialog}
-        onStartTemporary={() => prepareNewConversationDraft(true)}
-        onCreateConversation={() => prepareNewConversationDraft()}
-        openProjectSlotIds={appShellSettings.openProjectSlotIds}
-        onChangeOpenProjectSlots={saveOpenProjectSlots}
-        conversationGroups={nativeConversationGroups}
-        conversationStates={nativeConversationRuntimeStates}
-      />
+      {activeNavTarget !== 'settings' || !isStandaloneSettingsWindow() ? (
+        <ProjectWorkspaceNavigation
+          search={workspaceSearchTrigger}
+          tools={projectToolRail}
+          notifications={
+            <NotificationCenter
+              model={notifications}
+              language={appShellSettings.appLanguage}
+              pendingApprovals={state.nativeConversationChoices.filter(
+                (choice) =>
+                  !choice.archived &&
+                  !choice.taskPushCreating &&
+                  choice.listingScope !== 'subagent_internal' &&
+                  choice.listingScope !== 'expert_internal' &&
+                  resolveConversationTreeRuntimeState(choice, state.nativeConversationRuntimeStates) === 'pending_approval',
+              )}
+            />
+          }
+          gitOpen={gitVisible}
+          closeGit={closeProjectGit}
+          pendingMessages={inbox.data?.unread ?? 0}
+          hasLocationIssue={location.hasIssue}
+          onRevealLocationIssue={location.reveal}
+          project={selectedProject}
+          projects={orderedProjects}
+          onSelectProject={(project) => openProjectView(project, sourceVisible ? 'code' : 'sessions')}
+          canCreateProject={projectCreationReady && !creatingProjectBusy}
+          createProjectBusy={creatingProjectBusy}
+          activeNavTarget={activeNavTarget}
+          section={selectedProject ? activeProjectSection : 'sessions'}
+          codeMode={projectCodeWorkspaceMode}
+          language={appShellSettings.appLanguage}
+          onOpen={(section, codeMode) => (selectedProject ? openProjectView(selectedProject, section, codeMode) : handleMainNavigate('projects'))}
+          onNavigate={handleMainNavigate}
+          onCreateProject={openProjectCreateDialog}
+          onStartTemporary={() => prepareNewConversationDraft(true)}
+          onCreateConversation={() => prepareNewConversationDraft()}
+          openProjectSlotIds={appShellSettings.openProjectSlotIds}
+          onChangeOpenProjectSlots={saveOpenProjectSlots}
+          conversationGroups={nativeConversationGroups}
+          conversationStates={nativeConversationRuntimeStates}
+        />
+      ) : null}
       <div className="project-workspace-status-bar" data-workspace-tool-slot="bottom" aria-hidden="true" />
       {projectSessionSourceListVisible ? (
         <SidebarNav
@@ -1566,18 +1573,14 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         <ProjectLocationContext.Provider value={selectedProject && projectSessionSourceListVisible && locationNotice ? { projectId: selectedProject.id, notice: locationNotice } : null}>
           <ProjectToolsWorkspace
             project={projectToolsVisible ? selectedProject : undefined}
-            open={projectGitOpen}
+            open={gitVisible}
             sourceVisible={sourceVisible}
             fileSearchOpen={searchOpen}
             terminalOpen={projectTerminalOpen}
-            terminalHostRef={setTerminalHost}
             onRevealSessionContext={revealSessionContext}
             mainRef={workspaceScrollRef}
             gitClient={props.nativeConversationClient}
-            language={appShellSettings.appLanguage}
-            appearance={appShellSettings.appearance}
             onSnapshot={setProjectCodeGitSnapshot}
-            onClose={closeProjectGit}
           >
             {!projectSessionSourceListVisible && locationNotice}
             {sourceVisible && selectedProject && !projectToolsVisible ? (
@@ -3082,13 +3085,42 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           </ProjectToolsWorkspace>
         </ProjectLocationContext.Provider>
       </section>
+      {projectToolsVisible && selectedProject && !isStandaloneSettingsWindow() && (
+        <ProjectBottomPanel
+          key={selectedProject.id}
+          projectId={selectedProject.id}
+          active={activeTool}
+          zh={codeWorkspaceZh}
+          gitAvailable={!gitDisabled}
+          terminalAvailable={!!props.commandClient}
+          terminalHost={setTerminalHost}
+          onClose={closeBottomPanel}
+          onSelect={(tool) => {
+            if (tool === activeTool) return;
+            if (tool === 'git') {
+              setTerminalOpen(false);
+              toggleProjectGit();
+            } else {
+              closeProjectGit();
+              setTerminalOpen(true);
+            }
+          }}
+        >
+          {!gitDisabled && props.nativeConversationClient && (
+            <ProjectGitPanel project={selectedProject} gitClient={props.nativeConversationClient} open={gitVisible} language={appShellSettings.appLanguage} appearance={appShellSettings.appearance} onClose={closeBottomPanel} />
+          )}
+        </ProjectBottomPanel>
+      )}
+      {activeNavTarget !== 'settings' && <WorkspaceBrowserPanel language={appShellSettings.appLanguage} />}
     </main>
   );
   return (
     <AccentColorContext.Provider value={appShellSettings.accentColor}>
       <GitDeliveryCommandRunContext.Provider value={props.commandClient ? setCommandRunTarget : null}>
         {customWindowsTitleBar ? <WindowsTitleBar appearance={appShellSettings.appearance} language={appShellSettings.appLanguage} /> : null}
-        <WorkspaceHeaderProvider active={activeNavTarget}>{workspace}</WorkspaceHeaderProvider>
+        <WorkspaceBrowserProvider>
+          <WorkspaceHeaderProvider active={activeNavTarget}>{workspace}</WorkspaceHeaderProvider>
+        </WorkspaceBrowserProvider>
       </GitDeliveryCommandRunContext.Provider>
     </AccentColorContext.Provider>
   );

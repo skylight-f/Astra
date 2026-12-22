@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isInteractiveShellSession, interactiveTerminalInitialSize } from '@astra/shared';
 import type { AiRuntimeSession, AiRuntimeSessionStatus, AiRuntimeTerminalSnapshot, AstraRealtimeConnectionState, AstraRealtimeEvent, DashboardClient, ProjectRecord, StartRuntimeSessionRequest } from '../../apiClient.js';
@@ -6,7 +6,6 @@ import { isMacOSPlatform, platformShortcutLabel } from '../../platform.js';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { CircleNotchIcon as CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { StopIcon as Stop } from '@phosphor-icons/react/dist/csr/Stop';
-import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { Button } from '../../ui/Button.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
@@ -14,13 +13,9 @@ import { TerminalPanes, useTerminalSplit } from './TerminalPanes.js';
 import { observeTerminalTheme, terminalDisplayOptions } from './terminalPresentation.js';
 import { TerminalSearchBar, TerminalSearchButton, useTerminalSearch } from './TerminalSearch.js';
 
-/** 终端面板状态持久化存储键前缀。 */
-const TERMINAL_STATE_STORAGE_KEY_PREFIX = 'astra.terminal-panel-state.';
 const LazyTerminalTabs = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.TerminalTabs })));
 const LazyProjectTerminalPaneList = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.ProjectTerminalPaneList })));
 const maximumTerminalTabs = 8;
-const minimumTerminalHeightShare = 25;
-const maximumTerminalHeightShare = 70;
 /** 容器停止变化后再同步 PTY，避免展开动画连续触发 Shell 重绘。 */
 const terminalResizeSettleDelayMs = 80;
 /** 首次测量最多等待这段时间，避免异常布局阻塞 Shell 启动。 */
@@ -40,8 +35,6 @@ const terminalCopy = {
   'zh-CN': {
     panel: '项目终端',
     entry: '终端（⌘5 / Ctrl+`）',
-    resize: '调整终端高度',
-    closePanel: '收起终端',
     reconnect: '重新连接',
     stop: '结束会话',
     loading: '正在连接终端服务…',
@@ -54,8 +47,6 @@ const terminalCopy = {
   'en-US': {
     panel: 'Project terminal',
     entry: 'Terminal (⌘5 / Ctrl+`)',
-    resize: 'Resize terminal height',
-    closePanel: 'Hide terminal',
     reconnect: 'Reconnect',
     stop: 'End session',
     loading: 'Connecting to the terminal service…',
@@ -66,29 +57,6 @@ const terminalCopy = {
     empty: 'No terminal sessions',
   },
 } as const;
-
-/** 从本地存储读取终端面板状态。 */
-function readTerminalPanelState(projectId: string): { heightShare: number } {
-  try {
-    const stored = window.localStorage.getItem(`${TERMINAL_STATE_STORAGE_KEY_PREFIX}${projectId}`);
-    if (!stored) return { heightShare: 42 };
-    const parsed = JSON.parse(stored);
-    return {
-      heightShare: typeof parsed.heightShare === 'number' ? Math.min(maximumTerminalHeightShare, Math.max(minimumTerminalHeightShare, parsed.heightShare)) : 42,
-    };
-  } catch {
-    return { heightShare: 42 };
-  }
-}
-
-/** 将终端面板状态保存到本地存储。 */
-function saveTerminalPanelState(projectId: string, state: { heightShare: number }): void {
-  try {
-    window.localStorage.setItem(`${TERMINAL_STATE_STORAGE_KEY_PREFIX}${projectId}`, JSON.stringify(state));
-  } catch {
-    // 忽略存储失败
-  }
-}
 
 /** 右侧项目入口打开独立终端底栏，同一项目内所有会话共用同一组终端。 */
 export function WorkspaceTerminal(props: {
@@ -102,7 +70,6 @@ export function WorkspaceTerminal(props: {
   const copy = terminalCopy[props.language];
   const open = props.open;
   const [opened, setOpened] = useState(false);
-  const [heightShare, setHeightShare] = useState(() => readTerminalPanelState(props.project.id).heightShare);
   const entryRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const [phase, setPhase] = useState<TerminalPanelPhase>({ kind: 'loading' });
@@ -136,15 +103,6 @@ export function WorkspaceTerminal(props: {
   onOpenChangeRef.current = props.onOpenChange;
   const terminalReturnFocusRef = useRef<HTMLElement | null>(null);
   const hideRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    const savedState = readTerminalPanelState(props.project.id);
-    setHeightShare(savedState.heightShare);
-  }, [props.project.id]);
-
-  useEffect(() => {
-    saveTerminalPanelState(props.project.id, { heightShare });
-  }, [props.project.id, heightShare]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -403,15 +361,9 @@ export function WorkspaceTerminal(props: {
     }
   }
 
-  /** 根据工作区高度调整分屏比例，保留上方页面的操作空间。 */
-  function resize(clientY: number): void {
-    const rect = props.dockHost?.getBoundingClientRect();
-    if (rect?.height) setHeightShare(Math.min(maximumTerminalHeightShare, Math.max(minimumTerminalHeightShare, ((rect.bottom - clientY) / rect.height) * 100)));
-  }
-
   useEffect(() => {
     function toggleFromKeyboard(event: KeyboardEvent): void {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return;
+      if (!entryRef.current?.getClientRects().length || event.defaultPrevented || event.isComposing || event.altKey) return;
       if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return;
       /** 数字快捷键与按钮使用同一入口及忙碌保护，不把按键传给 Shell。 */
       const projectShortcut = isMacOSPlatform() ? event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === '5' : event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === '5';
@@ -447,7 +399,6 @@ export function WorkspaceTerminal(props: {
     return () => window.removeEventListener('keydown', toggleFromKeyboard, true);
   }, []);
 
-  const panelStyle = { height: open ? `${heightShare}%` : 0 } as CSSProperties;
   const newDisabled = started || Boolean(closingId) || stopping || phase.kind !== 'ready' || sessions.length >= maximumTerminalTabs;
   const closeDisabled = started || Boolean(closingId) || stopping;
 
@@ -471,49 +422,7 @@ export function WorkspaceTerminal(props: {
       </Button>
       {opened && props.dockHost
         ? createPortal(
-            <section
-              className="project-terminal"
-              data-astra-primitive="overlay"
-              aria-label={copy.panel}
-              tabIndex={-1}
-              aria-hidden={!open}
-              inert={!open}
-              data-open={open}
-              data-terminal-search-open={search.open || undefined}
-              onKeyDownCapture={search.onKeyDownCapture}
-              style={panelStyle}
-            >
-              <div
-                className="project-terminal-resizer"
-                role="separator"
-                aria-label={copy.resize}
-                aria-orientation="horizontal"
-                aria-valuemin={minimumTerminalHeightShare}
-                aria-valuemax={maximumTerminalHeightShare}
-                aria-valuenow={Math.round(heightShare)}
-                tabIndex={0}
-                onDoubleClick={() => setHeightShare(42)}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  event.preventDefault();
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  resize(event.clientY);
-                }}
-                onPointerMove={(event) => {
-                  if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientY);
-                }}
-                onPointerUp={(event) => {
-                  if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-                }}
-                onPointerCancel={(event) => {
-                  if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-                }}
-                onKeyDown={(event) => {
-                  if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                  event.preventDefault();
-                  setHeightShare((current) => Math.min(maximumTerminalHeightShare, Math.max(minimumTerminalHeightShare, current + (event.key === 'ArrowUp' ? 2 : -2))));
-                }}
-              />
+            <section className="project-terminal" aria-label={copy.panel} tabIndex={-1} aria-hidden={!open} inert={!open} data-open={open} data-terminal-search-open={search.open || undefined} onKeyDownCapture={search.onKeyDownCapture}>
               <header className="astra-terminal-toolbar">
                 <Suspense fallback={null}>
                   <LazyTerminalTabs
@@ -558,9 +467,6 @@ export function WorkspaceTerminal(props: {
                     </Button>
                   </>
                 ) : null}
-                <Button unstyled className="astra-terminal-action" type="button" data-icon-tooltip={copy.closePanel} aria-label={copy.closePanel} onClick={hide}>
-                  <X aria-hidden="true" />
-                </Button>
               </header>
               <TerminalSearchBar search={search} language={props.language} />
               <div ref={setBodyHost} className="project-terminal-content" role="tabpanel" id={panelId} aria-labelledby={selectedId ? `${panelId}-${split.group?.[0] ?? selectedId}` : undefined}>

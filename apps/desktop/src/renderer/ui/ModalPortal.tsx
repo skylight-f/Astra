@@ -1,3 +1,4 @@
+import { ModalWindow } from './ModalWindow.js';
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useNativeCloseLayer } from './nativeCloseLayer.js';
@@ -104,6 +105,7 @@ function ModalSurface(props: ModalPortalProps) {
         }}
       >
         {props.children}
+        {!native && <ModalWindow />}
       </div>
     </div>
   );

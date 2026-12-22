@@ -159,11 +159,6 @@
   }
 }
 
-/* 拖动分隔线时即时跟手，不对连续尺寸变化做缓动。 */
-.project-terminal:has(.project-terminal-resizer:active) {
-  transition: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .project-terminal {
     transition: none;
@@ -171,17 +166,17 @@
 }
 
 /* 分隔线支持指针拖动与上下方向键。 */
-.project-terminal-resizer {
+.project-panel-resizer {
   position: absolute;
-  inset: -3px 0 auto;
+  inset: 0 0 auto;
   height: 6px;
   cursor: row-resize;
   touch-action: none;
   z-index: 1;
 }
 
-.project-terminal-resizer:hover,
-.project-terminal-resizer:focus-visible {
+.project-panel-resizer:hover,
+.project-panel-resizer:focus-visible {
   background: var(--astra-brand-text);
   outline: none;
 }

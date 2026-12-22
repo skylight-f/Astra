@@ -849,52 +849,6 @@ export const ProjectSourceWorkspace = forwardRef<ProjectSourceWorkspaceHandle, P
     }
   }
 
-  /** 保留网格中的分隔轨道，实际拖拽面延伸至当前工作台顶部。 */
-  const treeResizeTrackRef = useRef<HTMLDivElement>(null);
-  /** 浮动拖拽面使用实际布局坐标，不假定顶栏高度或侧栏布局。 */
-  const [treeResizeSurface, setTreeResizeSurface] = useState<{ host: HTMLElement; left: number; top: number; width: number; height: number } | null>(null);
-  /** 所有入口共用真实布局测量，位置没有变化时不重复渲染。 */
-  const updateTreeResizeSurface = useCallback(() => {
-    const track = treeResizeTrackRef.current;
-    const host = track?.closest<HTMLElement>('.astra-shell');
-    if (!track || !host) return;
-    const bounds = track.getBoundingClientRect();
-    const top = host.getBoundingClientRect().top;
-    const next = bounds.width > 0 && bounds.height > 0 ? { host, left: bounds.left, top, width: bounds.width, height: Math.max(0, bounds.bottom - top) } : null;
-    setTreeResizeSurface((current) => (current?.host === next?.host && current?.left === next?.left && current?.top === next?.top && current?.width === next?.width && current?.height === next?.height ? current : next));
-  }, []);
-  /** 树宽变化后立即同步分隔面的坐标。 */
-  useLayoutEffect(updateTreeResizeSurface, [treeWidth, updateTreeResizeSurface]);
-  useLayoutEffect(() => {
-    /** 所有测量均来自当前源码页，项目切换后释放观察器。 */
-    const track = treeResizeTrackRef.current;
-    /** 宿主保留当前主题，并避开源码工作区的顶部裁剪。 */
-    const host = track?.closest<HTMLElement>('.astra-shell');
-    if (!track || !host) return;
-    updateTreeResizeSurface();
-    /** 只观察影响分隔面的位置与尺寸，避免观察浮层自身形成循环。 */
-    const observer = new ResizeObserver(updateTreeResizeSurface);
-    observer.observe(track);
-    observer.observe(host);
-    if (track.parentElement) observer.observe(track.parentElement);
-    if (track.previousElementSibling) observer.observe(track.previousElementSibling);
-    window.addEventListener('resize', updateTreeResizeSurface);
-    document.addEventListener('scroll', updateTreeResizeSurface, true);
-    /** 工作面进入动效不会改变布局尺寸，结束或取消时仍需重新对齐坐标。 */
-    host.addEventListener('animationend', updateTreeResizeSurface, true);
-    host.addEventListener('animationcancel', updateTreeResizeSurface, true);
-    host.addEventListener('transitionend', updateTreeResizeSurface, true);
-    host.addEventListener('transitioncancel', updateTreeResizeSurface, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', updateTreeResizeSurface);
-      document.removeEventListener('scroll', updateTreeResizeSurface, true);
-      host.removeEventListener('animationend', updateTreeResizeSurface, true);
-      host.removeEventListener('animationcancel', updateTreeResizeSurface, true);
-      host.removeEventListener('transitionend', updateTreeResizeSurface, true);
-      host.removeEventListener('transitioncancel', updateTreeResizeSurface, true);
-    };
-  }, [props.project.id, updateTreeResizeSurface]);
   /** 记录本次拖拽起点，指针捕获保留原有调宽行为。 */
   const treeResize = useRef<{ x: number; width: number } | null>(null);
   /** 只有主鼠标键开始调宽，右键保持菜单行为。 */
@@ -912,37 +866,6 @@ export const ProjectSourceWorkspace = forwardRef<ProjectSourceWorkspaceHandle, P
     delete event.currentTarget.dataset.dragging;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
-
-  /** 同一拖拽入口贯通顶部，继续复用原有指针与键盘调宽行为。 */
-  const sourceTreeResizer = treeResizeSurface
-    ? createPortal(
-        <div
-          className="project-source-tree-resizer project-source-tree-resizer-overlay"
-          style={{ left: treeResizeSurface.left, top: treeResizeSurface.top, width: treeResizeSurface.width, height: treeResizeSurface.height }}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={zh ? '调整代码目录宽度' : 'Resize source tree'}
-          aria-valuemin={200}
-          aria-valuemax={420}
-          aria-valuenow={treeWidth}
-          tabIndex={0}
-          onDoubleClick={() => setTreeWidth(260)}
-          onPointerDown={startTreeResize}
-          onPointerMove={(event) => {
-            if (treeResize.current && event.currentTarget.hasPointerCapture(event.pointerId)) setTreeWidth(clampTreeWidth(treeResize.current.width + event.clientX - treeResize.current.x));
-          }}
-          onPointerUp={finishTreeResize}
-          onPointerCancel={finishTreeResize}
-          onLostPointerCapture={finishTreeResize}
-          onKeyDown={(event) => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
-            event.preventDefault();
-            setTreeWidth(event.key === 'Home' ? 260 : clampTreeWidth(treeWidth + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 24 : 8)));
-          }}
-        />,
-        treeResizeSurface.host,
-      )
-    : null;
 
   return (
     <section
@@ -984,7 +907,6 @@ export const ProjectSourceWorkspace = forwardRef<ProjectSourceWorkspaceHandle, P
           </section>
         </ModalPortal>
       ) : null}
-      {sourceTreeResizer}
       <div className="project-source-main">
         <aside
           className="project-source-tree"
@@ -1060,7 +982,29 @@ export const ProjectSourceWorkspace = forwardRef<ProjectSourceWorkspaceHandle, P
             </div>
           </div>
         </aside>
-        <div ref={treeResizeTrackRef} className="project-source-tree-resizer-track" aria-hidden="true" />
+        <div
+          className="project-source-tree-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={zh ? '调整代码目录宽度' : 'Resize source tree'}
+          aria-valuemin={200}
+          aria-valuemax={420}
+          aria-valuenow={treeWidth}
+          tabIndex={0}
+          onDoubleClick={() => setTreeWidth(260)}
+          onPointerDown={startTreeResize}
+          onPointerMove={(event) => {
+            if (treeResize.current && event.currentTarget.hasPointerCapture(event.pointerId)) setTreeWidth(clampTreeWidth(treeResize.current.width + event.clientX - treeResize.current.x));
+          }}
+          onPointerUp={finishTreeResize}
+          onPointerCancel={finishTreeResize}
+          onLostPointerCapture={finishTreeResize}
+          onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
+            event.preventDefault();
+            setTreeWidth(event.key === 'Home' ? 260 : clampTreeWidth(treeWidth + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 24 : 8)));
+          }}
+        />
 
         <main className="project-source-editor-pane">
           <div className="project-source-editor-header">

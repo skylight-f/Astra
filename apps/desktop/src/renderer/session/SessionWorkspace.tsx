@@ -89,6 +89,7 @@ import { CollaborationModeControl } from './CollaborationModeControl.js';
 import { ComposerModelPicker } from './ComposerModelPicker.js';
 import { PlanImplementationRequestSurface } from './PlanImplementationRequestSurface.js';
 import { PlanWorkspace } from './PlanWorkspace.js';
+import { useWorkspaceBrowser } from '../features/workspace/WorkspaceBrowser.js';
 import { BrowserWorkspace } from './BrowserWorkspace.js';
 import { defaultSourceWorkspaceViewMode, FilePreviewWorkspace, SourceWorkspace } from './SourceWorkspace.js';
 import { TurnDiffWorkspace } from './TurnChanges.js';
@@ -1797,6 +1798,18 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     return () => observer.disconnect();
   }, [props.conversation?.id, sessionReady]);
 
+  const browserOwnerId = !props.embeddedInTask && !legacy && props.contentVisible !== false && props.conversation ? (props.state?.conversationId ?? props.conversation.id) : undefined;
+  const workspaceBrowser = useWorkspaceBrowser(browserOwnerId, composerReadOnly ? undefined : actions.onStageBrowserComments);
+  const showBrowser = workspaceBrowser?.show;
+  const openConversationBrowser = useCallback(() => {
+    if (showBrowser && browserOwnerId) {
+      showBrowser(browserOwnerId);
+      return;
+    }
+    setContextFullWidth(false);
+    setContextWorkspace({ kind: 'browser' });
+  }, [showBrowser, browserOwnerId, setContextFullWidth, setContextWorkspace]);
+
   useEffect(() => {
     const bridge = window.astra;
     if (!bridge?.onBrowserEvent || !props.conversation) return;
@@ -1810,8 +1823,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     const restoreSnapshot = (snapshot: AstraBrowserConversationSnapshot): void => {
       browserSnapshotRef.current = snapshot;
       if (snapshot.openRequested && snapshot.tabs.length > 0) {
-        setContextFullWidth(false);
-        setContextWorkspace({ kind: 'browser' });
+        openConversationBrowser();
       }
     };
     /** 先订阅再补读，覆盖缓存页面暂停期间错过的打开事件。 */
@@ -1822,8 +1834,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         snapshotReceived = true;
         restoreSnapshot(event.snapshot);
       } else if (event.type === 'open_requested' && event.conversationId === conversationId) {
-        setContextFullWidth(false);
-        setContextWorkspace({ kind: 'browser' });
+        openConversationBrowser();
       }
     });
     void bridge
@@ -1837,11 +1848,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       active = false;
       unsubscribe();
     };
-  }, [props.conversation?.id, props.state?.conversationId, setContextFullWidth, setContextWorkspace]);
+  }, [props.conversation?.id, props.state?.conversationId, openConversationBrowser]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || !props.conversation || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'b' || legacy) return;
+      if (showBrowser || event.defaultPrevented || !props.conversation || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'b' || legacy) return;
       event.preventDefault();
       contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setContextFullWidth(false);
@@ -1850,7 +1861,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [legacy, props.conversation, projectTools.open, setContextWorkspace, contextClosing]);
+  }, [showBrowser, legacy, props.conversation, projectTools.open, setContextWorkspace, contextClosing]);
 
   useEffect(() => {
     if (!contextOpen) {
@@ -2168,8 +2179,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       return;
     }
     if (result.mode === 'astra_browser') {
-      setContextFullWidth(false);
-      setContextWorkspace({ kind: 'browser' });
+      openConversationBrowser();
     }
   }
 
@@ -2186,8 +2196,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       return;
     }
     if (result.mode === 'astra_browser') {
-      setContextFullWidth(false);
-      setContextWorkspace({ kind: 'browser' });
+      openConversationBrowser();
     }
   }
 
@@ -2576,7 +2585,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     </div>
   ) : null;
 
-  /** 顶栏、正文与浏览器作为整体让出终端空间，保持各工作面的边界对齐。 */
+  const toggleBrowser = (trigger: HTMLButtonElement) => {
+    if (workspaceBrowser) {
+      workspaceBrowser.toggle();
+      return;
+    }
+    contextReturnFocusRef.current = trigger;
+    if (browserOpen && !projectTools.open) {
+      void closeContextWorkspace();
+      return;
+    }
+    setContextFullWidth(false);
+    setContextWorkspace({ kind: 'browser' });
+  };
   const primaryPane = (
     <>
       <MotionPresence>{imagePreviewRequest ? <FilePreviewDialog request={imagePreviewRequest} zh={props.language === 'zh-CN'} onClose={() => setImagePreviewRequest(null)} /> : null}</MotionPresence>
@@ -2719,16 +2740,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                         }
                       : undefined
                   }
-                  browserOpen={browserOpen}
-                  onToggleBrowser={(trigger) => {
-                    contextReturnFocusRef.current = trigger;
-                    if (browserOpen && !projectTools.open) {
-                      void closeContextWorkspace();
-                      return;
-                    }
-                    setContextFullWidth(false);
-                    setContextWorkspace({ kind: 'browser' });
-                  }}
+                  browserOpen={workspaceBrowser ? workspaceBrowser.id === browserOwnerId : browserOpen}
+                  onToggleBrowser={toggleBrowser}
                   terminalOpen={terminalOpen}
                   onToggleTerminal={terminalAvailable ? () => setTerminalOpen(!terminalOpen) : undefined}
                   subagentCount={subagentThreadIds.length}
@@ -3463,6 +3476,15 @@ export function NewConversationComposer(props: {
   const [serviceTierSelection, setServiceTierSelection] = useState<NativeServiceTierSelection>(() => restoredDraft?.serviceTierSelection ?? { type: 'standard' });
   const [isComposing, setIsComposing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const workspaceBrowser = useWorkspaceBrowser(
+    props.docked || props.owner?.kind === 'task' ? undefined : browserDraft.conversationId,
+    submitting
+      ? undefined
+      : (prepared) => {
+          setBrowserDraft((current) => ({ ...current, submission: mergeBrowserSubmissions(current.submission, prepared) }));
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        },
+  );
   /** 附件仍导入时保留用户的发送意图，导入完成后用最新草稿继续发送。 */
   const submitAfterResourcesRef = useRef(false);
   const submitRef = useRef<(goalDraft?: string) => Promise<void>>(async () => undefined);
@@ -3665,14 +3687,14 @@ export function NewConversationComposer(props: {
     /** 新对话处理自己的浏览器快捷键，停靠输入仅在本容器获得焦点时接管。 */
     const handleShortcut = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.repeat || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'b') return;
-      if (props.docked && !browserLayoutRef.current?.contains(document.activeElement)) return;
+      if (workspaceBrowser || (props.docked && !browserLayoutRef.current?.contains(document.activeElement))) return;
       event.preventDefault();
       if (browserVisible) void closeBrowser();
       else openBrowser();
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [browserVisible, closeBrowser, openBrowser, props.docked]);
+  }, [browserVisible, closeBrowser, openBrowser, props.docked, workspaceBrowser]);
   const inputResources = useConversationInputResources({
     attachments: attachments,
     language: props.language === 'zh-CN' ? 'zh-CN' : 'en',
@@ -4371,18 +4393,7 @@ export function NewConversationComposer(props: {
         </div>
         <div className="session-context-header-tools">
           <div className="session-thread-header-actions">
-            <Button
-              unstyled
-              type="button"
-              className={`session-browser-toggle ${browserVisible ? 'selected' : ''}`}
-              aria-label={props.language === 'zh-CN' ? '内置浏览器' : 'Built-in browser'}
-              aria-pressed={browserVisible}
-              aria-keyshortcuts="Meta+Shift+B Control+Shift+B"
-              data-icon-tooltip={platformShortcutLabel(props.language === 'zh-CN' ? '内置浏览器（⌘⇧B）' : 'Built-in browser (⌘⇧B)')}
-              onClick={() => (browserVisible && !projectTools.open ? closeBrowser() : openBrowser())}
-            >
-              <GlobeSimple aria-hidden="true" weight="duotone" />
-            </Button>
+            {!workspaceBrowser && <SessionBrowserButton language={props.language} open={browserVisible && !projectTools.open} onToggle={() => (browserVisible && !projectTools.open ? closeBrowser() : openBrowser())} />}
           </div>
           <div ref={setBrowserToolbarHost} className="session-context-toolbar-host" inert={!browserVisible} style={sessionContextToolbarExitStyle(browserClosing?.toolbarWidth)} />
         </div>
@@ -4444,6 +4455,24 @@ export function NewConversationComposer(props: {
       </div>
     </section>
   );
+}
+
+function SessionBrowserButton({ language, open, onToggle }: { language: 'zh-CN' | 'en-US'; open: boolean; onToggle: (trigger: HTMLButtonElement) => void }) {
+  const button = (
+    <Button
+      unstyled
+      type="button"
+      className={`session-browser-toggle ${open ? 'selected' : ''}`}
+      aria-label={language === 'zh-CN' ? '内置浏览器' : 'Built-in browser'}
+      aria-pressed={open}
+      aria-keyshortcuts="Meta+Shift+B Control+Shift+B"
+      data-icon-tooltip={platformShortcutLabel(language === 'zh-CN' ? '内置浏览器（⌘⇧B）' : 'Built-in browser (⌘⇧B)')}
+      onClick={(event) => onToggle(event.currentTarget)}
+    >
+      <GlobeSimple size={18} aria-hidden="true" weight="duotone" />
+    </Button>
+  );
+  return button;
 }
 
 function browserConversationStorage(): Storage | undefined {

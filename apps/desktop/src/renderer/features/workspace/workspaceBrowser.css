@@ -1,0 +1,57 @@
+/* 浏览器占用最右一列，跨过项目标签、主内容和底部面板。 */
+.macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:has(> .workspace-browser-panel[data-expanded='false']) {
+  grid-template-columns: var(--astra-project-activity-rail-width) var(--astra-project-sidebar-width) 1px minmax(0, 1fr) clamp(
+      360px,
+      var(--browser-panel-width, 40vw),
+      max(360px, 100vw - var(--astra-project-activity-rail-width) - var(--astra-project-sidebar-width) - 320px)
+    );
+}
+.macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:has(> .workspace-browser-panel[data-expanded='false']) > :is(.project-workspace-project-switcher, .project-panel-dock, .ai-workspace) {
+  grid-column-end: -2;
+}
+.macos-ai-app.astra-shell > .workspace-browser-panel {
+  grid-column: -2 / -1;
+  grid-row: 2 / -1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 6px 6px 0;
+  border: var(--workspace-edge);
+  border-radius: 10px;
+  background: var(--astra-card-background);
+}
+.macos-ai-app.astra-shell > .workspace-browser-panel > .browser-workspace {
+  border-radius: inherit;
+}
+.workspace-browser-panel > .browser-workspace > .browser-tab-strip {
+  box-sizing: border-box;
+  flex-basis: 41px;
+  border-bottom: var(--workspace-edge);
+}
+.workspace-browser-resizer {
+  position: absolute;
+  inset: 0 auto 0 -7px;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.workspace-browser-resizer:is(:hover, :active, :focus-visible) {
+  background: var(--astra-control-accent);
+}
+.macos-ai-app.astra-shell > .workspace-browser-panel[data-expanded='true'] {
+  grid-column: 2 / -1;
+  margin-inline-start: 6px;
+}
+.macos-ai-app.astra-shell:has(> .workspace-browser-panel[data-expanded='true']) > :is(.ai-workspace, .project-panel-dock, .project-workspace-project-switcher, .project-first-sidebar, .project-sidebar-resizer) {
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (max-width: 759px) {
+  .macos-ai-app.astra-shell > .workspace-browser-panel[data-expanded='true'] {
+    grid-column: 1;
+    grid-row: 3/-1;
+  }
+}

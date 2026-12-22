@@ -98,7 +98,7 @@ export interface IntegrationApiClient {
   /** 用户主动查看当前实例签名密钥；不得用于列表加载或预取。 */
   revealRobotInstanceSigningSecret: (instanceId: string) => Promise<{ signingSecret: string | null }>;
   testRobotInstance: (instanceId: string) => Promise<RobotMessageSendResult>;
-  loadZentaoProjects: (instanceId: string) => Promise<ZentaoRemoteProjectSummary[]>;
+  loadZentaoProjects: (instanceId: string, scope?: 'taskCreate' | 'doing') => Promise<ZentaoRemoteProjectSummary[]>;
   loadZentaoExecutions: (instanceId: string, projectId: string) => Promise<ZentaoRemoteExecutionSummary[]>;
   loadZentaoProducts: (instanceId: string) => Promise<ZentaoRemoteProductSummary[]>;
   loadZentaoItems: (instanceId: string, input: { kind: ZentaoRemoteKind; projectId: string; executionId?: string; productId?: string; query?: string; offset?: number; limit?: number }) => Promise<ZentaoRemoteListResult>;
@@ -382,7 +382,7 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
     clearRobotInstanceSigningSecret: (instanceId) =>
       robotCommand(instanceId, integrationClientCommandTypes.robotInstanceSigningSecretClear, 'signing_secret_clear', 'DELETE', '/signing-secret', {}) as ReturnType<IntegrationApiClient['clearRobotInstanceSigningSecret']>,
     testRobotInstance: (instanceId) => robotCommand(instanceId, integrationClientCommandTypes.robotInstanceTestSend, 'test', 'POST', '/test', {}) as ReturnType<IntegrationApiClient['testRobotInstance']>,
-    loadZentaoProjects: async (instanceId) => (await zentaoRead<{ items: ZentaoRemoteProjectSummary[] }>(`${zentaoInstancePath(instanceId)}/projects`)).items,
+    loadZentaoProjects: async (instanceId, scope) => (await zentaoRead<{ items: ZentaoRemoteProjectSummary[] }>(`${zentaoInstancePath(instanceId)}/projects${scope === 'taskCreate' ? '?scope=taskCreate' : ''}`)).items,
     loadZentaoExecutions: async (instanceId, projectId) => (await zentaoRead<{ items: ZentaoRemoteExecutionSummary[] }>(`${zentaoInstancePath(instanceId)}/projects/${encodeURIComponent(projectId)}/executions`)).items,
     loadZentaoProducts: async (instanceId) => (await zentaoRead<{ items: ZentaoRemoteProductSummary[] }>(`${zentaoInstancePath(instanceId)}/products`)).items,
     loadZentaoItems: (instanceId, input) => {

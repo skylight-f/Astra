@@ -22641,18 +22641,18 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 }
 
 /* 终端面板调整手柄 */
-.macos-ai-app .project-terminal-resizer {
+.macos-ai-app .project-panel-resizer {
   block-size: 6px;
   cursor: ns-resize;
   background: transparent;
   transition: background-color 100ms ease-out;
 }
 
-.macos-ai-app .project-terminal-resizer:hover {
+.macos-ai-app .project-panel-resizer:hover {
   background: var(--astra-product-accent, #3977db);
 }
 
-.macos-ai-app .project-terminal-resizer:active {
+.macos-ai-app .project-panel-resizer:active {
   background: color-mix(in oklch, var(--astra-product-accent, #3977db) 80%, black);
 }
 
@@ -26491,6 +26491,11 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     color: var(--astra-product-text);
   }
 
+  .macos-ai-app.astra-shell .workspace-global-bar .workspace-browser-button[aria-pressed='true'] {
+    color: var(--astra-control-accent);
+    background: var(--astra-interaction-hover);
+  }
+
   .macos-ai-app.astra-shell .workspace-global-bar button:disabled {
     opacity: 0.4;
     cursor: default;
@@ -26499,7 +26504,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   .macos-ai-app.astra-shell .workspace-global-bar button[hidden],
   .macos-ai-app.astra-shell .project-workspace-project-switcher .project-workspace-tool-rail[hidden],
   .macos-ai-app.astra-shell .project-workspace-status-bar,
-  .macos-ai-app.astra-shell.settings-dedicated-shell > .project-workspace-project-switcher,
+  .macos-ai-app.astra-shell.ai-native-shell.settings-dedicated-shell.project-navigation-rail-shell > :is(.project-workspace-project-switcher, .project-workspace-mode-rail),
   .macos-ai-app.astra-shell.settings-standalone-window > .workspace-global-bar,
   .macos-ai-app.astra-shell.settings-dedicated-shell .workspace-global-actions > button:not(.automation-notification-trigger) {
     display: none;
@@ -26552,11 +26557,62 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     scrollbar-width: none;
   }
 
+  /* 底部面板跨过项目列表与正文，外层保留两行的实际尺寸供拖动计算。 */
+  .macos-ai-app > .project-panel-dock {
+    display: grid;
+    grid-template-rows: subgrid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-column: 2 / -1;
+    grid-row: -3 / -1;
+    min-width: 0;
+    min-height: 0;
+    pointer-events: none;
+  }
+
+  .macos-ai-app > .project-panel-dock:not(:has(> [data-open='true'])) {
+    display: none;
+  }
+
+  .macos-ai-app > .project-panel-dock > .project-bottom-panel {
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    pointer-events: auto;
+    min-inline-size: 0;
+    min-block-size: 0;
+    margin: 0 6px 6px;
+    border: var(--workspace-edge);
+    border-radius: 10px;
+    background: var(--astra-card-background);
+  }
+
+  .macos-ai-app:has(> .project-panel-dock > [data-open='true'][data-maximized='true']) > :is(.project-first-sidebar, .project-sidebar-resizer, .ai-workspace) {
+    visibility: hidden;
+    overflow: hidden;
+    max-block-size: 0;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+  }
+
+  .macos-ai-app > .project-panel-dock > .project-bottom-panel[data-maximized='true'] {
+    border-block-start: 0;
+    border-radius: 0 0 10px 10px;
+  }
+
+  @media (max-width: 759px) {
+    .macos-ai-app > .project-panel-dock {
+      grid-column: 1;
+    }
+  }
+
   @media (min-width: 760px) {
     .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) {
       block-size: 100vh;
       grid-template-columns: var(--astra-project-activity-rail-width) var(--astra-project-sidebar-width) 1px minmax(0, 1fr);
-      grid-template-rows: 40px 42px minmax(0, 1fr);
+      grid-template-rows: 40px 42px var(--project-panel-rows, minmax(0, 1fr) 0px);
     }
 
     .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:has(> .workspace-global-bar[data-focused='true']) {
@@ -27066,11 +27122,11 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   @media (max-width: 759px) {
     .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: 40px auto 42px minmax(0, 1fr);
+      grid-template-rows: 40px auto 42px var(--project-panel-rows, minmax(0, 1fr) 0px);
     }
 
     .macos-ai-app.astra-shell.ai-native-shell.project-navigation-rail-shell.project-session-source-list-shell {
-      grid-template-rows: 40px auto 42px auto minmax(0, 1fr);
+      grid-template-rows: 40px auto 42px auto var(--project-panel-rows, minmax(0, 1fr) 0px);
     }
 
     .macos-ai-app.astra-shell .workspace-global-bar {
@@ -27110,7 +27166,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 
     .macos-ai-app.astra-shell.project-navigation-rail-shell:not(.settings-dedicated-shell) > .ai-workspace {
       grid-column: 1;
-      grid-row: -2;
+      grid-row: -3;
     }
   }
 
@@ -27380,7 +27436,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
       position: static;
     }
   }
-
 }
 
 /* Windows 平台标题栏避让收窄：Windows 使用系统标题栏，没有 macOS 红绿灯按钮

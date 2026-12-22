@@ -297,7 +297,9 @@ export class BrowserHost implements BrowserAutomationPort {
 
   /** 更新独立浏览器会话的 Accept-Language，供后续网页请求使用。 */
   syncPageLanguage(): void {
-    this.browserSession.setUserAgent(this.browserSession.getUserAgent(), this.pageLanguages().join(','));
+    // MasterGo 等网站会将 Electron 标识误判为自家桌面客户端，进而依赖专有接口。
+    const userAgent = this.browserSession.getUserAgent().replace(/\s+Electron\/[^\s]+/gi, '');
+    this.browserSession.setUserAgent(userAgent, this.pageLanguages().join(','));
   }
 
   constructor(private readonly options: CreateBrowserHostOptions) {

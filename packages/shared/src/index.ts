@@ -729,6 +729,7 @@ export type ZentaoTaskExtract =
 export type ZentaoRemoteKind = Extract<ZentaoLinkKind, 'task' | 'bug'>;
 
 export interface ZentaoRemoteProjectSummary {
+  code?: string;
   id: string;
   name: string;
   status?: string;

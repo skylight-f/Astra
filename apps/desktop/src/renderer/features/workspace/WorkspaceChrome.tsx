@@ -2,6 +2,7 @@ import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CornersOutIcon } from '@phosphor-icons/react/dist/csr/CornersOut';
 import { CornersInIcon } from '@phosphor-icons/react/dist/csr/CornersIn';
+import { WorkspaceBrowserButton } from './WorkspaceBrowser.js';
 import { WorkspaceHeaderSlot } from './WorkspaceHeaderTabs.js';
 import { SidebarSimpleIcon } from '@phosphor-icons/react/dist/csr/SidebarSimple';
 import { useOfficialWorkbench } from '../git/officialWorkbench.js';
@@ -810,7 +811,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     id,
     label,
     icon,
-    active: !props.gitOpen && props.activeNavTarget === id,
+    active: props.activeNavTarget === id,
     open: () => {
       props.closeGit();
       props.onNavigate(id);
@@ -822,7 +823,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
       label: conversationLabel,
       tooltip: props.project ? conversationLabel + ' · ' + conversationTitle : conversationLabel,
       icon: <WorkspaceIcon name="chat" size={20} weight="duotone" />,
-      active: !props.gitOpen && active && props.section === 'sessions',
+      active: active && props.section === 'sessions',
       open: (alt) => {
         props.closeGit();
         if (alt && props.project) props.onCreateConversation();
@@ -836,15 +837,14 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   ];
   if (props.project)
     for (const item of installed.navigation ?? []) {
-      if (item.placement !== 'left' || (!local && item.surface !== 'project.source')) continue;
-      const git = item.surface === 'project.git';
+      if (item.placement !== 'left' || item.surface !== 'project.source') continue;
       entries.push({
         id: 'plugin:' + item.id,
         label: item.surface === 'project.source' && !zh ? 'Source' : item.title,
         tooltip: item.surface === 'project.source' ? platformShortcutLabel(zh ? '源码（⌘3）' : 'Source (⌘3)') : undefined,
-        icon: <WorkspaceIcon name={item.icon === 'git-branch' ? 'branch' : 'source'} size={20} weight="duotone" />,
-        active: git ? props.gitOpen : !props.gitOpen && active && props.section === 'code',
-        open: () => props.onOpen('code', git ? 'git' : 'source'),
+        icon: <WorkspaceIcon name={'source'} size={20} weight="duotone" />,
+        active: active && props.section === 'code',
+        open: () => props.onOpen('code', 'source'),
       });
     }
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
@@ -925,6 +925,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
         </div>
         {props.search}
         <div className="workspace-global-actions">
+          <WorkspaceBrowserButton zh={zh} />
           <Button unstyled type="button" aria-label={focusLabel} data-icon-tooltip={focusLabel} aria-controls="project-navigation-menu" aria-pressed={focused} onClick={() => setFocused(!focused)}>
             {focused ? <CornersInIcon size={18} /> : <CornersOutIcon size={18} />}
           </Button>

@@ -381,7 +381,7 @@ export function ZentaoTaskDestinationFields(props: {
     if (!props.client || !instanceId) return;
     setLoadingProjects(true);
     void props.client
-      .loadZentaoProjects(instanceId)
+      .loadZentaoProjects(instanceId, 'taskCreate')
       .then((items) => {
         if (!cancelled) setProjects(items);
       })
@@ -458,12 +458,12 @@ export function ZentaoTaskDestinationFields(props: {
           onChange={(next) => props.onChange({ ...props.value, projectId: next, executionId: '', storyId: '' })}
           options={[
             { value: '', label: props.zh ? '请选择项目' : 'Choose project' },
-            ...projects.map((item) => ({ value: item.id, label: item.name })),
+            ...projects.map((item) => ({ value: item.id, label: `#${item.id} ${item.name}`, searchText: item.code })),
             ...(props.lockedTarget && projectId && !projects.some((item) => item.id === projectId) ? [{ value: projectId, label: `#${projectId}` }] : []),
           ]}
           disabled={props.disabled || props.lockedTarget || loadingProjects || !instanceId}
           searchable
-          searchPlaceholder={props.zh ? '输入筛选禅道项目' : 'Filter ZenTao projects'}
+          searchPlaceholder={props.zh ? '搜索项目名称、编号或代号' : 'Search by project name, ID or code'}
           emptyLabel={props.zh ? '无匹配项目' : 'No matching projects'}
         />
         <SelectField

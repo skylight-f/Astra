@@ -279,12 +279,6 @@
   background: transparent;
   outline: none;
 }
-/* 拖拽面在工作台宿主中贯通顶部，网格轨道继续保留原有布局宽度。 */
-.project-source-tree-resizer.project-source-tree-resizer-overlay {
-  position: fixed;
-  z-index: 40;
-  -webkit-app-region: no-drag;
-}
 .project-source-tree-resizer::after {
   content: '';
   position: absolute;
@@ -504,8 +498,7 @@
     grid-template-columns: minmax(0, 1fr);
     position: relative;
   }
-  .project-source-tree-resizer,
-  .project-source-tree-resizer-track {
+  .project-source-tree-resizer {
     display: none;
   }
   .project-source-tree {

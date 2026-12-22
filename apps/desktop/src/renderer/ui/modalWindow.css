@@ -1,0 +1,150 @@
+.astra-modal-backdrop {
+  anchor-scope: --astra-dialog;
+}
+
+.astra-modal-backdrop [data-window-panel] {
+  anchor-name: --astra-dialog;
+}
+
+.astra-modal-backdrop [data-window-panel][data-positioned],
+.astra-modal-backdrop[data-expanded] [data-window-panel] {
+  position: absolute !important;
+  place-self: start;
+  margin: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  box-sizing: border-box;
+}
+
+.astra-modal-backdrop[data-expanded] [data-window-panel] {
+  inset: 8px !important;
+  width: calc(100% - 16px) !important;
+  height: calc(100% - 16px) !important;
+}
+
+.astra-modal-backdrop:not([data-expanded]) [data-window-title] {
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.astra-modal-backdrop:not([data-expanded]) [data-window-title]:active {
+  cursor: grabbing;
+}
+
+.astra-modal-backdrop [data-window-title]:has(> .astra-window-tools-end) {
+  position: relative;
+  padding-inline-end: calc(var(--window-end) + 36px) !important;
+}
+
+.astra-modal-backdrop .astra-window-tools {
+  display: inline-flex;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.astra-modal-backdrop .astra-window-tools-end {
+  position: absolute;
+  right: var(--window-end);
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.macos-ai-app .astra-window-tools button.astra-window-expand,
+.macos-ai-app .astra-modal-backdrop button.astra-form-dialog-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  color: var(--astra-product-muted);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.macos-ai-app .astra-window-tools button.astra-window-expand:hover,
+.macos-ai-app .astra-modal-backdrop button.astra-form-dialog-close:hover {
+  color: var(--astra-product-text);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.macos-ai-app .astra-modal-backdrop .astra-form-dialog {
+  border-radius: 10px;
+}
+
+.macos-ai-app .astra-modal-backdrop .astra-form-dialog > header,
+.macos-ai-app .astra-modal-backdrop .project-command-dialog .command-center-header {
+  padding: 9px 14px 9px 18px;
+  border-bottom: 1px solid var(--astra-product-line);
+  gap: 4px;
+}
+
+.macos-ai-app .astra-modal-backdrop .astra-form-dialog [data-window-title] h2 {
+  font-size: var(--astra-text-title-3);
+  font-weight: 600;
+}
+
+.macos-ai-app .astra-modal-backdrop .astra-form-dialog > footer,
+.macos-ai-app .astra-modal-backdrop .project-command-dialog .command-center-footer {
+  padding: 11px 18px;
+  border-top: 1px solid var(--astra-product-line);
+}
+
+.macos-ai-app .astra-modal-backdrop .astra-form-dialog > .astra-form-fields {
+  padding-block: 16px;
+}
+
+/* 手柄位于面板外层，避免随正文滚动或改变表单网格。 */
+.astra-window-edges {
+  position: absolute;
+  position-anchor: --astra-dialog;
+  inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.astra-window-edges i {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  width: 14px;
+  height: 14px;
+}
+
+.astra-window-edges [data-edge*='n'] {
+  top: -5px;
+}
+.astra-window-edges [data-edge*='s'] {
+  bottom: -5px;
+}
+.astra-window-edges [data-edge*='e'] {
+  right: -5px;
+}
+.astra-window-edges [data-edge*='w'] {
+  left: -5px;
+}
+.astra-window-edges :is([data-edge='n'], [data-edge='s']) {
+  left: 9px;
+  width: calc(100% - 18px);
+  height: 9px;
+}
+.astra-window-edges :is([data-edge='w'], [data-edge='e']) {
+  top: 9px;
+  height: calc(100% - 18px);
+  width: 9px;
+}
+
+.astra-window-edges [data-edge='se']::after {
+  content: '';
+  position: absolute;
+  inset: -6px 10px 10px -6px;
+  background: repeating-linear-gradient(135deg, transparent 0 2px, var(--astra-product-muted) 2px 3px);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  opacity: 0.55;
+}

@@ -42,7 +42,7 @@ export interface ZentaoRemoteWriteResult {
 }
 
 export interface ZentaoSyncService {
-  listProjects(instanceId: string): Promise<ZentaoRemoteProjectSummary[]>;
+  listProjects(instanceId: string, scope?: 'taskCreate' | 'doing'): Promise<ZentaoRemoteProjectSummary[]>;
   listExecutions(instanceId: string, projectId: string): Promise<ZentaoRemoteExecutionSummary[]>;
   listProducts(instanceId: string): Promise<ZentaoRemoteProductSummary[]>;
   listItems(instanceId: string, input: { kind: ZentaoRemoteKind; projectId: string; executionId?: string; productId?: string; query?: string; offset?: number; limit?: number }): Promise<ZentaoRemoteListResult>;
@@ -105,21 +105,47 @@ export function createZentaoSyncService(options: { credentials: ZentaoCredential
       return { rows, instance: response.instance, total: readNonnegativeNumber(pager.recTotal) ?? rows.length, pageSize: readNonnegativeNumber(pager.recPerPage) || maximumPageSize };
     };
     const first = await readPage(1);
-    await appendPlanPages(first.rows, first.total, first.pageSize, async (page) => (await readPage(page)).rows);
+    await appendPages(first.rows, Math.min(first.total, maximumRemoteItems), first.pageSize, async (page) => (await readPage(page)).rows);
     // 只接受返回记录中能核对到当前账号的关系。部分禅道版本会对不识别的筛选条件返回普通列表。
     const fields = relation === 'myInvolved' ? involvedTaskFields : [relation];
     const rows = first.rows.slice(0, maximumRemoteItems).filter((row) => fields.some((field) => matchesPersonalAccount(row[field], first.instance.account, field === 'reviewedBy')));
     return { rows, instance: first.instance, truncated: first.total > maximumRemoteItems };
   }
 
+  async function readProjectsByStatus(instanceId: string, status: 'doing' | 'wait') {
+    const readPage = (page: number) => successfulRequest(instanceId, `/projects?status=${status}&limit=${maximumPageSize}&page=${page}`);
+    const first = await readPage(1);
+    const rows = extractRecords(first.payload, ['projects', 'items']);
+    const envelope = isRecord(first.payload) ? first.payload : {};
+    const data = isRecord(envelope.data) ? envelope.data : envelope;
+    const pager = isRecord(data.pager) ? data.pager : {};
+    const total = readNonnegativeNumber(pager.recTotal) ?? readNonnegativeNumber(data.total) ?? readNonnegativeNumber(envelope.total);
+    const pageSize = readNonnegativeNumber(pager.recPerPage) || readNonnegativeNumber(data.limit) || readNonnegativeNumber(envelope.limit) || maximumPageSize;
+    const readRows = async (page: number) => extractRecords((await readPage(page)).payload, ['projects', 'items']);
+    if (total !== null) {
+      await appendPages(rows, total, pageSize, readRows);
+    } else {
+      const seen = new Set(rows.map((row) => objectIdFrom(row, 'project')));
+      for (let page = 2; rows.length && rows.length % pageSize === 0; page += 1) {
+        const next = await readRows(page);
+        if (!next.some((row) => !seen.has(objectIdFrom(row, 'project')))) break;
+        for (const row of next) seen.add(objectIdFrom(row, 'project'));
+        rows.push(...next);
+      }
+    }
+    // 部分版本仅返回中文状态名称，仍需排除已暂停、已关闭的项目。
+    const statuses = status === 'doing' ? ['doing', '进行中'] : ['wait', '未开始'];
+    return rows.map(normalizeProject).filter((project): project is ZentaoRemoteProjectSummary => Boolean(project && (!project.status || statuses.includes(project.status.toLowerCase()))));
+  }
+
   return {
-    async listProjects(instanceId) {
-      // 禅道项目列表必须显式带 status=doing，避免把已归档项目带入导入选择器。
-      const response = await successfulRequest(instanceId, '/projects?status=doing&limit=100');
-      return extractRecords(response.payload, ['projects', 'items'])
-        .slice(0, maximumRemoteItems)
-        .map((item) => normalizeProject(item))
-        .filter((item): item is ZentaoRemoteProjectSummary => Boolean(item));
+    async listProjects(instanceId, scope = 'doing') {
+      const doing = readProjectsByStatus(instanceId, 'doing');
+      if (scope !== 'taskCreate') return doing;
+      const groups = await Promise.all([doing, readProjectsByStatus(instanceId, 'wait')]);
+      const projects = new Map<string, ZentaoRemoteProjectSummary>();
+      for (const project of groups.flat()) projects.set(project.id, project);
+      return [...projects.values()];
     },
     async listExecutions(instanceId, projectId) {
       const normalizedProjectId = requireId(projectId, '项目');
@@ -222,7 +248,7 @@ export function createZentaoSyncService(options: { credentials: ZentaoCredential
       const envelope = content ?? (isRecord(first.payload) && isRecord(first.payload.data) ? first.payload.data : isRecord(first.payload) ? first.payload : {});
       const total = readNonnegativeNumber(pager.recTotal) ?? readNonnegativeNumber(envelope.total);
       const pageSize = readNonnegativeNumber(pager.recPerPage) || readNonnegativeNumber(envelope.limit) || maximumPageSize;
-      await appendPlanPages(rows, total ?? rows.length, pageSize, async (page) => extractRecords((await readPage(page)).payload, [collection, 'items']));
+      await appendPages(rows, Math.min(total ?? rows.length, maximumRemoteItems), pageSize, async (page) => extractRecords((await readPage(page)).payload, [collection, 'items']));
       return { items: normalizePlanItems(input.kind, rows.slice(0, maximumRemoteItems), first.instance, { projectId, executionId }), truncated: (total ?? rows.length) > maximumRemoteItems };
     },
     async getItem(instanceId, kind, objectId) {
@@ -522,7 +548,7 @@ export function validateZentaoEffort(input: ZentaoTaskEffortRequest): void {
 function normalizeProject(value: Record<string, unknown>): ZentaoRemoteProjectSummary | null {
   const id = objectIdFrom(value, 'project');
   const name = firstText(value, ['name', 'projectName', 'title']);
-  return id && name ? { id, name, status: firstText(value, ['status', 'statusName']) ?? undefined } : null;
+  return id && name ? { id, name, code: firstText(value, ['code', 'projectCode']) ?? undefined, status: firstText(value, ['status', 'statusName']) ?? undefined } : null;
 }
 
 function normalizeExecution(value: Record<string, unknown>, projectId: string): ZentaoRemoteExecutionSummary | null {
@@ -583,8 +609,8 @@ function keyedRecordList(value: unknown): Record<string, unknown>[] | null {
   return entries.flatMap(([key, candidate]) => (isRecord(candidate) ? [{ id: key.trim(), ...candidate }] : [])).slice(0, maximumRemoteItems);
 }
 
-async function appendPlanPages(rows: Record<string, unknown>[], total: number, pageSize: number, readPage: (page: number) => Promise<Record<string, unknown>[]>): Promise<void> {
-  const pages = Math.ceil(Math.min(total, maximumRemoteItems) / pageSize);
+async function appendPages(rows: Record<string, unknown>[], total: number, pageSize: number, readPage: (page: number) => Promise<Record<string, unknown>[]>): Promise<void> {
+  const pages = Math.ceil(total / pageSize);
   for (let page = 2; page <= pages; page += 4) {
     const batch = await Promise.all(Array.from({ length: Math.min(4, pages - page + 1) }, (_, offset) => readPage(page + offset)));
     for (const records of batch) rows.push(...records);

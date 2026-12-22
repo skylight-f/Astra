@@ -24,13 +24,7 @@
 /* 容器查询按工具的实际宽度适配，不依赖外层窗口是否足够宽。 */
 .project-tools-panel {
   box-sizing: border-box;
-  position: absolute;
-  inset: auto 0 0;
-  z-index: 10;
-  height: var(--git-project-git-height, 55%);
-  border-top: 1px solid var(--astra-product-line);
-  /* 覆盖层通过细边界区分，不向主页面投射灰色阴影。 */
-  box-shadow: none;
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -44,37 +38,30 @@
   outline: none;
 }
 
-/* 文件编辑区在上，Git Log 在下，各自使用自己的滚动容器。 */
-.project-tools-layout[data-source-git-docked='true'] {
-  flex-direction: column;
-}
-.project-tools-layout[data-source-git-docked='true'] > .project-main-content {
-  flex: 1 1 0;
-}
-.project-tools-layout[data-source-git-docked='true'] > .project-tools-panel {
-  position: relative;
-  inset: auto;
-  flex: 0 0 auto;
-  max-height: 75%;
-}
-
 /* 标题同时明确项目和工具，操作按钮遵循现有主题与键盘焦点样式。 */
 .project-tools-header {
   display: flex;
   align-items: center;
-  flex: 0 0 40px;
+  flex: 0 0 36px;
   gap: 4px;
   padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--astra-product-line);
   -webkit-app-region: no-drag;
 }
-.project-tools-header strong {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.project-panel-actions {
+  display: flex;
+  margin-inline-start: auto;
+  gap: 2px;
+}
+.project-tools-header > button[aria-pressed] {
+  flex: 0 0 auto;
   font-size: var(--astra-text-small);
+  padding-inline: 12px;
+  font-weight: 500;
+}
+.project-tools-header > button[aria-pressed='true'] {
+  color: var(--astra-control-accent);
+  background: var(--astra-interaction-hover);
 }
 .project-tools-header button {
   display: inline-flex;
@@ -115,58 +102,17 @@
   font-size: var(--astra-text-ui);
   color: var(--astra-product-muted);
 }
-.project-tools-layout > [hidden],
-.project-tools-panel > [hidden] {
+
+.project-bottom-panel > [hidden] {
   display: none;
 }
-
-/* 展开只覆盖更多内容，主页面的滚动位置和布局保持原样。 */
-.project-tools-layout[data-tool-full-width='true'] > .project-tools-panel {
-  height: 100%;
-}
-.project-tools-panel > .git-separator-project-git-height {
-  flex: 0 0 6px;
-  width: 100%;
-}
-
-/* 终端门户不生成布局盒，终端本体作为工作区纵向弹性项参与真实高度分配。 */
-.project-terminal-overlay-host {
-  display: contents;
-  pointer-events: none;
-}
-.project-terminal-overlay-host > .project-terminal {
-  pointer-events: auto;
-  width: 100%;
-  z-index: 11;
-  box-shadow: 0 -8px 28px rgb(0 0 0 / 10%);
-}
-/* 收起后彻底退出布局流，不保留主题样式的最小高度，也不挤压上方内容。 */
-.project-terminal-overlay-host > .project-terminal[data-open='false'] {
-  block-size: 0;
-  min-block-size: 0;
-  border-block-start-width: 0;
-}
-
-/* 非全屏的 Git 面板与终端一致占用真实布局空间，会话等内容向上收缩而不是被覆盖。 */
-.project-tools-layout[data-tool-open='true'][data-tool-full-width='false'] {
-  flex-direction: column;
-}
-.project-tools-layout[data-tool-open='true'][data-tool-full-width='false'] > .project-main-content {
-  flex: 1 1 0;
-}
-.project-tools-layout[data-tool-open='true'][data-tool-full-width='false'] > .project-tools-panel {
-  position: relative;
-  inset: auto;
-  flex: 0 0 auto;
-  max-height: 75%;
-}
-
-/* 左侧插件进入主内容流，不保留右侧面板的标题、覆盖层和尺寸手柄。 */
-.project-tools-layout[data-tool-full-width='true'] > .project-tools-panel[data-plugin-page='true'] {
-  position: relative;
-  inset: auto;
+#project-terminal-panel:not([hidden]) {
+  display: flex;
+  min-height: 0;
   flex: 1;
-  height: auto;
+}
+#project-terminal-panel > .project-terminal {
+  flex: 1;
+  min-block-size: 0;
   border: 0;
-  z-index: auto;
 }

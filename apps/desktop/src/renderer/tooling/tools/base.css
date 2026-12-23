@@ -161,12 +161,22 @@
   padding: 0;
 }
 
-/* 只扩展自动化表单的内容布局，头尾和滚动仍由公共弹窗管理。 */
+/* 弹窗沿用主视图的留白与卡片层次，只扩展内容布局，头尾和滚动仍由公共弹窗管理。 */
+.macos-ai-app .astra-form-dialog.automation-editor > header,
+.macos-ai-app .astra-form-dialog.automation-editor > footer {
+  padding-inline: 24px;
+}
+
+.macos-ai-app .astra-form-dialog.automation-editor .astra-form-fields {
+  gap: 16px;
+  padding: 4px 24px 8px;
+}
+
 .macos-ai-app .automation-editor-layout {
   display: grid;
   grid-template-columns: minmax(0, 8fr) minmax(0, 5fr);
   align-items: start;
-  gap: 24px;
+  gap: 16px;
   min-inline-size: 0;
 }
 
@@ -179,53 +189,104 @@
   min-inline-size: 0;
 }
 
-/* 分隔线居于两栏间距中央，不额外挤占右栏宽度。 */
-.macos-ai-app .automation-editor-settings::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: -12px;
-  border-inline-start: 1px solid var(--astra-product-line-soft);
-  pointer-events: none;
-}
-
 /* 权限等独占一行的字段使用完整栏宽，避免空出半栏。 */
 .macos-ai-app .automation-editor-settings .automation-form-grid > :only-child {
   grid-column: 1 / -1;
 }
 
-/* 双栏分隔由右栏承担，内容区不再重复绘制底部分隔线。 */
-.macos-ai-app .automation-form-section.automation-editor-content {
-  align-content: start;
-  padding-block-end: 0;
-  border-block-end: 0;
-}
-
-.macos-ai-app .automation-form-section {
+/* 与主列表一致：白色卡面、细边框和轻阴影承载独立分组。 */
+.macos-ai-app .automation-editor .automation-form-section {
   display: grid;
+  align-content: start;
   min-inline-size: 0;
-  gap: 14px;
+  gap: 12px;
   margin: 0;
-  padding: 0 0 16px;
-  border: 0;
-  border-block-end: 1px solid var(--astra-product-line-soft);
+  padding: 16px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 14px;
+  background: var(--astra-product-panel);
+  box-shadow: var(--astra-card-shadow-soft);
 }
 
-.macos-ai-app .automation-form-section legend {
-  padding: 0 0 12px;
+.macos-ai-app .automation-editor .automation-form-section legend {
+  padding: 0;
   font-size: var(--astra-text-ui);
   font-weight: 650;
 }
 
 .macos-ai-app .automation-form-field {
   display: grid;
-  gap: 7px;
+  gap: 6px;
   min-inline-size: 0;
 }
 
+.macos-ai-app .automation-editor .automation-form-section > label > span,
+.macos-ai-app .automation-editor .automation-form-section .automation-form-grid > label > span,
+.macos-ai-app .automation-editor .automation-form-section .automation-form-field > span {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
 .macos-ai-app .automation-editor textarea {
-  block-size: 320px;
+  block-size: 180px;
   min-block-size: 120px;
+}
+
+/* 新建自动化保留手动表单，同时提供用自然语言让默认对话模型填写的入口。 */
+.macos-ai-app .automation-editor .automation-ai-draft {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 14px;
+  border: 1px solid color-mix(in oklab, var(--astra-product-accent) 18%, var(--astra-product-line-soft));
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--astra-product-accent) 5%, var(--astra-product-panel));
+}
+
+.macos-ai-app .automation-ai-draft > label {
+  display: grid;
+  gap: 7px;
+  min-inline-size: 0;
+  font-size: var(--astra-text-small);
+}
+
+.macos-ai-app .automation-ai-draft > label > span {
+  font-weight: 600;
+}
+
+.macos-ai-app .automation-editor .automation-ai-draft textarea {
+  block-size: auto;
+  min-block-size: 64px;
+  resize: vertical;
+}
+
+.macos-ai-app .automation-ai-draft-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.macos-ai-app .automation-ai-draft-actions small {
+  flex: 1 1 220px;
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
+
+.macos-ai-app .automation-ai-draft > small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
+
+.macos-ai-app .automation-ai-draft > .automation-ai-draft-status {
+  color: color-mix(in oklab, var(--astra-product-accent) 62%, var(--astra-product-text));
+  font-weight: 500;
 }
 
 .macos-ai-app .automation-editor .automation-risk-ack,
@@ -320,13 +381,6 @@
   .macos-ai-app .automation-editor-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
-  }
-  .macos-ai-app .automation-editor-settings::before {
-    display: none;
-  }
-  .macos-ai-app .automation-form-section.automation-editor-content {
-    padding-block-end: 16px;
-    border-block-end: 1px solid var(--astra-product-line-soft);
   }
 }
 

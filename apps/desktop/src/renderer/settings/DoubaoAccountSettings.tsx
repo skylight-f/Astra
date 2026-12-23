@@ -147,6 +147,7 @@ export function DoubaoAccountSettings({
     unavailable: zh ? '暂不可用' : 'Unavailable',
   };
   const message = error ?? catalog?.message;
+  const solution = error ? undefined : catalog?.solution;
   const pending = connecting || checking || busy || (Boolean(client) && !catalog && !error);
   useModelProviderSummary(onSummaryChange, {
     connected: ready,
@@ -235,6 +236,13 @@ export function DoubaoAccountSettings({
       {message ? (
         <p className="model-connection-message" role="alert">
           {message}
+          {solution ? (
+            <>
+              <br />
+              {zh ? '解决方案：' : 'Solution: '}
+              {solution}
+            </>
+          ) : null}
         </p>
       ) : null}
       {catalog?.status === 'ready' && ready && !onChooseModel ? (

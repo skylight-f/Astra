@@ -8,6 +8,7 @@ import { ClockCountdownIcon as Clock } from '@phosphor-icons/react/dist/csr/Cloc
 import { PauseIcon as Pause } from '@phosphor-icons/react/dist/csr/Pause';
 import { PlayIcon as Play } from '@phosphor-icons/react/dist/csr/Play';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { SparkleIcon as Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { ChatCircleTextIcon as Chat } from '@phosphor-icons/react/dist/csr/ChatCircleText';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import type { DashboardClient, ProjectRecord } from '../toolPageHost.js';
@@ -72,6 +73,12 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
   const triggerValid = (draft.triggerKind !== 'once' || onceAt !== null) && !weeklyScheduleNeedsDays(draft);
   /** 删除前保留任务，只有确认成功才关闭弹窗。 */
   const [pendingDelete, setPendingDelete] = useState<AutomationTaskRecord | null>(null);
+  /** 新建时可通过一句自然语言让默认对话模型直接生成表单字段。 */
+  const [generateDescription, setGenerateDescription] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+  const [generatedBy, setGeneratedBy] = useState<string | null>(null);
+  const generateAbort = useRef<AbortController | null>(null);
   async function refresh(): Promise<void> {
     if (!props.client) return;
     const revision = ++refreshRevision.current;
@@ -92,9 +99,12 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
   useEffect(() => {
     viewOwner.current = props.client;
     setBusyId(null);
+    setGenerating(false);
     void refresh();
     return () => {
       refreshRevision.current += 1;
+      generateAbort.current?.abort();
+      generateAbort.current = null;
       if (viewOwner.current === props.client) viewOwner.current = null;
     };
     // 首次进入并行读取规则和员工；后续由用户显式刷新，避免打断编辑。
@@ -162,16 +172,29 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
 
   /** 创建时重置草稿，弹窗负责初始焦点。 */
   function startCreate(): void {
+    generateAbort.current?.abort();
+    generateAbort.current = null;
     setEditingId('new');
     setDraft(emptyDraft());
     setError(null);
+    setGenerateDescription('');
+    setGenerateError(null);
+    setGeneratedBy(null);
+    setGenerating(false);
     setTaskSelectionConfirmed(true);
   }
 
   /** 编辑沿用已保存配置，不改变运行状态。 */
   function startEdit(task: AutomationTaskRecord): void {
+    generateAbort.current?.abort();
+    generateAbort.current = null;
     setTaskSelectionConfirmed(!task.migrationIssue);
     setEditingId(task.id);
+    setError(null);
+    setGenerateDescription('');
+    setGenerateError(null);
+    setGeneratedBy(null);
+    setGenerating(false);
     setDraft({
       taskStatusesText: (task.action.taskFilter?.managementStatuses ?? []).join(', '),
       taskTypesText: (task.action.taskFilter?.taskTypes ?? []).join(', '),
@@ -207,10 +230,56 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
     setError(null);
   }
 
+  /** 关闭编辑器时同步取消正在进行的草稿生成。 */
+  function closeEditor(): void {
+    generateAbort.current?.abort();
+    generateAbort.current = null;
+    setGenerating(false);
+    setEditingId(null);
+  }
+  /** 用默认对话模型生成名称、指令和运行安排，结果只回填表单不直接保存。 */
+  async function generateDraft(): Promise<void> {
+    if (!props.client || !editingId || generating || busyId) return;
+    const description = generateDescription.trim();
+    if (!description) return;
+    const owner = props.client;
+    const controller = new AbortController();
+    generateAbort.current?.abort();
+    generateAbort.current = controller;
+    setGenerating(true);
+    setGenerateError(null);
+    setGeneratedBy(null);
+    try {
+      const result = await props.client.generateAutomationDraft({ description, language: zh ? 'zh-CN' : 'en', timezone: draft.timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }, controller.signal);
+      if (viewOwner.current !== owner || generateAbort.current !== controller) return;
+      const generated = result.draft;
+      setDraft((current) => ({
+        ...current,
+        name: generated.name,
+        description: generated.description,
+        prompt: generated.prompt,
+        triggerKind: generated.triggerKind,
+        triggerConfig: generated.triggerConfig,
+        onceAtText: generated.triggerKind === 'once' ? formatAutomationOnceInput(generated.triggerConfig.at, generated.timezone) : '',
+        timezone: generated.timezone,
+      }));
+      setGeneratedBy(result.model);
+    } catch (cause) {
+      if (viewOwner.current === owner && generateAbort.current === controller && !controller.signal.aborted) {
+        setGenerateError(formatVisibleApplicationError(cause, zh ? 'zh-CN' : 'en'));
+      }
+    } finally {
+      if (generateAbort.current === controller) {
+        generateAbort.current = null;
+        setGenerating(false);
+      }
+    }
+  }
+
   /** 保存期间锁定表单，权限确认仍按既有服务流程执行。 */
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!props.client || !editingId || busyId || !actionValid || !triggerValid) return;
+    if (!props.client || !editingId || busyId || generating || !actionValid || !triggerValid) return;
     setBusyId(editingId);
     setError(null);
     const owner = props.client;
@@ -382,8 +451,8 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
             busy={Boolean(busyId)}
             submitLabel={editingId === 'new' ? (zh ? '创建并启用' : 'Create and enable') : zh ? '保存更改' : 'Save changes'}
             submitBusyLabel={editingId === 'new' ? undefined : zh ? '保存中…' : 'Saving…'}
-            submitDisabled={!draft.name.trim() || !draft.prompt.trim() || !actionValid || !triggerValid}
-            onClose={() => setEditingId(null)}
+            submitDisabled={!draft.name.trim() || !draft.prompt.trim() || !actionValid || !triggerValid || generating}
+            onClose={closeEditor}
             onSubmit={(event) => submit(event)}
           >
             {error ? (
@@ -395,6 +464,51 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
             <div className="automation-editor-layout">
               <fieldset className="automation-form-section automation-editor-content">
                 <legend>{zh ? '执行内容' : 'Instructions and projects'}</legend>
+                {editingId === 'new' ? (
+                  <div className="automation-ai-draft">
+                    <label>
+                      <span>{zh ? '用一句话描述自动化' : 'Describe the automation'}</span>
+                      <textarea
+                        className="automation-ai-draft-input"
+                        rows={2}
+                        maxLength={2000}
+                        value={generateDescription}
+                        placeholder={zh ? '例如：每天早上 9 点总结昨天完成的 Git 提交，并在会话里汇报' : 'For example: summarize yesterday’s completed Git commits every day at 9 and report in the conversation'}
+                        onChange={(event) => setGenerateDescription(event.currentTarget.value)}
+                        disabled={generating}
+                      />
+                    </label>
+                    <div className="automation-ai-draft-actions">
+                      <small>
+                        {zh
+                          ? '使用默认对话模型生成名称、指令和运行安排，生成后可继续手动修改；动作和项目仍保持当前选择。'
+                          : 'Uses the default conversation model to draft the name, instruction and schedule. Edit anything afterwards; the action and projects keep their current selection.'}
+                      </small>
+                      <Button
+                        type="button"
+                        size="compact"
+                        className="automation-ai-draft-submit"
+                        onClick={() => void generateDraft()}
+                        busy={generating}
+                        busyLabel={zh ? '生成中…' : 'Generating…'}
+                        disabled={!generateDescription.trim() || Boolean(busyId)}
+                      >
+                        <Sparkle aria-hidden="true" />
+                        {zh ? 'AI 生成配置' : 'Generate with AI'}
+                      </Button>
+                    </div>
+                    {generatedBy ? (
+                      <small className="automation-ai-draft-status" role="status">
+                        {zh ? `已由 ${generatedBy} 生成，请核对后创建。` : `Drafted by ${generatedBy}. Review before creating.`}
+                      </small>
+                    ) : null}
+                    {generateError ? (
+                      <p className="automations-error" role="alert">
+                        {generateError}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
                 <label>
                   <span>{zh ? '名称' : 'Name'}</span>
                   <input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.currentTarget.value })} />
@@ -574,23 +688,24 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                   <TriggerFields draft={draft} setDraft={setDraft} triggerValid={triggerValid} zh={zh} />
                   {(draft.triggerKind ?? 'manual') !== 'manual' ? <small>{zh ? `按 ${draft.timezone || 'UTC'} 时间运行` : `Runs in ${draft.timezone || 'UTC'}`}</small> : null}
                 </fieldset>
-              </div>
-            </div>
-            {/* 时区与执行上限直接展示，避免隐藏影响定时执行的设置。 */}
-            <div className="automation-form-section">
-              <label>
-                <span>{(draft.triggerKind ?? 'manual') === 'manual' ? (zh ? '每日限额统计时区' : 'Time zone for daily limits') : zh ? '时区（如 Asia/Shanghai）' : 'Time zone (for example, Asia/Shanghai)'}</span>
-                <input value={draft.timezone ?? ''} onChange={(event) => setDraft({ ...draft, timezone: event.currentTarget.value })} />
-              </label>
-              <div className="automation-form-grid">
-                <label>
-                  <span>{zh ? '每日运行上限' : 'Runs per day'}</span>
-                  <input type="number" min="1" value={draft.maxRunsPerDayText} placeholder={zh ? '不限' : 'Unlimited'} onChange={(event) => setDraft({ ...draft, maxRunsPerDayText: event.currentTarget.value })} />
-                </label>
-                <label>
-                  <span>{zh ? '每日用量上限（Token）' : 'Daily usage limit (tokens)'}</span>
-                  <input type="number" min="1" value={draft.maxTokensPerDayText} placeholder={zh ? '不限' : 'Unlimited'} onChange={(event) => setDraft({ ...draft, maxTokensPerDayText: event.currentTarget.value })} />
-                </label>
+                {/* 时区与执行上限直接展示，避免隐藏影响定时执行的设置。 */}
+                <fieldset className="automation-form-section">
+                  <legend>{zh ? '限额与时区' : 'Limits and time zone'}</legend>
+                  <label>
+                    <span>{(draft.triggerKind ?? 'manual') === 'manual' ? (zh ? '每日限额统计时区' : 'Time zone for daily limits') : zh ? '时区（如 Asia/Shanghai）' : 'Time zone (for example, Asia/Shanghai)'}</span>
+                    <input value={draft.timezone ?? ''} onChange={(event) => setDraft({ ...draft, timezone: event.currentTarget.value })} />
+                  </label>
+                  <div className="automation-form-grid">
+                    <label>
+                      <span>{zh ? '每日运行上限' : 'Runs per day'}</span>
+                      <input type="number" min="1" value={draft.maxRunsPerDayText} placeholder={zh ? '不限' : 'Unlimited'} onChange={(event) => setDraft({ ...draft, maxRunsPerDayText: event.currentTarget.value })} />
+                    </label>
+                    <label>
+                      <span>{zh ? '每日用量上限（Token）' : 'Daily usage limit (tokens)'}</span>
+                      <input type="number" min="1" value={draft.maxTokensPerDayText} placeholder={zh ? '不限' : 'Unlimited'} onChange={(event) => setDraft({ ...draft, maxTokensPerDayText: event.currentTarget.value })} />
+                    </label>
+                  </div>
+                </fieldset>
               </div>
             </div>
           </FormDialog>

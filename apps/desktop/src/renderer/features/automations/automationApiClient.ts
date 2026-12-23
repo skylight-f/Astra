@@ -1,6 +1,6 @@
 import { buildRendererCommandRequest, randomIdentity } from '../../commandRequest.js';
 import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
-import type { AutomationRunRecord, AutomationTaskInput, AutomationTaskRecord } from './automationContracts.js';
+import type { AutomationDraftGenerationInput, AutomationDraftGenerationResult, AutomationRunRecord, AutomationTaskInput, AutomationTaskRecord } from './automationContracts.js';
 
 export type AutomationConversation = Pick<AutomationTaskRecord, 'id' | 'name' | 'status' | 'nextRunAt' | 'timezone' | 'prompt'> & {
   legacyConversations: Array<{ projectId: string; conversationId: string; name: string }>;
@@ -10,6 +10,8 @@ export interface AutomationApiClient {
   loadAutomationConversation(conversationId: string): Promise<AutomationConversation | null>;
   openAutomationConversation(id: string): Promise<{ projectId: string; conversationId: string }>;
   loadAutomations(): Promise<AutomationTaskRecord[]>;
+  /** 用当前默认对话模型生成可编辑草稿，不创建自动化。 */
+  generateAutomationDraft(input: AutomationDraftGenerationInput, signal?: AbortSignal): Promise<AutomationDraftGenerationResult>;
   createAutomation(input: AutomationTaskInput): Promise<AutomationTaskRecord>;
   updateAutomation(automationId: string, expectedRevision: number, input: Partial<AutomationTaskInput>): Promise<AutomationTaskRecord>;
   runAutomation(automationId: string): Promise<AutomationRunRecord[]>;
@@ -26,6 +28,7 @@ export function createAutomationApiClient(transport: LocalApiTransport): Automat
     loadAutomationConversation: (id) => transport.request<AutomationConversation | null>('/api/automations/conversations/' + encodeURIComponent(id)),
     openAutomationConversation: (id) => automationRequest(transport, '/api/automations/' + encodeURIComponent(id) + '/conversation', 'POST', {}),
     loadAutomations: async () => (await transport.request<{ items: AutomationTaskRecord[] }>('/api/automations')).items,
+    generateAutomationDraft: (input, signal) => transport.request('/api/automations/generate', { ...jsonRequest('POST', input), ...(signal ? { signal } : {}) }),
     createAutomation: (input) => automationRequest(transport, '/api/automations', 'POST', input),
     updateAutomation: (automationId, expectedRevision, input) => automationRequest(transport, `/api/automations/${encodeURIComponent(automationId)}`, 'PATCH', { ...input, expectedRevision }),
     runAutomation: async (automationId) => (await automationRequest<{ items: AutomationRunRecord[] }>(transport, `/api/automations/${encodeURIComponent(automationId)}/run`, 'POST', {})).items,

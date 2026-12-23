@@ -169,9 +169,10 @@ export function resolveCommandInvocation(shell: CommandShell, script: string, so
 }
 
 /** 交互终端采用对应解释器的参数，不把 Unix 登录参数传给 PowerShell。 */
-export function resolveInteractiveShell(settings: { path: string | null; login: boolean }, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
-  /** Windows 默认使用系统 PowerShell；用户已保存的路径始终优先。 */
-  const command = settings.path || (process.platform === 'win32' ? windowsSystemShell('powershell', env) : env.SHELL?.trim() || userInfo().shell || '/bin/sh');
+export function resolveInteractiveShell(settings: { path: string | null; login: boolean; windowsShell?: 'powershell' | 'cmd' }, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
+  /** Windows 按设置选择系统 PowerShell 或 cmd；用户已保存的路径始终优先。 */
+  const windowsShell = settings.windowsShell === 'cmd' ? 'cmd' : 'powershell';
+  const command = settings.path || (process.platform === 'win32' ? windowsSystemShell(windowsShell, env) : env.SHELL?.trim() || userInfo().shell || '/bin/sh');
   if (/(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/iu.test(command)) return { command, args: ['-NoLogo', '-NoExit'] };
   if (/(?:^|[\\/])cmd(?:\.exe)?$/iu.test(command)) return { command, args: ['/d', '/k'] };
   return { command, args: settings.login ? ['-l', '-i'] : ['-i'] };

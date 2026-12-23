@@ -69,6 +69,11 @@ export function prepareDoubaoAccountHome(dataRoot: string, accountId: string): s
   if (!safeAccountId(accountId)) throw new Error('非法豆包账号标识。');
   const home = doubaoAccountHome(dataRoot, accountId);
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (process.platform === 'win32') {
+    // 豆包 CLI 只在已存在的 AppData 子目录内创建数据目录，不会递归补齐父级。
+    mkdirSync(join(home, 'AppData', 'Roaming'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(home, 'AppData', 'Local'), { recursive: true, mode: 0o700 });
+  }
   return home;
 }
 

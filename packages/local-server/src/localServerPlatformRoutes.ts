@@ -26,6 +26,7 @@ import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { TaskWorkPlanningRepository, TaskWorkReviewRepository, TaskWorkDeploymentRepository } from '@astra/storage';
 import { hasDatabaseUriPassword } from './projectCore.js';
 import { createAutomationSessions } from './automationSessions.js';
+import { buildAutomationDraftPrompt, createAutomationDraftError, parseAutomationDraftOutput } from './automationDraftGeneration.js';
 import { createAutomationConversationDispatch } from './automationConversationDispatch.js';
 import { createAutomationNotificationService } from './automationNotificationService.js';
 import { probeCodexConversation } from './codexConnectionDiagnostic.js';
@@ -2039,6 +2040,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     commandCenter,
     runtimeManager: aiRuntimeManager,
     stopCommands: executionHostStopCommands,
+    settings,
     redactSensitiveText,
     publish: publishNativeConversationEvent,
     save: () => db.save(),
@@ -4335,6 +4337,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     publish: publishNativeConversationEvent,
     readOnly: Boolean(readOnlyValidation),
   });
+  /** 自动化草稿生成复用独立文本进程，不占用主会话或提交说明的临时线程。 */
+  const automationDraftCodexPool = createCodexTextPool();
+  server.addHook('onClose', () => automationDraftCodexPool.close());
   registerAutomationRoutes({
     ensureConversation: automationSessions.ensure,
     server,
@@ -4343,6 +4348,70 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     db,
     notifications: automationNotifications,
     ensureTemporaryWorkspace: ensureAutomationTemporaryWorkspace,
+    generateDraft: async (input, signal) => {
+      if (readOnlyValidation) throw createAutomationDraftError('只读验收模式不能调用模型生成自动化配置。', 403, 'ASTRA_AUTOMATION_DRAFT_READ_ONLY');
+      /** 使用当前默认对话模型，不新增独立模型配置；只从支持独立文本生成的来源中选择。 */
+      const snapshot = await conversationCapabilityQueries.readDigitalEmployee();
+      const codeBuddyDriver = settings.getJson('codebuddy.enabled') === true ? codeBuddyNativeCoordinator.antigravityDriver : null;
+      const usable = snapshot.models.filter((model) => {
+        if (model.available === false) return false;
+        if (model.sourceId === 'codex') return codexNativeEnabled;
+        if (model.sourceId === 'codebuddy') return Boolean(codeBuddyDriver);
+        return model.agentKind === 'pi' && model.protocolFamily !== 'openai_images';
+      });
+      const preferred = snapshot.preferredModel
+        ? usable.find(
+            (model) =>
+              model.id === snapshot.preferredModel ||
+              (model.sourceId === 'codex' ? model.model === snapshot.preferredModel || modelRef('codex', model.model) === snapshot.preferredModel : modelRef(model.sourceId, model.model) === snapshot.preferredModel),
+          )
+        : undefined;
+      const selected = preferred ?? usable[0];
+      if (!selected) throw createAutomationDraftError('当前没有可用的对话模型，请先在设置中配置并启用模型。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+      const generatedAt = new Date(now());
+      const { system, prompt } = buildAutomationDraftPrompt(input, generatedAt);
+      let text: string;
+      let label: string;
+      if (selected.sourceId === 'codex') {
+        const result = await automationDraftCodexPool.generate(
+          { modelRef: modelRef('codex', selected.model), system, prompt },
+          {
+            commandPath: currentCodexRuntimeCommandPath(),
+            codexHome: options.codexHome ?? dataLayout.codexHome,
+            ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}),
+            timeoutMs: 60_000,
+            stopOnRetry: true,
+            signal,
+          },
+        );
+        text = result.text;
+        label = `Codex · ${selected.displayName || selected.model}`;
+      } else if (selected.sourceId === 'codebuddy') {
+        if (!codeBuddyDriver) throw createAutomationDraftError('CodeBuddy 尚未接入，请先在设置中完成登录。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+        text = await codeBuddyDriver.generateCodeBuddyText({ model: selected.model, system, prepare: async () => ({ prompt, images: [] }), signal });
+        label = `CodeBuddy · ${selected.displayName || selected.model}`;
+      } else {
+        const connections = await (modelConnections as import('./modelConnectionService.js').ModelConnectionService).loadRuntimeConnections(selected.id);
+        const connection = connections.find((entry) => entry.id === selected.sourceId && entry.enabled && entry.apiKey);
+        const definition = connection?.models.find((entry) => entry.enabled && modelRef(connection.id, entry.id) === selected.id);
+        if (!connection?.apiKey || !definition) throw createAutomationDraftError('所选对话模型不可用，请检查模型连接设置后重试。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+        const effort = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].find((value) => definition.capability.reasoning.options.some((option) => option.id === value));
+        text = await generateConfiguredModelText({
+          connection,
+          model: definition,
+          apiKey: connection.apiKey,
+          system,
+          text: prompt,
+          ...(effort ? { effort } : {}),
+          maxTokens: Math.min(definition.maxTokens, 8192),
+          maxRetries: 0,
+          timeoutMs: 60_000,
+          signal,
+        });
+        label = `${connection.name || selected.sourceName} · ${definition.displayName || definition.id}`;
+      }
+      return { draft: parseAutomationDraftOutput(text, input, generatedAt), model: label };
+    },
     kick: () => automationScheduler?.kick(),
     now: automationNow,
   });

@@ -9,6 +9,8 @@ export * from './taskSchedule.js';
 export * from './automationNotifications.js';
 /** 自动化表单、配置存储和调度器共用时间转换与校验。 */
 export * from './automationTime.js';
+/** 自动化新建表单的 AI 生成草稿契约。 */
+export * from './automationDraft.js';
 /** 桌面视图与原生状态提示共用 24 小时时钟。 */
 export * from './dateTimeFormat.js';
 export * from './notifications.js';

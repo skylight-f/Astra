@@ -1,10 +1,12 @@
 import { automationSessionId } from '@astra/storage';
 import type { AutomationRunRepository, AutomationTaskRepository, CreateAutomationTaskInput, UpdateAutomationTaskInput, AstraDatabasePort } from '@astra/storage';
 import { automationEventTaskMissing, parseAutomationWeekdays } from '@astra/shared';
+import type { AutomationDraftGenerationInput, AutomationDraftGenerationResult } from '@astra/shared';
 import type { AutomationNotificationService } from './automationNotificationService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AutomationMutationApplication, type AutomationMutationResult } from './automationMutationApplication.js';
 import { computeNextRun } from './automationScheduler.js';
+import { isAutomationDraftError, parseAutomationDraftRequest } from './automationDraftGeneration.js';
 
 export interface RegisterAutomationRoutesOptions {
   server: FastifyInstance;
@@ -16,6 +18,8 @@ export interface RegisterAutomationRoutesOptions {
   /** 无项目触发在写运行前按需创建托管工作区。 */
   ensureTemporaryWorkspace(runIdentity: string): { id: string };
   ensureConversation(id: string): { conversationId: string; projectId: string };
+  /** 使用当前默认对话模型生成可编辑的自动化草稿，不写入配置。 */
+  generateDraft?: (input: AutomationDraftGenerationInput, signal: AbortSignal) => Promise<AutomationDraftGenerationResult>;
   kick(): void;
   now(): string;
 }
@@ -83,6 +87,26 @@ export function registerAutomationRoutes(options: RegisterAutomationRoutesOption
         body: options.ensureConversation(id),
       };
     });
+  });
+
+  server.post('/api/automations/generate', async (request: FastifyRequest<{ Body: unknown }>, reply) => {
+    if (!options.generateDraft) return reply.code(503).send({ error: 'ASTRA_AUTOMATION_DRAFT_UNAVAILABLE', message: '当前环境暂不支持 AI 生成自动化。' });
+    const controller = new AbortController();
+    /** 页面关闭或取消生成时同步中止模型请求，不写入任何自动化配置。 */
+    const disconnect = () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    reply.raw.once('close', disconnect);
+    try {
+      const input = parseAutomationDraftRequest(request.body);
+      return await options.generateDraft(input, controller.signal);
+    } catch (error) {
+      if (isAutomationDraftError(error)) return reply.code(error.statusCode).send({ error: error.code, message: error.message });
+      if (controller.signal.aborted) return reply.code(504).send({ error: 'ASTRA_AUTOMATION_DRAFT_TIMEOUT', message: 'AI 生成自动化配置已取消或超时，请重试。' });
+      return reply.code(502).send({ error: 'ASTRA_AUTOMATION_DRAFT_FAILED', message: 'AI 生成自动化配置失败，请检查模型连接后重试。' });
+    } finally {
+      reply.raw.off('close', disconnect);
+    }
   });
 
   server.post('/api/automations', async (request: FastifyRequest<{ Body: CreateAutomationTaskInput }>, reply) => {

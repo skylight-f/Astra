@@ -18,6 +18,8 @@ export interface RuntimeSettingsSnapshot {
   shell: {
     path: string | null;
     login: boolean;
+    /** Windows 新终端使用的系统解释器；未设置时保持 PowerShell。 */
+    windowsShell?: 'powershell' | 'cmd';
   };
   executionTimeoutSeconds: number;
   logRetentionDays: number;

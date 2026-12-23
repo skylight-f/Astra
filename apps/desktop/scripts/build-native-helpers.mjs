@@ -101,6 +101,7 @@ async function buildMacHelpers() {
   for (const [source, name, frameworks] of swiftHelpers) {
     await buildMacHelper(source, name, ['swiftc', '-parse-as-library', '-O', ...frameworks.flatMap((framework) => ['-framework', framework]), '-target', `${architecture}-apple-macos13.0`]);
   }
+  await buildMacHelper('NetworkCoreGuardian.m', 'AstraNetworkCoreGuardian', ['clang', '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-arch', architecture, '-mmacosx-version-min=13.0', '-framework', 'Foundation']);
   await buildRustHelpers();
 
   async function buildMacHelper(sourceName, name, args, headerHash) {

@@ -6,7 +6,6 @@
   const protocol = 'astra-network-v1';
   const methods = new Set([
     'getState',
-    'getVpnStatus',
     'loadSubscription',
     'refreshSubscription',
     'renameSubscription',
@@ -27,12 +26,10 @@
   const $ = (id) => document.getElementById(id);
   const copy = {
     'zh-CN': {
-      title: '网络',
-      subtitle: '企业网络由系统管理；外网代理仅在本机受控范围内运行。',
+      title: '本机网络代理',
+      experimental: '实验版',
+      subtitle: '仅本机 HTTP/SOCKS 代理，其他应用须手动配置；不自动启动，不接管系统代理、TUN 或企业 VPN。',
       refresh: '刷新状态',
-      vpnTitle: '企业 VPN',
-      vpnSubtitle: '由 IT 或系统应用配置，插件仅读取状态。',
-      vpnLimit: '不连接或断开 VPN、不修改路由；Cisco Secure Client 等企业客户端由 IT 管理，不读取凭据或控制连接。',
       proxyTitle: '外网本机代理',
       proxySubtitle: '只运行固定回环地址上的代理服务，不修改系统代理。',
       selectedNode: '所选节点',
@@ -75,7 +72,7 @@
       portSettingsHelp: '仅使用 127.0.0.1，保存端口后需停止并重新启动；不会修改系统代理。',
       savePort: '保存端口',
       rulesTitle: '分流规则',
-      rulesHelp: '企业地址优先拒绝，IT VPN 由系统管理；只有明确匹配的公网域名可以使用此代理，其他请求默认拒绝。',
+      rulesHelp: '显式企业域名与命中企业网段的字面 IP 优先拒绝，未匹配请求默认拒绝。本插件不是企业隔离方案：无法判断上游 DNS 是否将已放行域名解析为企业地址。只放行明确公开且获准的目标，不使用包含企业 DNS 或私有服务的混合域名后缀。',
       enterpriseDomains: '企业域名',
       enterpriseCidrs: '企业网段',
       publicDomains: '公网域名',
@@ -90,16 +87,12 @@
       explainHelp: '按已保存规则在本机解释域名或 IP，不执行 DNS 或网络请求；不是连通性测试。',
       explain: '查看命中',
       scopeTitle: '使用范围',
-      scopeText: '仅本机回环代理，不提供系统全局开关。订阅与规则由宿主管理，所见持久状态以宿主恢复结果为准。遵守企业安全政策。',
+      scopeText: '仅本机回环代理，不提供系统代理、TUN 或 VPN 控制。订阅与规则由宿主管理，所见持久状态以宿主恢复结果为准。遵守企业安全政策。',
       connecting: '正在连接 Astra 宿主…',
       disconnected: '未连接 Astra 宿主，请在 Astra 内打开并刷新。',
       readyDemo: '演示模式 · 离线样例，不使用真实订阅',
       waiting: '待查询',
-      waitingHost: '等待宿主返回状态。',
       stateUnverified: '状态未确认',
-      managed: '系统管理',
-      unavailable: '状态不可用',
-      vpnReadFailed: '暂时无法读取企业 VPN 状态。',
       idle: '未启动',
       ready: '已就绪',
       starting: '启动中',
@@ -107,7 +100,8 @@
       stopping: '停止中',
       error: '运行异常',
       noNodes: '暂无节点',
-      noSubscriptions: '暂无订阅。可导入 HTTPS 地址，或加载离线演示。',
+      noSubscriptions: '暂无订阅。可导入 HTTPS 地址。',
+      noDemoSubscriptions: '暂无订阅。可加载离线演示。',
       operationBusy: '正在处理，请稍候…',
       badUrl: '请输入有效的 HTTPS 订阅地址。',
       badPort: '请输入 1024–65535 的整数端口。',
@@ -169,12 +163,10 @@
       demoNodeWarning: '该演示节点不代表真实连接。',
     },
     'en-US': {
-      title: 'Network',
-      subtitle: 'Enterprise networking is system-managed; the external proxy runs locally within its configured scope.',
+      title: 'Local network proxy',
+      experimental: 'Experimental',
+      subtitle: 'Local HTTP/SOCKS only. Other apps require manual configuration. No automatic startup or takeover of the system proxy, TUN, or enterprise VPN.',
       refresh: 'Refresh status',
-      vpnTitle: 'Enterprise VPN',
-      vpnSubtitle: 'Configured by IT or system apps. Status is read-only.',
-      vpnLimit: 'Does not connect or disconnect VPN or change routes. IT manages clients such as Cisco Secure Client; no credential access or connection control.',
       proxyTitle: 'Local external proxy',
       proxySubtitle: 'Local loopback proxy only; no system proxy changes.',
       selectedNode: 'Selected node',
@@ -217,7 +209,8 @@
       portSettingsHelp: 'Loopback 127.0.0.1 only. A changed port requires stop and start; no system proxy changes.',
       savePort: 'Save port',
       rulesTitle: 'Routing rules',
-      rulesHelp: 'Enterprise addresses are rejected first; IT VPN stays system-managed. Only explicitly matched public domains may use this proxy. Other requests are denied by default.',
+      rulesHelp:
+        'Explicit enterprise domains and literal IPs matching enterprise ranges are rejected first. Unmatched requests are denied. This is not enterprise network isolation: it cannot determine whether upstream DNS resolves an allowed domain to an enterprise address. Allow only explicitly public, authorized destinations; never allow mixed suffixes containing enterprise DNS or private services.',
       enterpriseDomains: 'Enterprise domains',
       enterpriseCidrs: 'Enterprise ranges',
       publicDomains: 'Public domains',
@@ -232,16 +225,12 @@
       explainHelp: 'Explain a domain or IP against saved rules locally, without DNS or network requests. This is not a connectivity test.',
       explain: 'Explain match',
       scopeTitle: 'Scope',
-      scopeText: 'Loopback proxy only; no system-wide controls. The host manages subscriptions and rules; restored host state is authoritative. Follow enterprise security policies.',
+      scopeText: 'Loopback proxy only; no system proxy, TUN or VPN control. The host manages subscriptions and rules; restored host state is authoritative. Follow enterprise security policies.',
       connecting: 'Connecting to Astra host…',
       disconnected: 'Not connected. Open the plugin within Astra and refresh.',
       readyDemo: 'Demo mode · Offline fixtures, no real subscriptions',
       waiting: 'Not checked',
-      waitingHost: 'Waiting for host status.',
       stateUnverified: 'Status unconfirmed',
-      managed: 'System managed',
-      unavailable: 'Status unavailable',
-      vpnReadFailed: 'Enterprise VPN status is temporarily unavailable.',
       idle: 'Stopped',
       ready: 'Ready',
       starting: 'Starting',
@@ -249,7 +238,8 @@
       stopping: 'Stopping',
       error: 'Error',
       noNodes: 'No nodes',
-      noSubscriptions: 'No subscriptions. Import an HTTPS URL or load an offline example.',
+      noSubscriptions: 'No subscriptions. Import an HTTPS URL.',
+      noDemoSubscriptions: 'No subscriptions. Load an offline example.',
       operationBusy: 'Working…',
       badUrl: 'Enter a valid HTTPS subscription URL.',
       badPort: 'Enter an integer port from 1024–65535.',
@@ -317,8 +307,6 @@
     state = null,
     stateVerified = false,
     stateReadVersion = 0,
-    vpn = null,
-    vpnFailed = false,
     busy = false,
     rulesDirty = false,
     ruleSnapshot = null,
@@ -471,7 +459,7 @@
     list.replaceChildren();
     const subscriptions = state?.subscriptions ?? [];
     if (!subscriptions.length) {
-      list.append(element('p', t('noSubscriptions'), 'hint'));
+      list.append(element('p', t(demo ? 'noDemoSubscriptions' : 'noSubscriptions'), 'hint'));
       return;
     }
     for (const sub of subscriptions) {
@@ -731,17 +719,7 @@
     for (const e of document.querySelectorAll('nav.tabs,[aria-label="Network configuration"]')) e.setAttribute('aria-label', t('ariaSettings'));
     $('explain-target').setAttribute('aria-label', t('explainTitle'));
     $('demo-subscription').hidden = !demo;
-    if (!ready) {
-      setBadge('proxy-status', t('waiting'));
-      setBadge('vpn-status', t('waiting'));
-      $('vpn-message').textContent = t('waitingHost');
-    } else if (vpn) {
-      setBadge('vpn-status', t(vpn.status), vpn.status === 'managed' ? 'success' : 'neutral');
-      $('vpn-message').textContent = safeText(vpn.message) || t(vpn.status);
-    } else {
-      setBadge('vpn-status', t(vpnFailed ? 'unavailable' : 'waiting'));
-      $('vpn-message').textContent = t(vpnFailed ? 'vpnReadFailed' : 'waitingHost');
-    }
+    if (!ready) setBadge('proxy-status', t('waiting'));
     const phase = state?.phase;
     if (phase) setBadge('proxy-status', t(phase), phase === 'running' ? 'success' : phase === 'error' ? 'error' : ['starting', 'stopping'].includes(phase) ? 'active' : 'neutral');
     if (ready && !stateVerified) setBadge('proxy-status', t('stateUnverified'), 'warning');
@@ -800,18 +778,6 @@
       render();
       scheduleTransition();
     }
-  }
-  async function refreshVpn() {
-    try {
-      const value = await request('getVpnStatus');
-      if (!isRecord(value) || !['managed', 'unavailable'].includes(value.status) || typeof value.message !== 'string') throw new Error(t('vpnReadFailed'));
-      vpn = value;
-      vpnFailed = false;
-    } catch {
-      vpn = null;
-      vpnFailed = true;
-    }
-    render();
   }
   async function run(action, input, successKey) {
     if (!ready || busy) return false;
@@ -878,7 +844,7 @@
       window.clearTimeout(helloTimer);
       setConnection(demo ? 'readyDemo' : 'ready');
       render();
-      if (first) void Promise.all([refreshState(), refreshVpn()]);
+      if (first) void refreshState();
       return;
     }
     if (message.type !== 'response' || !Number.isSafeInteger(message.id) || message.id < 1 || typeof message.ok !== 'boolean') return;
@@ -895,7 +861,7 @@
       hello();
       return;
     }
-    void Promise.all([refreshState(), refreshVpn()]);
+    void refreshState();
   });
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
   function submitSubscription() {

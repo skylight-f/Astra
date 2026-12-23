@@ -320,11 +320,15 @@ textarea::placeholder {
 }
 
 /* 三个管理面板复用设置页的紧凑分组列表，运行状态保留在上方。 */
-.vpn-card {
-  gap: 7px;
-}
-.vpn-card .card-heading {
-  padding-bottom: 6px;
+.experimental-badge {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  font-size: 11px;
+  font-weight: 600;
 }
 .runtime-summary {
   display: grid;

@@ -225,8 +225,8 @@ export function ExtensionsWorkspace(props: {
     settingsItems.push({
       id: 'official:network',
       label: zh ? 'Astra 网络管理' : 'Astra Network Management',
-      description: zh ? '管理本机代理、订阅和分流；企业 VPN 由系统管理。' : 'Manage local proxies, subscriptions, and routing. Enterprise VPN remains system-managed.',
-      metadata: netState.version ?? '',
+      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流规则（实验版），其他应用须手动配置代理。' : 'Experimental local HTTP/SOCKS proxy, subscriptions and routing. Other apps require manual proxy configuration.',
+      metadata: [netState.version, zh ? '实验版' : 'Experimental'].filter(Boolean).join(' · '),
       status: netState.broken ? invalid : officialNetworkEntry(netState) ? enabled : disabled,
       tone: netState.broken ? 'warning' : officialNetworkEntry(netState) ? 'enabled' : 'disabled',
       configurable: true,
@@ -870,6 +870,13 @@ function MarketplaceCatalog(props: {
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
       {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} /> : null}
+      {!props.active && props.network.error ? (
+        <p role="alert" className="skills-inline-error">
+          {props.zh ? '暂时无法读取官方网络实验插件状态。' : 'Could not read the official experimental network extension status.'}
+        </p>
+      ) : !props.active && props.network.state && !props.network.state.supported ? (
+        <p className="skills-inline-note">{props.zh ? '网络实验插件目前仅支持 Apple 芯片 Mac 的可运行宿主。' : 'The experimental network extension is currently available only on supported Apple silicon Mac hosts.'}</p>
+      ) : null}
       {!officialWorkbench && !props.network.state?.supported && props.marketplaces.length === 0 ? (
         <div className="skills-empty-state">{props.zh ? '尚未添加来源。添加一个插件市场后，即可选择插件安装。' : 'No sources yet. Add a marketplace to browse its plugins.'}</div>
       ) : null}

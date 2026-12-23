@@ -4380,6 +4380,7 @@ async function initializeApplication(): Promise<void> {
     () => ![...unsavedChangeKeysByWindow.values()].some((keys) => keys.has('project-source')),
   );
   officialNetworkExtension = registerOfficialNetworkExtension({
+    coreHelper: nativeDesktopHelperPath('AstraNetworkCoreGuardian'),
     isTrusted: (window) => windows.has(window),
     readOnly: () => Boolean(readOnlyValidationDescriptor),
     keychain: () => createPlatformSecretStore({ service: activeDesktopKeychainService(), dataRootPath: activeAstraDataLayout().root }),

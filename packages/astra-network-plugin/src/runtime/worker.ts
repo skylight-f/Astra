@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fetchNetworkSubscription, parseNetworkSubscriptionWithStats, prepareNetworkRules, resolveNetworkNode, validateNetworkNodes, explainNetworkRule, sameNetworkNodeConfiguration, type NetworkNode } from './policy.js';
 import { probeNetworkConnection } from './probe.js';
+import { createNetworkCoreLeaseChannel } from './coreLease.js';
 import { NetworkRuntimeError, readNetworkCoreOptions, startNetworkCore, stopPendingNetworkCores, type NetworkCoreOptions, type RunningNetworkCore } from './supervisor.js';
 
 type Phase = 'idle' | 'ready' | 'starting' | 'running' | 'stopping' | 'error';
@@ -19,6 +20,7 @@ interface PrivateParent {
 const parent = (process as NodeJS.Process & { parentPort?: PrivateParent }).parentPort;
 if (!parent) throw new Error('网络插件只允许在专用后台进程运行。');
 const channel = parent;
+const coreLeases = createNetworkCoreLeaseChannel(channel);
 const methods = new Set([
   'getState',
   'initializeProfile',
@@ -295,7 +297,7 @@ async function diagnose() {
   }
 }
 async function importSubscription(value: string, signal: AbortSignal) {
-  const text = options?.demo ? (value === subscriptionDemoUrl ? subscriptionDemoYaml : 'proxies: [') : await fetchNetworkSubscription(value, signal);
+  const text = options?.demo ? (value === subscriptionDemoUrl ? subscriptionDemoYaml : 'proxies: [') : await fetchNetworkSubscription(value, signal, profile.rules);
   signal.throwIfAborted();
   const stats = parseNetworkSubscriptionWithStats(text);
   if (!stats.nodes.length) throw new NetworkRuntimeError('订阅未提供可用节点，旧节点未变更。');
@@ -305,14 +307,14 @@ async function preparedDesired(signal: AbortSignal): Promise<ActiveConfiguration
   const selection = selected();
   if (!selection) throw new NetworkRuntimeError('请先读取订阅并选择有效节点。');
   if (options?.demo && selection.subscriptionId !== 'demo') throw new NetworkRuntimeError('订阅演示节点只用于导入；本机演示请先选择合成示例。');
-  const proxy = options?.demo ? selection.node.config : await abortable(resolveNetworkNode(selection.node), signal);
+  const proxy = options?.demo ? selection.node.config : await abortable(resolveNetworkNode(selection.node, profile.rules), signal);
   signal.throwIfAborted();
   return { selection, rules: { ...profile.rules }, port: profile.listenPort, proxy, compiled: prepareNetworkRules(profile.rules).rules };
 }
 let coreEpoch = 0;
 async function launch(config: ActiveConfiguration, signal: AbortSignal) {
   const generation = ++coreEpoch;
-  const core = await startNetworkCore(options!, config.proxy, config.compiled, config.port, signal, () => {
+  const core = await startNetworkCore(options!, coreLeases.launch, config.proxy, config.compiled, config.port, signal, () => {
     if (coreEpoch === generation && phase === 'running') {
       markError('网络核心已退出，代理不可用。');
       applied = undefined;
@@ -527,6 +529,7 @@ function send(request: Request, ok: boolean, value: unknown) {
 channel.on('message', ({ data }) => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return;
   const message = data as Record<string, unknown>;
+  if (coreLeases.receive(message)) return;
   if (message.type === 'profile-save-result') {
     if (typeof message.id === 'number' && typeof message.ok === 'boolean') pendingSaves.get(message.id)?.(message.ok);
     return;

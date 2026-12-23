@@ -1,15 +1,15 @@
 import { app, BrowserWindow, ipcMain, protocol } from 'electron';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { distributionVersion } from './desktopDistribution.js';
 import {
   downloadNetworkArtifact,
   networkCatalogUrl,
   networkExtensionScheme,
   openNetworkBundle,
+  openNetworkCore,
   readNetworkFile,
   verifyNetworkBytes,
   verifyNetworkRelease,
@@ -24,15 +24,28 @@ import workbenchTrust from './workbenchRelease.json' with { type: 'json' };
 
 const fileTypes = { 'index.html': 'text/html; charset=utf-8', 'plugin.css': 'text/css; charset=utf-8', 'plugin.js': 'text/javascript; charset=utf-8' } as const;
 const recordLimit = 96 * 1024;
-/** 正式市场独立发行闸：本宿主版本仅交付签名桥。必须另行审查发布资产、许可与异常退出回收后改源码开放。 */
-const officialNetworkReleaseOpen = false;
-const legacyActions = new Set(['getState', 'getVpnStatus', 'loadSubscription', 'loadExample', 'setRules', 'selectNode', 'start', 'stop', 'diagnose']);
-const profileActions = new Set(['refreshSubscription', 'renameSubscription', 'deleteSubscription', 'setPort', 'apply', 'explainRule', 'testConnection']);
-const actionNames = new Set([...legacyActions, ...profileActions]);
+/** 仅 Apple Silicon 的包支持签名实验通道；不会开放正式市场的稳定版目录。 */
+const experimentalArch = 'arm64';
+const actionNames = new Set([
+  'getState',
+  'loadSubscription',
+  'loadExample',
+  'setRules',
+  'selectNode',
+  'start',
+  'stop',
+  'diagnose',
+  'refreshSubscription',
+  'renameSubscription',
+  'deleteSubscription',
+  'setPort',
+  'apply',
+  'explainRule',
+  'testConnection',
+]);
 type Installed = { release: OfficialNetworkRelease; assets: NetworkAssets; folder: string; index: Buffer; enabled: boolean };
 type Candidate = { index: Buffer; release: OfficialNetworkRelease };
 type Worker = Awaited<ReturnType<typeof launchNetworkExtensionWorker>>;
-const exec = promisify(execFile);
 
 function inside(parent: string, child: string): boolean {
   const part = relative(parent, child);
@@ -89,8 +102,34 @@ function inputFor(action: string, input: unknown): unknown {
   return { id: field('id', 120) };
 }
 
+/** 只读检查属于本插件的崩溃标记，不扫描系统进程，不猜 PID。 */
+async function hasUnconfirmedCore(root: string): Promise<boolean> {
+  const list = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const running of list) {
+    if (!running.isDirectory() || !/^\.running-[A-Za-z0-9]+$/u.test(running.name)) continue;
+    const run = join(root, running.name);
+    const entries = await readdir(run, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const core of entries) {
+      if (!core.isDirectory() || !/^core-[A-Za-z0-9]+$/u.test(core.name)) continue;
+      try {
+        await lstat(join(run, core.name, '.guardian-live'));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+  }
+  return false;
+}
+
 /** 只有已信任的顶层窗口可以调用权限边界；沙盒插件只用带来源检查的渲染器消息桥。 */
-export function registerOfficialNetworkExtension(options: { isTrusted(window: BrowserWindow): boolean; readOnly(): boolean; keychain(): SecretStore }) {
+export function registerOfficialNetworkExtension(options: { isTrusted(window: BrowserWindow): boolean; readOnly(): boolean; keychain(): SecretStore; coreHelper: string }) {
   const arch: NetworkArchitecture | null = process.platform === 'darwin' && (process.arch === 'arm64' || process.arch === 'x64') ? process.arch : null;
   const root = join(app.getPath('userData'), 'official-network-extension');
   const pointer = join(root, 'installation.json');
@@ -100,6 +139,8 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
   let test: Awaited<ReturnType<typeof demoConfig>> = null;
   let profile: ReturnType<typeof createNetworkExtensionProfile> | undefined;
   let broken = false;
+  let helperAvailable = false;
+  let runtimeUncertain = false;
   let accepted: Candidate | undefined;
   let endpoint: string | undefined;
   let starting: Promise<Worker> | undefined;
@@ -108,17 +149,18 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
   let quitting = false;
 
   // 隔离演示的信任根必须已经由 demoConfig 校验，正式版不存在环境变量绕过。
-  const releaseAvailable = () => officialNetworkReleaseOpen || Boolean(test);
+  const releaseAvailable = () => helperAvailable && (arch === experimentalArch || Boolean(test));
   const activate = () => {
-    endpoint = releaseAvailable() && installation?.enabled ? `${networkExtensionScheme}://${randomUUID()}/index.html` : undefined;
+    endpoint = releaseAvailable() && !runtimeUncertain && installation?.enabled ? `${networkExtensionScheme}://${randomUUID()}/index.html` : undefined;
   };
   const publicState = () => ({
     supported: Boolean(arch) && !options.readOnly() && releaseAvailable(),
     demo: Boolean(test),
+    ...(releaseAvailable() ? { channel: 'experimental' as const } : {}),
     version: installation?.release.version,
     enabled: installation?.enabled ?? false,
     entry: endpoint,
-    broken,
+    broken: broken || runtimeUncertain,
   });
   function notify() {
     const state = publicState();
@@ -128,13 +170,24 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
   }
   function parseRelease(index: Uint8Array, online: boolean) {
     if (!arch) throw new Error('当前平台不支持网络插件。');
-    return verifyNetworkRelease(index, test?.key ?? workbenchTrust.publisher, { architecture: arch, hostVersion: distributionVersion, online });
+    return verifyNetworkRelease(index, test?.key ?? workbenchTrust.publisher, { architecture: arch, hostVersion: distributionVersion, online, demo: Boolean(test) });
   }
   async function initialize() {
     if (!arch || options.readOnly()) return;
     test = await demoConfig();
-    // 正式发行闸关闭时，在访问安装记录、磁盘配置和系统凭据之前结束初始化。
+    if (arch !== experimentalArch && !test) return;
+    const helperFile = await lstat(options.coreHelper).catch(() => undefined);
+    helperAvailable = Boolean(helperFile?.isFile() && (helperFile.mode & 0o111) !== 0);
     if (!releaseAvailable()) return;
+    // 刚重启时旧助手有短暂的回收窗口。最终仍存在标记就锁定运行，不删目录也不碰进程。
+    try {
+      if (await hasUnconfirmedCore(root)) {
+        await delay(2400);
+        runtimeUncertain = await hasUnconfirmedCore(root);
+      }
+    } catch {
+      runtimeUncertain = true;
+    }
     profile = createNetworkExtensionProfile({ root, demo: Boolean(test), keychain: options.keychain });
     let recorded = false;
     try {
@@ -162,7 +215,7 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     return initializing;
   }
   function assertEnabled(): Installed {
-    if (!releaseAvailable() || !installation?.enabled || !endpoint || quitting) throw new Error('当前未开放网络插件安装或运行。');
+    if (!releaseAvailable() || runtimeUncertain || !installation?.enabled || !endpoint || quitting) throw new Error('当前未开放网络插件安装或运行。');
     return installation;
   }
   async function writeStateFile(path: string, data: string | Buffer) {
@@ -182,7 +235,7 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     const index = test ? await readNetworkFile(join(test.fixtures, 'index.json'), 48 * 1024) : await downloadNetworkArtifact(networkCatalogUrl(arch));
     const release = parseRelease(index, true);
     candidates.set(window, { index, release });
-    return { version: release.version, sequence: release.sequence, bytes: release.artifact.bytes + release.core.bytes, coreVersion: test ? 'DEMO' : release.core.version };
+    return { version: release.version, sequence: release.sequence, bytes: release.artifact.bytes + release.core.compressedBytes, coreVersion: release.core.version, channel: release.channel };
   }
   async function install(window: BrowserWindow, sequence: unknown) {
     const candidate = candidates.get(window);
@@ -191,6 +244,7 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     const previousRelease = accepted?.release;
     if (
       broken ||
+      runtimeUncertain ||
       (previousRelease &&
         (release.sequence < previousRelease.sequence || (release.sequence === previousRelease.sequence && (release.artifact.sha256 !== previousRelease.artifact.sha256 || release.core.sha256 !== previousRelease.core.sha256))))
     ) {
@@ -198,8 +252,8 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     }
     const bundle = test ? await readNetworkFile(join(test.fixtures, 'plugin.astraplugin'), release.artifact.bytes) : await downloadNetworkArtifact(release.artifact.url, release.artifact.bytes);
     const assets = openNetworkBundle(bundle, release);
-    const core = test ? await readNetworkFile(join(test.fixtures, 'core'), release.core.bytes) : await downloadNetworkArtifact(release.core.url, release.core.bytes);
-    verifyNetworkBytes(core, release.core);
+    const compressed = test ? await readNetworkFile(join(test.fixtures, 'core.gz'), release.core.compressedBytes) : await downloadNetworkArtifact(release.core.url, release.core.compressedBytes);
+    const core = await openNetworkCore(compressed, release);
     await mkdir(root, { recursive: true, mode: 0o700 });
     if (!(await lstat(root)).isDirectory()) throw new Error('网络插件安装目录无效。');
     const folder = await mkdtemp(join(root, 'release-'));
@@ -225,6 +279,7 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     return publicState();
   }
   async function changeEnabled(action: 'enable' | 'disable' | 'remove') {
+    if (runtimeUncertain) throw new Error('不能确认上一代网络核心已停止，无法安全变更插件。');
     if (action !== 'enable') await closeWorker();
     if (action === 'remove') {
       // 以同一原子记录保留最近的签名，允许重装同一产物，不允许借正常卸载降级。
@@ -246,6 +301,12 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     notify();
     return publicState();
   }
+  function lockRuntime() {
+    if (runtimeUncertain) return;
+    runtimeUncertain = true;
+    activate();
+    notify();
+  }
   function worker() {
     const current = assertEnabled();
     if (!starting) {
@@ -260,7 +321,9 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
   }
   async function checkAndLaunch(record: Installed, epoch: number) {
     const coreFile = join(record.folder, 'core');
-    verifyNetworkBytes(await readNetworkFile(coreFile, record.release.core.bytes), record.release.core);
+    const verifyInstalledCore = async () => verifyNetworkBytes(await readNetworkFile(coreFile, record.release.core.bytes), record.release.core);
+    await verifyInstalledCore();
+    if (!profile) throw new Error('网络插件配置尚未就绪。');
     const folder = await mkdtemp(join(root, 'worker-'));
     const workerFile = join(folder, 'worker.cjs');
     try {
@@ -268,12 +331,15 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
       return await launchNetworkExtensionWorker({
         workerFile,
         coreFile,
-        coreSha256: record.release.core.sha256,
+        coreHelper: options.coreHelper,
+        verifyInstalledCore,
         root,
         demo: Boolean(test),
-        ...(record.release.apiVersion === 2 ? { profile } : {}),
-        onExit() {
+        profile,
+        onUnsafe: lockRuntime,
+        onExit(confirmed) {
           if (epoch === processEpoch) starting = undefined;
+          if (!confirmed) lockRuntime();
           void rm(folder, { recursive: true, force: true }).catch(() => undefined);
         },
       });
@@ -286,19 +352,6 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     const active = starting;
     if (active) await (await active.catch(() => undefined))?.close();
   }
-  async function vpnStatus() {
-    if (test) return { status: 'unavailable', message: '隔离演示：不读取机器上的企业 VPN 配置。' };
-    try {
-      // 仅查询 macOS 公示状态，不读取配置详情/凭据，不调用 connect 或 disconnect。
-      const { stdout } = await exec('/usr/sbin/scutil', ['--nc', 'list'], { timeout: 1600, maxBuffer: 50_000, windowsHide: true, env: { LANG: 'C' } });
-      if (/^\s*\*?\s*\(Connected\)/mu.test(stdout)) return { status: 'managed', message: 'macOS 报告有已连接的 VPN；不会判断企业认证或代为连接。' };
-      if (/\((?:Disconnected|Connecting|Disconnecting)\)/u.test(stdout)) return { status: 'managed', message: '未检测到已连接的系统 VPN。请通过 IT 提供的方式连接。' };
-    } catch {
-      // 非系统承载的 VPN 或策略限制可能使查询不可用；不探测目标网络作替代。
-    }
-    return { status: 'unavailable', message: '未能读取受管 VPN 状态，请在系统设置或企业客户端查看。' };
-  }
-
   protocol.handle(networkExtensionScheme, (request) => {
     const target = new URL(request.url);
     const entry = endpoint ? new URL(endpoint) : null;
@@ -317,12 +370,10 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
     if (busy) throw new Error('网络插件正在更新，请稍候。');
     if (action === 'discover') return discover(window);
     if (action === 'control') {
-      const current = assertEnabled();
+      assertEnabled();
       if (!input || typeof input !== 'object') throw new Error('网络插件请求无效。');
       const { entry, method, value } = input as Record<string, unknown>;
       if (!endpoint || entry !== endpoint || typeof method !== 'string' || !actionNames.has(method) || (method === 'loadExample' && !test)) throw new Error('此网络操作不受支持。');
-      if (method === 'getVpnStatus') return vpnStatus();
-      if (current.release.apiVersion !== 2 && !legacyActions.has(method)) throw new Error('请先更新网络插件，再使用此设置。');
       const safeInput = inputFor(method, value);
       return (await worker()).request(method, safeInput);
     }

@@ -1,11 +1,23 @@
 import { createHash, verify } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
 
 export const networkExtensionId = 'astra-network';
 export const networkExtensionScheme = 'astra-network-extension';
 export const networkAssetLimit = 8 * 1024 * 1024;
 const maxCoreBytes = 64 * 1024 * 1024;
+const maxCompressedCoreBytes = 32 * 1024 * 1024;
+const pinnedCore = {
+  url: 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz',
+  version: '1.19.35',
+  bytes: 56_733_090,
+  sha256: '059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05',
+  compressedBytes: 20_665_854,
+  compressedSha256: '82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7',
+} as const;
+const unpackCore = promisify(gunzip);
 const catalogLimit = 48 * 1024;
 const names = ['index.html', 'plugin.js', 'plugin.css', 'worker.cjs'] as const;
 export type NetworkArchitecture = 'arm64' | 'x64';
@@ -14,14 +26,15 @@ type Artifact = { url: string; sha256: string; bytes: number };
 export type OfficialNetworkRelease = {
   id: typeof networkExtensionId;
   version: string;
-  apiVersion: 1 | 2;
+  apiVersion: 3;
+  channel: 'experimental';
   minHostVersion: string;
   platform: 'darwin';
   arch: NetworkArchitecture;
   sequence: number;
   expiresAt: string;
   artifact: Artifact;
-  core: Artifact & { version: string; license: 'GPL-3.0-only' };
+  core: Artifact & { version: string; compressedBytes: number; compressedSha256: string; license: 'GPL-3.0-only' };
 };
 
 const officialReleaseRoot = 'https://github.com/skylight-f/AstraPlugins/releases/download/';
@@ -30,7 +43,7 @@ const sha = /^[a-f0-9]{64}$/u;
 const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/u;
 
 export function networkCatalogUrl(arch: NetworkArchitecture): string {
-  return `https://raw.githubusercontent.com/skylight-f/AstraPlugins/main/catalog/astra-network-darwin-${arch}.index.json`;
+  return `https://raw.githubusercontent.com/skylight-f/AstraPlugins/main/catalog/astra-network-experimental-darwin-${arch}.index.json`;
 }
 
 function check(condition: unknown): asserts condition {
@@ -65,7 +78,7 @@ function artifact(value: unknown, expected: string, limit: number): Artifact {
 }
 
 /** 只有独立官方目录签名和明确的平台、版本、产物身份都通过才接受。已装版本离线重新验签。 */
-export function verifyNetworkRelease(index: Uint8Array, key: string, options: { architecture: NetworkArchitecture; hostVersion: string; online: boolean }): OfficialNetworkRelease {
+export function verifyNetworkRelease(index: Uint8Array, key: string, options: { architecture: NetworkArchitecture; hostVersion: string; online: boolean; demo?: boolean }): OfficialNetworkRelease {
   check(index.length > 0 && index.length <= catalogLimit);
   const envelope = object(JSON.parse(Buffer.from(index).toString('utf8')));
   const payload = string(envelope.payload);
@@ -78,7 +91,7 @@ export function verifyNetworkRelease(index: Uint8Array, key: string, options: { 
   const pluginVersion = string(value.version);
   const minHostVersion = string(value.minHostVersion);
   const apiVersion = value.apiVersion;
-  check(value.id === networkExtensionId && (apiVersion === 1 || apiVersion === 2) && value.platform === 'darwin' && value.arch === options.architecture);
+  check(value.id === networkExtensionId && apiVersion === 3 && value.channel === 'experimental' && value.platform === 'darwin' && value.arch === options.architecture);
   check(version.test(pluginVersion) && version.test(minHostVersion) && compatible(options.hostVersion, minHostVersion));
   check(typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence) && value.sequence > 0);
   const expiresAt = string(value.expiresAt);
@@ -88,10 +101,20 @@ export function verifyNetworkRelease(index: Uint8Array, key: string, options: { 
   const coreVersion = string(coreInfo.version);
   check(/^v?\d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(coreVersion) && coreInfo.license === 'GPL-3.0-only');
   const prefix = `${officialReleaseRoot}astra-network-v${pluginVersion}/`;
+  const coreUrl = options.demo ? string(coreInfo.url) : pinnedCore.url;
+  const core = artifact(coreInfo, coreUrl, maxCoreBytes);
+  const { compressedBytes, compressedSha256 } = coreInfo;
+  check(typeof compressedBytes === 'number' && Number.isSafeInteger(compressedBytes) && compressedBytes > 0 && compressedBytes <= maxCompressedCoreBytes);
+  check(typeof compressedSha256 === 'string' && sha.test(compressedSha256));
+  if (!options.demo) {
+    check(options.architecture === 'arm64' && coreVersion.replace(/^v/u, '') === pinnedCore.version);
+    check(core.bytes === pinnedCore.bytes && core.sha256 === pinnedCore.sha256 && compressedBytes === pinnedCore.compressedBytes && compressedSha256 === pinnedCore.compressedSha256);
+  }
   return {
     id: networkExtensionId,
     version: pluginVersion,
     apiVersion,
+    channel: 'experimental',
     minHostVersion,
     platform: 'darwin',
     arch: options.architecture,
@@ -99,7 +122,9 @@ export function verifyNetworkRelease(index: Uint8Array, key: string, options: { 
     expiresAt,
     artifact: artifact(value.artifact, `${prefix}astra-network-${pluginVersion}-darwin-${options.architecture}.astraplugin`, networkAssetLimit),
     core: {
-      ...artifact(coreInfo, `${prefix}mihomo-v${coreVersion.replace(/^v/u, '')}-darwin-${options.architecture}`, maxCoreBytes),
+      ...core,
+      compressedBytes,
+      compressedSha256,
       version: coreVersion,
       license: 'GPL-3.0-only',
     },
@@ -110,13 +135,22 @@ export function verifyNetworkBytes(bytes: Uint8Array, expected: Artifact): void 
   check(bytes.length === expected.bytes && createHash('sha256').update(bytes).digest('hex') === expected.sha256);
 }
 
+/** 正式运行时从上游直接下载。签名绑定压缩和执行两份摘要；限量解压再核验 Mach-O。 */
+export async function openNetworkCore(compressed: Uint8Array, release: OfficialNetworkRelease): Promise<Buffer> {
+  verifyNetworkBytes(compressed, { ...release.core, bytes: release.core.compressedBytes, sha256: release.core.compressedSha256 });
+  const bytes = await unpackCore(compressed, { maxOutputLength: release.core.bytes });
+  verifyNetworkBytes(bytes, release.core);
+  check(['feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca'].includes(bytes.subarray(0, 4).toString('hex')));
+  return bytes;
+}
+
 export function openNetworkBundle(bytes: Uint8Array, release: OfficialNetworkRelease): NetworkAssets {
   verifyNetworkBytes(bytes, release.artifact);
   const bundle = object(JSON.parse(Buffer.from(bytes).toString('utf8')));
   const manifest = object(bundle.manifest);
   check(manifest.id === release.id && manifest.version === release.version && manifest.apiVersion === release.apiVersion && manifest.minHostVersion === release.minHostVersion);
   check(manifest.platform === release.platform && manifest.arch === release.arch && manifest.entry === 'index.html' && manifest.worker === 'worker.cjs');
-  check(JSON.stringify(manifest.capabilities) === '["proxy.local","vpn.status"]');
+  check(manifest.channel === release.channel && JSON.stringify(manifest.capabilities) === '["proxy.local"]');
   const files = object(bundle.files);
   check(Object.keys(files).length === names.length && names.every((name) => typeof files[name] === 'string' && files[name].length > 0));
   return Object.fromEntries(names.map((name) => [name, files[name]])) as NetworkAssets;

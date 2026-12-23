@@ -1,9 +1,10 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { isBuiltin, createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { build, version as esbuildVersion } from 'esbuild';
 
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -12,6 +13,15 @@ const require = createRequire(import.meta.url);
 const coreVersion = 'v1.19.35';
 const maxArtifactBytes = 8 * 1024 * 1024;
 const maxCoreBytes = 64 * 1024 * 1024;
+const maxCompressedBytes = 32 * 1024 * 1024;
+const officialCore = {
+  url: 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz',
+  bytes: 56733090,
+  sha256: '059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05',
+  compressedBytes: 20665854,
+  compressedSha256: '82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7',
+};
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function fail(message) {
   throw new Error(message);
@@ -50,13 +60,14 @@ async function assembleArtifact(arch) {
   const base = JSON.parse(await readFile(join(packageRoot, 'manifest.json'), 'utf8'));
   if (
     base.id !== 'astra-network' ||
-    base.version !== '0.1.1' ||
-    base.apiVersion !== 2 ||
-    base.minHostVersion !== '0.1.143' ||
+    base.version !== '0.1.2' ||
+    base.apiVersion !== 3 ||
+    base.minHostVersion !== '0.1.146' ||
     base.platform !== 'darwin' ||
+    base.channel !== 'experimental' ||
     base.entry !== 'index.html' ||
     base.worker !== 'worker.cjs' ||
-    JSON.stringify(base.capabilities) !== JSON.stringify(['proxy.local', 'vpn.status'])
+    JSON.stringify(base.capabilities) !== JSON.stringify(['proxy.local'])
   )
     fail('manifest 与官方插件宿主协议不一致。');
   // 将 YAML 依赖的 ISC 许可原文随单文件 worker 保留，而不是额外加入插件入口。
@@ -83,6 +94,7 @@ async function assembleArtifact(arch) {
     id: base.id,
     version: base.version,
     apiVersion: base.apiVersion,
+    channel: base.channel,
     minHostVersion: base.minHostVersion,
     platform: base.platform,
     arch,
@@ -100,22 +112,17 @@ async function assembleArtifact(arch) {
   return { manifest, artifact };
 }
 
-async function parseReleaseKey(path) {
-  if (!path) fail('正式签名需明确指定仓库外的 --signing-key。');
-  const canonical = await realpath(path);
-  if (inside(await realpath(repoRoot), canonical)) fail('签名私钥不能位于 Astra 源码仓库内。');
-  const { data } = await readBoundedFile(canonical, 64 * 1024);
-  try {
-    const key = createPrivateKey(data);
-    if (key.asymmetricKeyType !== 'ed25519') fail('索引必须使用 Ed25519 私钥签名。');
-    // 正式索引只接受宿主已经固定信任的发布者公钥；不允许意外使用另一个签名身份。
-    const { publisher } = JSON.parse(await readFile(join(repoRoot, 'apps/desktop/src/main/workbenchRelease.json'), 'utf8'));
-    const actual = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64');
-    if (actual !== publisher) fail('正式签名密钥与 Astra 内置发布者公钥不匹配。');
-    return key;
-  } finally {
-    data.fill(0);
-  }
+function inspectCore(input, demo) {
+  // 正式只使用固定官方 gzip；演示允许已有受控合成 Mach-O，临时压缩、不发布。
+  const compressed = demo && !(input[0] === 0x1f && input[1] === 0x8b) ? gzipSync(input) : input;
+  if (compressed.length > maxCompressedBytes || compressed[0] !== 0x1f || compressed[1] !== 0x8b) fail('核心输入必须为有界 gzip 文件。');
+  const compressedSha256 = sha256(compressed);
+  if (!demo && (compressed.length !== officialCore.compressedBytes || compressedSha256 !== officialCore.compressedSha256)) fail('官方核心压缩资产摘要或长度不一致。');
+  const raw = gunzipSync(compressed, { maxOutputLength: maxCoreBytes });
+  checkMachO(raw, 'arm64');
+  const rawSha = sha256(raw);
+  if (!demo && (raw.length !== officialCore.bytes || rawSha !== officialCore.sha256)) fail('官方核心解压后摘要或长度不一致。');
+  return { compressed, metadata: { url: officialCore.url, sha256: rawSha, bytes: raw.length, compressedSha256, compressedBytes: compressed.length, version: coreVersion, license: 'GPL-3.0-only' } };
 }
 
 async function main() {
@@ -128,69 +135,72 @@ async function main() {
       'out-dir': { type: 'string' },
       sequence: { type: 'string' },
       'expires-at': { type: 'string' },
-      'signing-key': { type: 'string' },
+      unsigned: { type: 'boolean' },
       demo: { type: 'boolean' },
     },
     allowPositionals: false,
     strict: true,
   });
-  if (positionals.length || !['arm64', 'x64'].includes(values.arch) || !values.core || !values['out-dir'] || !values.sequence || !values['expires-at']) {
-    fail('参数：--arch arm64|x64 --core <文件> --out-dir <新目录> --sequence <正整数> --expires-at <ISO UTC> [--core-sha256 <已审核原始核心SHA256> --signing-key <仓库外PEM> | --demo]');
+  if (positionals.length || values.arch !== 'arm64' || !values.core || !values['out-dir'] || !values.sequence || !values['expires-at'] || Boolean(values.demo) === Boolean(values.unsigned)) {
+    fail('参数：--arch arm64 --core <已核官方gzip或演示文件> --out-dir <新目录> --sequence <正整数> --expires-at <ISO UTC> --unsigned 或 --demo');
   }
   if (!/^\d+$/u.test(values.sequence)) fail('sequence 必须是十进制正整数。');
   const sequence = Number(values.sequence);
   if (!Number.isSafeInteger(sequence) || sequence < 1) fail('sequence 必须是安全正整数。');
   const expiration = new Date(values['expires-at']);
-  if (!Number.isFinite(expiration.valueOf()) || expiration.toISOString() !== values['expires-at'] || expiration.valueOf() <= Date.now()) fail('expiresAt 必须使用未来 ISO UTC 时间（含毫秒和 Z）。');
+  if (!Number.isFinite(expiration.valueOf()) || expiration.toISOString() !== values['expires-at'] || expiration.valueOf() <= Date.now() || expiration.valueOf() > Date.now() + 30 * 86400000)
+    fail('expiresAt 必须为未来 30 天内的 ISO UTC 时间（含毫秒和 Z）。');
   const output = resolve(values['out-dir']);
   const parent = await realpath(dirname(output));
   const outputPath = join(parent, output.split(sep).at(-1));
   if (inside(await realpath(repoRoot), outputPath)) fail('发行产物和示例签名只能写入 Astra 仓库外的新目录。');
-  if (values.demo && values['signing-key']) fail('离线演示禁止读取正式签名私钥。');
-  const core = await readBoundedFile(values.core, maxCoreBytes);
+  const core = await readBoundedFile(values.core, values.demo ? maxCoreBytes : maxCompressedBytes);
   if (inside(await realpath(repoRoot), core.canonical)) fail('core 输入不得位于 Astra 源码仓库内。');
-  checkMachO(core.data, values.arch);
-  if (!values.demo && !values['core-sha256']) fail('正式发行需明确提供独立审核后的原始 core SHA-256。');
-  if (values['core-sha256'] && (!/^[a-f0-9]{64}$/u.test(values['core-sha256']) || values['core-sha256'] !== createHash('sha256').update(core.data).digest('hex'))) fail('核心与已审核的 SHA-256 不一致。');
-  const privateKey = values.demo ? generateKeyPairSync('ed25519').privateKey : await parseReleaseKey(values['signing-key']);
+  const checkedCore = inspectCore(core.data, Boolean(values.demo));
+  if (values['core-sha256'] && values['core-sha256'] !== checkedCore.metadata.sha256) fail('核心与已审核的 SHA-256 不一致。');
+  const privateKey = values.demo ? generateKeyPairSync('ed25519').privateKey : null;
   const { manifest, artifact } = await assembleArtifact(values.arch);
-  const { id, version, apiVersion, minHostVersion, platform, arch } = manifest;
+  const { id, version, apiVersion, channel, minHostVersion, platform, arch } = manifest;
   const releaseBase = `https://github.com/skylight-f/AstraPlugins/releases/download/${id}-v${version}`;
   const artifactName = `${id}-${version}-${platform}-${arch}.astraplugin`;
-  const coreName = `mihomo-${coreVersion}-${platform}-${arch}`;
+  const demoCoreName = 'mihomo-darwin-arm64-v1.19.35.gz';
   const indexName = `${id}-${platform}-${arch}.index.json`;
   const payload = Buffer.from(
     JSON.stringify({
       id,
       version,
       apiVersion,
+      channel,
       minHostVersion,
       platform,
       arch,
       sequence,
       expiresAt: expiration.toISOString(),
       artifact: describe(artifact, `${releaseBase}/${artifactName}`),
-      core: { ...describe(core.data, `${releaseBase}/${coreName}`), version: coreVersion, license: 'GPL-3.0-only' },
+      core: checkedCore.metadata,
     }),
     'utf8',
   );
-  const envelope = JSON.stringify({ payload: payload.toString('base64'), signature: sign(null, payload, privateKey).toString('base64') });
+  const envelope = privateKey ? JSON.stringify({ payload: payload.toString('base64'), signature: sign(null, payload, privateKey).toString('base64') }) : null;
   // 先全部校验与签名，再创建独占产物目录；从不覆盖既有发行文件。
   await mkdir(outputPath, { mode: 0o700 });
   try {
     await writeFile(join(outputPath, artifactName), artifact, { flag: 'wx', mode: 0o600 });
-    await writeFile(join(outputPath, coreName), core.data, { flag: 'wx', mode: 0o700 });
-    await writeFile(join(outputPath, indexName), envelope + '\n', { flag: 'wx', mode: 0o600 });
-    if (values.demo) {
+    if (privateKey && envelope) {
+      await writeFile(join(outputPath, demoCoreName), checkedCore.compressed, { flag: 'wx', mode: 0o600 });
+      await writeFile(join(outputPath, indexName), envelope + '\n', { flag: 'wx', mode: 0o600 });
       const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
       await writeFile(join(outputPath, 'DEMO-public-key.pem'), publicKey, { flag: 'wx', mode: 0o600 });
       await writeFile(join(outputPath, 'DEMO-NOT-FOR-RELEASE.txt'), '离线演示签名，不是官方发布密钥，禁止上传或发布。\n', { flag: 'wx', mode: 0o600 });
+    } else {
+      // 正式密钥只在独立可信市场签名环境内出现。构建输出无签名，且不复制官方核心。
+      await writeFile(join(outputPath, 'unsigned-network-release.json'), payload, { flag: 'wx', mode: 0o600 });
     }
   } catch (error) {
     await rm(outputPath, { recursive: true, force: true });
     throw error;
   }
-  process.stdout.write((values.demo ? '离线演示产物（不得发布）：' : '本地待审核产物（未发布）：') + outputPath + '\n');
+  process.stdout.write((values.demo ? '离线演示产物（不得发布）：' : '未签名待审核产物（禁止发布）：') + outputPath + '\n');
 }
 
 try {

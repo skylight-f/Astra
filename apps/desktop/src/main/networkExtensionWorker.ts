@@ -1,23 +1,26 @@
 import { utilityProcess } from 'electron';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { launchNetworkCoreGuardian, type NetworkCoreGuardian } from './networkCoreGuardian.js';
 
 type Pending = { done(value: unknown): void; fail(error: Error): void; timeout: ReturnType<typeof setTimeout> };
 
 export async function launchNetworkExtensionWorker(options: {
   workerFile: string;
   coreFile: string;
-  coreSha256: string;
+  coreHelper: string;
+  verifyInstalledCore(): Promise<void>;
   root: string;
   demo: boolean;
-  profile?: { load(): Promise<unknown>; save(value: unknown): Promise<void> };
-  onExit(): void;
+  profile: { load(): Promise<unknown>; save(value: unknown): Promise<void> };
+  onExit(confirmed: boolean): void;
+  onUnsafe(): void;
 }) {
-  const initialProfile = options.profile ? await options.profile.load() : null;
+  const initialProfile = await options.profile.load();
   const directory = await mkdtemp(join(options.root, '.running-'));
   let child: Electron.UtilityProcess;
   try {
-    const args = [`--network-core-path=${options.coreFile}`, `--network-core-sha256=${options.coreSha256}`, `--network-run-dir=${directory}`, ...(options.demo ? ['--network-demo'] : [])];
+    const args = [`--network-run-dir=${directory}`, ...(options.demo ? ['--network-demo'] : [])];
     /** 不继承 HOME、账户认证、代理、节点或调试环境。子进程只收到当前安装路径及固定目的。 */
     child = utilityProcess.fork(options.workerFile, args, { serviceName: 'Astra Network', cwd: directory, env: { LANG: 'C', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }, stdio: ['ignore', 'ignore', 'ignore'] });
   } catch (error) {
@@ -26,11 +29,79 @@ export async function launchNetworkExtensionWorker(options: {
   }
   let lastId = 0;
   let lastSaveId = 0;
-  let saving = false;
+  let lastCoreId = 0;
+  let confirmedLease = 0;
+  let saving: Promise<void> | undefined;
   let exited = false;
+  let uncertain = false;
   let closing: Promise<void> | undefined;
   const pending = new Map<number, Pending>();
-  const exit = new Promise<void>((resolve) => {
+  type Core = { id: number; cancel(): void; opening: Promise<NetworkCoreGuardian> };
+  let core: Core | undefined;
+
+  function reply(value: Record<string, unknown>) {
+    if (exited) return;
+    try {
+      child.postMessage(value);
+    } catch {
+      // Worker 退出事件将释放本代租约，并在确认回收之后解除阻塞。
+    }
+  }
+  function markUnsafe() {
+    if (uncertain) return;
+    uncertain = true;
+    options.onUnsafe();
+  }
+  function finishCore(record: Core, confirmed: boolean) {
+    if (core !== record) return;
+    if (confirmed) {
+      confirmedLease = record.id;
+      core = undefined;
+    } else markUnsafe();
+    reply({ type: 'core-exit', lease: record.id, confirmed });
+  }
+  async function startCore(id: number, name: unknown, config: unknown) {
+    if (exited || closing || core || uncertain) return reply({ type: 'core-result', id, ok: false });
+    let cancelled = false;
+    const record: Core = {
+      id,
+      cancel() {
+        cancelled = true;
+      },
+      opening: Promise.resolve().then(async () => {
+        await options.verifyInstalledCore();
+        return launchNetworkCoreGuardian({
+          helper: options.coreHelper,
+          coreFile: options.coreFile,
+          root: directory,
+          directory: name,
+          config,
+          allowed: () => !exited && !cancelled && core === record,
+        });
+      }),
+    };
+    core = record;
+    try {
+      const lease = await record.opening;
+      void lease.exited.then(({ confirmed }) => finishCore(record, confirmed));
+      const pid = await lease.ready;
+      reply({ type: 'core-result', id, pid, ok: !cancelled && !uncertain });
+    } catch {
+      // 仅当助手尚未创建，或已直接确认回收时，允许此 worker 开启下一代。
+      const lease = await record.opening.catch(() => undefined);
+      if (lease) await lease.close().catch(markUnsafe);
+      else finishCore(record, true);
+      reply({ type: 'core-result', id, ok: false });
+    }
+  }
+  async function stopCore(record: Core | undefined = core) {
+    if (!record) return;
+    record.cancel();
+    const lease = await record.opening.catch(() => undefined);
+    if (lease) await lease.close();
+    finishCore(record, true);
+  }
+  const exit = new Promise<boolean>((resolve) => {
     child.once('exit', () => {
       exited = true;
       for (const request of pending.values()) {
@@ -38,31 +109,51 @@ export async function launchNetworkExtensionWorker(options: {
         request.fail(new Error('本机代理进程已退出。'));
       }
       pending.clear();
-      options.onExit();
-      void rm(directory, { recursive: true, force: true }).catch(() => undefined);
-      resolve();
+      void (async () => {
+        // utility 被 SIGKILL 也会走这里。主进程自身退出则由内核关闭匿名管道。
+        const confirmed = await stopCore().then(
+          () => !uncertain,
+          () => false,
+        );
+        await saving;
+        if (confirmed) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        options.onExit(confirmed);
+        resolve(confirmed);
+      })();
     });
   });
   child.on('message', (value: unknown) => {
-    if (!value || typeof value !== 'object') return;
-    const { type, id, ok, error, value: result } = value as Record<string, unknown>;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const data = value as Record<string, unknown>;
+    const { type, id, ok, error, value: result } = data;
+    if (type === 'core-control') {
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= lastCoreId || exited) return;
+      lastCoreId = id;
+      if (data.action === 'start') void startCore(id, data.directory, data.config);
+      else if (data.action === 'stop') {
+        const active = core;
+        const promise =
+          active && data.lease === active.id
+            ? stopCore(active).then(
+                () => !uncertain,
+                () => false,
+              )
+            : Promise.resolve(!uncertain && typeof data.lease === 'number' && data.lease === confirmedLease);
+        void promise.then((success) => reply({ type: 'core-result', id, ok: success }));
+      }
+      return;
+    }
     if (type === 'profile-save') {
       // 只有此安装的已验签 utility process 能发送这条私有消息，配置信息绝不回传 Renderer。
-      if (!options.profile || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= lastSaveId || saving || exited) return;
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= lastSaveId || saving || exited) return;
       lastSaveId = id;
-      saving = true;
-      void options.profile.save(result).then(
+      saving = options.profile.save(result).then(
         () => finishSave(true),
         () => finishSave(false),
       );
       function finishSave(success: boolean) {
-        saving = false;
-        if (exited) return;
-        try {
-          child.postMessage({ type: 'profile-save-result', id, ok: success });
-        } catch {
-          // 已落盘但回执丢失时，Worker 保守处理并在重新启动后从受保护的记录恢复。
-        }
+        saving = undefined;
+        reply({ type: 'profile-save-result', id, ok: success });
       }
       return;
     }
@@ -93,15 +184,12 @@ export async function launchNetworkExtensionWorker(options: {
       }
     });
   }
-  if (options.profile) {
-    try {
-      await send('initializeProfile', initialProfile, 15_000);
-    } catch (error) {
-      // 尚未获得启动能力并且没有接收控制操作，可直接退出此未就绪的后台进程。
-      if (!exited) child.kill();
-      await exit;
-      throw error;
-    }
+  try {
+    await send('initializeProfile', initialProfile, 15_000);
+  } catch (error) {
+    if (!exited) child.kill();
+    await exit;
+    throw error;
   }
   return {
     request(action: string, input?: unknown) {
@@ -110,16 +198,17 @@ export async function launchNetworkExtensionWorker(options: {
     },
     close(): Promise<void> {
       closing ??= (async () => {
-        if (exited) return;
-        try {
-          await send('shutdown', undefined, 9_000);
-        } catch (error) {
-          if (exited) return;
-          // 未得到回执时不删除运行文件，也不强杀可能仍在收尾的 worker。
-          throw error;
+        if (!exited) {
+          try {
+            await send('shutdown', undefined, 9_000);
+          } catch {
+            // Worker 不响应时仍由独立租约主动停止，确认回收后才可以结束 worker。
+          }
+          await stopCore();
+          if (!uncertain && !exited) child.kill();
+          else if (uncertain) throw new Error('未能确认网络核心停止，无法安全更新插件。');
         }
-        if (!exited) child.kill();
-        await exit;
+        if (!(await exit)) throw new Error('未能确认网络核心停止，已暂停插件运行。');
       })().catch((error: unknown) => {
         closing = undefined;
         throw error;

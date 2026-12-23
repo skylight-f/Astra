@@ -11,23 +11,12 @@
     <main class="workspace">
       <header class="page-heading">
         <div>
-          <h1 data-i18n="title">网络</h1>
+          <h1><span data-i18n="title">网络</span> <span class="experimental-badge" data-i18n="experimental">实验版</span></h1>
           <p data-i18n="subtitle"></p>
         </div>
         <button id="refresh" type="button" data-i18n="refresh">刷新状态</button>
       </header>
       <p id="connection" class="notice" role="status">正在连接 Astra 宿主…</p>
-      <section class="card vpn-card" aria-labelledby="vpn-title">
-        <header class="card-heading">
-          <div>
-            <h2 id="vpn-title" data-i18n="vpnTitle">企业 VPN</h2>
-            <p data-i18n="vpnSubtitle"></p>
-          </div>
-          <span id="vpn-status" class="badge">待查询</span>
-        </header>
-        <p id="vpn-message" class="detail" aria-live="polite"></p>
-        <p class="hint" data-i18n="vpnLimit"></p>
-      </section>
       <section class="card proxy-card" aria-labelledby="proxy-title">
         <header class="card-heading">
           <div>

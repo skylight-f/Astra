@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, FormDialog } from '../toolPageHost.js';
 import './officialNetworkExtension.css';
 
-export type OfficialNetworkState = { supported: boolean; demo: boolean; version?: string; enabled: boolean; entry?: string; broken: boolean };
-type Release = { version: string; sequence: number; bytes: number; coreVersion: string };
+export type OfficialNetworkState = { supported: boolean; demo: boolean; version?: string; enabled: boolean; entry?: string; broken: boolean; channel?: 'experimental' };
+type Release = { version: string; sequence: number; bytes: number; coreVersion: string; channel: 'experimental' };
 type Change = 'install' | 'enable' | 'disable' | 'remove';
 declare global {
   interface Window {
@@ -17,7 +17,6 @@ declare global {
 const messageProtocol = 'astra-network-v1';
 const workerMethods = new Set([
   'getState',
-  'getVpnStatus',
   'loadSubscription',
   'refreshSubscription',
   'renameSubscription',
@@ -33,10 +32,12 @@ const workerMethods = new Set([
   'explainRule',
   'testConnection',
 ]);
+const releaseVersion = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/u;
 const trustedEntry = /^astra-network-extension:\/\/[a-f0-9-]{36}\/index\.html$/u;
 function visibleError(error: unknown, zh: boolean) {
   const value = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /u, '') : '';
-  return value && value.length < 150 && !/https?:\/\/|password|token|secret|\/Users\//iu.test(value) ? value : zh ? '网络管理操作失败，请重试。' : 'The network operation failed. Try again.';
+  // 只转发宿主已整理的简短中文操作提示，不回显原始网络日志、路径、账号或密钥。
+  return /^[\p{Script=Han}\s，。；：？！、（）「」–—0-9]{1,120}$/u.test(value) ? value : zh ? '网络管理操作失败，请检查状态后重试。' : 'The network operation failed. Check the status and try again.';
 }
 
 /** 官方状态在同一窗口共用；异步读取不能盖掉之后的观察事件。 */
@@ -57,17 +58,38 @@ function publish(next: Omit<OfficialNetworkStatus, 'refresh'>) {
 }
 function validatedState(value: unknown): OfficialNetworkState | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { supported, demo, version, enabled, entry, broken } = value as Record<string, unknown>;
+  const { supported, demo, version, enabled, entry, broken, channel } = value as Record<string, unknown>;
   if (
     typeof supported !== 'boolean' ||
     typeof demo !== 'boolean' ||
     typeof enabled !== 'boolean' ||
     typeof broken !== 'boolean' ||
-    (version !== undefined && typeof version !== 'string') ||
+    (version !== undefined && (typeof version !== 'string' || !releaseVersion.test(version))) ||
+    (channel !== undefined && channel !== 'experimental') ||
+    (supported && !demo && channel !== 'experimental') ||
     (entry !== undefined && typeof entry !== 'string')
   )
     return undefined;
-  return { supported, demo, version, enabled, entry, broken };
+  return { supported, demo, version, enabled, entry, broken, channel };
+}
+function validatedRelease(value: unknown, demo: boolean): Release | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { version, sequence, bytes, coreVersion, channel } = value as Record<string, unknown>;
+  if (
+    typeof version !== 'string' ||
+    !releaseVersion.test(version) ||
+    typeof sequence !== 'number' ||
+    !Number.isSafeInteger(sequence) ||
+    sequence <= 0 ||
+    typeof bytes !== 'number' ||
+    !Number.isSafeInteger(bytes) ||
+    bytes <= 0 ||
+    typeof coreVersion !== 'string' ||
+    (!/^v?\d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(coreVersion) && !(demo && coreVersion === 'DEMO')) ||
+    (channel !== 'experimental' && !(demo && channel === undefined))
+  )
+    return undefined;
+  return { version, sequence, bytes, coreVersion, channel: 'experimental' };
 }
 function refresh() {
   const bridge = window.officialNetworkExtension;
@@ -116,32 +138,38 @@ export function useOfficialNetworkExtension(): OfficialNetworkStatus {
 
 /** 仅可信宿主签名安装并启用的狭义自定义协议入口可挂载。 */
 export function officialNetworkEntry(state?: OfficialNetworkState): string | undefined {
-  return state?.supported && state.version && state.enabled && !state.broken && state.entry && trustedEntry.test(state.entry) ? state.entry : undefined;
+  return state?.supported && (state.channel === 'experimental' || state.demo) && state.version && state.enabled && !state.broken && state.entry && trustedEntry.test(state.entry) ? state.entry : undefined;
 }
 export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean; market: boolean; network?: OfficialNetworkStatus }) {
   const bridge = window.officialNetworkExtension;
   const shared = useOfficialNetworkExtension();
-  const { state } = network ?? shared;
+  const { state, loading } = network ?? shared;
   const [release, setRelease] = useState<Release>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [action, setAction] = useState<Change>();
   if (!bridge || !state || !state.supported || (!market && !state.version && !state.broken)) return null;
+  const canOperate = state.channel === 'experimental' || state.demo;
+  const available = canOperate && !loading;
 
   async function discover() {
+    if (!available || busy) return;
     setBusy(true);
     setError('');
+    setRelease(undefined);
     try {
-      setRelease((await bridge!.request('discover')) as Release);
-    } catch (reason) {
+      const candidate = validatedRelease(await bridge!.request('discover'), state!.demo);
+      if (!candidate) throw new Error('invalid release');
+      setRelease(candidate);
+    } catch {
       setRelease(undefined);
-      setError(visibleError(reason, zh));
+      setError(zh ? '暂未取得可核验的官方实验版，安装状态没有变更。请稍后重试。' : 'No verifiable official experimental release was found. Installation state is unchanged. Try again later.');
     } finally {
       setBusy(false);
     }
   }
   async function confirm() {
-    if (!action) return;
+    if (!action || !available || busy || (action === 'install' && (!release || state!.broken))) return;
     const operation = action;
     setBusy(true);
     setError('');
@@ -152,9 +180,19 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
         setRelease(undefined);
       }
       setAction(undefined);
-    } catch (reason) {
+    } catch {
       setAction(undefined);
-      setError(visibleError(reason, zh));
+      (network ?? shared).refresh();
+      setRelease(undefined);
+      setError(
+        operation === 'install'
+          ? zh
+            ? '实验版安装未确认。请检查网络及安装校验状态后重试。'
+            : 'Experimental installation was not confirmed. Check connectivity and verification status, then retry.'
+          : zh
+            ? '操作结果未确认，正在重新读取安装状态。'
+            : 'The operation was not confirmed. Installation status is being refreshed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -163,8 +201,8 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
   const title =
     action === 'install'
       ? zh
-        ? '安装官方网络插件？'
-        : 'Install the official network extension?'
+        ? '安装官方网络插件实验版？'
+        : 'Install the official experimental network extension?'
       : action === 'remove'
         ? zh
           ? '卸载网络管理？'
@@ -182,20 +220,26 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
         <span>
           <strong>
             {name}
+            <span className="extension-channel-tag" data-channel="experimental">
+              {zh ? '实验版' : 'Experimental'}
+            </span>
             {state.version ? ` · ${state.version}` : ''}
           </strong>
-          <small>{zh ? '官方可选插件 · 本机代理、订阅及系统 VPN 状态' : 'Optional official extension · Local proxy, subscriptions, and system VPN status'}</small>
+          <small>{zh ? '官方可选实验插件 · Apple 芯片 Mac 本机 HTTP/SOCKS 代理' : 'Optional official experiment · Local HTTP/SOCKS proxy for Apple silicon Macs'}</small>
         </span>
         {market ? (
-          <Button size="compact" disabled={busy} onClick={discover}>
+          <Button size="compact" disabled={busy || !available} onClick={discover}>
             {zh ? '查看可安装版本' : 'Find available version'}
           </Button>
         ) : null}
       </header>
-      {state.demo ? <p className="skills-inline-note">{zh ? '当前是隔离演示版，不读取系统 VPN 或真实订阅。' : 'Isolated demo; system VPN and real subscriptions are not used.'}</p> : null}
-      {state.broken ? (
+      {state.demo ? <p className="skills-inline-note">{zh ? '当前是隔离演示版，不读取真实订阅或外网。' : 'Isolated demo; no real subscriptions or internet access.'}</p> : null}
+      <p className="skills-inline-note">
+        {zh ? '其他应用须手动配置本机代理。不会自动启动或接管系统代理、TUN、企业 VPN。' : 'Other apps must configure the local proxy manually. No automatic startup or system proxy, TUN, or enterprise VPN takeover.'}
+      </p>
+      {state.broken || (state.enabled && !officialNetworkEntry(state)) ? (
         <p role="alert" className="skills-inline-error">
-          {zh ? '安装记录无法核验，卸载后可重新安装。' : 'Installation could not be verified. Uninstall and try again.'}
+          {zh ? '安装记录或入口无法核验，目前不可运行。请卸载后重新安装。' : 'Installation or entry could not be verified and cannot run. Uninstall and try again.'}
         </p>
       ) : null}
       {release ? (
@@ -203,7 +247,7 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
           <small>
             {release.version} · {Math.ceil(release.bytes / 1024)} KiB · Mihomo {release.coreVersion}
           </small>
-          <Button size="compact" variant="primary" disabled={busy || release.version === state.version || state.broken} onClick={() => setAction('install')}>
+          <Button size="compact" variant="primary" disabled={busy || !available || release.version === state.version || state.broken} onClick={() => setAction('install')}>
             {release.version === state.version ? (zh ? '已安装' : 'Installed') : state.version ? (zh ? '更新' : 'Update') : zh ? '安装' : 'Install'}
           </Button>
         </div>
@@ -212,11 +256,11 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
       {!market && (state.version || state.broken) ? (
         <div className="extension-component-row">
           {state.version && !state.broken ? (
-            <Button size="compact" disabled={busy} onClick={() => setAction(state.enabled ? 'disable' : 'enable')}>
+            <Button size="compact" disabled={busy || !available} onClick={() => setAction(state.enabled ? 'disable' : 'enable')}>
               {state.enabled ? (zh ? '停用' : 'Disable') : zh ? '启用' : 'Enable'}
             </Button>
           ) : null}
-          <Button size="compact" disabled={busy} onClick={() => setAction('remove')}>
+          <Button size="compact" disabled={busy || !available} onClick={() => setAction('remove')}>
             {zh ? '卸载' : 'Uninstall'}
           </Button>
         </div>
@@ -232,15 +276,20 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
           zh={zh}
           busy={busy}
           danger={action === 'remove'}
-          submitLabel={action === 'install' ? (zh ? '安装' : 'Install') : zh ? '确认' : 'Confirm'}
+          submitLabel={action === 'install' ? (zh ? '安装实验版' : 'Install experimental version') : zh ? '确认' : 'Confirm'}
+          submitDisabled={!available || (action === 'install' && !release)}
           description={
             action === 'install'
               ? zh
-                ? '安装包将单独下载并校验。不会自动连接、设置系统代理或修改企业 VPN。'
-                : 'The signed extension is downloaded separately. It does not connect or modify the system proxy or enterprise VPN automatically.'
-              : zh
-                ? '停用或卸载会停止本机代理。不会断开企业 VPN 或修改公司网络设置。'
-                : 'Disabling or uninstalling stops the local proxy. It does not disconnect enterprise VPN or change company network settings.'
+                ? '这是官方可选实验版。安装包单独下载并校验签名，只提供本机 HTTP/SOCKS 代理，其他应用须手动配置。不会自动启动，不接管系统代理、TUN 或企业 VPN。 本插件不是企业网络隔离方案，仅放行明确公开且获准的目标。'
+                : 'This optional official experiment downloads and verifies a signed package. It provides only a local HTTP/SOCKS proxy which other apps must configure manually. It never starts automatically or takes over the system proxy, TUN, or enterprise VPN. It is not an enterprise network isolation solution. Allow only explicitly public and authorized destinations.'
+              : action === 'enable'
+                ? zh
+                  ? '启用只开放插件设置，不会自动启动代理。'
+                  : 'Enabling opens plugin settings without automatically starting the proxy.'
+                : zh
+                  ? '停用或卸载会停止本机代理，不修改系统或企业网络。'
+                  : 'Disabling or uninstalling stops the local proxy without modifying system or enterprise networking.'
           }
           onClose={() => setAction(undefined)}
           onSubmit={confirm}
@@ -253,7 +302,7 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
 /** 设置页由上层决定可见性，离开设置或停用时 React 会销毁该 iframe。 */
 export function OfficialNetworkSettings({ zh, state }: { zh: boolean; state?: OfficialNetworkState }) {
   const entry = officialNetworkEntry(state);
-  if (!entry) return <p className="skills-inline-note">{zh ? '启用并验证官方网络插件后，才可管理本机网络。' : 'Enable and verify the official network extension to manage the local network.'}</p>;
+  if (!entry) return <p className="skills-inline-note">{zh ? '仅启用并验证官方网络实验插件后，才可管理本机代理。' : 'Enable and verify the official experimental network extension to manage the local proxy.'}</p>;
   return <NetworkExtensionFrame key={entry} entry={entry} zh={zh} demo={Boolean(state?.demo)} />;
 }
 function NetworkExtensionFrame({ entry, zh, demo }: { entry: string; zh: boolean; demo: boolean }) {

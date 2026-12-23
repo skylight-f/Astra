@@ -106,9 +106,10 @@ function subscriptionUrl(rawUrl: string): URL {
 }
 
 /** 只接受全部解析结果均为公网的域名，并固定一个已校验地址。DNS 查询本身不可中止，但超时后其回执不再可用。 */
-async function selectPublicAddress(host: string, signal: AbortSignal): Promise<{ address: string; family: number }> {
-  if (signal.aborted) throw new Error('aborted');
-  const resolveHost = isIP(host) ? Promise.resolve([{ address: host, family: isIP(host) }]) : lookup(host, { all: true, verbatim: true });
+async function selectPublicAddress(host: string, signal: AbortSignal, rules?: NetworkRulesInput): Promise<{ address: string; family: number }> {
+  const enterprise = rules ? enterpriseEndpoints(rules) : undefined;
+  if (signal.aborted || enterprise?.matchesDomain(host) || enterprise?.matchesAddress(host, isIP(host))) throw new Error('invalid address');
+  const resolveHost = isIP(host) ? Promise.resolve([{ address: host, family: isIP(host) }]) : lookup(`${host}.`, { all: true, verbatim: true });
   let abort: (() => void) | undefined;
   try {
     const answers = await Promise.race([
@@ -118,7 +119,8 @@ async function selectPublicAddress(host: string, signal: AbortSignal): Promise<{
         signal.addEventListener('abort', abort, { once: true });
       }),
     ]);
-    if (signal.aborted || !answers.length || answers.some((answer) => !publicAddress(answer.address) || isIP(answer.address) !== answer.family)) throw new Error('invalid address');
+    if (signal.aborted || !answers.length || answers.some((answer) => !publicAddress(answer.address) || isIP(answer.address) !== answer.family || enterprise?.matchesAddress(answer.address, answer.family)))
+      throw new Error('invalid address');
     return answers[0];
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
@@ -126,7 +128,7 @@ async function selectPublicAddress(host: string, signal: AbortSignal): Promise<{
 }
 
 /** 只解析公网 DNS 一次，HTTPS socket 使用同一已校验地址，不能在建立连接时重新解析。 */
-export async function fetchNetworkSubscription(rawUrl: string, signal?: AbortSignal): Promise<string> {
+export async function fetchNetworkSubscription(rawUrl: string, signal?: AbortSignal, rules?: NetworkRulesInput): Promise<string> {
   const url = subscriptionUrl(rawUrl);
   const host = publicHost(url.hostname);
   const controller = new AbortController();
@@ -135,7 +137,7 @@ export async function fetchNetworkSubscription(rawUrl: string, signal?: AbortSig
   if (signal?.aborted) abort();
   else signal?.addEventListener('abort', abort, { once: true });
   try {
-    const selected = await selectPublicAddress(host, controller.signal);
+    const selected = await selectPublicAddress(host, controller.signal, rules);
     return await new Promise<string>((resolve, reject) => {
       const client = request(
         url,
@@ -347,8 +349,10 @@ function prepareNode(raw: Mapping): Omit<NetworkNode, 'id'> {
     exactKeys(raw, new Set([...commonFields, ...transportFields, 'uuid', 'flow']));
     config.uuid = uuid(raw.get('uuid'));
     constrainedTransport(raw, config, type);
+    // VLESS 本身不加密认证或目标元数据，实验通道拒绝无 TLS/Reality 的节点。
+    if (config.tls !== true) invalid();
     if (raw.has('flow')) {
-      if (raw.get('flow') !== 'xtls-rprx-vision' || config.tls !== true || config.network !== 'tcp') invalid();
+      if (raw.get('flow') !== 'xtls-rprx-vision' || config.network !== 'tcp') invalid();
       config.flow = raw.get('flow');
     }
   }
@@ -557,15 +561,22 @@ export function validateNetworkNodes(value: unknown): NetworkNode[] {
 }
 
 /** 运行时代理端点固定为已校验公网地址；TLS 仍验证原始主机或订阅明确指定的 SNI。 */
-export async function resolveNetworkNode(node: NetworkNode): Promise<Record<string, unknown>> {
+export async function resolveNetworkNode(node: NetworkNode, rules?: NetworkRulesInput): Promise<Record<string, unknown>> {
   try {
     if (!/^[a-f0-9]{24}(?:-[2-9]|-[1-9]\d{1,2})?$/u.test(node.id) || node.config.name !== `ASTRA_${node.id}` || node.config.type !== node.type) invalid();
     const checked = prepareNode(mapping(configMapping(node.config)));
     const host = String(checked.config.server);
+    if (rules) {
+      const enterprise = enterpriseEndpoints(rules);
+      // TLS 身份与 Host 头同样不得指向显式企业目标，即使节点连接地址另设了公网字面 IP。
+      const ws = checked.config['ws-opts'] as { headers?: { Host?: string } } | undefined;
+      const identities = [checked.config.servername, checked.config.sni, ws?.headers?.Host];
+      if (identities.some((value) => typeof value === 'string' && (enterprise.matchesDomain(value) || enterprise.matchesAddress(value, isIP(value))))) invalid();
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), subscriptionTimeoutMs);
     try {
-      const selected = await selectPublicAddress(host, controller.signal);
+      const selected = await selectPublicAddress(host, controller.signal, rules);
       const config: Record<string, unknown> = { ...checked.config, server: selected.address, name: node.config.name };
       const tls = checked.type === 'trojan' || config.tls === true;
       if (tls) {
@@ -614,6 +625,24 @@ function cidrRules(raw: string): string[] {
       }),
     ),
   ];
+}
+
+function enterpriseEndpoints(rules: NetworkRulesInput) {
+  const domains = domainRules(rules.enterpriseDomains, false);
+  const addresses = { 4: new BlockList(), 6: new BlockList() };
+  for (const cidr of cidrRules(rules.enterpriseCidrs)) {
+    const [ip, mask] = cidr.split('/');
+    const family = isIP(ip);
+    if (family === 4 || family === 6) addresses[family].addSubnet(ip, Number(mask), family === 4 ? 'ipv4' : 'ipv6');
+  }
+  return {
+    matchesDomain(host: string) {
+      return domains.some((domain) => (domain.startsWith('.') ? host === domain.slice(1) || host.endsWith(domain) : host === domain));
+    },
+    matchesAddress(address: string, family: number) {
+      return (family === 4 || family === 6) && addresses[family].check(address, family === 4 ? 'ipv4' : 'ipv6');
+    },
+  };
 }
 
 /** 仅生成自有、显式的公开代理许可规则；任何未匹配、企业及非公网目标都失败关闭。 */

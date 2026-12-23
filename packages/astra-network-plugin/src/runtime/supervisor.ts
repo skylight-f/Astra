@@ -1,20 +1,16 @@
-import { spawn, execFile, type ChildProcess } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { constants, rmSync } from 'node:fs';
-import { lstat, open, realpath, mkdtemp, chmod, writeFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { lstat, realpath, mkdtemp, chmod, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer, connect } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const loopback = '127.0.0.1';
-const machOMagic = new Set(['feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca']);
 
 export class NetworkRuntimeError extends Error {}
 
 export interface NetworkCoreOptions {
-  corePath: string;
-  sha256: string;
   runDir: string;
   demo: boolean;
 }
@@ -26,11 +22,9 @@ export function readNetworkCoreOptions(args: readonly string[]): NetworkCoreOpti
     if (entries.length !== 1) throw new NetworkRuntimeError('网络核心启动参数不完整。');
     return entries[0]!.slice(key.length + 3);
   };
-  const corePath = value('network-core-path');
-  const sha256 = value('network-core-sha256').toLowerCase();
   const runDir = value('network-run-dir');
-  if (process.platform !== 'darwin' || !isAbsolute(corePath) || !isAbsolute(runDir) || !/^[a-f0-9]{64}$/u.test(sha256)) throw new NetworkRuntimeError('仅支持已验证的 macOS 网络核心。');
-  return { corePath, sha256, runDir, demo: args.includes('--network-demo') };
+  if (process.platform !== 'darwin' || !isAbsolute(runDir)) throw new NetworkRuntimeError('仅支持已验证的 macOS 网络核心。');
+  return { runDir, demo: args.includes('--network-demo') };
 }
 
 async function privateDirectory(path: string): Promise<string> {
@@ -39,37 +33,13 @@ async function privateDirectory(path: string): Promise<string> {
   return realpath(path);
 }
 
-/** 打开真实 Mach-O 文件后对同一文件描述符计算哈希，拒绝脚本和符号链接。 */
-async function verifiedCore(options: NetworkCoreOptions, signal: AbortSignal): Promise<string> {
-  const path = await realpath(options.corePath);
-  const entry = await lstat(options.corePath);
-  if (!entry.isFile() || entry.isSymbolicLink() || (entry.mode & 0o111) === 0) throw new NetworkRuntimeError('网络核心不是受支持的原生可执行文件。');
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.ino !== entry.ino || stat.dev !== entry.dev || stat.size < 4) throw new NetworkRuntimeError('网络核心文件身份已变化。');
-    const first = Buffer.alloc(4);
-    const read = await file.read(first, 0, 4, 0);
-    if (read.bytesRead !== 4 || !machOMagic.has(first.toString('hex'))) throw new NetworkRuntimeError('网络核心必须是原生 Mach-O，不接受脚本。');
-    const hash = createHash('sha256');
-    const stream = file.createReadStream({ autoClose: false, start: 0 });
-    const abort = () => stream.destroy(new Error('cancelled'));
-    signal.addEventListener('abort', abort, { once: true });
-    try {
-      signal.throwIfAborted();
-      for await (const chunk of stream) hash.update(chunk as Buffer);
-    } finally {
-      signal.removeEventListener('abort', abort);
-      stream.destroy();
-    }
-    const after = await lstat(path);
-    if (after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || hash.digest('hex') !== options.sha256)
-      throw new NetworkRuntimeError('网络核心完整性校验未通过。');
-    return path;
-  } finally {
-    await file.close();
-  }
+export interface NetworkCoreLease {
+  readonly ready: Promise<number>;
+  /** true 表示守护助手已确认回收，而非仅仅关闭了 IPC。 */
+  readonly exited: Promise<boolean>;
+  stop(): Promise<void>;
 }
+export type NetworkCoreLauncher = (directory: string, config: string) => NetworkCoreLease;
 
 /** 临时占位只为挑选随机端口，不将探测成功误认为内核已经绑定。 */
 async function reservePort(port = 0): Promise<number> {
@@ -90,22 +60,6 @@ async function reservePort(port = 0): Promise<number> {
 
 // 即便启动途中失败，也保留当前实际子进程的清理能力，拒绝孤儿进程。
 const pendingStops = new Set<() => Promise<void>>();
-const liveChildren = new Map<ChildProcess, string>();
-// 正常退出最后一道清理只针对本进程亲自启动的 PID 和生成的私有目录。
-process.once('exit', () => {
-  for (const [child, dir] of liveChildren) {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      /* 已退出的进程无须清理。 */
-    }
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      /* 宿主仍保留私有运行目录。 */
-    }
-  }
-});
 export async function stopPendingNetworkCores(): Promise<void> {
   for (const stop of [...pendingStops]) await stop();
 }
@@ -226,34 +180,32 @@ async function localProtocol(port: number, protocol: 'http' | 'socks', signal?: 
   });
 }
 
-export async function startNetworkCore(options: NetworkCoreOptions, proxy: Record<string, unknown>, rules: readonly string[], requestedPort: number, signal: AbortSignal, onUnexpectedExit: () => void): Promise<RunningNetworkCore> {
+export async function startNetworkCore(
+  options: NetworkCoreOptions,
+  launch: NetworkCoreLauncher,
+  proxy: Record<string, unknown>,
+  rules: readonly string[],
+  requestedPort: number,
+  signal: AbortSignal,
+  onUnexpectedExit: () => void,
+): Promise<RunningNetworkCore> {
   if (!Number.isInteger(requestedPort) || requestedPort < 1024 || requestedPort > 65535) throw new NetworkRuntimeError('本机代理端口必须在 1024–65535 之间。');
-  const executable = await verifiedCore(options, signal);
   const root = await privateDirectory(options.runDir);
   signal.throwIfAborted();
   const dir = await mkdtemp(join(root, 'core-'));
-  let child: ChildProcess | undefined;
+  let lease: NetworkCoreLease | undefined;
+  let pid: number | undefined;
   let exited = false;
+  let lost = false;
   let stopping = false;
   let ready = false;
   let cleanupPromise: Promise<void> | undefined;
-  let exitResolve: (() => void) | undefined;
-  const exit = new Promise<void>((resolve) => (exitResolve = resolve));
   const cleanup = () => (cleanupPromise ??= rm(dir, { recursive: true, force: true }));
   let stopPromise: Promise<void> | undefined;
   const stop = async () => {
     stopping = true;
-    if (!child || exited) {
-      await cleanup();
-      return;
-    }
-    child.kill('SIGTERM');
-    await Promise.race([exit, delay(1500)]);
-    if (!exited) {
-      child.kill('SIGKILL');
-      await Promise.race([exit, delay(1500)]);
-    }
-    if (!exited) throw new NetworkRuntimeError('无法确认网络核心进程已停止。');
+    if (lease && !exited) await lease.stop();
+    exited = true;
     await cleanup();
   };
   const close = () => {
@@ -276,34 +228,23 @@ export async function startNetworkCore(options: NetworkCoreOptions, proxy: Recor
     for (let i = 0; controller === port && i < 4; i += 1) controller = await reservePort();
     if (controller === port) throw new NetworkRuntimeError('无法选择独立的本机控制端口。');
     const secret = randomBytes(32).toString('hex');
-    const config = join(dir, 'config.json');
-    await writeFile(config, JSON.stringify(configuration(port, controller, secret, proxy, rules)), { mode: 0o600, flag: 'wx' });
     signal.throwIfAborted();
     pendingStops.add(close);
-    child = spawn(executable, ['-d', dir, '-f', config], { cwd: dir, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: dir, TMPDIR: dir, LANG: 'C', LC_ALL: 'C' }, stdio: 'ignore', shell: false });
-    liveChildren.set(child, dir);
-    const onExit = () => {
-      if (exited) return;
-      exited = true;
-      if (child) liveChildren.delete(child);
-      exitResolve?.();
-      if (ready && !stopping) {
-        void cleanup().catch(() => undefined);
-        onUnexpectedExit();
-      }
-    };
-    child.once('exit', onExit);
-    child.once('error', () => {
-      if (!child?.pid) onExit();
+    lease = launch(basename(dir), JSON.stringify(configuration(port, controller, secret, proxy, rules)));
+    void lease.exited.then((confirmed) => {
+      if (confirmed) exited = true;
+      else lost = true;
+      if (confirmed && !stopping) void cleanup().catch(() => undefined);
+      if (ready && !stopping) onUnexpectedExit();
     });
-    child.once('close', onExit);
+    pid = await lease.ready;
     const health = async (checkSignal?: AbortSignal) => {
-      if (exited || !child?.pid || stopping || checkSignal?.aborted || !(await ownsListeners(child.pid, [port, controller], checkSignal))) return false;
+      if (exited || lost || !pid || stopping || checkSignal?.aborted || !(await ownsListeners(pid, [port, controller], checkSignal))) return false;
       const verified = await Promise.all([controllerHealthy(controller, secret, port, checkSignal), localProtocol(port, 'http', checkSignal), localProtocol(port, 'socks', checkSignal)]);
-      return !exited && !stopping && !checkSignal?.aborted && verified.every(Boolean);
+      return !exited && !lost && !stopping && !checkSignal?.aborted && verified.every(Boolean);
     };
     const deadline = Date.now() + 10_000;
-    while (!exited && Date.now() < deadline) {
+    while (!exited && !lost && Date.now() < deadline) {
       signal.throwIfAborted();
       if (await health(signal)) {
         ready = true;

@@ -46,11 +46,14 @@ export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], mar
       id: 'official:network',
       officialNetwork: true as const,
       name: zh ? 'Astra 网络管理' : 'Astra Network Management',
-      description: zh ? '本机代理、订阅和企业 VPN 状态' : 'Local proxy, subscriptions, and VPN status',
+      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流（实验版）' : 'Local HTTP/SOCKS proxy, subscriptions and routing (experimental)',
     };
-    groups.marketplaces.push({ ...item, info: zh ? '官方' : 'Official' });
+    groups.marketplaces.push({ ...item, info: zh ? '官方 · 实验版' : 'Official · Experimental' });
     if (network.version || network.broken)
-      groups.plugins.push({ ...item, info: network.broken ? (zh ? '校验失败' : 'Invalid package') : [network.version, network.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · ') });
+      groups.plugins.push({
+        ...item,
+        info: network.broken ? (zh ? '校验失败' : 'Invalid package') : [network.version, zh ? '实验版' : 'Experimental', network.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · '),
+      });
   }
   for (const { plugin, revision } of plugins)
     groups.plugins.push({

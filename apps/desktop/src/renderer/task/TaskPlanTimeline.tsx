@@ -7,6 +7,7 @@ import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { TrashIcon } from '@phosphor-icons/react/dist/csr/Trash';
 import { PlanDayLabel } from './PlanDayLabel.js';
 import { formatPlanRange, planDays, type planPeriod, type PlanKind } from './taskPlanModel.js';
+import './task-plan-timeline.css';
 
 export interface PlanTimelineItem {
   id: string;
@@ -40,6 +41,11 @@ interface TimelineProps {
   today: string;
   period: ReturnType<typeof planPeriod>;
   onRangeChange(range: { first: number; last: number }): void;
+  /** 由工作区保存的可见日期，离开再返回时恢复。 */
+  visibleRange?: { first: number; last: number };
+  onNavigateDate?(date: string): void;
+  loading?: boolean;
+  failed?: boolean;
   rows: PlanTimelineRow[];
   fitFirst: number | null;
   onlyUnscheduled: boolean;
@@ -100,11 +106,15 @@ export function TaskPlanRowActions({ title, language, remote, onEdit, onDelete }
   );
 }
 
-function useTimelineScroll({ period, onRangeChange, fitFirst }: TimelineProps) {
+function useTimelineScroll({ period, onRangeChange, fitFirst, visibleRange }: TimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const [firstDay, setFirstDay] = useState(period.first - period.length);
   const previousPeriod = useRef(period);
+  const initialRestoredPosition = visibleRange && (visibleRange.first !== period.first || visibleRange.last !== period.first + period.length - 1) ? visibleRange.first : null;
+  const positionRef = useRef<number | null>(initialRestoredPosition);
+  /** 首次读取后可以定位未完成事项；用户导航、滚动或返回页面后不再因数据变化跳回最早任务。 */
+  const fitApplied = useRef(initialRestoredPosition !== null);
   const count = period.length * 3;
 
   useLayoutEffect(() => {
@@ -113,10 +123,11 @@ function useTimelineScroll({ period, onRangeChange, fitFirst }: TimelineProps) {
     let origin = period.first - period.length;
     let dayWidth = 0;
     let visibleDays = 0;
-    // 手动切换时段优先。数据重新出现或首次布局重放时，仍按未完成事项定位。
+    // 手动切换时段优先，数据刷新或窗口测量不会重置已保存的可见日期。
     const manualNavigation = previousPeriod.current !== period;
     previousPeriod.current = period;
-    let position = period.first;
+    if (manualNavigation) fitApplied.current = true;
+    let position = manualNavigation ? period.first : (positionRef.current ?? period.first);
 
     function syncRange() {
       if (!dayWidth) return;
@@ -124,6 +135,8 @@ function useTimelineScroll({ period, onRangeChange, fitFirst }: TimelineProps) {
       position = origin + scroller.scrollLeft / dayWidth;
       const first = Math.round(position);
       if (first === previous) return;
+      fitApplied.current = true;
+      positionRef.current = position;
       const range = { first, last: first + visibleDays - 1 };
 
       // 前后各预留一个时段。换入下一段日期和恢复滚动位置必须在同一帧完成。
@@ -143,15 +156,20 @@ function useTimelineScroll({ period, onRangeChange, fitFirst }: TimelineProps) {
     function measure() {
       const width = header.getBoundingClientRect().width;
       const available = scroller.clientWidth - (scroller.scrollWidth - width);
-      if (width <= 0 || available <= 0 || width / count === dayWidth) return;
+      if (width <= 0 || available <= 0) return;
+      const nextWidth = width / count;
+      const nextVisibleDays = Math.max(1, Math.round(available / nextWidth));
+      if (nextWidth === dayWidth && nextVisibleDays === visibleDays) return;
       const initial = !dayWidth;
-      dayWidth = width / count;
-      visibleDays = Math.round(available / dayWidth);
-      if (initial && !manualNavigation && fitFirst !== null) {
+      dayWidth = nextWidth;
+      visibleDays = nextVisibleDays;
+      if (initial && !fitApplied.current && fitFirst !== null) {
         position = fitFirst;
-      } else if (initial && period.focus >= position + visibleDays) {
+        fitApplied.current = true;
+      } else if (initial && (manualNavigation || positionRef.current === null) && period.focus >= position + visibleDays) {
         position = period.focus - Math.floor(visibleDays / 2);
       }
+      positionRef.current = position;
       const first = Math.round(position);
       origin = first - period.length;
       setFirstDay(origin);
@@ -199,12 +217,52 @@ export function TaskPlanTimeline(props: TimelineProps) {
   const lastDate = days.at(-1)!.date;
   const columns = { '--plan-days': days.length, '--plan-period': props.period.length } as CSSProperties;
 
+  const viewport = props.visibleRange ?? { first: props.period.first, last: props.period.first + props.period.length - 1 };
+  /** 在固定事项列显示实际范围；窗口以外的排期可直达而不是整行空白。 */
+  function itemDateAction(item: PlanTimelineItem) {
+    if (!item.schedule) {
+      return (
+        <button type="button" className="task-plan-date-action" onClick={(event) => item.onOpen(event.currentTarget)}>
+          {item.sourceUrl ? (zh ? '去禅道查看排期' : 'Open schedule in ZenTao') : zh ? '安排日期' : 'Schedule dates'}
+        </button>
+      );
+    }
+    const start = taskScheduleDay(item.schedule.startDate);
+    const end = taskScheduleDay(item.schedule.endDate);
+    const before = end !== null && end < viewport.first;
+    const after = start !== null && start > viewport.last;
+    const dateText = formatPlanRange(item.schedule, props.language, true);
+    if ((before || after) && props.onNavigateDate) {
+      return (
+        <button
+          type="button"
+          className="task-plan-date-action"
+          title={dateText}
+          aria-label={(zh ? '定位排期：' : 'Jump to schedule: ') + timelineLabel(item) + ' · ' + dateText}
+          onClick={() => props.onNavigateDate?.(before ? item.schedule!.endDate : item.schedule!.startDate)}
+        >
+          {before ? '← ' : ''}
+          {formatPlanRange(item.schedule, props.language)}
+          {after ? ' →' : ''}
+        </button>
+      );
+    }
+    return (
+      <small className="task-plan-date-caption" title={dateText}>
+        {formatPlanRange(item.schedule, props.language)}
+      </small>
+    );
+  }
+
   function itemTitle(item: PlanTimelineItem) {
     return (
-      <Button type="text" className="task-plan-item-title" title={timelineLabel(item)} aria-label={timelineLabel(item)} aria-haspopup={item.sourceUrl ? undefined : 'dialog'} onClick={(event) => item.onOpen(event.currentTarget)}>
-        {item.code ? <small>{item.projectLabel ? `${item.code} · ${item.projectLabel}` : item.code}</small> : null}
-        <span>{item.title}</span>
-      </Button>
+      <div className="task-plan-timeline-item-meta">
+        <Button type="text" className="task-plan-item-title" title={timelineLabel(item)} aria-label={timelineLabel(item)} aria-haspopup={item.sourceUrl ? undefined : 'dialog'} onClick={(event) => item.onOpen(event.currentTarget)}>
+          {item.code ? <small>{item.projectLabel ? `${item.code} · ${item.projectLabel}` : item.code}</small> : null}
+          <span>{item.title}</span>
+        </Button>
+        {itemDateAction(item)}
+      </div>
     );
   }
 
@@ -285,8 +343,20 @@ export function TaskPlanTimeline(props: TimelineProps) {
             </div>
           );
         })}
-        {props.rows.length === 0 && !props.onlyUnscheduled ? <Empty className="task-plan-empty-chart" image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh ? '当前没有已排期的事项' : 'No scheduled items'} /> : null}
-        {props.onlyUnscheduled && !props.unscheduled.length ? <Empty className="task-plan-empty-chart" image={Empty.PRESENTED_IMAGE_SIMPLE} description={zh ? '没有未排期事项' : 'No unscheduled items'} /> : null}
+        {props.rows.length === 0 && !props.onlyUnscheduled ? (
+          <Empty
+            className="task-plan-empty-chart"
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={props.loading ? (zh ? '正在读取排期…' : 'Loading schedule…') : props.failed ? (zh ? '部分排期读取失败，请重试' : 'Some schedule items failed to load') : zh ? '当前没有已排期的事项' : 'No scheduled items'}
+          />
+        ) : null}
+        {props.onlyUnscheduled && !props.unscheduled.length ? (
+          <Empty
+            className="task-plan-empty-chart"
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={props.loading ? (zh ? '正在读取排期…' : 'Loading schedule…') : props.failed ? (zh ? '部分排期读取失败，请重试' : 'Some schedule items failed to load') : zh ? '没有未排期事项' : 'No unscheduled items'}
+          />
+        ) : null}
         {props.unscheduled.length ? (
           <section className="task-plan-backlog" aria-label={zh ? '未排期' : 'Unscheduled'}>
             <h3>{zh ? '未排期' : 'Unscheduled'}</h3>
@@ -327,18 +397,23 @@ export function ScheduleBar({ label, item, schedule, language, firstDay, lastDay
   const start = taskScheduleDay(schedule.startDate)!;
   const end = taskScheduleDay(schedule.endDate)!;
   const [preview, setPreview] = useState<{ start: number; end: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const drag = useRef<{ pointerId: number; x: number; dayWidth: number; mode: DragMode; start: number; end: number; startDate: number; endDate: number } | null>(null);
   const clickedAfterDrag = useRef(false);
-  const draggable = Boolean(item.onSave) && !item.busy;
+  const draggable = Boolean(item.onSave) && !item.busy && !saving;
 
   function pointerDown(event: PointerEvent<HTMLElement>) {
     clickedAfterDrag.current = false;
     if (!draggable || event.button !== 0 || !event.isPrimary || !event.currentTarget.parentElement) return;
+    const dayWidth = event.currentTarget.parentElement.clientWidth / (lastDay - firstDay + 1);
+    if (!(dayWidth > 0)) return;
+    setSaveFailed(false);
     const edge = (event.target as HTMLElement).dataset.edge;
     drag.current = {
       pointerId: event.pointerId,
       x: event.clientX,
-      dayWidth: event.currentTarget.parentElement.clientWidth / (lastDay - firstDay + 1),
+      dayWidth,
       mode: edge === 'start' || edge === 'end' ? edge : 'move',
       start,
       end,
@@ -364,13 +439,31 @@ export function ScheduleBar({ label, item, schedule, language, firstDay, lastDay
   function finishPointer(event: PointerEvent<HTMLElement>, save: boolean) {
     const current = drag.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    if (save && !clickedAfterDrag.current) pointerMove(event);
+    // pointerup 可比最后一个 pointermove 更晚，按最终指针位置保存。
+    if (save) pointerMove(event);
     drag.current = null;
-    setPreview(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (save && (current.start !== current.startDate || current.end !== current.endDate)) {
-      void item.onSave?.({ startDate: taskScheduleDate(current.start), endDate: taskScheduleDate(current.end) });
+    if (!save || (current.start === current.startDate && current.end === current.endDate)) {
+      setPreview(null);
+      return;
     }
+    // 外部更新/筛选在拖动中替换原排期，不以新版本覆盖旧手势的日期。
+    if (!draggable || start !== current.startDate || end !== current.endDate || !item.onSave) {
+      setPreview(null);
+      setSaveFailed(true);
+      return;
+    }
+    setSaving(true);
+    void (async () => {
+      try {
+        setSaveFailed(!(await item.onSave!({ startDate: taskScheduleDate(current.start), endDate: taskScheduleDate(current.end) })));
+      } catch {
+        setSaveFailed(true);
+      } finally {
+        setSaving(false);
+        setPreview(null);
+      }
+    })();
   }
 
   const displayStart = preview?.start ?? start;
@@ -387,9 +480,10 @@ export function ScheduleBar({ label, item, schedule, language, firstDay, lastDay
       data-draggable={draggable || undefined}
       data-derived={(!item.onSave && !item.sourceUrl) || undefined}
       data-dragging={Boolean(preview) || undefined}
-      title={timelineLabel(item) + ' · ' + dates}
-      aria-label={timelineLabel(item) + ' · ' + dates}
-      disabled={item.busy}
+      title={timelineLabel(item) + ' · ' + dates + (saveFailed ? (language === 'zh-CN' ? ' · 保存失败，请重试' : ' · Save failed, try again') : '')}
+      aria-label={timelineLabel(item) + ' · ' + dates + (saving ? (language === 'zh-CN' ? ' · 保存中' : ' · Saving') : saveFailed ? (language === 'zh-CN' ? ' · 保存失败，请重试' : ' · Save failed, try again') : '')}
+      disabled={item.busy || saving}
+      data-save-failed={saveFailed || undefined}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}
       onPointerUp={(event) => finishPointer(event, true)}
@@ -401,7 +495,7 @@ export function ScheduleBar({ label, item, schedule, language, firstDay, lastDay
       }}
     >
       {draggable && displayStart >= firstDay ? <span className="task-plan-bar-handle" data-edge="start" data-selected={selected || undefined} aria-hidden="true" /> : null}
-      <span className="task-plan-bar-label">{label ?? dates}</span>
+      <span className="task-plan-bar-label">{saving ? (language === 'zh-CN' ? '保存中…' : 'Saving…') : saveFailed ? (language === 'zh-CN' ? '保存失败 · ' : 'Save failed · ') + (label ?? dates) : (label ?? dates)}</span>
       {draggable && displayEnd <= lastDay ? <span className="task-plan-bar-handle" data-edge="end" data-selected={selected || undefined} aria-hidden="true" /> : null}
     </Button>
   );

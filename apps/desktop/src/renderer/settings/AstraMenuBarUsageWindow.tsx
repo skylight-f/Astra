@@ -28,11 +28,23 @@ const copy = {
     remainingCredits: '剩余点数',
     balance: '余额',
     allProviders: '全部供应商',
+    allSummary: '供应商汇总',
+    todayTotal: '今日 Token 小计',
+    quotaReady: '额度可用',
+    quotaUnavailable: '额度不可用',
+    quotaNoWindow: '暂无额度窗口',
+    localOnly: '仅本机',
+    localRecords: '本机统计',
+    officialLocal: '官方额度 + 本机统计',
+    staleOfficialLocal: '过期额度 + 本机统计',
+    partialOfficialLocal: '部分旧额度 + 本机统计',
+    partialStale: '部分旧额度',
+    balanceLocal: '账户余额 + 本机统计',
+    reset: '重置',
     providers: '状态栏显示供应商',
     automaticProvider: '托盘：自动',
     accountUsage: '查看账号用量',
     noAccounts: '暂无可查看的账号',
-    activeAccount: '当前模型账号',
     desktopAccount: '桌面端',
     accountViewHint: '只切换查看，不改登录',
     manageAccounts: '管理登录账号',
@@ -71,11 +83,23 @@ const copy = {
     remainingCredits: 'Credits remaining',
     balance: 'Balance',
     allProviders: 'All providers',
+    allSummary: 'Provider summary',
+    todayTotal: 'Today subtotal',
+    quotaReady: 'Quota live',
+    quotaUnavailable: 'Quota unavailable',
+    quotaNoWindow: 'No quota windows',
+    localOnly: 'Local only',
+    localRecords: 'Local records',
+    officialLocal: 'Official quota + local records',
+    staleOfficialLocal: 'Stale quota + local records',
+    partialOfficialLocal: 'Mixed quota + local records',
+    partialStale: 'Some stale',
+    balanceLocal: 'Account balance + local records',
+    reset: 'Resets',
     providers: 'Tray provider',
     automaticProvider: 'Tray: Auto',
     accountUsage: 'Account usage',
     noAccounts: 'No accounts to view',
-    activeAccount: 'Active model account',
     desktopAccount: 'Desktop',
     accountViewHint: 'View only; sign-in unchanged',
     manageAccounts: 'Manage sign-in',
@@ -308,7 +332,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   }, [trayProvider, hasLoaded, error, surfaceSettings.language]);
   // 顶部时间表示本次用量读取完成时间，供应源数据的新鲜度仍由卡片单独提示。
   const updatedAt = snapshot?.updatedAt;
-  const stale = Boolean(providers.some((provider) => provider.stale) || error);
+  const snapshotStale = Boolean(error) || !hasLoaded || Boolean(snapshot && localDayKey(new Date(snapshot.updatedAt)) !== localDayKey(new Date()));
+  const stale = Boolean(providers.some((provider) => provider.stale) || (snapshot && snapshotStale));
   const freshness = updatedAt ? formatUpdatedAt(updatedAt, surfaceSettings.language, stale ? text.stale : '') : loading ? text.loading : error ? text.failed : text.loading;
   // 只改变展示对象，账号数据只能来自对应账号自身的快照。
   const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, viewedWorkBuddyAccountId);
@@ -372,17 +397,10 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         <header className="menu-bar-usage-toolbar">
           <span className="menu-bar-usage-identity">
             <span className="menu-bar-usage-mark" aria-hidden="true" />
-            <strong title={applicationName}>{applicationName}</strong>
+            <strong>{applicationName}</strong>
           </span>
           <div className="menu-bar-usage-provider-picker">
-            <select
-              className="menu-bar-usage-provider-select"
-              aria-label={text.providers}
-              title={`${text.providers}：${selectedProvider ? providerDisplayName(selectedProvider) : text.automaticProvider}`}
-              value={selectedProvider?.providerId ?? 'all'}
-              disabled={providers.length === 0}
-              onChange={(event) => select(event.currentTarget.value)}
-            >
+            <select className="menu-bar-usage-provider-select" aria-label={text.providers} value={selectedProvider?.providerId ?? 'all'} disabled={providers.length === 0} onChange={(event) => select(event.currentTarget.value)}>
               <option value="all">{text.automaticProvider}</option>
               {providers.map((provider) => (
                 <option key={provider.providerId} value={provider.providerId}>
@@ -393,7 +411,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
             <CaretDownIcon aria-hidden="true" />
           </div>
           <span className="menu-bar-usage-refresh-status">
-            <small className="menu-bar-usage-freshness" data-stale={stale && !loading ? 'true' : 'false'} aria-live="polite" title={freshness}>
+            <small className="menu-bar-usage-freshness" data-stale={stale && !loading ? 'true' : 'false'} aria-live="polite">
               {freshness}
             </small>
             <button className="menu-bar-usage-refresh" type="button" aria-label={loading ? text.loading : text.retry} title={loading ? text.loading : text.retry} aria-busy={loading} disabled={loading} onClick={() => void load('force')}>
@@ -418,7 +436,15 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         <div className="menu-bar-usage-content">
           {!snapshot && error ? <UsageLoadFailure error={error} language={surfaceSettings.language} loading={loading} onRetry={() => load('force')} /> : null}
           {snapshot || workBuddy?.accounts.length ? (
-            <AllProviders providers={providers} workBuddyPanel={workBuddyCard} hasWorkBuddyAccounts={Boolean(workBuddy?.accounts.length)} language={surfaceSettings.language} onOpen={(providerId) => void openUsage(providerId)} />
+            <AllProviders
+              providers={providers}
+              snapshotUpdatedAt={snapshot?.updatedAt}
+              snapshotStale={snapshotStale}
+              workBuddyPanel={workBuddyCard}
+              hasWorkBuddyAccounts={Boolean(workBuddy?.accounts.length)}
+              language={surfaceSettings.language}
+              onOpen={(providerId) => void openUsage(providerId)}
+            />
           ) : !error ? (
             <UsageSkeleton label={text.loading} />
           ) : null}
@@ -451,7 +477,7 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
 }
 
 /** 大卡片保留所有用量信息：供应商、套餐、官方额度、余额和本机今日用量。 */
-function AllProviders(props: { providers: UsageProviderSummary[]; workBuddyPanel: ReactNode; hasWorkBuddyAccounts: boolean; language: Language; onOpen: (providerId: string) => void }) {
+function AllProviders(props: { providers: UsageProviderSummary[]; snapshotUpdatedAt?: string; snapshotStale: boolean; workBuddyPanel: ReactNode; hasWorkBuddyAccounts: boolean; language: Language; onOpen: (providerId?: string) => void }) {
   const text = copy[props.language];
   if (props.providers.length === 0 && !props.hasWorkBuddyAccounts) {
     return (
@@ -461,78 +487,129 @@ function AllProviders(props: { providers: UsageProviderSummary[]; workBuddyPanel
       </div>
     );
   }
+  const now = new Date();
+  const todayKey = localDayKey(now);
+  const readAt = props.snapshotUpdatedAt ? new Date(props.snapshotUpdatedAt) : null;
+  const currentDay = Boolean(readAt && Number.isFinite(readAt.getTime()) && localDayKey(readAt) === todayKey);
+  const snapshotStale = props.snapshotStale || !currentDay;
+  const nowSeconds = now.getTime() / 1_000;
   const accountProviderId = props.providers.find((provider) => provider.providerId === 'codebuddy')?.providerId ?? props.providers.find(isCodeBuddyProvider)?.providerId;
   return (
     <section className="menu-bar-usage-provider-list" aria-label={text.allProviders}>
+      {props.providers.length >= 2 ? (
+        <AllProvidersSummary providers={props.providers} todayKey={todayKey} currentDay={currentDay} snapshotStale={snapshotStale} nowSeconds={nowSeconds} language={props.language} onOpen={() => props.onOpen()} />
+      ) : null}
       {props.providers.map((provider) => {
         const fullName = providerDisplayName(provider);
-        const windows = menuBarRateLimitWindows(provider);
+        const quotaWindows = displayQuotaWindows(provider);
         const providerDetail = provider.deleted
           ? text.deleted
           : isCodeBuddyProvider(provider)
             ? provider.planType || (provider.kind === 'subscription' ? text.subscription : text.api)
             : provider.kind === 'subscription'
-              ? [provider.planType || text.subscription, windows.length && provider.providerId !== 'codex' ? (props.language === 'zh-CN' ? `${windows.length} 项官方额度` : `${windows.length} quota windows`) : null]
+              ? [provider.planType || text.subscription, quotaWindows.length && provider.providerId !== 'codex' ? (props.language === 'zh-CN' ? `${quotaWindows.length} 项官方额度` : `${quotaWindows.length} quota windows`) : null]
                   .filter(Boolean)
                   .join(' · ')
               : text.api;
         const hasAccountPanel = provider.providerId === accountProviderId;
         const balanceText = providerBalanceText(provider, props.language);
-        const quotaWindows = provider.officialState === 'available' ? windows.filter((window) => Number.isFinite(window.remainingPercent)) : [];
-        const status = [
-          provider.stale ? text.stale : null,
-          provider.officialState === 'signed_out' ? text.signedOut : provider.officialState && provider.officialState !== 'available' && provider.officialState !== 'unsupported' ? text.noQuota : null,
-        ]
-          .filter(Boolean)
-          .join(' · ');
+        const liveWindows = quotaWindows.filter((window) => isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale));
+        const hasStaleQuota = snapshotStale || provider.stale || liveWindows.length < quotaWindows.length;
+        const partialStale = hasStaleQuota && liveWindows.length > 0;
+        const today = readProviderToday(provider, todayKey, currentDay);
+        const status = hasStaleQuota
+          ? { label: [partialStale ? text.partialStale : text.stale, provider.officialState === 'signed_out' ? text.signedOut : null].filter(Boolean).join(' · '), tone: 'stale' }
+          : provider.officialState === 'signed_out'
+            ? { label: text.signedOut, tone: 'warning' }
+            : provider.officialState === 'unavailable'
+              ? { label: text.quotaUnavailable, tone: 'warning' }
+              : quotaWindows.length
+                ? { label: text.quotaReady, tone: 'available' }
+                : provider.officialState === 'available'
+                  ? { label: text.quotaNoWindow, tone: 'neutral' }
+                  : { label: text.localOnly, tone: 'neutral' };
+        const source = quotaWindows.length
+          ? partialStale
+            ? text.partialOfficialLocal
+            : hasStaleQuota
+              ? text.staleOfficialLocal
+              : text.officialLocal
+          : balanceText
+            ? text.balanceLocal
+            : status.label === text.localOnly
+              ? null
+              : text.localRecords;
+        const quotaDescription = provider.officialState === 'signed_out' ? text.signedOut : provider.officialState === 'unavailable' ? text.quotaUnavailable : provider.officialState === 'available' ? text.quotaNoWindow : text.noQuota;
+        const sourceLabel = [source, providerDetail].filter(Boolean).join(' · ');
+        const sourceInQuotaColumn = quotaWindows.length === 0 && !balanceText;
         return (
           <div className="menu-bar-usage-provider-group" key={provider.providerId} data-account-panel={hasAccountPanel}>
-            <button className="menu-bar-usage-provider-open" data-has-quota={quotaWindows.length > 0} type="button" title={fullName} onClick={() => props.onOpen(provider.providerId)}>
+            <button className="menu-bar-usage-provider-open" data-status={status.tone} data-has-quota={quotaWindows.length > 0} type="button" onClick={() => props.onOpen(provider.providerId)}>
               <span className="menu-bar-usage-provider-heading">
-                <span className="menu-bar-usage-provider-heading-main">
-                  <span className="menu-bar-usage-provider-title model-provider-labelled">
-                    <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
-                    <span className="menu-bar-usage-provider-identity">
-                      <strong className="menu-bar-usage-provider-name">{fullName}</strong>
-                      {providerDetail ? <small className="menu-bar-usage-provider-plan">{providerDetail}</small> : null}
-                    </span>
-                  </span>
-                  <span className="menu-bar-usage-provider-totals">
-                    <span className="menu-bar-usage-provider-value">
-                      <small title={`${text.todayShort}${hasAccountPanel ? text.providerTotal : ''}`}>
-                        {text.todayCompact}
-                        {hasAccountPanel ? text.providerTotal : null}
-                      </small>
-                      <strong>{formatIncompleteTokens(provider.overviewRanges.today.local.totalTokens, provider.overviewRanges.today.complete, props.language)}</strong>
-                    </span>
-                    {balanceText ? (
-                      <span className="menu-bar-usage-provider-balance">
-                        <small>{balanceText.label}</small>
-                        <strong>{balanceText.value}</strong>
-                      </span>
-                    ) : null}
-                  </span>
+                <span className="menu-bar-usage-provider-title model-provider-labelled">
+                  <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
+                  <strong className="menu-bar-usage-provider-name">{fullName}</strong>
+                </span>
+                <span className="menu-bar-usage-provider-status" data-tone={status.tone}>
+                  {status.label}
                 </span>
                 <Chevron />
               </span>
-              {status ? <small className="menu-bar-usage-provider-status">{status}</small> : null}
-              {quotaWindows.length ? (
-                <span className="menu-bar-usage-provider-metrics" title={hasAccountPanel ? text.currentConnectionQuota : undefined}>
-                  {quotaWindows.map((window, index) => {
-                    const percent = Math.max(0, Math.min(100, window.remainingPercent));
-                    const label = windowRemainingLabel(window, provider, props.language);
-                    return (
-                      <span className="menu-bar-usage-provider-metric" key={`${window.limitId ?? 'default'}-${window.kind}-${index}`}>
-                        <small>{label}</small>
-                        <strong>{formatPercent(percent / 100, props.language)}</strong>
-                        <span className="menu-bar-usage-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                          <i style={{ inlineSize: `${percent}%` }} />
+              <span className="menu-bar-usage-provider-measures">
+                <span className="menu-bar-usage-provider-metrics" aria-label={hasAccountPanel ? text.currentConnectionQuota : undefined}>
+                  {quotaWindows.length ? (
+                    quotaWindows.map((window, index) => {
+                      const percent = window.remainingPercent;
+                      const live = isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale);
+                      const label = windowRemainingLabel(window, provider, props.language);
+                      const compactLabel = windowRemainingLabel(window, provider, props.language, true);
+                      const reset = formatQuotaReset(window.resetsAt, props.language);
+                      return (
+                        <span className="menu-bar-usage-provider-metric" data-live={live} key={`${window.limitId ?? 'default'}-${window.kind}-${index}`}>
+                          <small>{compactLabel}</small>
+                          <strong>{formatPercent(percent / 100, props.language)}</strong>
+                          <span className="menu-bar-usage-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+                            <i style={{ inlineSize: `${percent}%` }} />
+                          </span>
+                          {reset || !live ? (
+                            <small className="menu-bar-usage-provider-reset" aria-label={`${!live ? text.stale : ''} ${reset ? `${text.reset} ${reset}` : ''}`}>
+                              {[reset, !live ? (props.language === 'zh-CN' ? '旧' : 'Stale') : null].filter(Boolean).join(' · ')}
+                            </small>
+                          ) : null}
                         </span>
-                      </span>
-                    );
-                  })}
+                      );
+                    })
+                  ) : balanceText ? (
+                    <span className="menu-bar-usage-provider-balance">
+                      <small>{balanceText.label}</small>
+                      <strong>{balanceText.value}</strong>
+                    </span>
+                  ) : (
+                    <span className="menu-bar-usage-provider-quota-empty">
+                      <span>{quotaDescription}</span>
+                      {sourceLabel ? <small className="menu-bar-usage-provider-source">{sourceLabel}</small> : null}
+                    </span>
+                  )}
                 </span>
-              ) : null}
+                <span className="menu-bar-usage-provider-totals">
+                  <span className="menu-bar-usage-provider-value">
+                    <small aria-label={`${text.todayShort}${hasAccountPanel ? text.providerTotal : ''}`}>{text.todayCompact}</small>
+                    <strong>{formatIncompleteTokens(today.value, today.complete, props.language)}</strong>
+                    {hasAccountPanel ? <small className="menu-bar-usage-provider-reset">{text.providerTotal}</small> : null}
+                  </span>
+                </span>
+              </span>
+              {sourceInQuotaColumn ? null : (
+                <span className="menu-bar-usage-provider-source-line">
+                  <small className="menu-bar-usage-provider-source">{sourceLabel}</small>
+                  {quotaWindows.length > 0 && balanceText ? (
+                    <span className="menu-bar-usage-provider-balance menu-bar-usage-provider-balance-inline">
+                      <small>{balanceText.label}</small>
+                      <strong>{balanceText.value}</strong>
+                    </span>
+                  ) : null}
+                </span>
+              )}
             </button>
             {hasAccountPanel ? props.workBuddyPanel : null}
           </div>
@@ -547,6 +624,37 @@ function AllProviders(props: { providers: UsageProviderSummary[]; workBuddyPanel
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** 后端按互斥供应商本机账本分组；这里只合计当前展示的供应商，不混入官方余额或账号历史。 */
+function AllProvidersSummary(props: { providers: UsageProviderSummary[]; todayKey: string; currentDay: boolean; snapshotStale: boolean; nowSeconds: number; language: Language; onOpen: () => void }) {
+  const text = copy[props.language];
+  const totals = props.providers.map((provider) => readProviderToday(provider, props.todayKey, props.currentDay));
+  const known = totals.flatMap((total) => (total.value === null ? [] : [total.value]));
+  const sum = known.reduce((value, total) => value + total, 0);
+  const complete = totals.every((total) => total.complete);
+  const liveWindows = props.providers.map((provider) => displayQuotaWindows(provider).filter((window) => isLiveQuotaWindow(provider, window, props.nowSeconds, props.snapshotStale)));
+  const liveCount = liveWindows.filter((windows) => windows.length > 0).length;
+  const remaining = liveWindows.flat().map((window) => window.remainingPercent);
+  const lowest = remaining.length ? formatPercent(Math.min(...remaining) / 100, props.language) : null;
+  const coverage =
+    props.language === 'zh-CN' ? `${liveCount}/${props.providers.length} 家时间额度可用${lowest ? ` · 最低剩余 ${lowest}` : ''}` : `${liveCount}/${props.providers.length} with live windows${lowest ? ` · Lowest ${lowest}` : ''}`;
+  return (
+    <button className="menu-bar-usage-all-summary" type="button" onClick={props.onOpen}>
+      <span className="menu-bar-usage-all-mark" aria-hidden="true">
+        Σ
+      </span>
+      <span className="menu-bar-usage-all-label">
+        <strong>{text.allSummary}</strong>
+        <small>{coverage}</small>
+      </span>
+      <span className="menu-bar-usage-provider-value">
+        <small>{text.todayTotal}</small>
+        <strong>{known.length ? formatIncompleteTokens(sum, complete, props.language) : '—'}</strong>
+      </span>
+      <Chevron />
+    </button>
   );
 }
 
@@ -573,7 +681,7 @@ function WorkBuddyMenuBarCredits(props: {
   const zh = language === 'zh-CN';
   const accounts = props.snapshot?.accounts ?? [];
   const notice = props.error ?? (props.loading && accounts.length === 0 ? text.loading : props.snapshot ? workBuddySnapshotMessage(props.snapshot, language) : text.loading);
-  const accountLabel = (entry: WorkBuddyAccountItem) => [entry.name, entry.source === 'codebuddy' && entry.active ? text.activeAccount : entry.source === 'workbuddy' ? text.desktopAccount : null].filter(Boolean).join(' · ');
+  const accountLabel = (entry: WorkBuddyAccountItem) => [entry.name, entry.source === 'workbuddy' ? text.desktopAccount : null].filter(Boolean).join(' · ');
   const ready = account?.status === 'ready' ? account : null;
   const checkIn = ready?.checkIn;
   const creditGroups = ready?.credits?.groups ?? [];
@@ -589,9 +697,9 @@ function WorkBuddyMenuBarCredits(props: {
               <label className="menu-bar-usage-workbuddy-switch">
                 <span>{text.accountUsage}</span>
                 <span className="menu-bar-usage-workbuddy-switch-control">
-                  <select aria-label={text.accountUsage} title={accountLabel(account)} value={account.id} onChange={(event) => props.onSelect(event.currentTarget.value)}>
+                  <select aria-label={text.accountUsage} value={account.id} onChange={(event) => props.onSelect(event.currentTarget.value)}>
                     {accounts.map((entry) => (
-                      <option key={entry.id} value={entry.id}>
+                      <option key={entry.id} value={entry.id} aria-label={accountLabel(entry)}>
                         {accountLabel(entry)}
                       </option>
                     ))}
@@ -602,7 +710,7 @@ function WorkBuddyMenuBarCredits(props: {
             ) : (
               <div className="menu-bar-usage-workbuddy-single">
                 <span>{text.accountUsage}</span>
-                <strong>{accountLabel(account)}</strong>
+                <strong aria-label={accountLabel(account)}>{accountLabel(account)}</strong>
               </div>
             )}
             {ready?.credits && Number.isFinite(ready.credits.total) ? (
@@ -638,7 +746,7 @@ function WorkBuddyMenuBarCredits(props: {
           ) : null}
           <div className="menu-bar-usage-workbuddy-view-actions">
             <small className="menu-bar-usage-workbuddy-note">{text.accountViewHint}</small>
-            <button className="menu-bar-usage-workbuddy-manage" type="button" title={text.manageAccountsTitle} onClick={props.onManage}>
+            <button className="menu-bar-usage-workbuddy-manage" type="button" aria-label={text.manageAccountsTitle} onClick={props.onManage}>
               {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
             </button>
           </div>
@@ -646,7 +754,7 @@ function WorkBuddyMenuBarCredits(props: {
       ) : (
         <div className="menu-bar-usage-workbuddy-view-actions">
           <small className="menu-bar-usage-workbuddy-note">{notice}</small>
-          <button className="menu-bar-usage-workbuddy-manage" type="button" title={text.manageAccountsTitle} onClick={props.onManage}>
+          <button className="menu-bar-usage-workbuddy-manage" type="button" aria-label={text.manageAccountsTitle} onClick={props.onManage}>
             {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
           </button>
         </div>
@@ -727,10 +835,14 @@ function providerBalanceText(provider: UsageProviderSummary, language: Language)
 }
 
 /** 已选供应商的同名额度池省去重复名称，独立额度池仍保留名称。 */
-function windowRemainingLabel(window: CodexOfficialRateWindow, provider: UsageProviderSummary, language: Language): string {
+function windowRemainingLabel(window: CodexOfficialRateWindow, provider: UsageProviderSummary, language: Language, compact = false): string {
   const name = window.limitName || window.limitId;
   const showName = name && ![provider.name, provider.providerId].some((value) => value.toLowerCase() === name.toLowerCase());
   const minutes = window.windowDurationMins;
+  if (showName && compact && typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0) {
+    const shortPeriod = minutes >= 1_440 ? `${minutes / 1_440}d` : minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`;
+    return `${name} · ${shortPeriod}`;
+  }
   const period = !minutes
     ? window.kind === 'primary'
       ? language === 'zh-CN'
@@ -741,21 +853,69 @@ function windowRemainingLabel(window: CodexOfficialRateWindow, provider: UsagePr
         : 'Secondary window'
     : minutes >= 1_440
       ? language === 'zh-CN'
-        ? `${minutes / 1_440} 日额度`
-        : `${minutes / 1_440}-day quota`
+        ? `${minutes / 1_440} 日`
+        : `${minutes / 1_440}d`
       : language === 'zh-CN'
-        ? `${minutes / 60} 小时额度`
-        : `${minutes / 60}-hour quota`;
-  return `${showName ? `${name} · ` : ''}${period}${language === 'zh-CN' ? '剩余' : ' remaining'}`;
+        ? `${minutes / 60} 小时`
+        : `${minutes / 60}h`;
+  return `${showName ? `${name} · ` : ''}${period}${language === 'zh-CN' ? '剩余' : ' left'}`;
+}
+
+/** 后端今日账本按本地自然日切分；日期缺报与整轮写失败都表示已知下限。 */
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function readProviderToday(provider: UsageProviderSummary, todayKey: string, currentDay: boolean): { value: number | null; complete: boolean } {
+  if (!currentDay) return { value: null, complete: false };
+  const total = provider.overviewRanges?.today;
+  const value = total?.local.totalTokens;
+  const known = typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const complete = known && total?.complete === true && !provider.incompleteLocalDates?.includes(todayKey);
+  return { value: known ? value : null, complete };
+}
+
+/** 仅显示范围合法的官方百分比；旧快照可能有可读数值，但不视为实时。 */
+function displayQuotaWindows(provider: UsageProviderSummary): CodexOfficialRateWindow[] {
+  if (provider.officialState !== 'available' && !(provider.stale && provider.officialState === 'unavailable')) return [];
+  return menuBarRateLimitWindows(provider).filter((window) => Number.isFinite(window.remainingPercent) && window.remainingPercent >= 0 && window.remainingPercent <= 100);
+}
+
+function isLiveQuotaWindow(provider: UsageProviderSummary, window: CodexOfficialRateWindow, nowSeconds: number, snapshotStale: boolean): boolean {
+  const reset = window.resetsAt;
+  // 没有已知的重置时间，不推断窗口已过期，也不伪造日期。
+  return (
+    provider.officialState === 'available' &&
+    !snapshotStale &&
+    !provider.stale &&
+    Number.isFinite(window.remainingPercent) &&
+    window.remainingPercent >= 0 &&
+    window.remainingPercent <= 100 &&
+    !(typeof reset === 'number' && Number.isFinite(reset) && reset > 0 && reset <= nowSeconds)
+  );
+}
+
+function formatQuotaReset(seconds: number | null, language: Language): string | null {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const date = new Date(seconds * 1_000);
+  if (!Number.isFinite(date.getTime())) return null;
+  const today = new Date();
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+  return new Intl.DateTimeFormat(language, { ...(sameDay ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit' }).format(date);
 }
 
 function formatTokens(value: number, language: Language): string {
   return new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 }
 
-function formatIncompleteTokens(value: number, complete: boolean | undefined, language: Language): string {
-  const formatted = formatTokens(value, language);
-  return complete === true ? formatted : `≥${formatted}`;
+function formatIncompleteTokens(value: number | null, complete: boolean | undefined, language: Language): string {
+  if (value === null || !Number.isFinite(value) || value < 0 || (value === 0 && complete !== true)) return '—';
+  if (complete === true) return formatTokens(value, language);
+  // 下限不能四舍五入向上；旧 Intl 不支持 roundingMode 时使用精确整数。
+  const options = { notation: 'compact', maximumFractionDigits: 1, roundingMode: 'floor' } as const;
+  const formatter = new Intl.NumberFormat(language, options);
+  const lower = 'roundingMode' in formatter.resolvedOptions() ? formatter.format(value) : new Intl.NumberFormat(language, { maximumFractionDigits: 0 }).format(Math.floor(value));
+  return `≥${lower}`;
 }
 
 function formatPercent(value: number | null, language: Language, unavailable = ''): string {
@@ -764,7 +924,10 @@ function formatPercent(value: number | null, language: Language, unavailable = '
 
 /** 正常状态仅显示时间；读取失败时保留过期数据说明。 */
 function formatUpdatedAt(value: string, language: Language, prefix: string): string {
-  return `${prefix ? `${prefix} ` : ''}${new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' }).format(new Date(value))}`;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return prefix || '—';
+  const sameDay = localDayKey(date) === localDayKey(new Date());
+  return `${prefix ? `${prefix} ` : ''}${new Intl.DateTimeFormat(language, { ...(sameDay ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit' }).format(date)}`;
 }
 
 /** 按实际内容高度计算浮窗尺寸；窗口变高后内容区仍可滚动兜底。 */

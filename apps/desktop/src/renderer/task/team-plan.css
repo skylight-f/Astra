@@ -345,3 +345,27 @@
     margin-inline-start: 0 !important;
   }
 }
+
+.team-date-jump input {
+  background: var(--plan-surface);
+  color: inherit;
+  border: 1px solid var(--plan-line);
+  border-radius: 7px;
+  min-height: 32px;
+  padding-inline: 6px;
+  font: inherit;
+}
+.team-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.team-fields-actions {
+  grid-column: 1/-1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.team-fields input:disabled {
+  opacity: 0.65;
+}

@@ -107,7 +107,15 @@ export function useNotifications(input: {
     /** 启动、断线重连以及通知变化均从服务端补读。 */
     const dispose = subscribe?.(
       (event) => {
-        if (event.type.startsWith('automation.') || event.type.startsWith('task.') || event.type.startsWith('project.') || event.type.startsWith('command.run.') || event.type === 'conversation.thread.deleted') scheduleRefresh();
+        if (
+          event.type === 'notifications.changed' ||
+          event.type.startsWith('automation.') ||
+          event.type.startsWith('task.') ||
+          event.type.startsWith('project.') ||
+          event.type.startsWith('command.run.') ||
+          event.type === 'conversation.thread.deleted'
+        )
+          scheduleRefresh();
       },
       (state) => {
         if (state === 'connected') scheduleRefresh();

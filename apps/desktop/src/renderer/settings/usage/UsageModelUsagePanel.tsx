@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import type { CodexLocalUsageGroup, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
 import { CpuIcon as Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
@@ -84,7 +84,7 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
             ) : null}
           </label>
           <small>{zh ? `${rows.length} 个模型` : `${rows.length} models`}</small>
-          <span className="astra-usage-metric-control" role="group" aria-label={zh ? '模型统计周期' : 'Model usage period'}>
+          <span className="astra-usage-metric-control astra-usage-model-periods" role="group" aria-label={zh ? '模型统计周期' : 'Model usage period'}>
             {periodOrder
               .filter((option) => option !== '24h' || props.last24h !== undefined)
               .map((option) => (
@@ -101,57 +101,72 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
           {zh ? '统计不完整：消耗及已计价费用为已记录下限（≥），吞吐与缓存率仅反映已有样本。' : 'Incomplete records: usage and priced costs are known lower bounds (≥); throughput and cache rate cover recorded samples only.'}
         </p>
       ) : null}
-      <div className="astra-usage-model-usage-scroll">
-        <div className="astra-usage-model-usage-table">
-          <div className="astra-usage-model-usage-row is-header" aria-hidden="true">
-            <span>{zh ? '模型与相对用量' : 'Model & relative usage'}</span>
-            <span>{zh ? '速度' : 'TPS'}</span>
-            <span>
-              <i data-segment="input" />
+      <div className="astra-usage-model-usage-scroll" role="region" tabIndex={0} aria-label={zh ? '模型统计表' : 'Model statistics table'}>
+        <div className="astra-usage-model-usage-table" role="table" aria-label={zh ? '模型用量' : 'Model usage'}>
+          <div className="astra-usage-model-usage-row is-header" role="row">
+            <span role="columnheader">{zh ? '模型与相对用量' : 'Model & relative usage'}</span>
+            <span role="columnheader">{zh ? '速度' : 'TPS'}</span>
+            <span role="columnheader">
+              <i data-segment="input" aria-hidden="true" />
               {zh ? '未缓存' : 'Unc'}
             </span>
-            <span>
-              <i data-segment="cached" />
+            <span role="columnheader">
+              <i data-segment="cached" aria-hidden="true" />
               {zh ? '缓存' : 'Cache'}
             </span>
-            <span>
-              <i data-segment="output" />
+            <span role="columnheader">
+              <i data-segment="output" aria-hidden="true" />
               {zh ? '输出' : 'Out'}
             </span>
-            <span>{zh ? '总消耗' : 'Total'}</span>
-            <span>{zh ? '缓存率' : 'Hit'}</span>
-            <span>{zh ? '费用' : 'Cost'}</span>
+            <span role="columnheader">{zh ? '总消耗' : 'Total'}</span>
+            <span role="columnheader">{zh ? '缓存率' : 'Hit'}</span>
+            <span role="columnheader">{zh ? '费用' : 'Cost'}</span>
           </div>
           {rows.length === 0 ? (
-            <p className="astra-usage-state astra-usage-model-usage-empty">
-              {query.trim() ? (zh ? '无匹配结果' : 'No matches') : !complete ? (zh ? '记录尚未补齐，无法确认当前用量。' : 'Records are incomplete; current usage cannot be confirmed.') : emptyText}
-            </p>
+            <div className="astra-usage-state astra-usage-model-usage-empty" role="row">
+              <span role="cell" aria-colspan={8}>
+                {query.trim() ? (zh ? '无匹配结果' : 'No matches') : !complete ? (zh ? '记录尚未补齐，无法确认当前用量。' : 'Records are incomplete; current usage cannot be confirmed.') : emptyText}
+              </span>
+            </div>
           ) : (
             rows.map((row) => {
               const split = usageTokenSplit(row);
-              const color = `var(--astra-usage-series-${colorSlots.get(row.id) ?? 1})`;
+              const color = { '--usage-model-color': `var(--astra-usage-series-${colorSlots.get(row.id) ?? 1})` } as CSSProperties;
+              const rate = row.outputTokensPerSecond;
+              const hasRate = rate !== null && Number.isFinite(rate) && rate >= 0;
+              const hasCost = (row.costs?.length ?? (row.apiEquivalentUsd !== null ? 1 : 0)) > 0 && row.turnCount > 0;
+              const relativeUsage = Math.max(0, Math.min(100, (row.totalTokens / maximum) * 100));
               return (
-                <div className="astra-usage-model-usage-row" key={row.id}>
-                  <span className="astra-usage-model-usage-name">
-                    <i style={{ background: color }} aria-hidden="true" />
-                    <span>
-                      <strong title={row.label}>{row.label}</strong>
-                      {props.providerName ? <small>{props.providerName}</small> : null}
-                      <span className="astra-usage-rank-bar" aria-hidden="true">
-                        <i style={{ inlineSize: `${Math.max(2, (row.totalTokens / maximum) * 100)}%` }} />
-                      </span>
+                <div className="astra-usage-model-usage-row" key={row.id} role="row" style={color}>
+                  <span className="astra-usage-model-usage-name" role="rowheader">
+                    <strong title={row.label}>{row.label}</strong>
+                    {props.providerName ? (
+                      <small className="astra-usage-model-provider" title={props.providerName}>
+                        {props.providerName}
+                      </small>
+                    ) : null}
+                    <span className="astra-usage-rank-bar astra-usage-model-progress" aria-hidden="true">
+                      <i style={{ inlineSize: `${relativeUsage}%` }} />
                     </span>
                   </span>
-                  <span title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
-                    {row.outputTokensPerSecond == null || !Number.isFinite(row.outputTokensPerSecond) || row.outputTokensPerSecond < 0 ? '—' : formatOutputRate(row.outputTokensPerSecond, language).replace(' tok/s', '')}
+                  <span role="cell" data-field="speed" title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
+                    {hasRate ? formatOutputRate(rate, language) : '—'}
                   </span>
-                  <span>{formatTokens(split.uncached, language, complete)}</span>
-                  <span>{formatTokens(split.cached, language, complete)}</span>
-                  <span>{formatTokens(split.output, language, complete)}</span>
-                  <strong>{formatTokens(row.totalTokens, language, complete)}</strong>
-                  <span>{row.cacheHitRate === null ? '—' : formatPercent(row.cacheHitRate, language)}</span>
-                  <span>
-                    {!complete && (row.costs?.length ?? (row.apiEquivalentUsd !== null ? 1 : 0)) > 0 && row.turnCount > 0 ? '≥ ' : ''}
+                  <span role="cell" data-field="input">
+                    {formatTokens(split.uncached, language, complete)}
+                  </span>
+                  <span role="cell" data-field="cached">
+                    {formatTokens(split.cached, language, complete)}
+                  </span>
+                  <span role="cell" data-field="output">
+                    {formatTokens(split.output, language, complete)}
+                  </span>
+                  <strong role="cell">{formatTokens(row.totalTokens, language, complete)}</strong>
+                  <span role="cell" data-field={row.cacheHitRate === null ? undefined : 'hit'}>
+                    {row.cacheHitRate === null ? '—' : formatPercent(row.cacheHitRate, language)}
+                  </span>
+                  <span role="cell" data-field={hasCost ? 'cost' : undefined}>
+                    {!complete && hasCost ? '≥ ' : ''}
                     {formatUsageCost(row, language)}
                   </span>
                 </div>

@@ -28,6 +28,8 @@
     --usage-progress-track: color-mix(in srgb, var(--astra-brand-primary) 10%, transparent);
     --usage-warning: light-dark(#a25c00, #ffb340);
     --usage-danger: light-dark(#ff453a, #ff9393);
+    --usage-status-ok: light-dark(#23823d, #82db96);
+    --usage-status-stale: light-dark(#426b9e, #9ec4f4);
     --usage-radius-control: 8px;
     --usage-radius-card: 8px;
     --usage-radius-pill: 999px;
@@ -123,6 +125,7 @@
     justify-content: flex-end;
     flex: 0 1 auto;
     gap: 4px;
+    margin-inline-start: auto;
     min-inline-size: 0;
     max-inline-size: 100%;
   }
@@ -148,19 +151,19 @@
 
   .menu-bar-usage-provider-picker {
     position: relative;
-    flex: 1 1 108px;
-    min-inline-size: min(106px, 100%);
-    max-inline-size: 100%;
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: min(148px, 100%);
   }
 
   .menu-bar-usage-provider-select {
-    inline-size: 100%;
+    inline-size: auto;
     max-inline-size: 100%;
-    min-inline-size: 0;
-    min-block-size: 32px;
-    padding: 4px 26px 4px 8px;
+    min-inline-size: min(86px, 100%);
+    min-block-size: 28px;
+    padding: 3px 23px 3px 7px;
     appearance: none;
-    field-sizing: fixed;
+    field-sizing: content;
     border: 1px solid var(--usage-edge);
     border-radius: var(--usage-radius-control);
     background: var(--usage-panel);
@@ -324,78 +327,75 @@
     font-weight: 650;
   }
 
+  /* AgentDesk RuntimeSummaryCard：标题与状态、横向用量列、来源足注。 */
   .menu-bar-usage-provider-list {
     display: grid;
-    gap: 8px;
+    gap: 7px;
   }
 
-  /* 品牌、当前用量与周期额度各自成组；有更多数据时卡片自然增长。 */
+  .menu-bar-usage-provider-group,
+  .menu-bar-usage-all-summary {
+    min-inline-size: 0;
+    border: 1px solid var(--usage-line);
+    border-radius: 8px;
+    background: var(--usage-panel);
+  }
+
   .menu-bar-usage-provider-open {
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: stretch;
-    gap: 8px;
+    gap: 7px;
     inline-size: 100%;
-    min-block-size: 88px;
-    margin: 0;
-    padding: 11px 12px;
-    border: 1px solid var(--usage-line);
-    border-radius: calc(var(--usage-radius-card) + 3px);
-    background: var(--usage-panel);
+    padding: 9px 12px 8px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
     color: var(--usage-text);
     font: inherit;
     text-align: start;
     cursor: pointer;
   }
 
-  .menu-bar-usage-provider-open[data-has-quota='true'] {
-    min-block-size: 116px;
+  .menu-bar-usage-root .menu-bar-usage-provider-open:focus-visible,
+  .menu-bar-usage-root .menu-bar-usage-account-usage-link:focus-visible,
+  .menu-bar-usage-root .menu-bar-usage-all-summary:focus-visible {
+    outline-offset: -2px;
   }
 
-  .menu-bar-usage-provider-open:hover:not(:disabled):not([aria-disabled='true']) {
-    background: var(--astra-brand-hover);
+  .menu-bar-usage-provider-open[data-has-quota='true'] {
+    min-block-size: 110px;
+  }
+
+  .menu-bar-usage-provider-open:hover:not(:disabled):not([aria-disabled='true']),
+  .menu-bar-usage-all-summary:hover {
+    background: var(--usage-accent-soft);
   }
 
   .menu-bar-usage-provider-heading {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 14px;
-    align-items: center;
-    gap: 9px;
-    min-inline-size: 0;
-  }
-
-  .menu-bar-usage-provider-heading-main {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 8px 12px;
+    gap: 7px;
     min-inline-size: 0;
   }
 
   .menu-bar-usage-provider-heading > svg {
-    flex: 0 0 14px;
+    flex: 0 0 12px;
     color: var(--usage-muted);
   }
 
   .menu-bar-usage-provider-title {
     display: flex;
-    flex: 1 1 100px;
+    flex: 1 1 auto;
     align-items: center;
     gap: 8px;
     min-inline-size: 0;
   }
 
   .menu-bar-usage-root .model-provider-badge {
-    --model-provider-size: 26px;
+    --model-provider-size: 24px;
     flex-shrink: 0;
-  }
-
-  .menu-bar-usage-provider-identity {
-    display: grid;
-    gap: 2px;
-    min-inline-size: 0;
   }
 
   .menu-bar-usage-provider-name {
@@ -403,75 +403,81 @@
     overflow-wrap: anywhere;
     white-space: normal;
     font-size: var(--astra-text-callout);
-    font-weight: 720;
+    font-weight: 700;
     line-height: 1.2;
   }
 
-  .menu-bar-usage-provider-plan {
-    min-inline-size: 0;
-    color: var(--usage-muted);
-    font-size: var(--astra-text-micro);
-    font-weight: 500;
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
   .menu-bar-usage-provider-status {
-    align-self: start;
+    flex: 0 1 auto;
     padding: 3px 7px;
-    border-radius: 6px;
-    background: var(--usage-accent-soft);
-    color: var(--usage-warning);
+    border-radius: 999px;
+    color: var(--usage-muted);
+    background: color-mix(in srgb, var(--usage-muted) 12%, transparent);
     font-size: var(--astra-text-micro);
+    font-weight: 700;
+    line-height: 1.2;
     overflow-wrap: anywhere;
+    text-align: center;
   }
 
-  .menu-bar-usage-provider-totals {
-    display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: flex-end;
-    gap: 6px 12px;
+  .menu-bar-usage-provider-status[data-tone='available'] {
+    color: var(--usage-status-ok);
+    background: color-mix(in srgb, var(--usage-status-ok) 16%, transparent);
+  }
+
+  .menu-bar-usage-provider-status[data-tone='stale'] {
+    color: var(--usage-status-stale);
+    background: color-mix(in srgb, var(--usage-status-stale) 14%, transparent);
+  }
+
+  .menu-bar-usage-provider-status[data-tone='warning'] {
+    color: var(--usage-warning);
+    background: color-mix(in srgb, var(--usage-warning) 14%, transparent);
+  }
+
+  .menu-bar-usage-provider-measures {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(64px, 82px);
+    align-items: start;
+    gap: 8px 10px;
     min-inline-size: 0;
-    max-inline-size: 100%;
-    margin-inline-start: auto;
-    text-align: end;
   }
 
   .menu-bar-usage-provider-metrics {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
-    gap: 7px 14px;
-    padding-block-start: 7px;
-    border-block-start: 1px solid var(--usage-line);
+    grid-template-columns: repeat(auto-fit, minmax(min(80px, 100%), 1fr));
+    align-items: start;
+    gap: 6px 10px;
     min-inline-size: 0;
   }
 
+  .menu-bar-usage-provider-totals,
   .menu-bar-usage-provider-value,
-  .menu-bar-usage-provider-balance {
+  .menu-bar-usage-provider-balance,
+  .menu-bar-usage-provider-metric,
+  .menu-bar-usage-provider-quota-empty {
     display: grid;
     align-content: start;
+    justify-items: start;
     gap: 3px;
     min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
 
-  .menu-bar-usage-provider-metric {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: 4px 6px;
-    min-inline-size: 0;
+  .menu-bar-usage-provider-totals {
+    gap: 6px;
   }
 
   .menu-bar-usage-provider-metric small,
   .menu-bar-usage-provider-value small,
-  .menu-bar-usage-provider-balance small {
+  .menu-bar-usage-provider-balance small,
+  .menu-bar-usage-provider-quota-empty small,
+  .menu-bar-usage-provider-source {
     color: var(--usage-muted);
-    font-size: var(--astra-text-small);
-    overflow-wrap: anywhere;
+    font-size: var(--astra-text-micro);
     white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
   }
 
   .menu-bar-usage-provider-metric strong,
@@ -480,22 +486,106 @@
     color: var(--usage-text);
     font-variant-numeric: tabular-nums;
     font-weight: 720;
-    line-height: 1.12;
+    font-size: var(--astra-text-callout);
+    line-height: 1.1;
     overflow-wrap: anywhere;
   }
 
-  .menu-bar-usage-provider-metric strong {
-    font-size: var(--astra-text-callout);
+  .menu-bar-usage-provider-quota-empty > span {
+    color: var(--usage-text);
+    font-size: var(--astra-text-small);
+    font-weight: 600;
   }
 
-  .menu-bar-usage-provider-value strong,
-  .menu-bar-usage-provider-balance strong {
-    font-size: var(--astra-text-title-3);
+  .menu-bar-usage-provider-source-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 3px 8px;
+    min-inline-size: 0;
+  }
+
+  .menu-bar-usage-provider-source {
+    font-size: var(--astra-text-caption);
+  }
+
+  .menu-bar-usage-provider-balance-inline {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-inline-start: auto;
   }
 
   .menu-bar-usage-provider-metric .menu-bar-usage-progress {
-    grid-column: 1 / -1;
+    justify-self: stretch;
     block-size: 4px;
+  }
+
+  .menu-bar-usage-provider-metric[data-live='true'] .menu-bar-usage-progress {
+    background: color-mix(in srgb, var(--usage-status-ok) 14%, transparent);
+  }
+
+  .menu-bar-usage-provider-metric[data-live='true'] .menu-bar-usage-progress i {
+    background: var(--usage-status-ok);
+  }
+
+  .menu-bar-usage-provider-metric[data-live='false'] .menu-bar-usage-progress i {
+    background: var(--usage-status-stale);
+  }
+
+  .menu-bar-usage-provider-metric .menu-bar-usage-provider-reset,
+  .menu-bar-usage-provider-value .menu-bar-usage-provider-reset {
+    color: var(--usage-muted);
+    font-size: var(--astra-text-caption);
+  }
+
+  .menu-bar-usage-all-summary {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) minmax(64px, 82px) 12px;
+    align-items: center;
+    gap: 8px;
+    min-block-size: 56px;
+    padding: 8px 12px;
+    border-color: var(--usage-accent-border);
+    color: var(--usage-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .menu-bar-usage-all-mark {
+    display: grid;
+    place-items: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 6px;
+    background: var(--usage-accent-soft);
+    color: var(--usage-accent-strong);
+    font-size: var(--astra-text-title-3);
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .menu-bar-usage-all-label {
+    display: grid;
+    gap: 2px;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .menu-bar-usage-all-label strong {
+    font-size: var(--astra-text-ui);
+  }
+
+  .menu-bar-usage-all-label small {
+    color: var(--usage-muted);
+    font-size: var(--astra-text-micro);
+  }
+
+  .menu-bar-usage-all-summary > svg {
+    color: var(--usage-muted);
   }
 
   .menu-bar-usage-root svg {
@@ -617,31 +707,15 @@
     color: var(--usage-warning);
   }
 
-  /* 账号操作与跳转按钮为同卡片内彼此独立的兄弟控件。 */
-  .menu-bar-usage-provider-group {
-    min-inline-size: 0;
-  }
-
-  .menu-bar-usage-provider-group[data-account-panel='true'] {
-    border: 1px solid var(--usage-line);
-    border-radius: calc(var(--usage-radius-card) + 3px);
-    background: var(--usage-panel);
-  }
-
+  /* 账号区域与供应商跳转按键独立，使用轻背景而非第二层厚边框。 */
   .menu-bar-usage-provider-group[data-account-panel='true'] .menu-bar-usage-provider-open {
-    border: 0;
     border-end-start-radius: 0;
     border-end-end-radius: 0;
     background: transparent;
-    min-block-size: 72px;
-  }
-
-  .menu-bar-usage-provider-group[data-account-panel='true'] .menu-bar-usage-provider-open[data-has-quota='true'] {
-    min-block-size: 116px;
   }
 
   .menu-bar-usage-provider-group[data-account-panel='true'] .menu-bar-usage-provider-open:hover {
-    background: var(--astra-brand-hover);
+    background: var(--usage-accent-soft);
   }
 
   .menu-bar-usage-account-usage-link {
@@ -649,9 +723,10 @@
     justify-content: space-between;
     align-items: center;
     inline-size: 100%;
-    min-block-size: 32px;
-    padding: 10px 13px;
+    min-block-size: 36px;
+    padding: 7px 10px;
     border: 0;
+    border-radius: 7px 7px 0 0;
     background: transparent;
     color: var(--usage-text);
     font: inherit;
@@ -661,17 +736,19 @@
 
   .menu-bar-usage-workbuddy-list {
     display: grid;
-    gap: 6px;
+    gap: 4px;
     min-inline-size: 0;
-    padding: 8px 12px 9px;
-    border-block-start: 1px solid var(--usage-line);
+    margin: 0 7px 6px;
+    padding: 6px 7px;
+    border-radius: 6px;
+    background: var(--usage-panel-strong);
   }
 
   .menu-bar-usage-workbuddy-summary {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(122px, 100%), 1fr));
     align-items: start;
-    gap: 6px 12px;
+    gap: 4px 10px;
     min-inline-size: 0;
   }
 
@@ -708,8 +785,8 @@
   .menu-bar-usage-workbuddy-switch-control select {
     inline-size: 100%;
     min-inline-size: 0;
-    min-block-size: 28px;
-    padding: 3px 26px 3px 9px;
+    min-block-size: 26px;
+    padding: 2px 24px 2px 7px;
     appearance: none;
     border: 1px solid var(--usage-edge);
     border-radius: var(--usage-radius-control);
@@ -763,10 +840,10 @@
   .menu-bar-usage-workbuddy-credit {
     display: grid;
     justify-items: end;
-    gap: 3px;
+    gap: 2px;
     min-inline-size: 0;
     color: var(--usage-muted);
-    font-size: var(--astra-text-small);
+    font-size: var(--astra-text-micro);
     text-align: end;
     overflow-wrap: anywhere;
   }
@@ -784,13 +861,13 @@
 
   .menu-bar-usage-workbuddy-credit strong {
     color: var(--usage-text);
-    font-size: var(--astra-text-title-2);
+    font-size: var(--astra-text-callout);
     font-variant-numeric: tabular-nums;
   }
 
   .menu-bar-usage-workbuddy-credit .menu-bar-usage-progress {
     justify-self: stretch;
-    block-size: 4px;
+    block-size: 3px;
   }
 
   .menu-bar-usage-workbuddy-note,

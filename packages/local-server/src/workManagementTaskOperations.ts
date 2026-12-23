@@ -496,6 +496,7 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
     const existing = this.requireTask(taskId);
     const archived = this.options.tasks.archive(existing.id);
     this.options.recordTaskEvent({ taskId: archived.id, eventType: 'task.archived', title: '任务已归档', payload: { status: archived.status, archived: true, commandId: context.commandId } });
+    this.options.afterCommit(() => this.options.publishRealtimeEvent('task.archived', { taskId: archived.id, projectId: archived.projectId }));
     return archived;
   }
 
@@ -503,6 +504,7 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
     const existing = this.requireTask(taskId);
     const restored = this.options.tasks.restore(existing.id);
     this.options.recordTaskEvent({ taskId: restored.id, eventType: 'task.restored', title: '任务已恢复', payload: { status: restored.status, archived: false, commandId: context.commandId } });
+    this.options.afterCommit(() => this.options.publishRealtimeEvent('task.restored', { taskId: restored.id, projectId: restored.projectId }));
     return restored;
   }
 
@@ -666,6 +668,8 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
       payload: { softDeleted: true, deletedTaskIds: deleted.deletedTaskIds, movedChildTaskIds: deleted.movedChildTaskIds, childStrategy: input.childStrategy ?? null, commandId: context.commandId },
     });
     this.auditTask(context, 'task.deleted', deleted.task, { deletedTaskIds: deleted.deletedTaskIds, movedChildTaskIds: deleted.movedChildTaskIds });
+    /** 删除事务已经取消关联提醒，后台同步不再发现变化；提交后主动使所有通知读取方刷新。 */
+    this.options.afterCommit(() => this.options.publishRealtimeEvent('task.deleted', { taskId: deleted.task.id, projectId: deleted.task.projectId, deletedTaskIds: deleted.deletedTaskIds, movedChildTaskIds: deleted.movedChildTaskIds }));
     return deleted;
   }
 

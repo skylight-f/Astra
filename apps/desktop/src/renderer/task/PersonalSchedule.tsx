@@ -16,6 +16,7 @@ import {
   workFor,
   pendingWork,
   scheduleGroupName,
+  scheduleDayHours,
   validHours,
   hasPlannedWork,
   sharedWork,
@@ -39,19 +40,19 @@ interface Props {
   identity: ReturnType<typeof scheduleIdentity>;
   loading: boolean;
   scopeFields: ReactNode;
+  sourceFailed?: boolean;
+  onRetrySources?: () => void;
+  onOpenItem?: (item: ScheduleItem, projectId?: string) => void | Promise<void>;
 }
-type Gesture = { lastDelta?: number; pointer: number; item: ScheduleItem; works: Work[]; mode: Adjustment; day: number; x: number; top: number; start: number; positions: number[] };
+type Gesture = { base: ScheduleData; lastDelta?: number; pointer: number; item: ScheduleItem; works: Work[]; mode: Adjustment; day: number; x: number; top: number; start: number; positions: number[] };
 const dateLabel = (d: number) => taskScheduleDate(d).slice(5).replace('-', '/');
 const weekdayWidth = 72;
 const initialPastWeeks = 2;
 const initialFutureWeeks = 6;
 const extendWeeks = 4;
+const maximumRangeDays = 18 * 7;
 const dayWidth = () => weekdayWidth;
-const daysWidth = (from: number, to: number) => {
-  let width = 0;
-  for (let d = from; d < to; d++) width += dayWidth();
-  return width;
-};
+const daysWidth = (from: number, to: number) => (to - from) * weekdayWidth;
 const tint = (index: number) => ({ '--ps-color': ['var(--astra-accent)', '#16877c', '#8155cc', '#bc7026', '#3378b9'][index % 5] }) as CSSProperties;
 function difference(data: ScheduleData, item: ScheduleItem, work: Work[]): ScheduleData {
   const entries = { ...data.entries };
@@ -59,13 +60,14 @@ function difference(data: ScheduleData, item: ScheduleItem, work: Work[]): Sched
   else entries[item.id] = { ...entries[item.id], item, work, cleared: !work.some(hasPlannedWork) };
   return { ...data, entries };
 }
-export function PersonalSchedule({ zh, items, projects, schedule, directory, identity, scopeFields, loading }: Props) {
+export function PersonalSchedule({ zh, items, projects, schedule, directory, identity, scopeFields, loading, sourceFailed, onRetrySources, onOpenItem }: Props) {
   const { data } = schedule;
   const [initial] = useState(() => {
     const first = planPeriod(todayForPlan(), 'week').first;
     return { first, rangeStart: first - initialPastWeeks * 7, rangeEnd: first + (initialFutureWeeks + 1) * 7 - 1 };
   });
   const [weekStart, setWeekStart] = useState(initial.first);
+  const [jumpDate, setJumpDate] = useState(() => taskScheduleDate(initial.first));
   const [dateRange, setDateRange] = useState(() => ({ start: initial.rangeStart, end: initial.rangeEnd }));
   const dateRangeRef = useRef(dateRange);
   dateRangeRef.current = dateRange;
@@ -82,21 +84,58 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
   const [quickHours, setQuickHours] = useState(1);
   const [pendingLimit, setPendingLimit] = useState(60);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const dialogBase = useRef<ScheduleData | null>(null);
   const [preview, setPreview] = useState<{ next: ScheduleData; label: string; left: number; top: number; warn: boolean } | null>(null);
   const [target, setTarget] = useState<number | null>(null);
   const [message, setMessage] = useState('');
   const board = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const suppress = useRef(false);
-  const backlog = useRef<{ item: ScheduleItem; work: Work; x: number; y: number } | null>(null);
+  const backlog = useRef<{ base: ScheduleData; item: ScheduleItem; work: Work; x: number; y: number } | null>(null);
   const dragged = useRef(false);
   const today = taskScheduleDay(todayForPlan())!;
   const weekEnd = weekStart + 6;
   const chosenDay = quickDay ?? today;
-  const quickLabel = chosenDay === today ? (zh ? '今天' : 'Today') : dateLabel(chosenDay);
+  const quickLabel = chosenDay === today ? (zh ? '今天' : 'Today') : taskScheduleDate(chosenDay);
   const calendar = useMemo(() => planDays(dateRange.start, dateRange.end - dateRange.start + 1), [dateRange.start, dateRange.end]);
   const days = Array.from({ length: dateRange.end - dateRange.start + 1 }, (_, k) => dateRange.start + k);
   const current = preview?.next ?? data;
+  const capacityByDay = useMemo(() => scheduleDayHours(items, current), [items, current]);
+  const staleDialog = Boolean(dialog && dialogBase.current !== data);
+  const storageMessage =
+    schedule.issue === 'conflict'
+      ? zh
+        ? '排期已在其他入口更新，未覆盖已有记录。请核对后重新编辑。'
+        : 'Schedule changed elsewhere. Nothing was overwritten; reopen to edit.'
+      : schedule.failed
+        ? zh
+          ? '本机排期读取或保存失败，未覆盖已有记录。'
+          : 'Unable to read or save this schedule. Existing records are unchanged.'
+        : '';
+  const hasFilters = Boolean(query || project || code || kind);
+  function resetFilters() {
+    setQuery('');
+    setProject('');
+    setCode('');
+    setKind('');
+    setPendingLimit(60);
+  }
+  function showDialog(next: DialogState) {
+    dialogBase.current = data;
+    setDialog(next);
+  }
+  function closeDialog() {
+    dialogBase.current = null;
+    setDialog(null);
+  }
+  async function openItem(item: ScheduleItem, projectId?: string) {
+    if (!onOpenItem) return;
+    try {
+      await onOpenItem(item, projectId);
+    } catch {
+      setMessage(zh ? '无法打开事项，请重试。' : 'Could not open this item. Try again.');
+    }
+  }
   const active = items.filter((i) => !data.ignored[i.group]);
   const groups = new Map(directory);
   for (const i of items) if (i.group.startsWith('zt:')) groups.set(i.group, i.groupName);
@@ -181,19 +220,17 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
   function extendRange(leftDays: number, rightDays: number) {
     const current = dateRangeRef.current;
     if (!leftDays && !rightDays) return;
-    const next = { start: current.start - leftDays, end: current.end + rightDays };
+    let next = { start: current.start - leftDays, end: current.end + rightDays };
+    if (next.end - next.start + 1 > maximumRangeDays) next = leftDays ? { start: next.start, end: next.start + maximumRangeDays - 1 } : { start: next.end - maximumRangeDays + 1, end: next.end };
     dateRangeRef.current = next;
-    if (leftDays) pendingScrollLeftDelta.current += daysWidth(next.start, current.start);
+    pendingScrollLeftDelta.current += daysWidth(next.start, current.start);
     setDateRange(next);
   }
   function scrollToWeek(day: number) {
     const target = planPeriod(taskScheduleDate(day), 'week').first;
     const current = dateRangeRef.current;
-    const pad = extendWeeks * 7;
-    const left = target < current.start + 7 ? Math.max(pad, current.start - target + pad) : 0;
-    const right = target + 6 > current.end - 7 ? Math.max(pad, target + 6 - current.end + pad) : 0;
-    if (left || right) {
-      const next = { start: current.start - left, end: current.end + right };
+    if (target < current.start + 7 || target + 6 > current.end - 7) {
+      const next = { start: target - initialPastWeeks * 7, end: target + (initialFutureWeeks + 1) * 7 - 1 };
       dateRangeRef.current = next;
       pendingScrollLeftDelta.current = 0;
       pendingScrollTargetDay.current = target;
@@ -204,6 +241,12 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
       if (el) el.scrollLeft = daysWidth(current.start, target);
     }
     setWeekStart(target);
+    setJumpDate(taskScheduleDate(target));
+  }
+  function navigateWeek(day: number, exactDate = false) {
+    const first = planPeriod(taskScheduleDate(day), 'week').first;
+    setQuickDay(exactDate ? (day === today ? null : day) : today >= first && today <= first + 6 ? null : first);
+    scrollToWeek(day);
   }
   function handleBoardScroll() {
     if (scrollFrame.current != null) return;
@@ -235,13 +278,13 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     pendingScrollTargetDay.current = null;
     el.scrollLeft = daysWidth(dateRange.start, target);
   }, [dateRange.start, dateRange.end]);
-  function save(next: ScheduleData) {
-    if (schedule.save(next)) {
-      setDialog(null);
+  function save(next: ScheduleData, expected = dialogBase.current ?? data) {
+    if (schedule.save(next, expected)) {
+      closeDialog();
       setMessage(zh ? '已保存到本机' : 'Saved locally');
       return true;
     }
-    setDialog(null);
+    setMessage(zh ? '未保存，请核对排期后重试。' : 'Not saved. Review the schedule and retry.');
     return false;
   }
   function warnings(item: ScheduleItem, work: Work[]) {
@@ -249,6 +292,18 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
       range = span(work);
     const warnings: string[] = [];
     if (item.end != null && range && range.end > item.end && range.end > (span(prior)?.end ?? -Infinity)) warnings.push((zh ? '超过原截止日 ' : 'Past deadline ') + dateLabel(item.end));
+    const oldHours = scheduleDayHours(items, data);
+    const newHours = scheduleDayHours(items, difference(data, item, work));
+    const overloaded = [...newHours].filter(([day, hours]) => hours > data.limit && hours > (oldHours.get(day) ?? 0) + 0.00001);
+    if (overloaded.length)
+      warnings.push(
+        overloaded
+          .slice(0, 3)
+          .map(([day, hours]) => `${taskScheduleDate(day)} ${formatHours(hours)} / ${formatHours(data.limit)}`)
+          .join('、') +
+          (overloaded.length > 3 ? ` +${overloaded.length - 3}` : '') +
+          (zh ? ' · 超出个人日容量' : ' · exceeds daily capacity'),
+      );
     return warnings;
   }
   function change(item: ScheduleItem, work: Work[]) {
@@ -269,8 +324,12 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
         return open;
       });
     };
-    if (problems.length) setDialog({ type: 'confirm', message: problems.join(' · '), apply });
-    else apply();
+    if (problems.length) {
+      // 在编辑弹窗中取消确认仍保留原来的日期和工时草稿。
+      if (dialog?.type === 'edit') {
+        if (window.confirm(problems.join('\n') + (zh ? '\n仍要保存？' : '\nSave anyway?'))) apply();
+      } else showDialog({ type: 'confirm', message: problems.join(' · '), apply });
+    } else apply();
   }
   function quickSchedule(item: ScheduleItem, work: Work, day: number) {
     const rows = workFor(item, data);
@@ -291,7 +350,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
         .sort((a, b) => a - b)[0] ??
       work.start ??
       (today >= weekStart && today <= weekEnd ? today : weekStart);
-    setDialog({ type: 'edit', item, work, day });
+    showDialog({ type: 'edit', item, work, day });
   }
   function toggle(key: string) {
     const next = new Set(hidden);
@@ -316,6 +375,11 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     if (!origin) return;
 
     const { item, work } = origin;
+    if (origin.base !== data) {
+      cancel();
+      setMessage(zh ? '排期已更新，拖动未保存。' : 'Schedule changed. Drag was not saved.');
+      return;
+    }
     const { clientX: x, clientY: y } = event;
     if (Math.hypot(x - origin.x, y - origin.y) > 5) dragged.current = true;
     const rect = board.current?.getBoundingClientRect();
@@ -350,12 +414,18 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     const range = span(works)!;
     const day = mode === 'move' ? (dayAt(event.clientX) ?? start) : range[mode];
     const positions = columns().map((rect) => (mode === 'move' ? (rect.left + rect.right) / 2 : mode === 'start' ? rect.left : rect.right));
-    gesture.current = { pointer: event.pointerId, item, works, mode, day, x: event.clientX, top: event.currentTarget.getBoundingClientRect().top, start, positions };
+    gesture.current = { base: data, pointer: event.pointerId, item, works, mode, day, x: event.clientX, top: event.currentTarget.getBoundingClientRect().top, start, positions };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
   function movement(event: PointerEvent<HTMLDivElement>, done: boolean) {
     const state = gesture.current;
     if (!state || state.pointer !== event.pointerId) return;
+    if (state.base !== data) {
+      cancel();
+      suppress.current = true;
+      setMessage(zh ? '排期已更新，拖动未保存。' : 'Schedule changed. Drag was not saved.');
+      return;
+    }
     const { item, works, mode, day, positions, top, start } = state;
     const index = day - start;
     if (index < 0 || index >= positions.length) return;
@@ -441,7 +511,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
       child = !summary && childRow;
     const open = !hidden.has(item.id);
     const name = child ? workName(w, projects, zh) : item.title;
-    const split = () => setDialog({ type: 'split', item });
+    const split = () => showDialog({ type: 'split', item });
     const planned = works.filter(hasPlannedWork).length;
     const progress = !planned ? (zh ? '尚未排期' : 'Unscheduled') : planned === works.length ? (zh ? '全部已排期' : 'Fully scheduled') : (zh ? '已排期 ' : 'Scheduled ') + planned + '/' + works.length;
     const dates = w.start == null ? (item.complete ? (zh ? '已完成' : 'Completed') : zh ? '待安排' : 'Pending') : dateLabel(w.start) + (w.end !== w.start && w.end != null ? ' – ' + dateLabel(w.end) : '');
@@ -470,6 +540,11 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
           {!child && (
             <button className="ps-link" onClick={split}>
               {zh ? '分配项目' : 'Assign'}
+            </button>
+          )}
+          {onOpenItem && (
+            <button className="ps-link" title={zh ? '打开来源事项' : 'Open source item'} onClick={() => void openItem(item, child && w.project !== sharedWork ? w.project : undefined)}>
+              {zh ? '打开' : 'Open'}
             </button>
           )}
         </div>
@@ -524,12 +599,13 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
           ]}
         />
         {scopeFields}
+        {hasFilters && <Button onClick={resetFilters}>{zh ? '清除筛选' : 'Clear filters'}</Button>}
       </div>
       <div className="ps-line ps-nav">
-        <Button aria-label={zh ? '上一周' : 'Previous week'} onClick={() => scrollToWeek(weekStart - 7)}>
+        <Button aria-label={zh ? '上一周' : 'Previous week'} onClick={() => navigateWeek(weekStart - 7)}>
           <CaretLeftIcon />
         </Button>
-        <Button aria-label={zh ? '下一周' : 'Next week'} onClick={() => scrollToWeek(weekStart + 7)}>
+        <Button aria-label={zh ? '下一周' : 'Next week'} onClick={() => navigateWeek(weekStart + 7)}>
           <CaretRightIcon />
         </Button>
         <strong>{formatPlanRange({ startDate: taskScheduleDate(weekStart), endDate: taskScheduleDate(weekEnd) }, zh ? 'zh-CN' : 'en-US', true)}</strong>
@@ -541,9 +617,30 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
         >
           {zh ? '本周' : 'This week'}
         </Button>
+        <div className="ps-date-jump">
+          <input
+            type="date"
+            aria-label={zh ? '跳转到日期' : 'Jump to date'}
+            value={jumpDate}
+            onChange={(event) => setJumpDate(event.target.value)}
+            onKeyDown={(event) => {
+              const day = taskScheduleDay(jumpDate);
+              if (event.key === 'Enter' && day != null) navigateWeek(day, true);
+            }}
+          />
+          <Button
+            disabled={taskScheduleDay(jumpDate) == null}
+            onClick={() => {
+              const day = taskScheduleDay(jumpDate);
+              if (day != null) navigateWeek(day, true);
+            }}
+          >
+            {zh ? '跳转' : 'Go'}
+          </Button>
+        </div>
         <div className="ps-right" />
-        <Button onClick={() => setDialog({ type: 'scope' })}>
-          {zh ? '排期范围' : 'Scope'}
+        <Button onClick={() => showDialog({ type: 'scope' })}>
+          {zh ? '范围 / 容量' : 'Scope / capacity'}
           {ignored ? ' · ' + (zh ? '已忽略 ' : 'Ignored ') + ignored : ''}
         </Button>
         <Button aria-pressed={side} onClick={() => setSide(!side)}>
@@ -554,22 +651,29 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
           aria-label={zh ? '撤销' : 'Undo'}
           disabled={!schedule.canUndo}
           onClick={() => {
-            if (schedule.undo()) setMessage(zh ? '已撤销' : 'Undone');
+            if (schedule.undo(data)) setMessage(zh ? '已撤销' : 'Undone');
           }}
         >
           <ArrowCounterClockwiseIcon /> {zh ? '撤销' : 'Undo'}
         </Button>
       </div>
-      {schedule.failed && (
-        <div role="alert" className="ps-warn">
-          {zh ? '本机排期读取或保存失败，未覆盖已有记录。' : 'Unable to read or save this schedule. Existing records are unchanged.'}
+      {storageMessage && (
+        <div role="alert" className="ps-line ps-warn">
+          {storageMessage}
+          <Button onClick={() => schedule.retry()}>{zh ? '重新读取' : 'Retry reading'}</Button>
+        </div>
+      )}
+      {sourceFailed && (
+        <div role="alert" className="ps-line ps-warn">
+          {zh ? '部分来源读取失败，当前排期可能不完整。已保存安排不会被覆盖。' : 'Some sources could not be loaded. Saved allocations are preserved.'}
+          {onRetrySources && <Button onClick={onRetrySources}>{zh ? '重试来源' : 'Retry sources'}</Button>}
         </div>
       )}
       {unresolved.length > 0 && (
         <div className="ps-line ps-warn">
           {zh ? '有历史排期需要确认代码项目' : 'Review historical allocations'}
           {unresolved.map((item) => (
-            <button key={item.id} onClick={() => setDialog({ type: 'split', item })}>
+            <button key={item.id} onClick={() => showDialog({ type: 'split', item })}>
               {item.code} {item.title}
             </button>
           ))}
@@ -595,7 +699,10 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
               <strong>
                 {zh ? '本周投入' : 'Week total'} · {formatHours(weekHours)}
               </strong>
-              <small>{zh ? '筛选范围内' : 'Filtered'}</small>
+              <small>
+                {zh ? '筛选范围内 · 日容量 ' : 'Filtered · Daily limit '}
+                {formatHours(data.limit)}
+              </small>
             </div>
             {days.map((d, index) => {
               const day = calendar[index];
@@ -616,6 +723,13 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
                   data-active={target === d || undefined}
                 >
                   <PlanDayLabel day={day} zh={zh} />
+                  <span
+                    className="ps-capacity"
+                    data-over={(capacityByDay.get(d) ?? 0) > data.limit || undefined}
+                    title={zh ? '当前加载来源的全部投入（含忽略及筛选外工作）' : 'All personal work from loaded sources, including hidden groups'}
+                  >
+                    {formatHours(capacityByDay.get(d) ?? 0)} / {formatHours(data.limit)}
+                  </span>
                 </button>
               );
             })}
@@ -629,7 +743,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
                   <small>{rows.length}</small>
                 </button>
                 {groups.has(id) && (
-                  <button className="ps-ignore" onClick={() => setDialog({ type: 'scope', exclude: id })}>
+                  <button className="ps-ignore" onClick={() => showDialog({ type: 'scope', exclude: id })}>
                     {zh ? '忽略项目' : 'Ignore project'}
                   </button>
                 )}
@@ -649,7 +763,18 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
           ))}
           {!counts && (
             <div className="ps-empty ps-board-empty">
-              {loading ? (zh ? '读取事项中…' : 'Loading…') : pending.length ? (zh ? '点击表头选择日期，再从待安排中快速排期' : 'Choose a pending item to schedule') : zh ? '本周暂无匹配的排期' : 'No matching schedule this week'}
+              {loading
+                ? zh
+                  ? '读取事项中…'
+                  : 'Loading…'
+                : pending.length
+                  ? zh
+                    ? '点击表头选择日期，再从待安排中快速排期'
+                    : 'Choose a pending item to schedule'
+                  : zh
+                    ? '当前日期范围暂无匹配排期'
+                    : 'No matching schedule in this date range'}
+              {!loading && hasFilters && <Button onClick={resetFilters}>{zh ? '清除筛选' : 'Clear filters'}</Button>}
             </div>
           )}
         </div>
@@ -698,9 +823,14 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
                   )}
                 </small>
                 <b>{item.title}</b>
+                {onOpenItem && (
+                  <button className="ps-origin" onClick={() => void openItem(item)}>
+                    {zh ? '打开来源事项' : 'Open source item'}
+                  </button>
+                )}
                 <div className="ps-line">
                   <small>{rows.length > 1 ? (zh ? '已排期 ' : 'Scheduled ') + (rows.length - remaining.length) + '/' + rows.length : scheduleGroupName(item, zh)}</small>
-                  <button className="ps-right ps-assign" onClick={() => setDialog({ type: 'split', item })}>
+                  <button className="ps-right ps-assign" onClick={() => showDialog({ type: 'split', item })}>
                     {zh ? '分配项目' : 'Assign'}
                   </button>
                 </div>
@@ -718,7 +848,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
                         onMouseDown={(e) => {
                           if (e.button !== 0) return;
                           dragged.current = false;
-                          backlog.current = { item, work, x: e.clientX, y: e.clientY };
+                          backlog.current = { base: data, item, work, x: e.clientX, y: e.clientY };
                         }}
                       >
                         <span aria-hidden="true">⠿</span>
@@ -767,23 +897,20 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
       )}
       {dialog && (
         <PersonalScheduleDialog
-          key={
-            'item' in dialog
-              ? `${dialog.type}:${dialog.item.id}:${workFor(dialog.item, data)
-                  .map((work) => work.project)
-                  .join(',')}`
-              : dialog.type
-          }
+          key={'item' in dialog ? `${dialog.type}:${dialog.item.id}${dialog.type === 'edit' ? ':' + dialog.work.project + ':' + dialog.day : ''}` : dialog.type}
           state={dialog}
           items={items}
           groups={groups}
           projects={projects}
           data={data}
           zh={zh}
-          close={() => setDialog(null)}
+          close={closeDialog}
+          stale={staleDialog}
+          saveError={storageMessage}
+          retrySave={schedule.retry}
           change={change}
           save={save}
-          split={(item) => setDialog({ type: 'split', item })}
+          split={(item) => showDialog({ type: 'split', item })}
         />
       )}
     </section>

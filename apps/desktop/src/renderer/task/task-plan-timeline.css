@@ -1,0 +1,43 @@
+/* 甘特图固定列同时保留事项标题、排期范围及快速定位。 */
+.task-plan-timeline-item-meta {
+  display: grid;
+  align-content: center;
+  min-inline-size: 0;
+  gap: 3px;
+  padding-block: 5px;
+}
+.task-plan-timeline-item-meta .task-plan-item-title {
+  justify-self: stretch;
+}
+.task-plan-date-caption,
+.task-plan-date-action {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+  font: inherit;
+  font-size: var(--astra-text-caption);
+}
+.task-plan-date-caption {
+  color: var(--astra-product-muted);
+}
+.task-plan-date-action {
+  background: transparent;
+  border: 0;
+  color: var(--astra-accent);
+  padding: 0;
+  cursor: pointer;
+  justify-self: start;
+  max-inline-size: 100%;
+}
+.task-plan-date-action:hover {
+  text-decoration: underline;
+}
+.task-plan-date-action:focus-visible {
+  outline: 2px solid var(--astra-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.task-plan .task-plan-bar[data-save-failed] {
+  outline: 1px dashed currentColor;
+}

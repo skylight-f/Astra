@@ -21,6 +21,8 @@ export function registerNotificationRoutes(options: {
   readOnly: boolean;
   /** 交付通知直接读取原运行记录。 */
   deliveries?: GitDeliveryRepository;
+  /** 批量和单条确认后的统一未读变化，唤醒所有消费方。 */
+  publish(type: string, payload: Record<string, unknown>): void;
 }): void {
   /** 该应用仅处理 HTTP 幂等与事务，不调用调度器或恢复执行。 */
   const mutations = new AutomationMutationApplication(options.db);
@@ -90,6 +92,7 @@ export function registerNotificationRoutes(options: {
         options.tasks.acknowledgeAll();
         options.deliveries?.acknowledge();
         commands.acknowledgeNotifications();
+        options.db.afterCommit(() => options.publish('notifications.changed', {}));
         return { statusCode: 200, body: { acknowledged: true } };
       });
       return reply.code(result.statusCode).send(result.body);
@@ -106,7 +109,9 @@ export function registerNotificationRoutes(options: {
       if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
         return reply.code(400).send({ error: 'ASTRA_GIT_DELIVERY_NOTIFICATION_REVISION_INVALID', message: '交付通知修订无效，请刷新列表。' });
       const result = mutations.execute({ method: request.method, url: request.url, body: { expectedRevision }, key: request.headers['idempotency-key'] }, () => {
-        return { statusCode: 200, body: options.deliveries?.acknowledge({ id: request.params.runId, expectedRevision }) ?? { acknowledged: false } };
+        const body = options.deliveries?.acknowledge({ id: request.params.runId, expectedRevision }) ?? { acknowledged: false };
+        if (body.acknowledged) options.db.afterCommit(() => options.publish('notifications.changed', {}));
+        return { statusCode: 200, body };
       });
       return reply.code(result.statusCode).send(result.body);
     } catch (error) {
@@ -121,6 +126,7 @@ export function registerNotificationRoutes(options: {
       /** 未读状态和请求回执同时保存，未知结果不通过新请求重试。 */
       const result = mutations.execute({ method: request.method, url: request.url, body: {}, key: request.headers['idempotency-key'] }, () => {
         commands.acknowledgeNotifications(request.params.runId);
+        options.db.afterCommit(() => options.publish('notifications.changed', {}));
         return { statusCode: 200, body: { acknowledged: true } };
       });
       return reply.code(result.statusCode).send(result.body);

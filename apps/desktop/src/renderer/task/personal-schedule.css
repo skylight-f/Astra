@@ -653,3 +653,14 @@
     display: none;
   }
 }
+
+/* 容量与日期直接操作，保持窄屏可换行。 */
+.ps-date-jump { display: inline-flex; align-items: center; gap: 4px; }
+.ps-date-jump input { min-width: 0; width: 116px; border: 1px solid var(--plan-line); border-radius: 5px; color: inherit; background: var(--plan-surface); padding: 4px; font: inherit; }
+.ps .ps-head .ps-capacity { display: block; padding-bottom: 4px; font-size: 10px; color: var(--ps-muted); line-height: 1.2; white-space: nowrap; }
+.ps .ps-head .ps-capacity[data-over='true'] { color: var(--astra-status-danger, #ba4d39); font-weight: 650; }
+.ps .ps-origin { font-size: var(--astra-text-small); color: var(--ps-accent); }
+.ps .ps-board-empty > button { margin: 8px auto 0; }
+.ps-split-control { display: inline-flex; flex-direction: column; min-width: 0; max-width: 100%; gap: 3px; vertical-align: middle; }
+.ps-split-feedback { color: var(--astra-status-danger, #ba4d39); font-size: var(--astra-text-small); overflow-wrap: anywhere; white-space: normal; }
+.ps-split-feedback button { font: inherit; color: inherit; text-decoration: underline; cursor: pointer; background: none; border: none; padding: 0; }

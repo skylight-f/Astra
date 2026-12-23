@@ -345,6 +345,33 @@
   max-inline-size: none;
 }
 
+.task-plan .task-plan-list .task-plan-list-item {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.task-plan .task-plan-list-item .task-plan-item-title {
+  max-inline-size: 100%;
+  padding: 0;
+}
+
+.task-plan .task-plan-list-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--astra-product-muted);
+}
+
+.task-plan .task-plan-list-item-meta small {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .task-plan-chart-row:hover {
   background: var(--plan-hover);
 }
@@ -829,6 +856,23 @@
 
 .task-plan-date-form .task-plan-detail-actions {
   grid-column: 1 / -1;
+}
+
+.task-plan-date-note {
+  grid-column: 1 / -1;
+  color: var(--astra-product-muted);
+  line-height: 1.45;
+}
+
+.task-plan-date-note[role='alert'] {
+  color: var(--astra-status-warning-text, var(--astra-product-muted));
+}
+
+.task-plan .task-plan-date-link.tl-btn {
+  block-size: auto;
+  min-block-size: 24px;
+  padding-inline: 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .task-plan-detail-actions {

@@ -2206,17 +2206,24 @@
 }
 
 /* 模型用量表 */
+.macos-ai-app .astra-usage-model-usage-card {
+  --usage-model-identity-width: 240px;
+  --usage-model-columns: var(--usage-model-identity-width) minmax(76px, 0.95fr) repeat(3, minmax(60px, 1fr)) minmax(64px, 1fr) minmax(52px, 0.8fr) minmax(84px, 1.15fr);
+  gap: 8px;
+  padding: 10px;
+}
+
 .macos-ai-app .astra-usage-model-usage-header {
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 10px;
+  align-items: center;
+  gap: 6px 10px;
 }
 
 .macos-ai-app .astra-usage-model-usage-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-inline-size: 0;
 }
 
@@ -2230,7 +2237,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-block-size: 26px;
+  min-block-size: 24px;
   padding: 0 6px;
   border: 1px solid var(--astra-usage-card-line);
   border-radius: 6px;
@@ -2238,8 +2245,9 @@
   color: var(--astra-product-muted);
 }
 
+.macos-ai-app .astra-usage-pane .astra-usage-model-search input,
 .macos-ai-app.astra-shell .settings-reference-shell .settings-content-column .astra-usage-pane .astra-usage-model-search input {
-  inline-size: 74px;
+  inline-size: 65px;
   min-block-size: 0;
   block-size: 22px;
   padding: 0;
@@ -2252,6 +2260,24 @@
   font-size: var(--astra-text-caption);
   outline: none;
   appearance: none;
+}
+
+.macos-ai-app .astra-usage-model-search:focus-within {
+  border-color: var(--astra-product-accent);
+}
+
+.macos-ai-app .astra-usage-model-periods {
+  gap: 0;
+}
+
+.macos-ai-app .astra-usage-model-periods > button {
+  padding-inline: 6px;
+}
+
+.macos-ai-app .astra-usage-model-periods > button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--astra-product-accent) 88%, #111827);
+  color: #fff;
+  box-shadow: none;
 }
 
 .macos-ai-app.astra-shell .settings-reference-shell .settings-content-column .astra-usage-pane .astra-usage-model-search input::-webkit-search-cancel-button {
@@ -2275,39 +2301,53 @@
 .macos-ai-app .astra-usage-model-usage-scroll {
   min-inline-size: 0;
   overflow-x: auto;
+  border-radius: 7px;
+}
+
+.macos-ai-app .astra-usage-model-usage-scroll:focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: 2px;
 }
 
 .macos-ai-app .astra-usage-model-usage-table {
   display: grid;
-  gap: 4px;
-  min-inline-size: 760px;
+  gap: 3px;
+  min-inline-size: calc(var(--usage-model-identity-width) + 500px);
 }
 
 .macos-ai-app .astra-usage-model-usage-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) 52px 66px 66px 66px 72px 54px 84px;
+  grid-template-columns: var(--usage-model-columns);
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--astra-usage-track) 50%, var(--astra-usage-card-bg));
   color: var(--astra-product-muted);
   font-size: var(--astra-text-caption);
   font-variant-numeric: tabular-nums;
 }
 
 .macos-ai-app .astra-usage-model-usage-row:not(.is-header):hover {
-  background: color-mix(in srgb, var(--astra-usage-track) 38%, transparent);
+  background: color-mix(in srgb, var(--astra-usage-track) 84%, var(--astra-usage-card-bg));
 }
 
 .macos-ai-app .astra-usage-model-usage-row.is-header {
-  border: 1px solid var(--astra-usage-card-line);
-  background: color-mix(in srgb, var(--astra-usage-track) 55%, transparent);
+  border-color: var(--astra-usage-card-line);
+  background: color-mix(in srgb, var(--astra-usage-track) 76%, var(--astra-usage-card-bg));
   font-weight: 600;
 }
 
 .macos-ai-app .astra-usage-model-usage-row > :not(:first-child) {
   text-align: end;
   white-space: nowrap;
+}
+
+.macos-ai-app .astra-usage-model-usage-row:not(.is-header) > :last-child {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .macos-ai-app .astra-usage-model-usage-row.is-header > span {
@@ -2334,35 +2374,25 @@
 .macos-ai-app .astra-usage-model-usage-row.is-header i[data-segment='cached'] { background: var(--astra-usage-token-cached); }
 .macos-ai-app .astra-usage-model-usage-row.is-header i[data-segment='output'] { background: var(--astra-usage-token-output); }
 
-.macos-ai-app .astra-usage-model-usage-row > strong {
+.macos-ai-app .astra-usage-model-usage-row [data-field='input'] { color: var(--astra-usage-token-input); }
+.macos-ai-app .astra-usage-model-usage-row :is([data-field='cached'], [data-field='hit']) { color: var(--astra-usage-token-cached); }
+.macos-ai-app .astra-usage-model-usage-row [data-field='output'] { color: var(--astra-usage-token-output); }
+
+.macos-ai-app .astra-usage-model-usage-row > :is(strong, [data-field='cost']) {
   color: var(--astra-product-text);
   font-weight: 650;
   text-align: end;
 }
 
 .macos-ai-app .astra-usage-model-usage-name {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-inline-size: 0;
-}
-
-.macos-ai-app .astra-usage-model-usage-name > i {
-  inline-size: 7px;
-  block-size: 7px;
-  flex: 0 0 7px;
-  margin-block-start: 4px;
-  border-radius: 50%;
-}
-
-.macos-ai-app .astra-usage-model-usage-name > span {
   display: grid;
-  flex: 1;
-  gap: 3px;
+  justify-items: start;
+  gap: 4px;
   min-inline-size: 0;
 }
 
 .macos-ai-app .astra-usage-model-usage-name strong {
+  max-inline-size: 100%;
   overflow: hidden;
   color: var(--astra-product-text);
   font-size: var(--astra-text-ui);
@@ -2371,9 +2401,27 @@
   white-space: nowrap;
 }
 
-.macos-ai-app .astra-usage-model-usage-name small {
-  color: var(--astra-product-muted);
+.macos-ai-app .astra-usage-model-usage-name .astra-usage-model-provider {
+  max-inline-size: 100%;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--usage-model-color) 13%, transparent);
+  color: var(--usage-model-color);
   font-size: var(--astra-text-caption);
+  font-weight: 630;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.macos-ai-app .astra-usage-model-progress {
+  inline-size: min(100%, 220px);
+}
+
+.macos-ai-app .astra-usage-model-progress > i {
+  background: var(--usage-model-color);
+  opacity: 1;
 }
 
 .macos-ai-app .astra-usage-model-usage-empty {
@@ -2381,6 +2429,12 @@
   min-block-size: 42px;
   margin: 0;
   place-items: center;
+}
+
+@container usage-pane (max-width: 670px) {
+  .macos-ai-app .astra-usage-model-usage-card {
+    --usage-model-identity-width: 200px;
+  }
 }
 
 .macos-ai-app .astra-usage-ranking-header {

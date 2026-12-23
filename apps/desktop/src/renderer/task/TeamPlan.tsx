@@ -23,6 +23,7 @@ export function TeamFields({ item, zh, busy, onSave }: { item: PlanItem; zh: boo
   const tags = item.task.tags ?? [];
   const [values, setValues] = useState(() => metadata(tags));
   const active = keys.filter((key) => (item.kind === 'requirement' ? key !== 'hours' && key !== 'role' : key !== 'release'));
+  const dirty = active.some((key) => values[key] !== metadata(tags)[key]);
   return (
     <form
       className="team-fields"
@@ -41,15 +42,21 @@ export function TeamFields({ item, zh, busy, onSave }: { item: PlanItem; zh: boo
             max={key === 'hours' ? 24 : undefined}
             step={key === 'hours' ? 0.25 : undefined}
             maxLength={key === 'risk' ? 160 : 32}
+            disabled={busy}
             value={values[key]}
             placeholder={key === 'role' ? (zh ? '后端、前端、测试、验收…' : 'Role') : undefined}
             onChange={(e) => setValues({ ...values, [key]: e.target.value })}
           />
         </label>
       ))}
-      <Button htmlType="submit" disabled={busy || !active.some((key) => values[key] !== metadata(tags)[key])}>
-        {zh ? '保存排期信息' : 'Save plan details'}
-      </Button>
+      <div className="team-fields-actions">
+        <Button htmlType="button" disabled={busy || !dirty} onClick={() => setValues(metadata(tags))}>
+          {zh ? '还原' : 'Reset'}
+        </Button>
+        <Button htmlType="submit" type="primary" disabled={busy || !dirty}>
+          {busy ? (zh ? '保存中…' : 'Saving…') : zh ? '保存排期信息' : 'Save plan details'}
+        </Button>
+      </div>
     </form>
   );
 }
@@ -138,11 +145,22 @@ interface Props {
   onQuery(q: string): void;
   filters: boolean;
   onFilters(): void;
+  /** 可由计划工作区保存跨页状态。 */
+  anchor?: string;
+  onAnchorChange?(value: string): void;
+  riskOnly?: boolean;
+  onRiskOnlyChange?(value: boolean): void;
+  loading?: boolean;
+  failed?: boolean;
 }
-export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selectedId, query, onQuery, filters, onFilters }: Props) {
-  const [riskOnly, setRiskOnly] = useState(false);
+export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selectedId, query, onQuery, filters, onFilters, anchor: savedAnchor, onAnchorChange, riskOnly: savedRiskOnly, onRiskOnlyChange, loading, failed }: Props) {
+  const [localRiskOnly, setLocalRiskOnly] = useState(false);
   const [closed, setClosed] = useState(new Set<string>());
-  const [anchor, setAnchor] = useState(today);
+  const [localAnchor, setLocalAnchor] = useState(today);
+  const anchor = savedAnchor ?? localAnchor;
+  const setAnchor = onAnchorChange ?? setLocalAnchor;
+  const riskOnly = savedRiskOnly ?? localRiskOnly;
+  const setRiskOnly = onRiskOnlyChange ?? setLocalRiskOnly;
   const first = planPeriod(anchor, 'week').first;
   const days = planDays(first, 14);
   const last = first + days.length - 1;
@@ -188,8 +206,38 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
   const empty = !visible.length ? (
     <div className="team-empty">
       <Empty
-        description={!hasProjects && !rows.length ? (zh ? '请先创建项目，再新建排期或导入禅道需求' : 'Create a project to start planning') : zh ? (rows.length ? '没有匹配的排期' : '暂无事项，可新建需求或从禅道导入') : 'No matching plans'}
+        description={
+          loading
+            ? zh
+              ? '正在读取排期…'
+              : 'Loading plans…'
+            : failed
+              ? zh
+                ? '部分排期读取失败，请重试'
+                : 'Some plans could not be loaded'
+              : !hasProjects && !rows.length
+                ? zh
+                  ? '请先创建项目，再新建排期或导入禅道需求'
+                  : 'Create a project to start planning'
+                : rows.length
+                  ? zh
+                    ? '没有匹配的排期'
+                    : 'No matching plans'
+                  : zh
+                    ? '此范围暂无事项，可新建需求或从禅道导入'
+                    : 'No items in this scope. Create a requirement or import from ZenTao'
+        }
       />
+      {!!rows.length && !loading && !failed && (term || riskOnly) ? (
+        <Button
+          onClick={() => {
+            onQuery('');
+            setRiskOnly(false);
+          }}
+        >
+          {zh ? '清除搜索及风险筛选' : 'Clear search and risk filter'}
+        </Button>
+      ) : null}
     </div>
   ) : null;
   function title(row: Entry) {
@@ -225,7 +273,16 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
   }
   function groupRow({ head, lanes, risk }: Group) {
     const folded = closed.has(head.id);
-    const shown = folded ? [head] : lanes;
+    // 折叠后显示子事项排期的总范围，不将整组拖动误当成修改某个子任务。
+    const summaries = [head, ...lanes].flatMap((item) => (item.schedule ? [item.schedule] : []));
+    const summary =
+      summaries.length > 0
+        ? {
+            startDate: summaries.reduce((date, range) => (range.startDate < date ? range.startDate : date), summaries[0]!.startDate),
+            endDate: summaries.reduce((date, range) => (range.endDate > date ? range.endDate : date), summaries[0]!.endDate),
+          }
+        : null;
+    const shown = folded ? [{ ...head, schedule: summary, onSave: undefined }] : lanes;
     return (
       <div className="team-row" key={head.id} data-selected={selectedId === head.id || lanes.some((l) => l.id === selectedId) || undefined}>
         <div className="team-side">
@@ -304,22 +361,30 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
   return (
     <section className="team-plan" aria-label={modes[mode][zh ? 0 : 1]}>
       <div className="team-controls">
-        {mode !== 2 && (
-          <>
-            <div className="team-step">
-              <button aria-label={zh ? '上周' : 'Previous week'} onClick={() => setAnchor(taskScheduleDate(first - 7))}>
-                ‹
-              </button>
-              <span>
-                {start.replaceAll('-', '/')} – {start.slice(0, 4) === end.slice(0, 4) ? dayLabel(end) : end.replaceAll('-', '/')}
-              </span>
-              <button aria-label={zh ? '下周' : 'Next week'} onClick={() => setAnchor(taskScheduleDate(first + 7))}>
-                ›
-              </button>
-            </div>
-            <Button onClick={() => setAnchor(today)}>{zh ? '今天' : 'Today'}</Button>
-          </>
-        )}
+        <div className="team-step">
+          <button aria-label={zh ? '上周' : 'Previous week'} onClick={() => setAnchor(taskScheduleDate(first - 7))}>
+            ‹
+          </button>
+          <span>
+            {mode === 2 && (zh ? '风险周期 ' : 'Risk period ')}
+            {start.replaceAll('-', '/')} – {start.slice(0, 4) === end.slice(0, 4) ? dayLabel(end) : end.replaceAll('-', '/')}
+          </span>
+          <button aria-label={zh ? '下周' : 'Next week'} onClick={() => setAnchor(taskScheduleDate(first + 7))}>
+            ›
+          </button>
+        </div>
+        <Button onClick={() => setAnchor(today)}>{zh ? '今天' : 'Today'}</Button>
+        <label className="team-date-jump">
+          <span>{zh ? '跳转' : 'Jump to'}</span>
+          <input
+            type="date"
+            aria-label={zh ? '定位团队排期日期' : 'Jump to team schedule date'}
+            value={anchor}
+            onChange={(event) => {
+              if (taskScheduleDay(event.target.value) !== null) setAnchor(event.target.value);
+            }}
+          />
+        </label>
         <Input style={{ width: 195, marginInlineStart: 'auto' }} allowClear placeholder={zh ? '搜索需求、人员或岗位' : 'Search team or item'} value={query} onChange={(e) => onQuery(e.target.value)} />
         <Button type={filters ? 'primary' : 'default'} onClick={onFilters}>
           {zh ? '筛选' : 'Filters'}
@@ -397,8 +462,8 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
               ? '按可见项目范围统计未完成工作 · 每工作日超过 8 h 标记超限 · 未填工时不计入小时数'
               : 'Open work · Over 8 h per working day flagged · Missing hours excluded'
             : zh
-              ? '进度按已完成事项 / 总事项计算'
-              : 'Progress shows completed / total items'}
+              ? '进度按已完成事项 / 总事项计算；负荷超限按上方风险周期判断'
+              : 'Progress shows completed / total items; workload risk follows the selected risk period'}
       </footer>
     </section>
   );

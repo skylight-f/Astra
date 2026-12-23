@@ -291,6 +291,7 @@
 .personal-schedule-calendar-scroll {
   flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -303,11 +304,11 @@
   --schedule-calendar-holiday-work: light-dark(#a05600, #f0b429);
   display: grid;
   min-width: 560px;
-  min-height: 0;
+  min-height: 100%;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   grid-template-rows: 32px;
   grid-auto-rows: minmax(108px, auto);
-  align-content: start;
+  align-content: stretch;
 }
 
 .personal-schedule-weekday,

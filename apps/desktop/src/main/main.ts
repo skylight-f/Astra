@@ -54,6 +54,7 @@ import { exportSettingsSnapshotToFile, importBusinessDataSnapshotFromFile, impor
 import { openSourceLocation, type SourceLocation } from './sourceOpen.js';
 import { buildAppShellMenuTemplate, buildLoginItemSettings, buildMenuBarTrayTemplate, type MainAppShellSettings, shouldQuitWhenAllWindowsClosed, shouldUseSystemNotifications } from './appShellPolicy.js';
 import { createSystemNotificationBridge, type SystemNotificationBridge } from './systemNotifications.js';
+import { createDockNotificationBadge, notificationBadgeNeedsRefresh } from './dockNotificationBadge.js';
 import { openLocalLogDirectory } from './localLogDirectory.js';
 import { openExternalHttpsUrl, openThirdPartyTaskExternally } from './externalOpen.js';
 import { readSessionViewCache, writeSessionViewCache } from './sessionViewCache.js';
@@ -216,6 +217,7 @@ let computerHost: ComputerHost | undefined;
 let externalBrowserHost: ExternalBrowserHost | undefined;
 let conversationInputResources: ConversationInputResourceBroker | undefined;
 let systemNotificationBridge: SystemNotificationBridge | undefined;
+let dockNotificationBadge: ReturnType<typeof createDockNotificationBadge> | undefined;
 let astraDataRootPath: string | undefined;
 let astraDataLayout: AstraDataLayout | undefined;
 let astraDataRootIdentity: AstraDataRootIdentityMarker | undefined;
@@ -5028,6 +5030,7 @@ app.on(
       }
     },
     closeSystemNotifications: () => {
+      stopDockNotificationBadge(true);
       try {
         systemNotificationBridge?.close();
       } catch (error) {
@@ -5280,20 +5283,46 @@ function isRuntimeLogSourcePathAllowed(sourceFilePath: string): boolean {
   return basename(resolvedSourcePath) === 'terminal.normalized.log' && resolvedSourcePath.startsWith(`${sessionsRoot}${sep}`);
 }
 
-/** 按当前本机设置重建系统通知订阅，确保关闭开关后不会继续弹出 native notification。 */
+/** 禁用通知或退出才清空 Dock；重建订阅期间保留最后一次可信的未读数。 */
+function stopDockNotificationBadge(clear: boolean): void {
+  dockNotificationBadge?.close();
+  dockNotificationBadge = undefined;
+  if (clear && process.platform === 'darwin') {
+    try {
+      app.dock?.setBadge('');
+    } catch (error) {
+      console.warn('Astra 无法清除 Dock 通知角标。', error);
+    }
+  }
+}
+
+/** 按本机通知设置重建订阅；Dock 与系统横幅共用实时连接，但不受前后台横幅抑制影响。 */
 function applySystemNotificationBridge(): void {
   try {
-    systemNotificationBridge?.close();
-    systemNotificationBridge = undefined;
-    if (!localServerRuntime) return;
-    if (
-      !shouldUseSystemNotifications({
+    const config = localServerRuntime?.config;
+    const enabled =
+      Boolean(config) &&
+      shouldUseSystemNotifications({
         desktopNotificationsEnabled: appShellSettings.desktopNotificationsEnabled,
         notificationSupported: Notification.isSupported(),
-      })
-    )
-      return;
-    systemNotificationBridge = startSystemNotificationBridge(localServerRuntime.config);
+      });
+    stopDockNotificationBadge(!enabled);
+    systemNotificationBridge?.close();
+    systemNotificationBridge = undefined;
+    if (!enabled || !config) return;
+    if (process.platform === 'darwin' && app.dock) {
+      dockNotificationBadge = createDockNotificationBadge({
+        loadUnreadCount: async () => {
+          const response = await fetch(`${config.baseUrl}/api/notifications`, { headers: { authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(10000) });
+          if (!response.ok) throw new Error(`读取通知未读数失败：${response.status}`);
+          const page = (await response.json()) as import('@astra/shared').NotificationPage;
+          return page.unreadCount;
+        },
+        setBadge: (text) => app.dock?.setBadge(text),
+        onError: (error) => console.warn('Astra Dock 通知角标刷新失败，将稍后重试。', error),
+      });
+    }
+    systemNotificationBridge = startSystemNotificationBridge(config);
   } catch (error) {
     systemNotificationBridge = undefined;
     console.warn('Astra 系统通知初始化失败，继续运行。', error);
@@ -5384,6 +5413,9 @@ function startSystemNotificationBridge(config: { baseUrl: string; apiToken: stri
           });
         }
         notification.show();
+      },
+      onRealtimeEvent: (event) => {
+        if (notificationBadgeNeedsRefresh(event.type)) dockNotificationBadge?.refresh();
       },
       shouldNotify: () => !isAstraApplicationForeground(),
     });

@@ -34,6 +34,8 @@ export interface CreateSystemNotificationBridgeOptions {
   openWebSocket: (url: string, protocol: string) => AstraSystemNotificationSocket;
   showNotification: (payload: AstraSystemNotificationPayload) => void;
   shouldNotify?: () => boolean;
+  /** 领域事件观察独立于系统横幅展示，供主进程同步持久未读角标。 */
+  onRealtimeEvent?(event: AstraRealtimeEvent): void;
   /** 每次通知读取当前应用语言，启动阶段默认中文。 */
   language?: () => UserFacingErrorLanguage;
   onError?: (error: unknown) => void;
@@ -220,6 +222,12 @@ export function createSystemNotificationBridge(options: CreateSystemNotification
   socket.addEventListener('message', (message) => {
     try {
       const event = JSON.parse(message.data) as AstraRealtimeEvent;
+      if (closed) return;
+      try {
+        options.onRealtimeEvent?.(event);
+      } catch {
+        // Dock 等观察者故障不能阻断原来的系统横幅投递。
+      }
       if (event.type === 'task.reminders.changed') void checkTaskReminders();
       if (options.shouldNotify && !options.shouldNotify()) return;
       const notificationKey = conversationNotificationKey(event);

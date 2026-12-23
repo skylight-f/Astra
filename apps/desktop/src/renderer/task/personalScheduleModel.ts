@@ -26,8 +26,7 @@ export const sharedWork = ':integration';
 const key = 'astra:personal-schedule:v1';
 const empty = (): ScheduleData => ({ limit: 8, ignored: {}, entries: {} });
 const dictionary = (v: unknown) => v != null && typeof v === 'object' && !Array.isArray(v);
-function readSchedule(): ScheduleData {
-  const raw = window.localStorage.getItem(key);
+function readSchedule(raw: string | null): ScheduleData {
   if (!raw) return empty();
   const state = JSON.parse(raw) as ScheduleData;
   if (!Number.isFinite(state.limit) || state.limit <= 0 || state.limit > 24 || !dictionary(state.entries) || !dictionary(state.ignored) || Object.values(state.ignored).some((name) => typeof name !== 'string')) throw Error();
@@ -50,70 +49,130 @@ function readSchedule(): ScheduleData {
   }
   return state;
 }
-type ScheduleSnapshot = { data: ScheduleData; failed: boolean; canUndo: boolean };
-let scheduleStore: { data: ScheduleData; history: ScheduleData[]; failed: boolean; initialFailed: boolean; snapshot: ScheduleSnapshot } | null = null;
+type ScheduleIssue = 'read' | 'write' | 'conflict' | null;
+type ScheduleSnapshot = { data: ScheduleData; failed: boolean; canUndo: boolean; issue: ScheduleIssue };
+type ScheduleStore = { data: ScheduleData; history: ScheduleData[]; raw: string | null; initialFailed: boolean; issue: ScheduleIssue; snapshot: ScheduleSnapshot };
+let scheduleStore: ScheduleStore | null = null;
 const scheduleListeners = new Set<() => void>();
-function ensureScheduleStore() {
+function ensureScheduleStore(): ScheduleStore {
   if (!scheduleStore) {
     try {
-      const data = readSchedule();
-      scheduleStore = { data, history: [data], failed: false, initialFailed: false, snapshot: { data, failed: false, canUndo: false } };
+      const raw = window.localStorage.getItem(key);
+      const data = readSchedule(raw);
+      scheduleStore = { data, history: [data], raw, initialFailed: false, issue: null, snapshot: { data, failed: false, canUndo: false, issue: null } };
     } catch {
       const data = empty();
-      scheduleStore = { data, history: [data], failed: true, initialFailed: true, snapshot: { data, failed: true, canUndo: false } };
+      scheduleStore = { data, history: [data], raw: null, initialFailed: true, issue: 'read', snapshot: { data, failed: true, canUndo: false, issue: 'read' } };
     }
   }
   return scheduleStore;
 }
 function publishScheduleStore() {
   const store = ensureScheduleStore();
-  store.snapshot = { data: store.data, failed: store.failed, canUndo: store.history.length > 1 };
+  store.snapshot = { data: store.data, failed: store.issue !== null, canUndo: !store.initialFailed && store.history.length > 1, issue: store.issue };
   for (const listener of scheduleListeners) listener();
 }
-function savePersonalSchedule(next: ScheduleData): boolean {
+
+/** 同步另一窗口的写入或读取失败后的恢复，不覆盖不可解析的原始记录。 */
+function refreshPersonalSchedule(issue: ScheduleIssue = null): boolean {
   const store = ensureScheduleStore();
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw !== store.raw || store.initialFailed) {
+      const data = readSchedule(raw);
+      store.data = data;
+      store.raw = raw;
+      // 另一窗口已经更新，旧撤销栈不再对应当前版本。
+      store.history = [data];
+    }
+    store.initialFailed = false;
+    if (store.issue !== issue || store.snapshot.data !== store.data) {
+      store.issue = issue;
+      publishScheduleStore();
+    }
+    return true;
+  } catch {
+    store.initialFailed = true;
+    store.issue = 'read';
+    publishScheduleStore();
+    return false;
+  }
+}
+
+function scheduleStorageChanged(event: StorageEvent) {
+  if (event.key === key || event.key === null) refreshPersonalSchedule();
+}
+
+function checkScheduleBase(store: ScheduleStore, expected: ScheduleData | undefined): boolean {
   if (store.initialFailed) return false;
   try {
-    window.localStorage.setItem(key, JSON.stringify(next));
-    store.failed = false;
-    store.history = [...store.history.slice(-30), next];
-    store.data = next;
-    publishScheduleStore();
+    if (window.localStorage.getItem(key) !== store.raw) {
+      refreshPersonalSchedule('conflict');
+      return false;
+    }
+    if (expected && expected !== store.data) {
+      store.issue = 'conflict';
+      publishScheduleStore();
+      return false;
+    }
     return true;
   } catch {
-    store.failed = true;
+    store.issue = 'read';
     publishScheduleStore();
     return false;
   }
 }
-function undoPersonalSchedule(): boolean {
-  const store = ensureScheduleStore();
-  if (store.initialFailed || store.history.length <= 1) return false;
-  const previous = store.history[store.history.length - 2]!;
+
+function writeSchedule(store: ScheduleStore, next: ScheduleData): boolean {
   try {
-    window.localStorage.setItem(key, JSON.stringify(previous));
-    store.failed = false;
-    store.history = store.history.slice(0, -1);
-    store.data = previous;
-    publishScheduleStore();
+    const raw = JSON.stringify(next);
+    readSchedule(raw);
+    window.localStorage.setItem(key, raw);
+    store.raw = raw;
+    store.issue = null;
     return true;
   } catch {
-    store.failed = true;
+    store.issue = 'write';
     publishScheduleStore();
     return false;
   }
 }
-/** 计划页、事项清单和任务详情共用同一份本机拆分数据，任一入口编辑后同步刷新。 */
+function savePersonalSchedule(next: ScheduleData, expected?: ScheduleData): boolean {
+  const store = ensureScheduleStore();
+  if (!checkScheduleBase(store, expected) || !writeSchedule(store, next)) return false;
+  store.history = [...store.history.slice(-30), next];
+  store.data = next;
+  publishScheduleStore();
+  return true;
+}
+function undoPersonalSchedule(expected?: ScheduleData): boolean {
+  const store = ensureScheduleStore();
+  if (!checkScheduleBase(store, expected) || store.history.length <= 1) return false;
+  const previous = store.history[store.history.length - 2]!;
+  if (!writeSchedule(store, previous)) return false;
+  store.history = store.history.slice(0, -1);
+  store.data = previous;
+  publishScheduleStore();
+  return true;
+}
+function subscribeSchedule(listener: () => void) {
+  if (!scheduleListeners.size) window.addEventListener('storage', scheduleStorageChanged);
+  scheduleListeners.add(listener);
+  refreshPersonalSchedule();
+  return () => {
+    scheduleListeners.delete(listener);
+    if (!scheduleListeners.size) window.removeEventListener('storage', scheduleStorageChanged);
+  };
+}
+
+/** 计划页、事项清单和任务详情共用一份本机数据；跨窗口变化同步并拒绝陈旧写入。 */
 export function usePersonalSchedule() {
   const snapshot = useSyncExternalStore(
-    (listener) => {
-      scheduleListeners.add(listener);
-      return () => scheduleListeners.delete(listener);
-    },
+    subscribeSchedule,
     () => ensureScheduleStore().snapshot,
     () => ensureScheduleStore().snapshot,
   );
-  return { data: snapshot.data, save: savePersonalSchedule, failed: snapshot.failed, canUndo: snapshot.canUndo, undo: undoPersonalSchedule };
+  return { data: snapshot.data, save: savePersonalSchedule, failed: snapshot.failed, issue: snapshot.issue, canUndo: snapshot.canUndo, undo: undoPersonalSchedule, retry: () => refreshPersonalSchedule() };
 }
 export type ScheduleState = ReturnType<typeof usePersonalSchedule>;
 
@@ -227,7 +286,21 @@ function combineWork(target: Work, original: Work): Work {
   return { project: target.project, hours, ...span([target, original]) };
 }
 export function validHours(rows: Work[]) {
-  return rows.every((w) => Object.values(w.hours).every((h) => Number.isFinite(h) && h > 0 && h <= 24));
+  return rows.every((w) => Object.entries(w.hours).every(([day, h]) => Number.isSafeInteger(Number(day)) && Number.isFinite(h) && h > 0 && h <= 24));
+}
+
+/** 同一个事项的各项目投入只累计一次，日容量按当前可见来源的全部事项计算。 */
+export function scheduleDayHours(items: readonly ScheduleItem[], data: ScheduleData): Map<number, number> {
+  const result = new Map<number, number>();
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    for (const work of workFor(item, data)) {
+      for (const [day, hours] of Object.entries(work.hours)) result.set(Number(day), (result.get(Number(day)) ?? 0) + hours);
+    }
+  }
+  return result;
 }
 export function updateScheduleItemProjects(data: ScheduleData, item: ScheduleItem, projectIds: readonly string[], destination?: string): ScheduleData | null {
   const work = workFor(item, data);
@@ -241,7 +314,7 @@ export function updateScheduleItemProjects(data: ScheduleData, item: ScheduleIte
   }
   if (!validHours(next)) return null;
   if (!next.length) next.push({ project: '', hours: {} });
-  return { ...data, entries: { ...data.entries, [item.id]: { item, work: next, manual: true } } };
+  return { ...data, entries: { ...data.entries, [item.id]: { item, work: next, manual: true, cleared: !next.some(hasPlannedWork) } } };
 }
 export function buildScheduleItems(
   local: readonly PlanItem[],
@@ -331,6 +404,10 @@ export function setHours(w: Work, day: number, value: number, from?: number): Wo
   if (from != null) delete hours[from];
   if (value) hours[day] = (hours[day] ?? 0) + value;
   const days = Object.keys(hours).map(Number);
+  const previousDays = Object.keys(w.hours).map(Number);
+  const explicitRange = w.start != null && w.end != null && (previousDays.length === 0 || w.start < Math.min(...previousDays) || w.end > Math.max(...previousDays));
+  // 删除最后一天的工时不等于清除用户单独设置的起止范围。
+  if (!days.length && explicitRange) return { project: w.project, hours, start: w.start, end: w.end };
   const start = days.length ? Math.min(...days) : undefined,
     end = days.length ? Math.max(...days) : undefined;
   return { project: w.project, hours, start: start != null && w.start != null && from !== w.start ? Math.min(start, w.start) : start, end: end != null && w.end != null && from !== w.end ? Math.max(end, w.end) : end };

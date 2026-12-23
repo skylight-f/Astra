@@ -289,14 +289,14 @@ export function buildModelActivity(trend: UsageModelTrend): UsageModelActivity {
   };
 }
 
-/** 同一模型在刷新后保持同色；模型超过调色板时用开放寻址避免相邻同色。 */
+/** 前八个模型避开已占用色位；超出调色板后按稳定散列复用，避免循环找不到空位。 */
 export function assignModelColorSlots(ids: readonly string[]): Map<string, number> {
   const used = new Set<number>();
   const slots = new Map<string, number>();
   for (const id of ids) {
-    if (id === '__other_models__') continue;
+    if (id === '__other_models__' || slots.has(id)) continue;
     let slot = stableHash(id) % 8;
-    while (used.has(slot)) slot = (slot + 1) % 8;
+    while (used.size < 8 && used.has(slot)) slot = (slot + 1) % 8;
     used.add(slot);
     slots.set(id, slot + 1);
   }

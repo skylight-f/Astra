@@ -110,6 +110,8 @@ const TaskPlanWorkspace = lazy(() => import('../../task/TaskPlanWorkspace.js').t
 const MessageAssistantWorkspace = lazy(() => import('../message-assistant/MessageAssistantWorkspace.js').then((module) => ({ default: module.MessageAssistantWorkspace })));
 const PersonalScheduleWorkspace = lazy(() => import('../schedule/PersonalScheduleWorkspace.js').then((module) => ({ default: module.PersonalScheduleWorkspace })));
 const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace.js').then((module) => ({ default: module.KnowledgeWorkspace })));
+/** 抖音管理界面仅在对应页面打开时加载。 */
+const DouyinWorkspace = lazy(() => import('../douyin/DouyinWorkspace.js').then((module) => ({ default: module.DouyinWorkspace })));
 const KnowledgeReferenceDialog = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceDialog })));
 const KnowledgeReferenceViewer = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceViewer })));
 const PlanTaskCreateModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanTaskCreateModal })));
@@ -1861,7 +1863,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   onOpenConversation={async ({ projectId, conversationId }) => {
                     if (!props.nativeConversationClient) throw new Error('会话服务尚未连接。');
                     const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
-                    await selectNativeConversation(choice);
+                    return selectNativeConversation(choice);
                   }}
                   client={props.commandClient ?? null}
                   projects={snapshot.projects}
@@ -1877,6 +1879,11 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                     openReference={knowledgeSource}
                     onOpenedReference={() => setKnowledgeSource(undefined)}
                   />
+                </Suspense>
+              ) : null}
+              {activeNavTarget === 'douyin' ? (
+                <Suspense fallback={null}>
+                  <DouyinWorkspace client={props.commandClient ?? null} language={appShellSettings.appLanguage} />
                 </Suspense>
               ) : null}
               {activeNavTarget === 'messages' ? (

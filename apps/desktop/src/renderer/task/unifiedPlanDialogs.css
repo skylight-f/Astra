@@ -1,0 +1,243 @@
+/* 计划字段、独立事项及关联设置复用共享表单与主题，不新增工作区外壳。 */
+.macos-ai-app .astra-form-dialog.unified-plan-columns-dialog {
+  --astra-dialog-inline-size: min(840px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(760px, calc(100dvh - 32px));
+}
+.unified-plan-column-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(210px, 0.8fr);
+  min-inline-size: 0;
+  gap: 16px;
+  align-items: start;
+}
+.unified-plan-column-list,
+.unified-plan-column-detail {
+  display: grid;
+  min-inline-size: 0;
+  gap: 8px;
+  align-content: start;
+}
+.unified-plan-column-list > header {
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.unified-plan-column-list > header > div {
+  display: grid;
+  gap: 2px;
+}
+.unified-plan-column-list small,
+.unified-plan-dialog-muted {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+.unified-plan-column-rows {
+  min-inline-size: 0;
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.unified-plan-column-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  min-inline-size: 0;
+}
+.unified-plan-column-row + .unified-plan-column-row {
+  border-block-start: 1px solid var(--astra-card-border);
+}
+.unified-plan-column-row[data-selected='true'] {
+  background: var(--astra-product-panel-muted);
+}
+.unified-plan-column-row > .unified-plan-column-name,
+.unified-plan-column-row > .unified-plan-column-visibility {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  min-inline-size: 0;
+  padding: 3px;
+}
+.unified-plan-column-row > .unified-plan-column-name {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.unified-plan-column-visibility[aria-pressed='true'] {
+  color: var(--astra-accent, #2663eb);
+}
+.unified-plan-column-visibility:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.unified-plan-column-row-actions {
+  display: flex;
+  flex: none;
+  gap: 3px;
+}
+.unified-plan-column-row-actions > button {
+  padding: 0 5px;
+}
+.unified-plan-column-detail {
+  border-inline-start: 1px solid var(--astra-card-border);
+  padding-inline-start: 16px;
+}
+.unified-plan-column-detail h3 {
+  margin: 0;
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+}
+.unified-plan-column-detail > button {
+  justify-self: start;
+}
+.unified-plan-column-detail input,
+.unified-plan-column-detail select,
+.unified-plan-column-detail textarea {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.unified-plan-column-detail select {
+  min-block-size: var(--astra-size-control);
+  border: 1px solid var(--astra-card-border);
+  background: var(--astra-product-panel);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  padding: 0 8px;
+}
+.unified-plan-dialog-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--astra-status-warning-text, #a26313) 9%, transparent);
+  color: var(--astra-status-warning-text, light-dark(#8a530d, #f2bc70));
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .unified-plan-column-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .unified-plan-column-detail {
+    border-inline-start: 0;
+    border-top: 1px solid var(--astra-card-border);
+    padding-inline-start: 0;
+    padding-block-start: 10px;
+  }
+}
+.macos-ai-app .astra-form-dialog.unified-plan-item-fields-dialog {
+  --astra-dialog-inline-size: min(760px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(760px, calc(100dvh - 32px));
+}
+.unified-plan-item-fields-dialog .unified-plan-item-section {
+  display: grid;
+  min-inline-size: 0;
+  gap: 10px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--astra-card-border);
+}
+.unified-plan-item-fields-dialog .unified-plan-item-title {
+  overflow-wrap: anywhere;
+}
+.unified-plan-item-fields-dialog h3 {
+  margin: 0;
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+}
+.unified-plan-item-grid,
+.unified-plan-link-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  min-inline-size: 0;
+}
+.unified-plan-link-inputs {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.3fr) auto;
+  align-items: end;
+}
+.unified-plan-item-fields-dialog input:not([type='checkbox']),
+.unified-plan-item-fields-dialog textarea,
+.unified-plan-item-fields-dialog select {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.unified-plan-item-fields-dialog select {
+  min-block-size: var(--astra-size-control);
+  border: 1px solid var(--astra-card-border);
+  background: var(--astra-product-panel);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  padding: 0 8px;
+}
+.unified-plan-checkbox-field,
+.unified-plan-link-row,
+.unified-plan-source-reference {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+.macos-ai-app .unified-plan-checkbox-field > label {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 8px;
+}
+.unified-plan-checkbox-field label > span,
+.unified-plan-link-row > div:first-child {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.unified-plan-checkbox-field small,
+.unified-plan-link-row small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.unified-plan-link-row {
+  border-bottom: 1px solid var(--astra-card-border);
+  padding-block: 6px;
+}
+.unified-plan-link-row > div:first-child,
+.unified-plan-source-reference label {
+  flex: 1;
+  min-inline-size: 0;
+}
+.unified-plan-link-row > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.unified-plan-source-reference {
+  align-items: end;
+}
+.unified-plan-delete-item {
+  justify-self: start;
+}
+@media (max-width: 600px) {
+  .unified-plan-item-grid,
+  .unified-plan-link-inputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .unified-plan-link-inputs > button {
+    justify-self: start;
+  }
+}

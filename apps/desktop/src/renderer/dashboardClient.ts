@@ -17,6 +17,7 @@ import { createRuntimeApiClient, type RuntimeApiClient } from './features/runtim
 import { createSettingsApiClient, type SettingsApiClient } from './features/settings/settingsApiClient.js';
 import { createMessageAssistantApiClient, type MessageAssistantApiClient } from './features/message-assistant/messageAssistantApiClient.js';
 import { createPersonalScheduleApiClient, type PersonalScheduleApiClient } from './features/schedule/personalScheduleApiClient.js';
+import { createDouyinApiClient, type DouyinApiClient } from './features/douyin/douyinApiClient.js';
 import { createKnowledgeApiClient, type KnowledgeApiClient } from './features/knowledge/knowledgeApiClient.js';
 import { createTaskApiClient, type TaskApiClient } from './features/tasks/taskApiClient.js';
 import { createImApiClient, type ImApiClient } from './features/telegram/imApiClient.js';
@@ -41,6 +42,7 @@ export interface DashboardClient
     RuntimeApiClient,
     SettingsApiClient,
     PersonalScheduleApiClient,
+    DouyinApiClient,
     MessageAssistantApiClient,
     TaskApiClient,
     ImApiClient {
@@ -131,6 +133,7 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
     ...git,
     ...createIntegrationApiClient(transport),
     ...createPersonalScheduleApiClient(transport),
+    ...createDouyinApiClient(transport),
     ...createMessageAssistantApiClient(transport),
     ...projects,
     ...remoteControl,

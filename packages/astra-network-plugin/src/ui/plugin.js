@@ -27,7 +27,7 @@
   const copy = {
     'zh-CN': {
       title: '本机网络代理',
-      experimental: '实验版',
+      experimental: '预览版',
       subtitle: '仅本机 HTTP/SOCKS 代理，其他应用须手动配置；不自动启动，不接管系统代理、TUN 或企业 VPN。',
       refresh: '刷新状态',
       proxyTitle: '外网本机代理',
@@ -42,7 +42,7 @@
       localEndpoint: '实际本机监听',
       portHelp: '仅供明确配置代理的应用使用；监听成功不代表外网可达。',
       subscriptionsTitle: '订阅',
-      subscriptionsHelp: '支持内嵌节点的 Clash/Mihomo YAML 和受支持的节点链接列表（含 Base64），不保证所有协议兼容。刷新失败保留上次成功导入的数据。',
+      subscriptionsHelp: '支持内嵌节点的 Clash/Mihomo YAML 和受支持的节点链接列表（含 Base64），不保证所有协议兼容。仅导入节点，订阅自带规则、策略组与 DNS 配置不会应用；刷新失败保留旧数据。',
       subscriptionName: '订阅名称（可选）',
       subscriptionLabel: 'HTTPS 订阅地址',
       subscriptionHelp: '地址始终遮罩；成功后清空。失败仅在当前输入框保留以便重试，不保存失败地址。关闭页面即清空。',
@@ -63,6 +63,10 @@
       testInactive: '启动代理并应用配置后，才可检查连接。',
       testNoDomains: '当前没有明确放行且可检查的已应用公网域名。',
       testChoose: '请选择要检查的公网域名',
+      configureRules: '配置公网分流规则',
+      viewNodes: '查看节点',
+      matchingNodes: '显示节点',
+      noMatchingNodes: '没有符合筛选条件的节点。',
       testRun: '检查 HTTPS 连接',
       testReceived: '已收到 HTTPS 响应',
       testHttpError: '目标返回错误状态，不代表业务访问成功。',
@@ -87,7 +91,7 @@
       explainHelp: '按已保存规则在本机解释域名或 IP，不执行 DNS 或网络请求；不是连通性测试。',
       explain: '查看命中',
       scopeTitle: '使用范围',
-      scopeText: '仅本机回环代理，不提供系统代理、TUN 或 VPN 控制。订阅与规则由宿主管理，所见持久状态以宿主恢复结果为准。遵守企业安全政策。',
+      scopeText: '仅本机回环 HTTP/SOCKS 代理，不自动启动，其他应用须手动配置。不接管系统代理、TUN 或企业 VPN，不更改系统 DNS。订阅与规则由宿主管理，持久状态以宿主恢复结果为准。遵守企业安全政策。',
       connecting: '正在连接 Astra 宿主…',
       disconnected: '未连接 Astra 宿主，请在 Astra 内打开并刷新。',
       readyDemo: '演示模式 · 离线样例，不使用真实订阅',
@@ -192,7 +196,7 @@
     },
     'en-US': {
       title: 'Local network proxy',
-      experimental: 'Experimental',
+      experimental: 'Preview',
       subtitle: 'Local HTTP/SOCKS only. Other apps require manual configuration. No automatic startup or takeover of the system proxy, TUN, or enterprise VPN.',
       refresh: 'Refresh status',
       proxyTitle: 'Local external proxy',
@@ -207,7 +211,8 @@
       localEndpoint: 'Actual local listener',
       portHelp: 'For explicitly configured apps only. A listening port is not proof of internet reachability.',
       subscriptionsTitle: 'Subscriptions',
-      subscriptionsHelp: 'Embedded Clash/Mihomo YAML or supported node-link lists (including Base64). Not all protocols are supported. Failed refreshes preserve the last successful import.',
+      subscriptionsHelp:
+        'Embedded Clash/Mihomo YAML or supported node-link lists (including Base64). Not all protocols are supported. Only nodes are imported: subscription rules, groups and DNS settings are not applied. Failed refreshes preserve existing data.',
       subscriptionName: 'Subscription name (optional)',
       subscriptionLabel: 'HTTPS subscription URL',
       subscriptionHelp: 'The URL stays masked and clears after success. On failure it remains only in this input for retry, never saved. Closing the page clears it.',
@@ -228,6 +233,10 @@
       testInactive: 'Start the proxy and apply configuration before checking a connection.',
       testNoDomains: 'No explicitly allowed, testable public domain in the applied rules.',
       testChoose: 'Choose a public domain to check',
+      configureRules: 'Configure public routing rules',
+      viewNodes: 'View nodes',
+      matchingNodes: 'Showing nodes',
+      noMatchingNodes: 'No nodes match the current filters.',
       testRun: 'Check HTTPS connection',
       testReceived: 'Received HTTPS response',
       testHttpError: 'The target returned an error status; this is not application success.',
@@ -253,7 +262,8 @@
       explainHelp: 'Explain a domain or IP against saved rules locally, without DNS or network requests. This is not a connectivity test.',
       explain: 'Explain match',
       scopeTitle: 'Scope',
-      scopeText: 'Loopback proxy only; no system proxy, TUN or VPN control. The host manages subscriptions and rules; restored host state is authoritative. Follow enterprise security policies.',
+      scopeText:
+        'Local loopback HTTP/SOCKS only; no automatic startup. Other apps require manual proxy configuration. No system proxy, TUN or enterprise VPN control; system DNS remains unchanged. The host manages subscriptions and rules; restored host state is authoritative. Follow enterprise security policies.',
       connecting: 'Connecting to Astra host…',
       disconnected: 'Not connected. Open the plugin within Astra and refresh.',
       readyDemo: 'Demo mode · Offline fixtures, no real subscriptions',
@@ -573,7 +583,13 @@
       const copy = element('div', undefined, 'record-copy');
       copy.append(element('strong', sub.label || t('subscriptionName')));
       copy.append(element('small', `${t('lastRefresh')}：${dateText(sub.lastRefreshedAt)}`));
-      copy.append(element('small', `${t('imported')} ${sub.imported ?? '—'} · ${t('skipped')} ${sub.skipped ?? '—'} · ${t('duplicates')} ${sub.duplicates ?? '—'}`));
+      const metrics = element('dl', undefined, 'record-metrics');
+      for (const key of ['imported', 'skipped', 'duplicates']) {
+        const metric = element('div');
+        metric.append(element('dt', t(key)), element('dd', String(sub[key] ?? '—')));
+        metrics.append(metric);
+      }
+      copy.append(metrics);
       const feedback = refreshFeedback?.id === sub.id ? refreshFeedback : null;
       if (feedback && feedback.tone !== 'error') {
         const p = element('p', feedback.message, 'hint');
@@ -588,6 +604,18 @@
       row.append(copy);
       const actions = element('div', undefined, 'row-actions');
       actions.append(
+        button(
+          t('viewNodes'),
+          () => {
+            filter = sub.id;
+            $('node-search').value = '';
+            renderNodes();
+            setTab('nodes');
+            $('subscription-filter').focus();
+          },
+          false,
+          'text-action',
+        ),
         button(t('refreshSubscription'), () => void run('refreshSubscription', { id: sub.id }, 'refreshed'), !v2Editable() || (demo && sub.id === 'demo')),
         button(t('rename'), () => openSubscriptionEdit(sub, 'rename'), !v2Editable()),
         button(t('remove'), () => openSubscriptionEdit(sub, 'remove'), !v2Editable(), 'danger'),
@@ -630,8 +658,9 @@
     list.replaceChildren();
     const query = $('node-search').value.trim().toLocaleLowerCase();
     const matches = (state?.nodes ?? []).filter((n) => (!filter || (filter === 'other' ? !n.subscriptionId : n.subscriptionId === filter)) && (!query || `${n.name} ${n.type}`.toLocaleLowerCase().includes(query)));
+    $('node-match-count').textContent = stateVerified ? `${t('matchingNodes')} ${matches.length} / ${state.nodes.length}` : '';
     if (!matches.length) {
-      list.append(element('p', t('noNodes'), 'hint'));
+      list.append(element('p', t(state?.nodes.length ? 'noMatchingNodes' : 'noNodes'), 'hint'));
       return;
     }
     const groups = new Map();
@@ -647,6 +676,7 @@
         const selected = node.id === state.selectedNodeId;
         const active = stateVerified && state.phase === 'running' && node.id === state.activeNodeId;
         const row = element('article', undefined, 'record-row node-row');
+        row.dataset.selected = String(selected);
         const description = element('div', undefined, 'record-copy');
         description.append(element('strong', node.name || t('unknownNode')), element('small', node.type));
         const badges = element('div', undefined, 'row-actions');
@@ -762,6 +792,8 @@
         row.append(element('strong', t(key)), element('p', splitRules(actual[key]).join(' · ') || t('noRules'), 'hint'));
         list.append(row);
       }
+    $('rules-tab-dirty').hidden = !rulesDirty;
+    $('rules-tab-dirty').setAttribute('aria-label', t('unsavedRules'));
     setNotice('rules-status', `${t('savedRules')} ${saved} · ${t('activeRules')} ${active}${rulesDirty ? ` · ${t('unsavedRules')}` : ''}`, rulesDirty ? 'warning' : 'neutral');
   }
   let testContext = '';
@@ -795,7 +827,8 @@
     }
     select.value = testTarget;
     select.setAttribute('aria-label', t('testChoose'));
-    $('test-controls').hidden = !domains.length;
+    $('test-controls').hidden = false;
+    $('test-rules-link').hidden = demo || !stateVerified || state?.phase !== 'running' || Boolean(domains.length);
     $('test-unavailable').hidden = Boolean(domains.length);
     $('test-unavailable').textContent = t(demo ? 'testDemo' : !stateVerified || state?.phase !== 'running' || !state?.activeNodeId || !state.activeNode ? 'testInactive' : 'testNoDomains');
     select.disabled = !unlocked() || !domains.length;
@@ -830,6 +863,7 @@
       e.textContent = t(e.dataset.i18n);
     });
     for (const e of document.querySelectorAll('nav.tabs,[aria-label="Network configuration"]')) e.setAttribute('aria-label', t('ariaSettings'));
+    document.querySelector('.runtime-overview').setAttribute('aria-label', t('proxyTitle'));
     $('explain-target').setAttribute('aria-label', t('explainTitle'));
     $('demo-subscription').hidden = !demo;
     if (!ready) setBadge('proxy-status', t('waiting'));
@@ -839,6 +873,8 @@
     $('selected-node-label').textContent = stateVerified ? nodeLabel(state?.selectedNodeId) : '—';
     $('active-node-label').textContent = stateVerified ? (phase === 'running' ? state.activeNode?.name || nodeLabel(state.activeNodeId) : t('notRunning')) : '—';
     $('configured-port-label').textContent = stateVerified && state?.listenPort ? String(state.listenPort) : '—';
+    $('subscription-count').textContent = stateVerified ? String(state.subscriptions.length) : '—';
+    $('node-count').textContent = stateVerified ? String(state.nodes.length) : '—';
     const showPort = stateVerified && phase === 'running' && state.port !== null;
     $('port-details').hidden = !showPort;
     $('http-address').textContent = showPort ? `http://127.0.0.1:${state.port}` : '';
@@ -867,7 +903,7 @@
       if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
-    for (const id of ['subscriptions', 'nodes', 'rules']) $(`${id}-panel`).hidden = id !== tab;
+    for (const id of ['subscriptions', 'nodes', 'rules', 'settings']) $(`${id}-panel`).hidden = id !== tab;
   }
   function scheduleTransition() {
     window.clearTimeout(transitionTimer);
@@ -989,6 +1025,10 @@
     void refreshState();
   });
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  $('test-rules-link').addEventListener('click', () => {
+    setTab('rules');
+    $('rules-tab').focus();
+  });
   async function submitSubscription() {
     if ($('import').disabled) return;
     const field = $('subscription');

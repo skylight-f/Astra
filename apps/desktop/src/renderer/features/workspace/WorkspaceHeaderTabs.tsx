@@ -39,6 +39,14 @@ export function WorkspaceHeaderSlot({ title }: { title: string }) {
   );
 }
 
+/** 不带子页签的工作区仅向现有标题栏追加操作，保留原本的标题文字。 */
+export function WorkspaceHeaderActions({ menu, children }: { menu: Menu; children: ReactNode }) {
+  const header = useContext(HeaderContext);
+  if (!header) return children;
+  if (header.active !== menu || !header.host) return null;
+  return createPortal(children, header.host);
+}
+
 /** 由各页面保留切换逻辑。独立显示时就地渲染，隐藏的页面不能占用其他菜单的顶栏。 */
 export function WorkspaceHeaderTabs<T extends string>(props: {
   menu: Menu;

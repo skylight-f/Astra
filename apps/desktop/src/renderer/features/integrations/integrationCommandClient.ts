@@ -31,6 +31,8 @@ export const integrationClientCommandTypes = {
   zentaoTaskCreate: 'integration.zentao_task.create',
   /** 当前账号手动登记禅道任务工时。 */
   zentaoTaskEffortRecord: 'integration.zentao_task.effort.record',
+  /** 严格绑定源事项和已读取修订的禅道原单部分编辑。 */
+  zentaoSourceEdit: 'integration.zentao_source.edit',
   externalApiKeyPut: 'integration.external_api_key.put',
   externalApiKeyDelete: 'integration.external_api_key.delete',
 } as const;

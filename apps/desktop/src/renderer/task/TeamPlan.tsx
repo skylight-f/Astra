@@ -6,10 +6,11 @@ import { FlagIcon } from '@phosphor-icons/react/dist/csr/Flag';
 import { taskScheduleDate, taskScheduleDay } from '@astra/shared';
 import { PlanDayLabel } from './PlanDayLabel.js';
 import { planDays, planPeriod, type PlanItem } from './taskPlanModel.js';
+import type { LocalPlan } from './personalScheduleModel.js';
 import { ScheduleBar, type PlanTimelineItem } from './TaskPlanTimeline.js';
 import './team-plan.css';
 
-export type TeamRow = PlanTimelineItem & { tags?: string[]; priority?: string; conversations?: number };
+export type TeamRow = PlanTimelineItem & { tags?: string[]; priority?: string; conversations?: number; localPlanning?: LocalPlan };
 const fields = { owner: ['负责人', 'Owner'], role: ['岗位', 'Role'], hours: ['每日工时', 'Hours/day'], release: ['计划上线', 'Release'], risk: ['风险说明', 'Risk note'] } as const;
 type Field = keyof typeof fields;
 const keys = Object.keys(fields) as Field[];
@@ -17,6 +18,12 @@ const prefix = (key: Field) => '排期·' + fields[key][0] + '=';
 function metadata(tags: string[] = []) {
   const get = (key: Field) => tags.find((tag) => tag.startsWith(prefix(key)))?.slice(prefix(key).length) ?? '';
   return { owner: get('owner'), role: get('role'), hours: get('hours'), release: get('release'), risk: get('risk') };
+}
+
+export function teamPlanningMetadata(tags?: string[]) {
+  const values = metadata(tags);
+  const hours = Number(values.hours);
+  return { owner: values.owner || undefined, role: values.role || undefined, hours: values.hours && Number.isFinite(hours) && hours > 0 ? hours : undefined, release: values.release || undefined, risk: values.risk || undefined };
 }
 
 export function TeamFields({ item, zh, busy, onSave }: { item: PlanItem; zh: boolean; busy: boolean; onSave(tags: string[]): Promise<boolean> }) {
@@ -62,7 +69,9 @@ export function TeamFields({ item, zh, busy, onSave }: { item: PlanItem; zh: boo
 }
 
 function describe(row: TeamRow, zh: boolean) {
-  const info = metadata(row.tags);
+  const tags = metadata(row.tags);
+  const overlay = row.localPlanning;
+  const info = { owner: overlay?.owner ?? tags.owner, role: overlay?.role ?? tags.role, hours: overlay?.hours !== undefined ? String(overlay.hours) : tags.hours, release: overlay?.release ?? tags.release, risk: overlay?.risk ?? tags.risk };
   const role = info.role || (row.kind === 'requirement' ? (zh ? '需求' : 'Story') : row.kind === 'defect' ? 'Bug' : zh ? '任务' : 'Task');
   return { ...row, ...info, role };
 }
@@ -138,6 +147,7 @@ interface Props {
   toolbar: ReactNode;
   hasProjects: boolean;
   rows: TeamRow[];
+  capacityRows?: TeamRow[];
   today: string;
   zh: boolean;
   selectedId: string | null;
@@ -153,7 +163,26 @@ interface Props {
   loading?: boolean;
   failed?: boolean;
 }
-export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selectedId, query, onQuery, filters, onFilters, anchor: savedAnchor, onAnchorChange, riskOnly: savedRiskOnly, onRiskOnlyChange, loading, failed }: Props) {
+export function TeamPlan({
+  mode,
+  toolbar,
+  hasProjects,
+  rows,
+  capacityRows,
+  today,
+  zh,
+  selectedId,
+  query,
+  onQuery,
+  filters,
+  onFilters,
+  anchor: savedAnchor,
+  onAnchorChange,
+  riskOnly: savedRiskOnly,
+  onRiskOnlyChange,
+  loading,
+  failed,
+}: Props) {
   const [localRiskOnly, setLocalRiskOnly] = useState(false);
   const [closed, setClosed] = useState(new Set<string>());
   const [localAnchor, setLocalAnchor] = useState(today);
@@ -172,7 +201,13 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
   const unassigned = zh ? '待分配' : 'Unassigned';
   const loads = new Map<string, number[]>();
   const conflicts = new Set<string>();
-  for (const { lanes } of groups)
+  for (const { lanes } of capacityRows
+    ? groupsFor(
+        capacityRows.map((row) => describe(row, zh)),
+        today,
+        zh,
+      )
+    : groups)
     for (const item of lanes) {
       const name = item.kind === 'requirement' ? unassigned : item.owner || unassigned;
       if (!people.has(name)) people.set(name, []);
@@ -190,6 +225,14 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
       for (const item of people.get(name) ?? [])
         if (!item.complete && Number(item.hours) > 0 && totals.some((h, i) => h > 8 && item.schedule && item.schedule.startDate <= days[i].date && item.schedule.endDate >= days[i].date)) conflicts.add(item.id);
     }
+  const visibleRowIds = new Set(rows.map((row) => row.id));
+  const hiddenHours = (capacityRows ?? [])
+    .filter((row) => !visibleRowIds.has(row.id))
+    .map((row) => describe(row, zh))
+    .reduce((sum, row) => {
+      if (row.kind === 'requirement' || !row.owner || row.complete || !row.schedule || !(Number(row.hours) > 0)) return sum;
+      return sum + days.filter((day) => !day.rest && row.schedule!.startDate <= day.date && row.schedule!.endDate >= day.date).length * Number(row.hours);
+    }, 0);
   const term = query.trim().toLowerCase();
   const visible = groups.filter((group) => {
     const { head, lanes } = group;
@@ -247,7 +290,11 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
           {row.priority && <b data-priority={row.priority}>{row.priority.toUpperCase()}</b>}
           {caption(row)}
         </strong>
-        <small>{[row.project?.name, row.conversations ? (zh ? row.conversations + ' 个会话' : row.conversations + ' chats') : null, row.sourceUrl ? '↗ ZenTao' : null].filter(Boolean).join(' · ')}</small>
+        <small>
+          {[row.project?.name, row.conversations ? (zh ? row.conversations + ' 个会话' : row.conversations + ' chats') : null, row.planning ? (zh ? '禅道 · 编辑计划' : 'ZenTao · Edit plan') : zh ? '编辑排期' : 'Edit schedule']
+            .filter(Boolean)
+            .join(' · ')}
+        </small>
       </button>
     );
   }
@@ -313,8 +360,9 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
           <span title={head.release}>{head.release ? dayLabel(head.release) : '—'}</span>
           <div>
             {shown.map((l) => (
-              <button key={l.id} className="team-role" title={caption(l)} onClick={(e) => l.onOpen(e.currentTarget)}>
+              <button key={l.id} className="team-role" title={(zh ? '编辑计划 · ' : 'Edit plan · ') + caption(l)} onClick={(e) => l.onOpen(e.currentTarget)}>
                 {l.role}
+                {l.planning ? (zh ? ' · 编辑计划' : ' · Edit plan') : ''}
               </button>
             ))}
           </div>
@@ -344,8 +392,9 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
           <span className={over ? 'team-risk' : ''}>{over ? (zh ? over + ' 天超限' : over + ' over') : totals.some(Boolean) ? totals.reduce((a, b) => a + b, 0) + ' h' : '—'}</span>
           <div>
             {lanes.map((l) => (
-              <button key={l.id} className="team-role" onClick={(e) => l.onOpen(e.currentTarget)}>
+              <button key={l.id} className="team-role" title={(zh ? '编辑计划 · ' : 'Edit plan · ') + caption(l)} onClick={(e) => l.onOpen(e.currentTarget)}>
                 {l.role}
+                {l.planning ? (zh ? ' · 编辑计划' : ' · Edit plan') : ''}
               </button>
             ))}
           </div>
@@ -394,6 +443,12 @@ export function TeamPlan({ mode, toolbar, hasProjects, rows, today, zh, selected
         </label>
       </div>
       {toolbar}
+      {hiddenHours > 0 ? (
+        <small role="status" className="team-ignored-load-note">
+          {zh ? '已忽略事项的计划负荷仍计入：' : 'Ignored item workload remains counted: '}
+          {Number(hiddenHours.toFixed(2))} h
+        </small>
+      ) : null}
       <div className="team-scroll" key={mode}>
         {mode === 2 ? (
           <div className="team-release">

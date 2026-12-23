@@ -1007,3 +1007,35 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 单事项忽略管理：独立于来源项目范围，恢复时不触及已有排期。 */
+.task-plan-ignored-items {
+  display: grid;
+  gap: 8px;
+}
+
+.task-plan-ignored-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-block-end: 1px solid var(--astra-product-border);
+}
+
+.task-plan-ignored-row > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-plan-ignored-row small {
+  color: var(--astra-product-muted);
+}
+
+.team-ignored-load-note {
+  display: block;
+  padding: 4px 12px;
+  color: var(--astra-product-muted);
+}

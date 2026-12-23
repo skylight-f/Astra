@@ -1387,8 +1387,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         localPath,
         description: uiCopy.sidebar.selectedRepositoryDescription,
       });
-      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'success', durationMs: Date.now() - startedAt });
       const selectedCreatedProject = nextSnapshot.projects.find((project) => normalizeProjectLocalPath(project.localPath) === localPath);
+      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'success', durationMs: Date.now() - startedAt, ...(selectedCreatedProject ? { projectId: selectedCreatedProject.id } : {}) });
       setSnapshot(nextSnapshot);
       setActionState('idle');
       resetProjectCreateDialog();

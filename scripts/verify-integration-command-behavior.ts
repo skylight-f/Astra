@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
-import type { ModelConnectionRecord, ProjectModelSelection } from '../packages/ai-runtime/src/index.js';
+import type { ModelConnectionRecord } from '../packages/ai-runtime/src/index.js';
 import { commandEnvelopeSchemaGeneration, type CommandEnvelope } from '../packages/shared/src/commandEnvelope.js';
 import { ArtifactStore, CommandDeliveryRepository, SettingRepository, createAstraDatabase, type AppendAuditLogInput } from '../packages/storage/src/index.js';
 import {
@@ -69,7 +69,7 @@ try {
     let modelUpdateInvocations = 0;
     let runtimeRefreshInvocations = 0;
     let diagnoseInvocations = 0;
-    let selectionWrites = 0;
+    let zentaoVerifyInvocations = 0;
     let secretWrites = 0;
 
     const modelConnections = fakeModelConnectionService({
@@ -85,18 +85,15 @@ try {
         diagnoseInvocations += 1;
         return { ok: true, stage: 'catalog' as const, code: 'ASTRA_PROBE_OK', message: 'probe ok', checkedAt: now().toISOString(), discoveredModelCount: 1 };
       },
-      onSaveSelection: (selection) => {
-        selectionWrites += 1;
-        db.execute(`INSERT INTO integration_probe_selection (project_id, selection_json) VALUES (?, ?)`, [selection.projectId, JSON.stringify(selection)]);
-        return selection;
-      },
     });
 
     registerIntegrationCommandRoutes({
       server,
       application,
       modelConnections,
-      zentaoCredentials: fakeZentaoService(),
+      zentaoCredentials: fakeZentaoService(() => {
+        zentaoVerifyInvocations += 1;
+      }),
       projects: { getById: (projectId) => (projectId === 'project-probe' ? ({} as never) : undefined) },
       secretStore: {
         getSecret: async (account) => secrets.get(account),
@@ -175,7 +172,7 @@ try {
 
     const selection = commandRequest({
       label: 'project-model-selection',
-      commandType: integrationCommandTypes.projectModelSelectionSave,
+      commandType: 'settings.project_model_selection.save',
       scopeKind: 'settings',
       scopeId: 'project_model_selection:project-probe',
       operationIdentity: 'project_model_selection_probe',
@@ -183,11 +180,11 @@ try {
     });
     const selectionFirst = await inject('PUT', '/api/projects/project-probe/model-selection', selection.body);
     const selectionReplay = await inject('PUT', '/api/projects/project-probe/model-selection', selection.body);
-    observed.coreSelection = {
+    observed.retiredProjectSelection = {
       firstStatus: selectionFirst.statusCode,
       replayStatus: selectionReplay.statusCode,
-      writes: selectionWrites,
-      receiptOutcome: requiredAttempt(deliveries, selection.commandId).receipt.outcome,
+      inboxRows: countInbox([selection.commandId]),
+      receiptRows: db.get<{ count: number }>('SELECT COUNT(*) AS count FROM command_delivery_receipts WHERE command_id = ?', [selection.commandId])?.count ?? -1,
       businessRows: db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM integration_probe_selection`)?.count ?? -1,
     };
 
@@ -204,6 +201,27 @@ try {
     const diagnoseInboxRows = countInbox([diagnose.commandId]);
     clockMs += 2_000;
     const diagnoseAfterTtl = await inject('POST', '/api/model-connections/model_connection_probe_accepted/diagnose', diagnose.body);
+    observed.durableDiagnose = {
+      firstStatus: diagnoseFirst.statusCode,
+      replayStatus: diagnoseReplay.statusCode,
+      afterTtlStatus: diagnoseAfterTtl.statusCode,
+      invocations: diagnoseInvocations,
+      inboxRows: diagnoseInboxRows,
+      receiptOutcome: requiredAttempt(deliveries, diagnose.commandId).receipt.outcome,
+    };
+    const verify = commandRequest({
+      label: 'zentao-verify-probe',
+      commandType: integrationCommandTypes.zentaoInstanceVerify,
+      scopeKind: 'integration_account',
+      scopeId: 'zentao_instance_probe',
+      operationIdentity: 'zentao_instance_verify_probe',
+      input: {},
+    });
+    const verifyFirst = await inject('POST', '/api/zentao-instances/zentao_instance_probe/verify', verify.body);
+    const verifyReplay = await inject('POST', '/api/zentao-instances/zentao_instance_probe/verify', verify.body);
+    const verifyInboxRows = countInbox([verify.commandId]);
+    clockMs += 2_000;
+    const verifyAfterTtl = await inject('POST', '/api/zentao-instances/zentao_instance_probe/verify', verify.body);
     let releaseHeldProbes: ((value: { ok: true }) => void) | undefined;
     const heldProbeResult = new Promise<{ ok: true }>((resolve) => {
       releaseHeldProbes = resolve;
@@ -211,18 +229,18 @@ try {
     let heldProbeInvocations = 0;
     const heldProbes = Array.from({ length: 3 }, (_, index) => {
       const request = commandRequest({
-        label: `diagnose-capacity-${index}`,
-        commandType: integrationCommandTypes.modelConnectionDiagnose,
-        scopeKind: 'provider_configuration',
-        scopeId: `model_connection_capacity_${index}`,
-        operationIdentity: `model_connection_capacity_${index}`,
+        label: `zentao-verify-capacity-${index}`,
+        commandType: integrationCommandTypes.zentaoInstanceVerify,
+        scopeKind: 'integration_account',
+        scopeId: `zentao_instance_capacity_${index}`,
+        operationIdentity: `zentao_instance_capacity_${index}`,
         input: {},
       });
       const parsed = application.parse<Record<string, never>>({
         value: request.body,
-        commandType: integrationCommandTypes.modelConnectionDiagnose,
-        scopeKind: 'provider_configuration',
-        expectedScopeId: () => `model_connection_capacity_${index}`,
+        commandType: integrationCommandTypes.zentaoInstanceVerify,
+        scopeKind: 'integration_account',
+        expectedScopeId: () => `zentao_instance_capacity_${index}`,
       });
       return application.executeReadOnlyProbe({
         parsed,
@@ -233,18 +251,18 @@ try {
       });
     });
     const overflowRequest = commandRequest({
-      label: 'diagnose-capacity-overflow',
-      commandType: integrationCommandTypes.modelConnectionDiagnose,
-      scopeKind: 'provider_configuration',
-      scopeId: 'model_connection_capacity_overflow',
-      operationIdentity: 'model_connection_capacity_overflow',
+      label: 'zentao-verify-capacity-overflow',
+      commandType: integrationCommandTypes.zentaoInstanceVerify,
+      scopeKind: 'integration_account',
+      scopeId: 'zentao_instance_capacity_overflow',
+      operationIdentity: 'zentao_instance_capacity_overflow',
       input: {},
     });
     const overflowParsed = application.parse<Record<string, never>>({
       value: overflowRequest.body,
-      commandType: integrationCommandTypes.modelConnectionDiagnose,
-      scopeKind: 'provider_configuration',
-      expectedScopeId: () => 'model_connection_capacity_overflow',
+      commandType: integrationCommandTypes.zentaoInstanceVerify,
+      scopeKind: 'integration_account',
+      expectedScopeId: () => 'zentao_instance_capacity_overflow',
     });
     let overflowCode: unknown = null;
     try {
@@ -263,11 +281,11 @@ try {
     await Promise.all(heldProbes);
     const capacityAfterRelease = application.probeSnapshot();
     observed.readOnlyProbe = {
-      firstStatus: diagnoseFirst.statusCode,
-      replayStatus: diagnoseReplay.statusCode,
-      afterTtlStatus: diagnoseAfterTtl.statusCode,
-      invocations: diagnoseInvocations,
-      inboxRows: diagnoseInboxRows,
+      firstStatus: verifyFirst.statusCode,
+      replayStatus: verifyReplay.statusCode,
+      afterTtlStatus: verifyAfterTtl.statusCode,
+      invocations: zentaoVerifyInvocations,
+      inboxRows: verifyInboxRows,
       policy: integrationCommandRoutePolicy.probeReplay,
       capacity: { overflowCode, heldProbeInvocations, beforeRelease: capacityBeforeRelease, afterRelease: capacityAfterRelease },
     };
@@ -317,13 +335,23 @@ try {
     );
     assertProbe(secretFirst.statusCode === 200 && secretReplay.statusCode === 200 && secretWrites === 1, 'Keychain fake port 的 accepted replay 不得二次写入。');
     assertProbe(
-      selectionFirst.statusCode === 200 && selectionReplay.statusCode === 200 && selectionWrites === 1 && (observed.coreSelection as { businessRows: number }).businessRows === 1,
-      '项目模型选择与 accepted receipt 必须原子提交且 replay 不重做 mutation。',
+      selectionFirst.statusCode === 404 &&
+        selectionReplay.statusCode === 404 &&
+        (observed.retiredProjectSelection as { businessRows: number }).businessRows === 0 &&
+        (observed.retiredProjectSelection as { inboxRows: number }).inboxRows === 0 &&
+        (observed.retiredProjectSelection as { receiptRows: number }).receiptRows === 0,
+      '退役的项目模型选择入口必须拒绝旧信封且不写业务数据、Inbox 或 Receipt。',
     );
     assertProbe(
-      diagnoseFirst.statusCode === 200 && diagnoseReplay.statusCode === 200 && diagnoseAfterTtl.statusCode === 200 && diagnoseInvocations === 2 && diagnoseInboxRows === 0,
-      '只读外部探针必须有界 TTL replay，且不得写 Command WAL。',
+      diagnoseFirst.statusCode === 200 &&
+        diagnoseReplay.statusCode === 200 &&
+        diagnoseAfterTtl.statusCode === 200 &&
+        diagnoseInvocations === 1 &&
+        diagnoseInboxRows === 1 &&
+        requiredAttempt(deliveries, diagnose.commandId).receipt.outcome === 'accepted',
+      '可能计费的模型诊断应持久 accepted replay，即使跨探针 TTL 也不得再次请求。',
     );
+    assertProbe(verifyFirst.statusCode === 200 && verifyReplay.statusCode === 200 && verifyAfterTtl.statusCode === 200 && zentaoVerifyInvocations === 2 && verifyInboxRows === 0, '只读外部探针必须有界 TTL replay，且不得写 Command WAL。');
     assertProbe(
       overflowCode === 'ASTRA_INTEGRATION_PROBE_CAPACITY_EXCEEDED' && heldProbeInvocations === 3 && capacityBeforeRelease.active === 3 && capacityBeforeRelease.replayEntries === 1 && capacityAfterRelease.active === 0,
       '只读外部探针必须在访问网络前以 active+replay 的共同硬上限拒绝新 identity。',
@@ -332,7 +360,7 @@ try {
       !durableText.includes(secretSentinel) && !JSON.stringify(auditEntries).includes(secretSentinel) && acceptedArtifacts.every((value) => !value.includes(secretSentinel)),
       'API key/token/password 明文不得进入 Inbox、Receipt、Audit 或 Artifact。',
     );
-    assertProbe((observed.routeCounts as { total: number }).total === 27, 'Integration Credentials/Model Configuration 清单必须精确覆盖 27 个入口（含新增的机器人实例与直建禅道任务入口）。');
+    assertProbe((observed.routeCounts as { total: number }).total === 28, 'Integration Credentials/Model Configuration 清单必须精确覆盖 28 个入口（含禅道原单确认编辑入口）。');
     assertProbe(observed.quickCheck === 'ok', '临时 SQLite quick_check 必须通过。');
 
     console.log(JSON.stringify({ status: 'passed', observed }, null, 2));
@@ -358,7 +386,6 @@ function fakeModelConnectionService(options: {
   onCreate(id: string, input: SaveModelConnectionRequest): ModelConnectionRecord;
   onUpdate(id: string, input: SaveModelConnectionRequest): ModelConnectionRecord;
   onDiagnose(): ReturnType<ModelConnectionService['diagnose']>;
-  onSaveSelection(selection: ProjectModelSelection): ProjectModelSelection;
 }): ModelConnectionService {
   return {
     listMetadata: () => [],
@@ -372,22 +399,11 @@ function fakeModelConnectionService(options: {
     prepareModelRefresh: async (id) => async () => ({ connection: modelRecord(id, 'Probe'), discoveredModelIds: [], addedModelIds: [], removedModelIds: [], checkedAt: now().toISOString() }),
     diagnose: async () => options.onDiagnose(),
     listSelectableModels: async () => [],
-    getProjectSelection: async (projectId) => ({ projectId, allowedModelRefs: [], defaultModelRef: null }),
-    prepareProjectSelection: async (projectId, value) => {
-      const candidate = value as { allowedModelRefs?: unknown; defaultModelRef?: unknown };
-      const allowedModelRefs = Array.isArray(candidate.allowedModelRefs) ? candidate.allowedModelRefs.filter((entry): entry is string => typeof entry === 'string') : [];
-      return { projectId, allowedModelRefs, defaultModelRef: typeof candidate.defaultModelRef === 'string' ? candidate.defaultModelRef : null };
-    },
-    savePreparedProjectSelectionInCurrentTransaction: options.onSaveSelection,
-    saveProjectSelection: async (projectId, value) => {
-      const selection = await fakeModelConnectionService(options).prepareProjectSelection(projectId, value);
-      return options.onSaveSelection(selection);
-    },
     loadRuntimeConnections: async () => [],
   };
 }
 
-function fakeZentaoService(): ZentaoCredentialService {
+function fakeZentaoService(onVerify: () => void): ZentaoCredentialService {
   const record = (id: string) => ({ id, host: 'https://zentao.invalid', basePath: '', account: 'probe', passwordConfigured: true, createdAt: now().toISOString(), updatedAt: now().toISOString() });
   return {
     list: async () => [],
@@ -398,7 +414,10 @@ function fakeZentaoService(): ZentaoCredentialService {
     remove: async () => undefined,
     clearPassword: async (id) => ({ ...record(id), passwordConfigured: false }),
     revealPassword: async () => null,
-    verify: async () => ({ ok: true, code: 'verified', checkedAt: now().toISOString(), message: 'probe verified' }),
+    verify: async () => {
+      onVerify();
+      return { ok: true, code: 'verified', checkedAt: now().toISOString(), message: 'probe verified' };
+    },
   };
 }
 
@@ -408,7 +427,7 @@ function modelRecord(id: string, name: string): ModelConnectionRecord {
 
 function commandRequest<TInput extends object>(input: {
   label: string;
-  commandType: IntegrationCommandType;
+  commandType: IntegrationCommandType | 'settings.project_model_selection.save';
   scopeKind: IntegrationCommandScopeKind;
   scopeId: string;
   operationIdentity: string;

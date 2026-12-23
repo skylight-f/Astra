@@ -24,6 +24,8 @@ export interface PlanTimelineItem {
   complete?: boolean;
   busy?: boolean;
   sourceUrl?: string;
+  /** 来源绑定的编辑操作只更新本机规划。 */
+  planning?: boolean;
   onOpen(trigger: HTMLElement): void;
   onEdit?(): void;
   onDelete?(): void;
@@ -73,7 +75,7 @@ export function planStatusTagColor(statusId?: string): 'success' | 'processing' 
 }
 
 export function TaskPlanEditAction({ title, language, remote, onEdit }: { title: string; language: TimelineProps['language']; remote?: boolean; onEdit(trigger: HTMLElement): void }) {
-  const label = remote ? (language === 'zh-CN' ? '去禅道编辑' : 'Edit in ZenTao') : language === 'zh-CN' ? '编辑' : 'Edit';
+  const label = remote ? (language === 'zh-CN' ? '编辑计划' : 'Edit plan') : language === 'zh-CN' ? '编辑' : 'Edit';
   return (
     <Button type="text" size="small" className="task-plan-text-action" aria-label={label + ' ' + title} onClick={(event) => onEdit(event.currentTarget)}>
       {label}
@@ -223,7 +225,21 @@ export function TaskPlanTimeline(props: TimelineProps) {
     if (!item.schedule) {
       return (
         <button type="button" className="task-plan-date-action" onClick={(event) => item.onOpen(event.currentTarget)}>
-          {item.sourceUrl ? (zh ? '去禅道查看排期' : 'Open schedule in ZenTao') : zh ? '安排日期' : 'Schedule dates'}
+          {item.planning ? (zh ? '编辑计划日期' : 'Edit planned dates') : zh ? '安排日期' : 'Schedule dates'}
+        </button>
+      );
+    }
+    if (item.planning) {
+      return (
+        <button
+          type="button"
+          className="task-plan-date-action"
+          aria-haspopup="dialog"
+          title={formatPlanRange(item.schedule, props.language, true)}
+          aria-label={(zh ? '编辑计划日期：' : 'Edit planned dates: ') + timelineLabel(item)}
+          onClick={(event) => item.onOpen(event.currentTarget)}
+        >
+          {formatPlanRange(item.schedule, props.language)}
         </button>
       );
     }
@@ -257,7 +273,7 @@ export function TaskPlanTimeline(props: TimelineProps) {
   function itemTitle(item: PlanTimelineItem) {
     return (
       <div className="task-plan-timeline-item-meta">
-        <Button type="text" className="task-plan-item-title" title={timelineLabel(item)} aria-label={timelineLabel(item)} aria-haspopup={item.sourceUrl ? undefined : 'dialog'} onClick={(event) => item.onOpen(event.currentTarget)}>
+        <Button type="text" className="task-plan-item-title" title={timelineLabel(item)} aria-label={timelineLabel(item)} aria-haspopup="dialog" onClick={(event) => item.onOpen(event.currentTarget)}>
           {item.code ? <small>{item.projectLabel ? `${item.code} · ${item.projectLabel}` : item.code}</small> : null}
           <span>{item.title}</span>
         </Button>
@@ -277,7 +293,7 @@ export function TaskPlanTimeline(props: TimelineProps) {
   function itemActions(item: PlanTimelineItem) {
     return (
       <div className="task-plan-chart-actions" role="cell">
-        <TaskPlanRowActions title={timelineLabel(item)} language={props.language} remote={Boolean(item.sourceUrl)} onEdit={item.onEdit ?? item.onOpen} onDelete={item.onDelete} />
+        <TaskPlanRowActions title={timelineLabel(item)} language={props.language} remote={Boolean(item.planning)} onEdit={item.onEdit ?? item.onOpen} onDelete={item.onDelete} />
       </div>
     );
   }

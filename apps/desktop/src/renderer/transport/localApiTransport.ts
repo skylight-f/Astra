@@ -90,6 +90,22 @@ const localApiZentaoReadTimeoutMs = 40_000;
 const localApiKnowledgeAnswerTimeoutMs = 85_000;
 const localApiKnowledgeDirectoryTimeoutMs = 75_000;
 
+/** 只给抖音 CLI 的有界读查询和显式授权操作留足回执时间，不改变其他业务和写入重放机制。 */
+const localApiDouyinCommandTimeouts = new Map<string, number>([
+  ['GET /api/douyin-cli/status', 12_000],
+  ['GET /api/douyin-cli/capabilities', 20_000],
+  ['GET /api/douyin-cli/auth/status', 20_000],
+  ['GET /api/douyin-cli/update/check', 20_000],
+  ['POST /api/douyin-cli/videos/list', 85_000],
+  ['POST /api/douyin-cli/favorites/list', 85_000],
+  ['POST /api/douyin-cli/videos/text', 55_000],
+  ['POST /api/douyin-cli/videos/parse', 55_000],
+  ['POST /api/douyin-cli/auth/login/begin', 100_000],
+  ['POST /api/douyin-cli/auth/login/complete', 70_000],
+  ['POST /api/douyin-cli/auth/logout', 30_000],
+  ['POST /api/douyin-cli/update', 135_000],
+]);
+
 /** 读取超时保留脱敏路由与同次 HTTP 请求的 trace 身份，供服务端日志关联。 */
 class LocalApiReadTimeoutError extends Error {
   /** 沿用稳定错误码，保持现有提示与手动重读策略。 */
@@ -394,7 +410,8 @@ async function runWithRequestTimeout<T>(init: RequestInit, path: string, traceId
 
   /** 主动检测和禅道读取保留完整等待时间；任务推送入口优先快速恢复用户操作。 */
   const timeoutMs =
-    method === 'POST' && path === '/api/knowledge/ask'
+    localApiDouyinCommandTimeouts.get(`${method} ${path}`) ??
+    (method === 'POST' && path === '/api/knowledge/ask'
       ? localApiKnowledgeAnswerTimeoutMs
       : method === 'POST' && (path === '/api/knowledge/extract-file' || path.startsWith('/api/knowledge/teams/'))
         ? localApiKnowledgeDirectoryTimeoutMs
@@ -408,7 +425,7 @@ async function runWithRequestTimeout<T>(init: RequestInit, path: string, traceId
                 ? localApiZentaoReadTimeoutMs
                 : path.startsWith('/api/knowledge/search?')
                   ? 16_000
-                  : localApiReadTimeoutMs;
+                  : localApiReadTimeoutMs);
   const controller = new AbortController();
   const callerSignal = init.signal;
   let timedOut = false;

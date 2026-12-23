@@ -1,3 +1,4 @@
+import { allowAutomationWorkspaceLeave } from './automationDraftGuard.js';
 import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
 import { gitToolDisabled, sourceToolDisabled } from '../git/officialWorkbench.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
@@ -766,18 +767,26 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       if (kind !== 'close' || pendingKind !== 'close') cancel?.();
       return;
     }
-    if (!sourceWorkspaceDirty && !globalAgentSettingsDirty && !taskTableLayoutDirty) {
+    const leaveAfterAutomationCheck = () => {
+      if (!allowAutomationWorkspaceLeave()) {
+        pendingWorkspaceLeaveKindRef.current = null;
+        cancel?.();
+        return;
+      }
       leave();
+    };
+    if (!sourceWorkspaceDirty && !globalAgentSettingsDirty && !taskTableLayoutDirty) {
+      leaveAfterAutomationCheck();
       return;
     }
     pendingWorkspaceLeaveKindRef.current = kind;
     if (sourceWorkspaceDirty || globalAgentSettingsDirty) {
-      pendingSourceWorkspaceLeaveRef.current = () => requestTaskTableLayoutLeave(leave, cancel);
+      pendingSourceWorkspaceLeaveRef.current = () => requestTaskTableLayoutLeave(leaveAfterAutomationCheck, cancel);
       pendingSourceWorkspaceLeaveCancelRef.current = cancel ?? null;
       setSourceWorkspaceLeaveDialogOpen(true);
       return;
     }
-    requestTaskTableLayoutLeave(leave, cancel);
+    requestTaskTableLayoutLeave(leaveAfterAutomationCheck, cancel);
   }
   requestWorkspaceLeaveRef.current = requestWorkspaceLeave;
 

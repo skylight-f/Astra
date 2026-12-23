@@ -1,0 +1,162 @@
+/* 本机计划编辑沿用共享表单的固定头尾与独立内容滚动。 */
+.macos-ai-app .astra-form-dialog.local-planning-dialog {
+  --astra-dialog-inline-size: min(740px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(760px, calc(100dvh - 32px));
+}
+.local-planning-dialog .local-planning-source,
+.local-planning-dialog .local-planning-section,
+.local-planning-dialog .local-planning-alert {
+  display: grid;
+  min-inline-size: 0;
+  gap: 10px;
+}
+.local-planning-dialog .local-planning-source {
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--astra-product-panel-muted);
+}
+.local-planning-dialog .local-planning-source header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.local-planning-dialog .local-planning-source header > div {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+  flex: 1 1 260px;
+}
+.local-planning-dialog .local-planning-source header > .local-planning-source-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.local-planning-dialog .local-planning-source strong {
+  overflow-wrap: anywhere;
+}
+.local-planning-dialog .local-planning-source dl,
+.local-planning-dialog .local-planning-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+  min-inline-size: 0;
+}
+.local-planning-dialog .local-planning-source dt {
+  font-size: var(--astra-text-small);
+  color: var(--astra-product-muted);
+}
+.local-planning-dialog .local-planning-source dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.local-planning-dialog .local-planning-section {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--astra-card-border);
+}
+.local-planning-dialog .local-planning-section h3 {
+  font-size: var(--astra-text-callout);
+  margin: 0;
+}
+.local-planning-dialog .local-planning-section p,
+.local-planning-dialog .local-planning-alert p,
+.local-planning-dialog .local-planning-warning {
+  font-size: var(--astra-text-small);
+  margin: 0;
+}
+.local-planning-dialog .local-planning-grid > *,
+.local-planning-dialog .local-planning-section label,
+.local-planning-dialog .local-planning-section .astra-select,
+.local-planning-dialog .local-planning-section input:not([type='checkbox']),
+.local-planning-dialog .local-planning-section textarea {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.local-planning-dialog .local-planning-section label > .astra-select,
+.local-planning-dialog .local-planning-section input:not([type='checkbox']),
+.local-planning-dialog .local-planning-section textarea {
+  inline-size: 100%;
+}
+.local-planning-dialog .local-planning-inheritance,
+.local-planning-dialog .local-planning-field-note {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.local-planning-dialog .local-planning-inheritance {
+  align-content: center;
+  align-items: flex-start;
+  flex-direction: column;
+}
+.local-planning-dialog .local-planning-field-note > small {
+  flex: 1 1 130px;
+}
+.local-planning-dialog .local-planning-field-note > button {
+  padding: 0 4px;
+  min-block-size: 24px;
+}
+.local-planning-dialog .local-planning-full-field {
+  grid-column: 1 / -1;
+}
+.local-planning-dialog .local-planning-projects {
+  display: grid;
+  gap: 5px;
+  max-block-size: 168px;
+  overflow-y: auto;
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+  padding: 6px;
+}
+.macos-ai-app .local-planning-dialog .local-planning-projects > label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+}
+.local-planning-dialog .local-planning-projects > label > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.local-planning-dialog .local-planning-projects > label > input {
+  flex: 0 0 auto;
+}
+.local-planning-dialog .local-planning-alert,
+.local-planning-dialog .local-planning-warning {
+  background: color-mix(in srgb, var(--astra-status-warning-text, #a26313) 9%, transparent);
+  color: var(--astra-status-warning-text, light-dark(#8a530d, #f2bc70));
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.local-planning-dialog .local-planning-alert button {
+  justify-self: start;
+}
+@media (max-width: 600px) {
+  .local-planning-dialog .local-planning-source dl,
+  .local-planning-dialog .local-planning-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.local-planning-dialog .local-planning-ignore {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.local-planning-dialog .local-planning-ignore > div {
+  flex: 1 1 240px;
+  min-inline-size: 0;
+}
+.local-planning-dialog .local-planning-ignore h3 {
+  margin-block-end: 4px;
+}

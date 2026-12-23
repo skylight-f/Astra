@@ -1,8 +1,8 @@
-import type { ZentaoRemoteKind, ZentaoTaskSyncRequest, ZentaoTaskCreateRequest, ZentaoTaskEffortRequest } from '@astra/shared';
+import type { ZentaoLinkKind, ZentaoRemoteKind, ZentaoSourceEditRequest, ZentaoSourceEditResult, ZentaoTaskSyncRequest, ZentaoTaskCreateRequest, ZentaoTaskEffortRequest } from '@astra/shared';
 import type { AppendAuditLogInput, TaskRepository } from '@astra/storage';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { IntegrationCommandApplication, integrationCommandHttpError, integrationCommandTypes, type IntegrationCommandRequest } from './integrationCommandApplication.js';
-import { requireZentaoTaskLink, validateZentaoEffort, validateZentaoTaskCreateInput, validateZentaoTaskSyncInput, type ZentaoSyncService } from './zentaoSyncService.js';
+import { requireZentaoTaskLink, validateZentaoEffort, validateZentaoTaskCreateInput, validateZentaoTaskSyncInput, validateZentaoSourceEditInput, type ZentaoSyncService } from './zentaoSyncService.js';
 
 /** 禅道列表是只读直连；远端写入必须经过 IntegrationCommandApplication 的确认后命令。 */
 export function registerZentaoSyncRoutes(options: {
@@ -15,6 +15,9 @@ export function registerZentaoSyncRoutes(options: {
   redactSensitiveText(value: string): { text: string };
 }): void {
   const { server } = options;
+  /** 同一源原单只允许一个不同的编辑命令在途；相同命令由持久回执合并/回放。 */
+  const sourceEditLocks = new Map<string, { command: string; count: number }>();
+  type SourceEditParams = { instanceId: string; kind: ZentaoLinkKind; objectId: string };
 
   server.get('/api/zentao-instances/:instanceId/projects', async (request: FastifyRequest<{ Params: { instanceId: string }; Querystring: { scope?: string } }>, reply) => {
     try {
@@ -120,6 +123,76 @@ export function registerZentaoSyncRoutes(options: {
       return options.service.getItem(request.params.instanceId, kind, request.params.objectId);
     } catch (error) {
       return sendZentaoError(reply, error, options.redactSensitiveText, '禅道对象读取失败。');
+    }
+  });
+
+  server.get('/api/zentao-instances/:instanceId/plan-items/:kind/:objectId/edit', async (request: FastifyRequest<{ Params: SourceEditParams }>, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      const { instanceId, kind, objectId } = request.params;
+      return await options.service.getSourceEdit(instanceId, kind, objectId);
+    } catch (error) {
+      return sendZentaoError(reply, error, options.redactSensitiveText, '禅道原单读取失败。');
+    }
+  });
+
+  server.post('/api/zentao-instances/:instanceId/plan-items/:kind/:objectId/edit', async (request: FastifyRequest<{ Params: SourceEditParams; Body: IntegrationCommandRequest<ZentaoSourceEditRequest> }>, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { instanceId, kind, objectId } = request.params;
+    let releaseLock: (() => void) | undefined;
+    try {
+      const parsed = options.application.parse<ZentaoSourceEditRequest>({
+        value: request.body,
+        commandType: integrationCommandTypes.zentaoSourceEdit,
+        scopeKind: 'integration_account',
+        expectedScopeId: () => instanceId,
+      });
+      validateZentaoSourceEditInput(parsed.input);
+      if (parsed.input.kind !== kind || parsed.input.objectId !== objectId) throw routeError('ASTRA_ZENTAO_SOURCE_EDIT_INPUT_INVALID', '确认的原单编号或类型不匹配。', 400);
+      const target = JSON.stringify([instanceId, kind, objectId]);
+      const command = JSON.stringify([parsed.command.commandId, parsed.inputSha256]);
+      let lock = sourceEditLocks.get(target);
+      if (lock && lock.command !== command) throw routeError('ASTRA_ZENTAO_SOURCE_EDIT_BUSY', '此原单已在编辑，请等当前操作完成并重新读取。', 409);
+      if (!lock) {
+        lock = { command, count: 0 };
+        sourceEditLocks.set(target, lock);
+      }
+      const active = lock;
+      active.count += 1;
+      releaseLock = () => {
+        active.count -= 1;
+        if (active.count === 0 && sourceEditLocks.get(target) === active) sourceEditLocks.delete(target);
+      };
+      let execute: (() => Promise<ZentaoSourceEditResult>) | undefined;
+      const mutation = await options.application.executeExternal({
+        parsed,
+        destinationId: 'zentao_source',
+        resourceId: target,
+        externalOperationId: `${parsed.command.commandType}:${parsed.operationIdentity}`,
+        sensitiveValues: typeof parsed.input.changes.title === 'string' ? [parsed.input.changes.title] : [],
+        beforeWrite: async () => {
+          execute = await options.service.prepareSourceEdit(instanceId, parsed.input);
+        },
+        invoke: () => {
+          if (!execute) throw routeError('ASTRA_ZENTAO_SOURCE_EDIT_INPUT_INVALID', '原单确认未建立。', 409);
+          return execute();
+        },
+        mutateAcceptedBusinessState: (result) => {
+          // 只记对象身份、修改字段名及已核验修订，绝不记源标题、正文或提交值。
+          options.appendAuditLog({
+            actorType: 'local_api',
+            action: 'zentao.source.edited',
+            resourceType: 'zentao_source',
+            resourceId: target,
+            payload: { instanceId, kind, objectId, fields: Object.keys(parsed.input.changes), revision: result.revision },
+          });
+        },
+      });
+      return mutation.result;
+    } catch (error) {
+      return sendZentaoError(reply, error, options.redactSensitiveText, '禅道原单编辑失败。');
+    } finally {
+      releaseLock?.();
     }
   });
 

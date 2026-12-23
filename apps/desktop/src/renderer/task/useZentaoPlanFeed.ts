@@ -5,7 +5,7 @@ import type { IntegrationApiClient } from '../features/integrations/integrationA
 import { AstraApiError } from '../transport/localApiTransport.js';
 import { readPlanFeedCache, writePlanFeedCache } from './zentaoPlanFeedCache.js';
 
-export type ZentaoPlanClient = Pick<IntegrationApiClient, 'loadZentaoProjects' | 'loadZentaoExecutions' | 'loadZentaoPlanItems'>;
+export type ZentaoPlanClient = Pick<IntegrationApiClient, 'loadZentaoProjects' | 'loadZentaoExecutions' | 'loadZentaoPlanItems'> & Partial<Pick<IntegrationApiClient, 'loadZentaoSourceEdit' | 'editZentaoSource'>>;
 type ZentaoPlanScope = ZentaoPlanItemsRequest['scope'];
 
 type PlanResources = {

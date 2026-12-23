@@ -49,6 +49,37 @@ export interface EvolutionEventRecord {
   createdAt: string;
 }
 
+/** 本地人工检查使用固定的脱敏投影，与分析使用的内部原始账户分离。 */
+export interface EvolutionEventInspection {
+  id: string;
+  kind: EvolutionEventKind;
+  category: string;
+  name: string;
+  severity: EvolutionEventSeverity;
+  source: 'renderer' | 'server' | 'unknown';
+  occurredAt: string;
+  projectId: string | null;
+  detail: Record<string, string | number | boolean | null>;
+}
+
+export interface EvolutionEventInspectionQuery {
+  kind?: EvolutionEventKind;
+  severity?: EvolutionEventSeverity;
+  source?: EvolutionEventInspection['source'];
+  from?: string;
+  to?: string;
+  q?: string;
+  projectId?: string;
+  after?: { occurredAt: string; id: string };
+  limit: number;
+}
+
+export interface EvolutionEventInspectionPage {
+  items: EvolutionEventInspection[];
+  total: number;
+  hasMore: boolean;
+}
+
 export interface RecordEvolutionEventInput {
   kind: EvolutionEventKind;
   category?: string;
@@ -59,6 +90,8 @@ export interface RecordEvolutionEventInput {
   message?: string;
   detail?: Record<string, unknown>;
   sessionId?: string | null;
+  /** 已由调用方核验的项目身份；历史事件及未归属事件为空。 */
+  projectId?: string | null;
   occurredAt?: string;
 }
 
@@ -310,6 +343,22 @@ export function migrateEvolutionSchema(db: AstraDatabasePort): void {
     if (!db.select<{ name: string }>('PRAGMA table_info(evolution_proposals)').some((column) => column.name === 'implemented_at')) db.execute(implementationSchema);
     db.execute(implementationReset);
     db.execute('INSERT INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [implementationMigrationId, '自进化提案实际实施与观察窗口', implementationChecksum, new Date().toISOString()]);
+  });
+  // 保留已有迁移校验和和历史事件事实，绝不根据匿名窗口、原始详情或当前项目回填。
+  const projectMigrationId = '20261223_evolution_event_project';
+  const projectSchema = [
+    'ALTER TABLE evolution_events ADD COLUMN project_id TEXT',
+    'CREATE INDEX IF NOT EXISTS idx_evolution_events_occurred_id ON evolution_events(occurred_at DESC, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_evolution_events_project_occurred ON evolution_events(project_id, occurred_at DESC, id DESC)',
+  ];
+  const projectChecksum = `sha256:${createHash('sha256').update(projectSchema.join('\n')).digest('hex')}`;
+  db.transaction(() => {
+    const previous = db.get<{ checksum: string }>('SELECT checksum FROM schema_migrations WHERE migration_id = ?', [projectMigrationId]);
+    if (previous && previous.checksum !== projectChecksum) throw new EvolutionStoreError('ASTRA_EVOLUTION_SCHEMA_CONFLICT', '进化事件项目迁移定义与账本不一致。');
+    if (previous) return;
+    if (!db.select<{ name: string }>('PRAGMA table_info(evolution_events)').some((column) => column.name === 'project_id')) db.execute(projectSchema[0]);
+    for (const statement of projectSchema.slice(1)) db.execute(statement);
+    db.execute('INSERT INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [projectMigrationId, '自进化事件可选项目归属与分页索引', projectChecksum, new Date().toISOString()]);
   });
 }
 
@@ -571,6 +620,119 @@ function prepareProposalFacts(input: UpsertEvolutionProposalInput, existing: DbP
   return { rationale: rationale.rule, recommendation: recommendation.rule, evidenceJson };
 }
 
+// 只使用静态白名单和内部生成 ID。原始名称、类别和详情均可能来自外部输入，不能直接显示或搜索。
+// 以下 SQL 插值仅来自模块内固定字符串，不使用任何请求参数。
+const trustedRendererBehaviorNames = ['navigation.switch', 'settings.open', 'skill.select', 'skill.install', 'skill.remove', 'conversation.send', 'message_assistant.reply', 'project.create'];
+const sqlStrings = (values: readonly string[]) => values.map((value) => "'" + value + "'").join(', ');
+const eventDetailEnum = (field: string, values: readonly string[], condition: string) =>
+  `CASE WHEN ${condition} AND json_type(detail_json, '$.${field}') = 'text' AND json_extract(detail_json, '$.${field}') IN (${sqlStrings(values)}) THEN json_extract(detail_json, '$.${field}') END`;
+const eventDetailNumber = (field: string, min: number, max: number, condition: string) =>
+  `CASE WHEN ${condition} AND json_type(detail_json, '$.${field}') IN ('integer', 'real') AND json_extract(detail_json, '$.${field}') BETWEEN ${min} AND ${max} THEN json_extract(detail_json, '$.${field}') END`;
+
+const behaviorDetailCondition = 'name IN (' + sqlStrings(['skill.install', 'skill.remove', 'conversation.send', 'message_assistant.reply', 'project.create']) + ')';
+// 只保留实际注册的公开 API 首段；不能使用任意 category、原始路由或从 detail 提取路径。
+const trustedHttpErrorAreas = [
+  'projects',
+  'tasks',
+  'conversations',
+  'runtime',
+  'models',
+  'knowledge',
+  'automations',
+  'notifications',
+  'message-assistant',
+  'personal-schedule',
+  'settings',
+  'command-runs',
+  'plugins',
+  'git',
+  'skills',
+  'memory',
+  'browser',
+  'im',
+  'digital-employees',
+  'digital-team-runs',
+  'digital-team-templates',
+  'model-connections',
+  'provider-runtimes',
+  'data',
+];
+const eventInspectionCte = (hasProjectColumn: boolean) => `WITH identified AS (
+  SELECT id, kind, severity, occurred_at, detail_json, ${hasProjectColumn ? 'project_id' : 'NULL AS project_id'},
+    CASE WHEN source IN ('renderer', 'server') THEN source ELSE 'unknown' END AS safe_source,
+    CASE
+      WHEN kind IN ('behavior', 'performance') AND source = 'renderer' AND name IN (${sqlStrings(trustedRendererBehaviorNames)}) THEN name
+      WHEN kind = 'error' AND source = 'renderer' AND name = 'ui.error' THEN 'ui.error'
+      WHEN kind = 'error' AND source = 'server' AND name = 'server.http_error' THEN 'server.http_error'
+      ELSE 'unknown'
+    END AS safe_name,
+    CASE WHEN category = 'network' THEN 'network' ELSE 'ui' END AS ui_category,
+    CASE WHEN kind = 'error' AND source = 'server' AND name = 'server.http_error' AND category IN (${sqlStrings(trustedHttpErrorAreas)}) THEN category END AS http_area
+  FROM evolution_events
+), named AS (
+  SELECT id, kind, severity, occurred_at, project_id, detail_json, safe_source AS source, safe_name AS name, http_area,
+    CASE safe_name
+      WHEN 'navigation.switch' THEN 'navigation'
+      WHEN 'settings.open' THEN 'settings'
+      WHEN 'skill.select' THEN 'skill'
+      WHEN 'skill.install' THEN 'skills'
+      WHEN 'skill.remove' THEN 'skills'
+      WHEN 'conversation.send' THEN 'conversation'
+      WHEN 'message_assistant.reply' THEN 'message_assistant'
+      WHEN 'project.create' THEN 'projects'
+      WHEN 'ui.error' THEN ui_category
+      WHEN 'server.http_error' THEN 'server'
+      ELSE 'unknown'
+    END AS category
+  FROM identified
+), visible AS (
+  SELECT id, kind, severity, occurred_at, project_id, source, name, category,
+    json_object(
+      'outcome', ${eventDetailEnum('outcome', ['success', 'failed'], behaviorDetailCondition)},
+      'durationMs', ${eventDetailNumber('durationMs', 0, 86400000, behaviorDetailCondition)},
+      'statusCode', ${eventDetailNumber('statusCode', 400, 599, "name = 'server.http_error' AND json_type(detail_json, '$.statusCode') = 'integer'")},
+      'area', http_area,
+      'method', ${eventDetailEnum('method', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], "name = 'server.http_error'")},
+      'target', ${eventDetailEnum('target', ['projects', 'conversations', 'plan', 'messages', 'schedule', 'knowledge', 'automations', 'skills', 'digital-collaboration', 'digital-employees', 'digital-teams', 'settings'], "name = 'navigation.switch'")},
+      'category', ${eventDetailEnum('category', ['general', 'projects', 'usage', 'memory', 'agents', 'tasks', 'runtime', 'network', 'models', 'browser', 'terminal', 'im', 'zentao', 'commands', 'release', 'evolution', 'data'], "name = 'settings.open'")},
+      'delivery', ${eventDetailEnum('delivery', ['queue', 'steer_now'], "name = 'conversation.send'")},
+      'action', ${eventDetailEnum('action', ['send', 'learn', 'local'], "name = 'message_assistant.reply'")},
+      'stage', ${eventDetailEnum('stage', ['prepare', 'send'], "name = 'message_assistant.reply'")}
+    ) AS safe_detail
+  FROM named
+)`;
+/** 固定中文别名，不将用户事件原文纳入搜索，仅辅助人工定位已有语义。 */
+const inspectionSearchText = `name || ' ' || category || ' ' || source || ' ' || kind || ' ' || severity || ' ' ||
+  CASE name
+    WHEN 'navigation.switch' THEN '导航 切换页面'
+    WHEN 'settings.open' THEN '打开设置'
+    WHEN 'skill.select' THEN '选择技能'
+    WHEN 'skill.install' THEN '安装技能'
+    WHEN 'skill.remove' THEN '删除技能 卸载技能'
+    WHEN 'conversation.send' THEN '会话 发送消息'
+    WHEN 'message_assistant.reply' THEN '消息助理 回复 发送'
+    WHEN 'project.create' THEN '创建项目'
+    WHEN 'ui.error' THEN '界面错误 应用错误'
+    WHEN 'server.http_error' THEN '服务端错误 HTTP错误'
+    ELSE '未知事件'
+  END || ' ' ||
+  CASE kind WHEN 'error' THEN '错误' WHEN 'behavior' THEN '行为 操作' WHEN 'performance' THEN '性能 耗时' ELSE '' END || ' ' ||
+  CASE source WHEN 'renderer' THEN '界面 渲染端' WHEN 'server' THEN '服务端' ELSE '未知来源' END || ' ' ||
+  CASE severity WHEN 'info' THEN '信息' WHEN 'warning' THEN '警告' WHEN 'error' THEN '错误' WHEN 'critical' THEN '严重错误' ELSE '' END || ' ' ||
+  CASE category WHEN 'network' THEN '网络' ELSE '' END || ' ' ||
+  CASE json_extract(safe_detail, '$.area')
+    WHEN 'projects' THEN '项目' WHEN 'tasks' THEN '任务' WHEN 'conversations' THEN '会话'
+    WHEN 'runtime' THEN '运行时' WHEN 'models' THEN '模型' WHEN 'knowledge' THEN '知识库'
+    WHEN 'automations' THEN '自动化' WHEN 'notifications' THEN '通知' WHEN 'message-assistant' THEN '消息助理'
+    WHEN 'personal-schedule' THEN '排期 日程' WHEN 'settings' THEN '设置' WHEN 'command-runs' THEN '命令'
+    WHEN 'plugins' THEN '插件' WHEN 'skills' THEN '技能' WHEN 'memory' THEN '记忆' WHEN 'browser' THEN '浏览器'
+    WHEN 'im' THEN '即时通讯' WHEN 'digital-employees' THEN '数字员工'
+    WHEN 'digital-team-runs' THEN '数字团队' WHEN 'digital-team-templates' THEN '数字团队'
+    WHEN 'model-connections' THEN '模型连接' WHEN 'provider-runtimes' THEN '运行时' WHEN 'data' THEN '数据'
+    ELSE '' END || ' ' ||
+  CASE json_extract(safe_detail, '$.outcome') WHEN 'success' THEN '成功' WHEN 'failed' THEN '失败' ELSE '' END`;
+type DbEventInspectionRow = Omit<EvolutionEventInspection, 'occurredAt' | 'projectId' | 'detail'> & { occurred_at: string; project_id: string | null; safe_detail: string };
+
 export class EvolutionRepository {
   constructor(
     private readonly db: AstraDatabasePort,
@@ -603,9 +765,9 @@ export class EvolutionRepository {
       createdAt,
     };
     this.db.execute(
-      `INSERT INTO evolution_events (id, kind, category, name, fingerprint, severity, source, message, detail_json, session_id, occurred_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [record.id, record.kind, record.category, record.name, record.fingerprint, record.severity, record.source, record.message, detailJson, record.sessionId, record.occurredAt, record.createdAt],
+      `INSERT INTO evolution_events (id, kind, category, name, fingerprint, severity, source, message, detail_json, session_id, occurred_at, created_at, project_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [record.id, record.kind, record.category, record.name, record.fingerprint, record.severity, record.source, record.message, detailJson, record.sessionId, record.occurredAt, record.createdAt, input.projectId ?? null],
     );
     return record;
   }
@@ -624,6 +786,48 @@ export class EvolutionRepository {
     const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
     params.push(limit);
     return this.db.select<DbEventRow>(`${eventSelect}${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY occurred_at DESC, id DESC LIMIT ?`, params).map(mapEventRow);
+  }
+
+  inspectEvents(input: EvolutionEventInspectionQuery): EvolutionEventInspectionPage {
+    // 只读验证可能打开未迁移的旧账本；历史项目为空，不触发迁移。
+    const hasProjectColumn = this.db.select<{ name: string }>('PRAGMA table_info(evolution_events)').some((column) => column.name === 'project_id');
+    const cte = eventInspectionCte(hasProjectColumn);
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    const filter = (clause: string, value: string) => {
+      clauses.push(clause);
+      params.push(value);
+    };
+    if (input.projectId === '__none__') clauses.push('project_id IS NULL');
+    else if (input.projectId) filter('project_id = ?', input.projectId);
+    if (input.kind) filter('kind = ?', input.kind);
+    if (input.severity) filter('severity = ?', input.severity);
+    if (input.source) filter('source = ?', input.source);
+    if (input.from) filter('occurred_at >= ?', input.from);
+    if (input.to) filter('occurred_at < ?', input.to);
+    if (input.q) {
+      // 搜索仅匹配公开字段和值，绝不搜索原始错误、名称、详情或指纹。
+      clauses.push(`(instr(lower(${inspectionSearchText}), lower(?)) > 0 OR EXISTS (SELECT 1 FROM json_each(safe_detail) WHERE value IS NOT NULL AND instr(lower(CAST(value AS TEXT)), lower(?)) > 0))`);
+      params.push(input.q, input.q);
+    }
+    const where = () => (clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '');
+    const total = this.db.get<{ count: number }>(`${cte} SELECT COUNT(*) AS count FROM visible${where()}`, params)?.count ?? 0;
+    if (input.after) {
+      clauses.push('(occurred_at < ? OR (occurred_at = ? AND id < ?))');
+      params.push(input.after.occurredAt, input.after.occurredAt, input.after.id);
+    }
+    const limit = Math.max(1, Math.min(input.limit, 100));
+    const rows = this.db.select<DbEventInspectionRow>(`${cte} SELECT id, kind, severity, occurred_at, project_id, source, name, category, safe_detail FROM visible${where()} ORDER BY occurred_at DESC, id DESC LIMIT ?`, [
+      ...params,
+      limit + 1,
+    ]);
+    const items = rows.slice(0, limit).map(({ occurred_at, project_id, safe_detail, ...row }) => ({
+      ...row,
+      occurredAt: occurred_at,
+      projectId: project_id,
+      detail: Object.fromEntries(Object.entries(JSON.parse(safe_detail) as EvolutionEventInspection['detail']).filter(([, value]) => value !== null)),
+    }));
+    return { items, total, hasMore: rows.length > limit };
   }
 
   listEventsForAnalysis(since: string, limit = 20_000): EvolutionEventRecord[] {

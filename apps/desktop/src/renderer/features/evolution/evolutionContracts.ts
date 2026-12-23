@@ -12,6 +12,7 @@ export interface EvolutionEventDraft {
   message?: string;
   detail?: Record<string, unknown>;
   sessionId?: string | null;
+  projectId?: string | null;
   occurredAt?: string;
 }
 
@@ -28,6 +29,37 @@ export interface EvolutionEventRecord {
   sessionId: string | null;
   occurredAt: string;
   createdAt: string;
+}
+
+/** 事件浏览使用服务端脱敏视图，不包含原始日志、会话身份或任意正文。 */
+export type EvolutionEventSeverity = 'info' | 'warning' | 'error' | 'critical';
+export type EvolutionEventSource = 'renderer' | 'server' | 'unknown';
+export interface EvolutionEventListItem {
+  id: string;
+  kind: EvolutionEventKind;
+  name: string;
+  category: string;
+  severity: EvolutionEventSeverity;
+  source: EvolutionEventSource;
+  occurredAt: string;
+  projectId: string | null;
+  detail: Record<string, string | number | boolean | null>;
+}
+export interface EvolutionEventQuery {
+  kind?: EvolutionEventKind;
+  from?: string;
+  to?: string;
+  source?: EvolutionEventSource;
+  severity?: EvolutionEventSeverity;
+  q?: string;
+  projectId?: string;
+  cursor?: string;
+  limit?: number;
+}
+export interface EvolutionEventPage {
+  items: EvolutionEventListItem[];
+  nextCursor: string | null;
+  total: number;
 }
 
 export interface EvolutionSettings {

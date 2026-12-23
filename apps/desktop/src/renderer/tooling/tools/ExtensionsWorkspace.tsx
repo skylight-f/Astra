@@ -10,6 +10,7 @@ import { FormDialog } from '../toolPageHost.js';
 import { formatVisibleApplicationError } from '../toolPageHost.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { GearIcon } from '@phosphor-icons/react/dist/csr/Gear';
+import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
@@ -225,8 +226,8 @@ export function ExtensionsWorkspace(props: {
     settingsItems.push({
       id: 'official:network',
       label: zh ? 'Astra 网络管理' : 'Astra Network Management',
-      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流规则（实验版），其他应用须手动配置代理。' : 'Experimental local HTTP/SOCKS proxy, subscriptions and routing. Other apps require manual proxy configuration.',
-      metadata: [netState.version, zh ? '实验版' : 'Experimental'].filter(Boolean).join(' · '),
+      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流规则（预览版），其他应用须手动配置代理。' : 'Preview local HTTP/SOCKS proxy, subscriptions and routing. Other apps require manual proxy configuration.',
+      metadata: [netState.version, zh ? '预览版' : 'Preview'].filter(Boolean).join(' · '),
       status: netState.broken ? invalid : officialNetworkEntry(netState) ? enabled : disabled,
       tone: netState.broken ? 'warning' : officialNetworkEntry(netState) ? 'enabled' : 'disabled',
       configurable: true,
@@ -340,20 +341,29 @@ export function ExtensionsWorkspace(props: {
               ) : null}
             </div>
           ) : null}
-          <WorkspaceHeaderTabs<Tab | 'plugin-settings'>
-            menu="skills"
-            label={zh ? '扩展类型' : 'Extension type'}
-            value={settingsOpen ? 'plugin-settings' : tab}
-            options={(['plugins', 'mcp', 'skills'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))}
-            onChange={(next) => {
-              if (next !== 'plugin-settings') setTab(next);
-            }}
-            actions={
-              <Button className="plugin-settings-header-action" size="compact" aria-pressed={settingsOpen} onClick={() => showSettings()}>
-                <GearIcon aria-hidden="true" /> {zh ? '插件设置' : 'Plugin settings'}
-              </Button>
-            }
-          />
+          {settingsOpen ? (
+            <WorkspaceHeaderTabs<'plugin-settings' | 'back'>
+              menu="skills"
+              label={zh ? '插件设置导航' : 'Plugin settings navigation'}
+              value="plugin-settings"
+              options={[{ value: 'back', label: zh ? '返回扩展管理' : 'Back to Extensions', icon: <ArrowLeftIcon aria-hidden="true" /> }]}
+              onChange={() => pluginSettings.navigate(null)}
+              actions={<span className="plugin-settings-header-context">{zh ? '插件设置' : 'Plugin settings'}</span>}
+            />
+          ) : (
+            <WorkspaceHeaderTabs<Tab>
+              menu="skills"
+              label={zh ? '扩展类型' : 'Extension type'}
+              value={tab}
+              options={(['plugins', 'mcp', 'skills'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))}
+              onChange={setTab}
+              actions={
+                <Button className="plugin-settings-header-action" size="compact" onClick={() => showSettings()}>
+                  <GearIcon aria-hidden="true" /> {zh ? '插件设置' : 'Plugin settings'}
+                </Button>
+              }
+            />
+          )}
         </header>
 
         {error && !installOpen && !marketplaceOpen && !(settingsOpen && catalogLoadFailed) ? (
@@ -384,7 +394,7 @@ export function ExtensionsWorkspace(props: {
               void load();
             }}
             onSelect={showSettings}
-            onBack={() => pluginSettings.navigate(null)}
+            onBrowseCatalog={() => setTab('plugins')}
             renderSettings={renderPluginSettings}
           />
         ) : null}
@@ -872,10 +882,10 @@ function MarketplaceCatalog(props: {
       {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} /> : null}
       {!props.active && props.network.error ? (
         <p role="alert" className="skills-inline-error">
-          {props.zh ? '暂时无法读取官方网络实验插件状态。' : 'Could not read the official experimental network extension status.'}
+          {props.zh ? '暂时无法读取官方网络预览插件状态。' : 'Could not read the official preview network extension status.'}
         </p>
       ) : !props.active && props.network.state && !props.network.state.supported ? (
-        <p className="skills-inline-note">{props.zh ? '网络实验插件目前仅支持 Apple 芯片 Mac 的可运行宿主。' : 'The experimental network extension is currently available only on supported Apple silicon Mac hosts.'}</p>
+        <p className="skills-inline-note">{props.zh ? '网络预览插件目前仅支持 Apple 芯片 Mac 的可运行宿主。' : 'The preview network extension is currently available only on supported Apple silicon Mac hosts.'}</p>
       ) : null}
       {!officialWorkbench && !props.network.state?.supported && props.marketplaces.length === 0 ? (
         <div className="skills-empty-state">{props.zh ? '尚未添加来源。添加一个插件市场后，即可选择插件安装。' : 'No sources yet. Add a marketplace to browse its plugins.'}</div>

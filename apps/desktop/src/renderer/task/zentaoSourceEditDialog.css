@@ -1,0 +1,102 @@
+/* 禅道正本与本机计划独立，确认区始终突出实际远端字段及账号。 */
+.macos-ai-app .astra-form-dialog.zentao-source-edit-dialog {
+  --astra-dialog-inline-size: min(680px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(700px, calc(100dvh - 32px));
+}
+.zentao-source-edit-dialog .zentao-source-edit-identity,
+.zentao-source-edit-dialog .zentao-source-edit-review {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--astra-product-panel-muted);
+}
+.zentao-source-edit-dialog .zentao-source-edit-identity > *,
+.zentao-source-edit-dialog .zentao-source-edit-review > *,
+.zentao-source-edit-dialog .zentao-source-edit-readonly {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.zentao-source-edit-dialog .zentao-source-edit-actions,
+.zentao-source-edit-dialog .zentao-source-edit-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.zentao-source-edit-dialog .zentao-source-edit-status {
+  border-block-end: 1px solid var(--astra-card-border);
+  padding-block-end: 8px;
+}
+.zentao-source-edit-dialog .zentao-source-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  min-inline-size: 0;
+}
+.zentao-source-edit-dialog .zentao-source-edit-full {
+  grid-column: 1 / -1;
+}
+.zentao-source-edit-dialog .zentao-source-edit-grid > *,
+.zentao-source-edit-dialog .zentao-source-edit-grid input,
+.zentao-source-edit-dialog .zentao-source-edit-grid .astra-select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.zentao-source-edit-dialog .zentao-source-edit-grid input,
+.zentao-source-edit-dialog .zentao-source-edit-grid .astra-select {
+  inline-size: 100%;
+}
+.zentao-source-edit-dialog .zentao-source-edit-readonly {
+  padding: 6px 8px;
+  background: var(--astra-product-panel-muted);
+  border-radius: 6px;
+  font-weight: normal;
+}
+.zentao-source-edit-dialog .zentao-source-edit-review dl {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+.zentao-source-edit-dialog .zentao-source-edit-review dl > div,
+.zentao-source-edit-dialog .zentao-source-edit-review .zentao-source-edit-grid > div {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--astra-card-border);
+  padding-block-end: 6px;
+}
+.zentao-source-edit-dialog .zentao-source-edit-review dt {
+  font-size: var(--astra-text-small);
+  color: var(--astra-product-muted);
+}
+.zentao-source-edit-dialog .zentao-source-edit-review dd {
+  margin: 0;
+}
+.zentao-source-edit-dialog .zentao-source-edit-review > button {
+  justify-self: start;
+}
+.zentao-source-edit-dialog .zentao-source-edit-warning,
+.zentao-source-edit-dialog .zentao-source-edit-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+.zentao-source-edit-dialog .zentao-source-edit-warning {
+  color: var(--astra-status-warning-text, light-dark(#8a530d, #f2bc70));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.zentao-source-edit-dialog .zentao-source-edit-notice {
+  color: var(--astra-product-text);
+  background: var(--astra-product-panel-muted);
+}
+@media (max-width: 600px) {
+  .zentao-source-edit-dialog .zentao-source-edit-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

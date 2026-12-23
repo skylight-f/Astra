@@ -6,6 +6,7 @@ import {
   evolutionEventSeverities,
   evolutionProposalStatuses,
   type EvolutionClusterStatus,
+  type EvolutionEventInspectionQuery,
   type EvolutionEventKind,
   type EvolutionEventSeverity,
   type EvolutionProposalStatus,
@@ -22,6 +23,8 @@ export interface RegisterEvolutionRoutesOptions {
   settings: SettingRepository;
   enabled: boolean;
   canWrite: () => boolean;
+  /** 顶层项目归属必须经过真实本地项目仓储核验。 */
+  projectExists?: (id: string) => boolean;
   /** 同步提交业务写入，与 SQLite 同事务，成功返回后才广播。 */
   commit: <T>(operation: () => T) => T;
   notify?: () => void;
@@ -130,6 +133,55 @@ function parseEventInput(
   const sessionId = sanitizeText(body.sessionId, 120) || null;
   const occurredAt = typeof body.occurredAt === 'string' && Number.isFinite(Date.parse(body.occurredAt)) ? new Date(body.occurredAt).toISOString() : undefined;
   return { kind: kind as EvolutionEventKind, name, category, severity, source, message, detail: sanitizeDetail(body.detail), sessionId, occurredAt };
+}
+
+function parseInspectionQuery(raw: unknown): EvolutionEventInspectionQuery | null {
+  const value = recordValue(raw);
+  const keys = ['kind', 'severity', 'source', 'from', 'to', 'q', 'projectId', 'cursor', 'limit'];
+  if (Object.entries(value).some(([key, item]) => !keys.includes(key) || typeof item !== 'string')) return null;
+  const query = value as Record<string, string | undefined>;
+  const date = (text: string): string | null => {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(text)) return null;
+    const parsed = new Date(text);
+    if (!Number.isFinite(parsed.getTime())) return null;
+    const canonical = parsed.toISOString();
+    return canonical === text || canonical.replace('.000Z', 'Z') === text ? canonical : null;
+  };
+  const from = query.from === undefined ? undefined : date(query.from);
+  const to = query.to === undefined ? undefined : date(query.to);
+  if (from === null || to === null || (from && to && from >= to)) return null;
+  if (query.kind !== undefined && !evolutionEventKinds.includes(query.kind as EvolutionEventKind)) return null;
+  if (query.severity !== undefined && !evolutionEventSeverities.includes(query.severity as EvolutionEventSeverity)) return null;
+  const source = query.source;
+  if (source !== undefined && source !== 'renderer' && source !== 'server' && source !== 'unknown') return null;
+  if (
+    query.q !== undefined &&
+    (query.q.length > 120 ||
+      Array.from(query.q).some((character) => {
+        const code = character.charCodeAt(0);
+        return code < 32 || (code >= 127 && code <= 159);
+      }))
+  )
+    return null;
+  if (query.projectId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/u.test(query.projectId)) return null;
+  const limit = query.limit === undefined ? 50 : Number(query.limit);
+  if (query.limit !== undefined && (!/^\d{1,3}$/u.test(query.limit) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)) return null;
+  let after: EvolutionEventInspectionQuery['after'];
+  if (query.cursor !== undefined) {
+    try {
+      if (!/^[A-Za-z0-9_-]{1,256}$/u.test(query.cursor)) return null;
+      const bytes = Buffer.from(query.cursor, 'base64url');
+      if (bytes.toString('base64url') !== query.cursor) return null;
+      const decoded = JSON.parse(bytes.toString('utf8')) as unknown;
+      if (!Array.isArray(decoded) || decoded.length !== 2 || typeof decoded[0] !== 'string' || typeof decoded[1] !== 'string') return null;
+      const occurredAt = date(decoded[0]);
+      if (!occurredAt || !/^evo_event_[A-Za-z0-9_-]{16}$/u.test(decoded[1])) return null;
+      after = { occurredAt, id: decoded[1] };
+    } catch {
+      return null;
+    }
+  }
+  return { kind: query.kind as EvolutionEventKind | undefined, severity: query.severity as EvolutionEventSeverity | undefined, source, from, to, q: query.q?.trim() || undefined, projectId: query.projectId, after, limit };
 }
 
 function statusCodeForError(error: unknown): number {
@@ -290,10 +342,19 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     return readOverview(Number.isSafeInteger(requestedOffset) ? requestedOffset : 0);
   });
 
-  server.get('/api/evolution/events', async (request: FastifyRequest<{ Querystring: { kind?: string; limit?: string } }>) => {
-    const kind = request.query.kind && evolutionEventKinds.includes(request.query.kind as EvolutionEventKind) ? (request.query.kind as EvolutionEventKind) : undefined;
-    const limit = Math.max(1, Math.min(Math.trunc(Number(request.query.limit)) || 100, 500));
-    return { items: repository.listEvents({ kind, limit }) };
+  server.get('/api/evolution/events', async (request, reply) => {
+    // 由本机 API 的统一 Bearer 鉴权保护；不允许浏览器或代理缓存本机事件数据。
+    reply.header('Cache-Control', 'no-store');
+    const query = parseInspectionQuery(request.query);
+    if (!query) return reply.code(400).send({ error: 'ASTRA_EVOLUTION_INVALID_ARGUMENT', message: '事件筛选参数无效。' });
+    try {
+      const page = repository.inspectEvents(query);
+      const last = page.items.at(-1);
+      return { items: page.items, total: page.total, nextCursor: page.hasMore && last ? Buffer.from(JSON.stringify([last.occurredAt, last.id])).toString('base64url') : null };
+    } catch {
+      // 不回传 SQL、查询输入或内部事件原文。
+      return reply.code(500).send({ error: 'ASTRA_EVOLUTION_FAILED', message: '读取事件列表失败。' });
+    }
   });
 
   server.post('/api/evolution/events', async (request: FastifyRequest<{ Body: unknown }>, reply) => {
@@ -323,6 +384,19 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
         message: parsed.message,
         detail: parsed.detail,
         sessionId: parsed.sessionId,
+        projectId: (() => {
+          const projectId = recordValue(raw).projectId;
+          if (
+            parsed.source !== 'renderer' ||
+            parsed.kind === 'error' ||
+            !['conversation.send', 'project.create'].includes(parsed.name) ||
+            typeof projectId !== 'string' ||
+            projectId === '__none__' ||
+            !/^[A-Za-z0-9_-]{1,128}$/u.test(projectId)
+          )
+            return null;
+          return options.projectExists?.(projectId) === true ? projectId : null;
+        })(),
         occurredAt: parsed.occurredAt,
       });
     }

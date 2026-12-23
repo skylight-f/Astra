@@ -2822,7 +2822,11 @@ export function createSessionController(options: CreateSessionControllerOptions)
           });
         const acceptance = await withSessionTimeout(Promise.race([request, observedAcceptance]), conversationSendAcceptanceTimeoutMs, () => new ConversationSendAcceptanceTimeoutError());
         const sentSkillIds = trackedEnvelope.skillReferences?.map((reference) => reference.id).filter(Boolean) ?? [];
-        trackEvolutionEvent('conversation.send', { delivery: trackedEnvelope.delivery, ...(sentSkillIds.length ? { skillIds: sentSkillIds } : {}) }, { category: 'conversation', outcome: 'success', durationMs: Date.now() - sendStartedAt });
+        trackEvolutionEvent(
+          'conversation.send',
+          { delivery: trackedEnvelope.delivery, ...(sentSkillIds.length ? { skillIds: sentSkillIds } : {}) },
+          { category: 'conversation', outcome: 'success', durationMs: Date.now() - sendStartedAt, projectId: options.projectId },
+        );
         return acceptance;
       } catch (error) {
         const current = recoverableSend(trackedEnvelope.clientUserMessageId);
@@ -2838,7 +2842,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
           trackEvolutionEvent(
             'conversation.send',
             { delivery: trackedEnvelope.delivery, code: failure.code ?? null, ...(failedSkillIds.length ? { skillIds: failedSkillIds } : {}) },
-            { category: 'conversation', outcome: 'failed', durationMs: Date.now() - sendStartedAt },
+            { category: 'conversation', outcome: 'failed', durationMs: Date.now() - sendStartedAt, projectId: options.projectId },
           );
         }
         /** 失败副本保留原附件、消息身份和幂等键。 */

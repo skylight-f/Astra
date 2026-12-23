@@ -3,6 +3,7 @@ import type { InputSuggestionModelOption } from '@astra/shared';
 import { Button } from '../ui/Button.js';
 import { AstraSelect } from '../AstraSelect.js';
 import { SettingsModelSelect } from './SettingsModelSelect.js';
+import { EvolutionEventExplorer, type EvolutionEventExplorerSeed } from './EvolutionEventExplorer.js';
 import type { EvolutionApiClient } from '../features/evolution/evolutionApiClient.js';
 import type { EvolutionCluster, EvolutionClusterStatus, EvolutionOverview, EvolutionProposal, EvolutionProposalStatus, EvolutionSettings } from '../features/evolution/evolutionContracts.js';
 import './evolutionInsightsPane.css';
@@ -263,6 +264,7 @@ function formatTime(value: string | null, language: 'zh-CN' | 'en-US'): string {
 
 export function EvolutionInsightsPane({ language, client, projects }: EvolutionInsightsPaneProps) {
   const text = copyByLanguage[language];
+  const [eventExplorer, setEventExplorer] = useState<EvolutionEventExplorerSeed | null>(null);
   const [overview, setOverview] = useState<EvolutionOverview | null>(null);
   const [draft, setDraft] = useState<EvolutionSettings | null>(null);
   const [loading, setLoading] = useState(false);
@@ -497,6 +499,8 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     );
   }
 
+  if (eventExplorer) return <EvolutionEventExplorer language={language} client={client} projects={projects} seed={eventExplorer} onBack={() => setEventExplorer(null)} />;
+
   return (
     <section className="settings-product-pane evolution-pane" aria-label={text.title}>
       <div className="evolution-pane-header">
@@ -537,12 +541,21 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
       {overview && draft ? (
         <>
           <div className="evolution-stat-grid">
-            <div className="evolution-stat-card">
-              <span>{text.events24h}</span>
-              <strong>{overview.stats.eventsLast24Hours.toLocaleString(language)}</strong>
-              <small>
-                {overview.stats.eventCounts.error} / {overview.stats.eventCounts.behavior} / {overview.stats.eventCounts.performance}
-              </small>
+            <div className="evolution-stat-card evolution-event-stat">
+              <button className="evolution-event-stat-link" type="button" onClick={() => setEventExplorer({ kind: '', range: '24h' })}>
+                <span>{text.events24h}</span>
+                <strong>{overview.stats.eventsLast24Hours.toLocaleString(language)}</strong>
+                <small>{language === 'zh-CN' ? '查看事件明细 ›' : 'View event details ›'}</small>
+              </button>
+              <small>{language === 'zh-CN' ? '全部保留事件（按类型）' : 'All retained events by type'}</small>
+              <div className="evolution-event-stat-breakdown">
+                {(['error', 'behavior', 'performance'] as const).map((kind) => (
+                  <button key={kind} type="button" onClick={() => setEventExplorer({ kind, range: 'all' })}>
+                    {language === 'zh-CN' ? ({ error: '错误', behavior: '操作', performance: '性能' } as const)[kind] : ({ error: 'Errors', behavior: 'Behavior', performance: 'Performance' } as const)[kind]}{' '}
+                    {overview.stats.eventCounts[kind].toLocaleString(language)}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="evolution-stat-card">
               <span>{text.activeClusters}</span>

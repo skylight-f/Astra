@@ -5,6 +5,7 @@ export * from './filePreview.js';
 /** 任务截止时间与提醒共用的跨层契约。 */
 export * from './taskDeadline.js';
 export * from './taskSchedule.js';
+export * from './zentaoSourceEditing.js';
 /** 自动化通知中心的跨层查询与确认契约。 */
 export * from './automationNotifications.js';
 /** 自动化表单、配置存储和调度器共用时间转换与校验。 */
@@ -1188,4 +1189,5 @@ export * from './workflowPrimitives.js';
 export * from './personalSchedule.js';
 export * from './knowledge.js';
 export * from './dwsCli.js';
+export * from './douyinCli.js';
 export * from './projectNavigation.js';

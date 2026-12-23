@@ -44,7 +44,11 @@ export async function flushEvolutionTelemetry(): Promise<void> {
   if (queue.length > 0) scheduleFlush();
 }
 
-export function trackEvolutionEvent(name: string, detail: Record<string, unknown> = {}, options: { category?: string; kind?: EvolutionEventDraft['kind']; outcome?: 'success' | 'failed'; durationMs?: number; message?: string } = {}): void {
+export function trackEvolutionEvent(
+  name: string,
+  detail: Record<string, unknown> = {},
+  options: { category?: string; kind?: EvolutionEventDraft['kind']; outcome?: 'success' | 'failed'; durationMs?: number; message?: string; projectId?: string } = {},
+): void {
   if (!sink) return;
   const payload: Record<string, unknown> = { ...detail };
   if (options.outcome) payload.outcome = options.outcome;
@@ -58,6 +62,7 @@ export function trackEvolutionEvent(name: string, detail: Record<string, unknown
     detail: payload,
     sessionId: sessionId(),
     occurredAt: new Date().toISOString(),
+    ...(options.projectId ? { projectId: options.projectId } : {}),
   };
   if (options.message) event.message = options.message;
   queue.push(event);

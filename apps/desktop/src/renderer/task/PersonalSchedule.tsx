@@ -19,6 +19,7 @@ import {
   scheduleDayHours,
   validHours,
   hasPlannedWork,
+  isScheduleItemIgnored,
   sharedWork,
   type Adjustment,
   type ScheduleData,
@@ -43,6 +44,8 @@ interface Props {
   sourceFailed?: boolean;
   onRetrySources?: () => void;
   onOpenItem?: (item: ScheduleItem, projectId?: string) => void | Promise<void>;
+  onEditPlan?: (item: ScheduleItem, projectId?: string, trigger?: HTMLElement) => void;
+  planStatusLabel?: (item: ScheduleItem) => string | undefined;
 }
 type Gesture = { base: ScheduleData; lastDelta?: number; pointer: number; item: ScheduleItem; works: Work[]; mode: Adjustment; day: number; x: number; top: number; start: number; positions: number[] };
 const dateLabel = (d: number) => taskScheduleDate(d).slice(5).replace('-', '/');
@@ -56,11 +59,11 @@ const daysWidth = (from: number, to: number) => (to - from) * weekdayWidth;
 const tint = (index: number) => ({ '--ps-color': ['var(--astra-accent)', '#16877c', '#8155cc', '#bc7026', '#3378b9'][index % 5] }) as CSSProperties;
 function difference(data: ScheduleData, item: ScheduleItem, work: Work[]): ScheduleData {
   const entries = { ...data.entries };
-  if (!item.remotePlan && !entries[item.id]?.manual && work.length === 1 && !work[0].project && !hasPlannedWork(work[0])) delete entries[item.id];
+  if (!item.remotePlan && !entries[item.id]?.manual && entries[item.id]?.planning === undefined && work.length === 1 && !work[0].project && !hasPlannedWork(work[0])) delete entries[item.id];
   else entries[item.id] = { ...entries[item.id], item, work, cleared: !work.some(hasPlannedWork) };
   return { ...data, entries };
 }
-export function PersonalSchedule({ zh, items, projects, schedule, directory, identity, scopeFields, loading, sourceFailed, onRetrySources, onOpenItem }: Props) {
+export function PersonalSchedule({ zh, items, projects, schedule, directory, identity, scopeFields, loading, sourceFailed, onRetrySources, onOpenItem, onEditPlan, planStatusLabel }: Props) {
   const { data } = schedule;
   const [initial] = useState(() => {
     const first = planPeriod(todayForPlan(), 'week').first;
@@ -144,7 +147,10 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
   const selected = options.has(project) ? project : '';
   const codes = projects.map((p) => ({ value: p.id, label: p.name }));
   codes.push({ value: sharedWork, label: zh ? '跨端联调' : 'Integration' });
-  const filtered = active.filter((i) => (!selected || i.group === selected) && (!kind || i.kind === kind) && (!query.trim() || (i.code + ' ' + i.title + ' ' + i.groupName).toLowerCase().includes(query.trim().toLowerCase())));
+  const filteredIncludingIgnored = active.filter(
+    (i) => (!selected || i.group === selected) && (!kind || i.kind === kind) && (!query.trim() || (i.code + ' ' + i.title + ' ' + i.groupName).toLowerCase().includes(query.trim().toLowerCase())),
+  );
+  const filtered = filteredIncludingIgnored.filter((item) => !isScheduleItemIgnored(data, item.id));
   const shown = (item: ScheduleItem) => workFor(item, current).filter((w) => !code || w.project === code);
   const pending = filtered
     .map((item) => {
@@ -154,9 +160,14 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     .filter(({ remaining }) => remaining.length);
   const pendingCount = pending.reduce((sum, group) => sum + group.remaining.length, 0);
   let weekHours = 0;
-  for (const item of filtered) {
+  let ignoredWeekHours = 0;
+  for (const item of filteredIncludingIgnored) {
     for (const row of shown(item)) {
-      for (let day = weekStart; day <= weekEnd; day++) weekHours += row.hours[day] ?? 0;
+      for (let day = weekStart; day <= weekEnd; day++) {
+        const hours = row.hours[day] ?? 0;
+        weekHours += hours;
+        if (isScheduleItemIgnored(data, item.id)) ignoredWeekHours += hours;
+      }
     }
   }
   const formatHours = (n: number) => Number(n.toFixed(2)) + 'h';
@@ -515,9 +526,15 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
     const planned = works.filter(hasPlannedWork).length;
     const progress = !planned ? (zh ? '尚未排期' : 'Unscheduled') : planned === works.length ? (zh ? '全部已排期' : 'Fully scheduled') : (zh ? '已排期 ' : 'Scheduled ') + planned + '/' + works.length;
     const dates = w.start == null ? (item.complete ? (zh ? '已完成' : 'Completed') : zh ? '待安排' : 'Pending') : dateLabel(w.start) + (w.end !== w.start && w.end != null ? ' – ' + dateLabel(w.end) : '');
-    const details = item.remotePlan
-      ? [item.code, estimateLabel(item), dateLabel(item.start!) + ' – ' + dateLabel(item.end!), item.complete ? (zh ? '已完成' : 'Completed') : progress, item.priority]
-      : [item.code, estimateLabel(item), item.priority, item.complete ? (zh ? '已完成' : 'Completed') : progress, item.end != null ? (zh ? '截止 ' : 'Due ') + dateLabel(item.end) : ''];
+    const planStatus = planStatusLabel?.(item);
+    const planProgress = item.complete ? (planStatus ?? (zh ? '已完成' : 'Completed')) : [planStatus, progress].filter(Boolean).join(' · ');
+    const details =
+      item.id.startsWith('zt:') && item.start != null && item.end != null
+        ? [item.code, estimateLabel(item), (zh ? '共同计划 ' : 'Shared plan ') + dateLabel(item.start) + ' – ' + dateLabel(item.end), planProgress, item.priority]
+        : [item.code, estimateLabel(item), item.priority, planProgress, item.end != null ? (zh ? '截止 ' : 'Due ') + dateLabel(item.end) : ''];
+    const referenceEnd = item.sourceSchedule?.endDate;
+    const currentEnd = item.end == null ? undefined : taskScheduleDate(item.end);
+    if (item.id.startsWith('zt:') && referenceEnd && referenceEnd !== currentEnd) details.push((zh ? '来源截止 ' : 'Source due ') + referenceEnd);
     const description = details.filter(Boolean).join(' · ');
     const color = child
       ? w.project === sharedWork
@@ -542,8 +559,13 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
               {zh ? '分配项目' : 'Assign'}
             </button>
           )}
+          {!child && onEditPlan && (
+            <button className="ps-link" onClick={(e) => onEditPlan(item, undefined, e.currentTarget)}>
+              {zh ? '编辑计划' : 'Edit plan'}
+            </button>
+          )}
           {onOpenItem && (
-            <button className="ps-link" title={zh ? '打开来源事项' : 'Open source item'} onClick={() => void openItem(item, child && w.project !== sharedWork ? w.project : undefined)}>
+            <button className="ps-link" title={zh ? '打开事项' : 'Open item'} onClick={() => void openItem(item, child && w.project !== sharedWork ? w.project : undefined)}>
               {zh ? '打开' : 'Open'}
             </button>
           )}
@@ -559,7 +581,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
               )}
               {reference && <span className="ps-reference" />}
               {!child && item.end === d && (
-                <span className="ps-deadline" title={zh ? '原始截止日' : 'Original deadline'}>
+                <span className="ps-deadline" title={zh ? '共同计划截止日' : 'Shared plan deadline'}>
                   <FlagIcon size={13} />
                   {zh ? '截止' : 'Due'}
                 </span>
@@ -698,6 +720,12 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
             <div>
               <strong>
                 {zh ? '本周投入' : 'Week total'} · {formatHours(weekHours)}
+                {ignoredWeekHours > 0 ? (
+                  <small title={zh ? '已忽略事项仍计入实际工时' : 'Ignored items remain counted in actual hours'}>
+                    {' '}
+                    · {zh ? '含已忽略' : 'Includes ignored'} {formatHours(ignoredWeekHours)}
+                  </small>
+                ) : null}
               </strong>
               <small>
                 {zh ? '筛选范围内 · 日容量 ' : 'Filtered · Daily limit '}
@@ -815,7 +843,7 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
             {pending.slice(0, pendingLimit).map(({ item, rows, remaining }) => (
               <article className="ps-card" key={item.id}>
                 <small>
-                  <TaskPlanTypeTag kind={item.kind} language={zh ? 'zh-CN' : 'en-US'} /> {item.code} {item.priority}
+                  <TaskPlanTypeTag kind={item.kind} language={zh ? 'zh-CN' : 'en-US'} /> {item.code} {item.priority} {planStatusLabel?.(item)}
                   {item.end != null && (
                     <span className="ps-right" data-over={item.end < today || undefined}>
                       {dateLabel(item.end)} {zh ? '截止' : 'Due'}
@@ -823,9 +851,14 @@ export function PersonalSchedule({ zh, items, projects, schedule, directory, ide
                   )}
                 </small>
                 <b>{item.title}</b>
+                {onEditPlan && (
+                  <button className="ps-origin" onClick={(e) => onEditPlan(item, undefined, e.currentTarget)}>
+                    {zh ? '编辑计划' : 'Edit plan'}
+                  </button>
+                )}
                 {onOpenItem && (
                   <button className="ps-origin" onClick={() => void openItem(item)}>
-                    {zh ? '打开来源事项' : 'Open source item'}
+                    {zh ? '打开事项' : 'Open item'}
                   </button>
                 )}
                 <div className="ps-line">

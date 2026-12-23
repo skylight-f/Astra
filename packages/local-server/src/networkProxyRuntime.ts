@@ -16,6 +16,8 @@ let networkProxyBridge: Awaited<ReturnType<typeof startSystemProxyBridge>> | und
 let startingNetworkProxyBridge: ReturnType<typeof startSystemProxyBridge> | undefined;
 /** 本次宿主回环代理的开始时间；用于识别仍持有旧代理环境的持久事件总线。 */
 let networkProxyRuntimeStartedAt = 0;
+/** 必须固定公网 IP 的请求仅允许已解析为唯一直连的出口；配置切换立即取消这类独立连接。 */
+const directRequests = new Set<AbortController>();
 
 /** 控制新出口是否同时进入后续子进程的环境。 */
 interface NetworkProxyEnvironmentOptions {
@@ -74,12 +76,41 @@ async function resolveNetworkProxyRoutes(target: URL): Promise<SystemProxyRoute[
   return [{ kind: url.protocol === 'https:' ? 'https' : 'http', url }];
 }
 
+/**
+ * 某些受控 HTTPS 读取需要固定已验证的公网 IP，不能让代理端重新解析 DNS。
+ * 仅当当前真实路由明确为唯一直连时调用；代理、混合 PAC 回退或解析失败一律不直出。
+ */
+export async function withVerifiedDirectNetworkRoute<T>(target: URL, signal: AbortSignal, run: (signal: AbortSignal, verify: () => Promise<boolean>) => Promise<T>): Promise<T | undefined> {
+  const settings = activeNetworkProxy;
+  const controller = new AbortController();
+  const combined = AbortSignal.any([signal, controller.signal]);
+  directRequests.add(controller);
+  const verify = async () => {
+    if (combined.aborted || activeNetworkProxy !== settings) return false;
+    try {
+      const routes = await resolveNetworkProxyRoutes(target);
+      return !combined.aborted && activeNetworkProxy === settings && routes.length === 1 && routes[0].kind === 'direct';
+    } catch {
+      return false;
+    }
+  };
+  try {
+    if (!(await verify())) return undefined;
+    const result = await run(combined, verify);
+    return (await verify()) ? result : undefined;
+  } finally {
+    controller.abort();
+    directRequests.delete(controller);
+  }
+}
+
 /** 设置保存与导入共用同步切换，立即关闭旧连接且不重发业务请求。 */
 export function updateNetworkProxySettings(value: NetworkProxySettings | undefined): void {
   /** 运行出口只接收共享校验后的完整配置。 */
   const next = normalizeNetworkProxySettings(value);
   if (next.mode === activeNetworkProxy.mode && next.url === activeNetworkProxy.url && next.bypass === activeNetworkProxy.bypass) return;
   activeNetworkProxy = next;
+  for (const request of directRequests) request.abort();
   networkProxyBridge?.resetConnections();
 }
 
@@ -128,6 +159,7 @@ export function applyNetworkProxyEnvironment(environment: Record<string, string>
 
 /** 宿主关闭时回收转发连接，保留其他进程独立持有的资源。 */
 export async function closeNetworkProxyRuntime(): Promise<void> {
+  for (const request of directRequests) request.abort();
   restoreGlobalProxy?.();
   restoreGlobalProxy = undefined;
   /** 先移除引用，迟到的关闭不会覆盖下一次初始化。 */

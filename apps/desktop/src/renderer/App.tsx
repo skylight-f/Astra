@@ -133,6 +133,7 @@ function routeFromHash(hash: string | undefined): MainNavTarget {
   if (target === 'messages') return 'messages';
   if (target === 'schedule') return 'schedule';
   if (target === 'knowledge') return 'knowledge';
+  if (target === 'douyin') return 'douyin';
   if (target === 'telegram' || target === 'settings' || target.startsWith('settings-')) return 'settings';
   return 'conversations';
 }

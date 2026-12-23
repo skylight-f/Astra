@@ -1,7 +1,6 @@
-# Astra 网络管理独立实验插件
+# Astra 网络管理独立预览插件
 
-0.1.3（Apple Silicon macOS、API 3）是**显式实验版**，最低宿主 0.1.146；需宿主已审核的实验入口及用户明确启用。仅创建应用内受管的本机回环 HTTP/SOCKS 代理，不修改系统代理、TUN、VPN、DNS 或全局路由。清除或禁用必须验证核心已退出。Intel 与其他平台暂不开放。实验入口受宿主自身的进程生命周期、防误导和签名门禁控制，Astra 0.1.146 可以直接更新该插件；更早的宿主版本没有可用入口。
-
+0.1.4（Apple Silicon macOS、API 3）是**显式预览版**，最低宿主 0.1.146；需宿主已审核的预览入口及用户明确启用。仅创建应用内受管的本机回环 HTTP/SOCKS 代理，不修改系统代理、TUN、VPN、DNS 或全局路由。清除或禁用必须验证核心已退出。Intel 与其他平台暂不开放。预览入口受宿主自身的进程生命周期、防误导和签名门禁控制，Astra 0.1.146 可以直接更新该插件；更早的宿主版本没有可用入口。
 
 ## 导入订阅
 
@@ -15,10 +14,10 @@
 pnpm --filter @astra/astra-network-plugin package:release --arch arm64 \
   --core /absolute/path/to/mihomo-darwin-arm64-v1.19.35.gz \
   --out-dir /absolute/path/to/new-release-directory \
-  --sequence 2 --expires-at 2027-01-10T00:00:00.000Z --unsigned
+  --sequence 3 --expires-at 2027-01-10T00:00:00.000Z --unsigned
 ```
 
-截止时间必须为未来 30 天内的 UTC 时间，序号由市场维护者递增，输出目录必须是仓库外的新目录。构建输出仅 `astra-network-0.1.3-darwin-arm64.astraplugin` 与 `unsigned-network-release.json`，未签名、不可安装、不可上传。索引字段包含实验通道、宿主/API、两级核心摘要与长度、插件摘要；许可和来源固定于官方 tag。AstraPlugins 的独立工作流按审核提交构建、收集对应源码，再由受保护的市场签名阶段使用既有可信发行 Secret（不传给 Astra 构建代码），最后公开预发布并回读校验后才更新实验索引。
+截止时间必须为未来 30 天内的 UTC 时间，序号由市场维护者递增，输出目录必须是仓库外的新目录。构建输出仅 `astra-network-0.1.4-darwin-arm64.astraplugin` 与 `unsigned-network-release.json`，未签名、不可安装、不可上传。索引字段包含内部通道 `experimental`、宿主/API、两级核心摘要与长度、插件摘要；许可和来源固定于官方 tag。AstraPlugins 的独立工作流按审核提交构建、收集对应源码，再由受保护的市场签名阶段使用既有可信发行 Secret（不传给 Astra 构建代码），最后公开预发布并回读校验后才更新预览索引。
 
 离线演示将 `--unsigned` 改为 `--demo`，输入为独立临时目录中编译的原始合成 arm64 Mach-O 或其 gzip；输出额外含临时 gzip、一次性签名索引和 `DEMO-public-key.pem`。不得发布这些演示资产。宿主真实包永远不能信任演示密钥，演示只在未打包隔离测试实例使用。不需要连接真实订阅或企业 VPN。
 

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { canonicalCommandInputJson, taskScheduleDay, type ZentaoSourceEditField, type ZentaoSourceEditFields, type ZentaoSourceEditRequest, type ZentaoSourceEditResult, type ZentaoSourceEditSnapshot } from '@astra/shared';
+import { zentaoCredentialIdentity } from './zentaoCredentialService.js';
 import {
   flattenZentaoPageText,
   normalizeTaskSchedule,
@@ -50,6 +53,8 @@ export interface ZentaoSyncService {
   listPlanItems(instanceId: string, input: ZentaoPlanItemsRequest): Promise<ZentaoPlanItemsResult>;
   getItem(instanceId: string, kind: ZentaoRemoteKind, objectId: string): Promise<ZentaoRemoteItemDetail>;
   getStory(instanceId: string, objectId: string): Promise<ZentaoStoryDetail>;
+  getSourceEdit(instanceId: string, kind: ZentaoLinkKind, objectId: string): Promise<ZentaoSourceEditSnapshot>;
+  prepareSourceEdit(instanceId: string, input: ZentaoSourceEditRequest): Promise<() => Promise<ZentaoSourceEditResult>>;
   pushTask(instanceId: string, input: ZentaoTaskSyncRequest, task: AstraTaskRecord): Promise<ZentaoRemoteWriteResult>;
   /** 从表单直建禅道任务，不依赖本地任务。 */
   createTask(instanceId: string, input: ZentaoTaskCreateRequest): Promise<ZentaoRemoteWriteResult>;
@@ -136,6 +141,63 @@ export function createZentaoSyncService(options: { credentials: ZentaoCredential
     // 部分版本仅返回中文状态名称，仍需排除已暂停、已关闭的项目。
     const statuses = status === 'doing' ? ['doing', '进行中'] : ['wait', '未开始'];
     return rows.map(normalizeProject).filter((project): project is ZentaoRemoteProjectSummary => Boolean(project && (!project.status || statuses.includes(project.status.toLowerCase()))));
+  }
+
+  async function readEditableSource(instanceId: string, kind: ZentaoLinkKind, objectId: string, expectedIdentity?: string) {
+    const id = strictEditId(objectId);
+    const path = sourceEditPath(kind, id);
+    const instance = await options.credentials.get(instanceId);
+    if (!instance) throw syncError('ASTRA_ZENTAO_INSTANCE_NOT_FOUND', '禅道实例不存在。', 404);
+    const identity = options.credentials.sourceEditIdentity?.(instance) ?? zentaoCredentialIdentity(instance);
+    if (expectedIdentity !== undefined && identity !== expectedIdentity) throw syncError('ASTRA_ZENTAO_CREDENTIALS_CHANGED', '禅道实例或账号已变更，请重新读取。', 409);
+    const response = await options.credentials.request(instanceId, { path, method: 'GET', expectedIdentity: identity });
+    assertSourceEditResponse(response);
+    const current = await options.credentials.get(instanceId);
+    if (!current || (options.credentials.sourceEditIdentity?.(current) ?? zentaoCredentialIdentity(current)) !== identity) throw syncError('ASTRA_ZENTAO_CREDENTIALS_CHANGED', '禅道实例或账号已变更，请重新读取。', 409);
+    const wrapped = unwrapRecord(response.payload);
+    const raw = isRecord(wrapped[kind]) ? wrapped[kind] : wrapped;
+    if (strictRawId(raw.id) !== id || raw.deleted === true || raw.deleted === 1 || raw.deleted === '1') {
+      throw syncError('ASTRA_ZENTAO_OBJECT_INVALID', '禅道未返回编号完全匹配且有效的原单。', 502);
+    }
+    const title = kind === 'task' ? raw.name : raw.title;
+    if (typeof title !== 'string' || !title.trim() || title.length > 512 || typeof raw.status !== 'string' || !raw.status.trim()) {
+      throw syncError('ASTRA_ZENTAO_OBJECT_INVALID', '禅道原单缺少可核验的标题或状态。', 502);
+    }
+    const fields: ZentaoSourceEditFields = { title };
+    const allowedFields: ZentaoSourceEditField[] = [];
+    const priority = editNumber(raw.pri, 1, 5, true);
+    if (priority !== undefined) {
+      fields.priority = priority;
+      allowedFields.push('priority');
+    }
+    const estimate = editNumber(raw.estimate, 0, 100000, false);
+    if ((kind === 'task' || kind === 'story') && estimate !== undefined) {
+      fields.estimate = estimate;
+      if (kind === 'story' || raw.status === 'wait') allowedFields.push('estimate');
+    }
+    if (kind !== 'story') allowedFields.push('title');
+    if (kind === 'task') {
+      const startDate = editDate(raw.estStarted);
+      if (startDate !== undefined) fields.startDate = startDate;
+      allowedFields.push('startDate');
+    }
+    if (kind !== 'story') {
+      const deadline = editDate(raw.deadline);
+      if (deadline !== undefined) fields.deadline = deadline;
+      allowedFields.push('deadline');
+    }
+    if (kind === 'bug') {
+      const severity = editNumber(raw.severity, 1, 4, true);
+      if (severity !== undefined) fields.severity = severity;
+      // V1 Bug PUT 具有四个必填字段。不能从客户端或本机默认值猜测未编辑字段。
+      if (priority === undefined || severity === undefined || typeof raw.type !== 'string' || !sourceEditBugTypes.has(raw.type)) allowedFields.length = 0;
+      else allowedFields.push('severity');
+    }
+    const revision = createHash('sha256')
+      .update(canonicalCommandInputJson([identity, kind, id, raw]))
+      .digest('hex');
+    const snapshot: ZentaoSourceEditSnapshot = { kind, objectId: id, sourceUrl: buildSourceUrl(instance, kind, id), revision, status: raw.status, fields, allowedFields };
+    return { snapshot, identity, path, raw };
   }
 
   return {
@@ -305,6 +367,36 @@ export function createZentaoSyncService(options: { credentials: ZentaoCredential
       if (objectIdFrom(raw, 'task') !== link.objectId || remoteHours(raw.consumed) === undefined || remoteHours(raw.left) === undefined)
         throw syncError('ASTRA_ZENTAO_EFFORT_RESULT_UNKNOWN', '禅道已响应，但工时登记结果未能确认，请先在禅道核对，勿重复提交。', 502);
       return normalizeDetail('task', raw, response.instance, link.objectId);
+    },
+    async getSourceEdit(instanceId, kind, objectId) {
+      return (await readEditableSource(instanceId, kind, objectId)).snapshot;
+    },
+    async prepareSourceEdit(instanceId, input) {
+      validateZentaoSourceEditInput(input);
+      const current = await readEditableSource(instanceId, input.kind, input.objectId);
+      if (current.snapshot.revision !== input.expectedRevision) throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_CONFLICT', '禅道原单或账号已变化，请重新核对后确认。', 409);
+      const body = buildSourceEditPayload(input, current.snapshot, current.raw);
+      return async () => {
+        // 仅一次固定的官方 V1 PUT，不向未验证的地址请求，也不能认证失败后自动重发。
+        const response = await options.credentials.request(instanceId, { path: current.path, method: 'PUT', body, expectedIdentity: current.identity, retryAuth: false });
+        assertSourceEditResponse(response, 'write');
+        const returned = unwrapRecord(response.payload);
+        const returnedItem = returned[input.kind];
+        const returnedRaw = isRecord(returnedItem) ? returnedItem : returned;
+        if (returnedRaw.id !== undefined && strictRawId(returnedRaw.id) !== input.objectId) throw syncError('ASTRA_ZENTAO_OBJECT_INVALID', '禅道返回了不同编号，请核对原单后再操作。', 502);
+        const readback = await readEditableSource(instanceId, input.kind, input.objectId, current.identity);
+        for (const [key, value] of Object.entries(input.changes)) {
+          if (readback.snapshot.fields[key as ZentaoSourceEditField] !== value) throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_UNVERIFIED', '禅道未回读到所有确认的改动，请在原单核对，不要重复提交。', 502);
+        }
+        if (input.kind === 'bug') {
+          const mandatory = ['title', 'priority', 'severity'] as const;
+          if (readback.raw.type !== current.raw.type || mandatory.some((key) => readback.snapshot.fields[key] !== (input.changes[key] ?? current.snapshot.fields[key]))) {
+            throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_UNVERIFIED', '禅道未保留缺陷的必填原始字段，请核对原单，不要重复提交。', 502);
+          }
+        }
+        const result: ZentaoSourceEditResult = { kind: input.kind, objectId: input.objectId, revision: readback.snapshot.revision, verified: true };
+        return result;
+      };
     },
     async pushTask(instanceId, input, task) {
       validateZentaoTaskSyncInput(input);
@@ -792,6 +884,75 @@ function readTaskZentaoLink(sourceContextJson: string): ReturnType<typeof parseZ
 }
 
 /** 直建禅道任务时校验表单目标，日期与工时规则和同步流程一致。 */
+const sourceEditBugTypes = new Set(['codeerror', 'config', 'install', 'security', 'performance', 'standard', 'automation', 'designdefect', 'others']);
+
+function strictRawId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  return typeof value === 'string' && /^[1-9]\d{0,15}$/u.test(value) ? value : null;
+}
+function strictEditId(value: unknown): string {
+  if (typeof value !== 'string' || strictRawId(value) !== value) throw syncError('ASTRA_ZENTAO_ID_INVALID', '原单编号无效。', 400);
+  return value;
+}
+function sourceEditPath(kind: ZentaoLinkKind, id: string): string {
+  if (kind !== 'story' && kind !== 'task' && kind !== 'bug') throw syncError('ASTRA_ZENTAO_KIND_INVALID', '原单类型无效。', 400);
+  return `/${kind === 'story' ? 'stories' : kind === 'task' ? 'tasks' : 'bugs'}/${id}`;
+}
+function editNumber(value: unknown, min: number, max: number, integer: boolean): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/u.test(value))) return undefined;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric >= min && numeric <= max && (!integer || Number.isInteger(numeric)) ? numeric : undefined;
+}
+function editDate(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const day = value.slice(0, 10);
+  return taskScheduleDay(day) !== null && (value === day || /^\d{4}-\d{2}-\d{2}[T ]/u.test(value)) ? day : undefined;
+}
+function assertSourceEditResponse(response: { status: number; payload: unknown }, phase: 'read' | 'write' = 'read'): void {
+  if (response.status === 401 || response.status === 403) {
+    const code = `ASTRA_ZENTAO_SOURCE_EDIT_${phase === 'write' ? 'WRITE' : 'READ'}_${response.status === 401 ? 'AUTH_REQUIRED' : 'FORBIDDEN'}`;
+    const action = phase === 'write' ? '修改请求' : '读取请求';
+    throw syncError(code, `禅道${action}收到 HTTP ${response.status}，请核对原单权限或登录状态。`, response.status);
+  }
+  if (response.status < 200 || response.status >= 300)
+    throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_REMOTE_REJECTED', `禅道接口返回 HTTP ${response.status}，请核对原单权限或状态。`, response.status >= 400 && response.status <= 599 ? response.status : 502);
+  if (isRecord(response.payload) && (response.payload.status === 'fail' || response.payload.status === 'error' || response.payload.result === false)) {
+    throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_REMOTE_REJECTED', '禅道未接受原单操作，请核对原单权限或状态。', 502);
+  }
+}
+
+export function validateZentaoSourceEditInput(input: ZentaoSourceEditRequest): void {
+  const invalid = () => syncError('ASTRA_ZENTAO_SOURCE_EDIT_INPUT_INVALID', '原单编辑字段或确认修订无效。', 400);
+  if (!isRecord(input) || Object.keys(input).some((key) => !['kind', 'objectId', 'expectedRevision', 'changes'].includes(key))) throw invalid();
+  const id = strictEditId(input.objectId);
+  sourceEditPath(input.kind, id);
+  if (typeof input.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/u.test(input.expectedRevision) || !isRecord(input.changes)) throw invalid();
+  const entries = Object.entries(input.changes);
+  if (!entries.length || entries.length > 6) throw invalid();
+  for (const [key, value] of entries) {
+    if (key === 'title') {
+      if (typeof value !== 'string' || !value || value.trim() !== value || value.length > 255 || Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) throw invalid();
+    } else if (key === 'priority' || key === 'severity' || key === 'estimate') {
+      if (typeof value !== 'number' || editNumber(value, key === 'estimate' ? 0 : 1, key === 'estimate' ? 100000 : key === 'priority' ? 5 : 4, key !== 'estimate') === undefined) throw invalid();
+    } else if (key === 'startDate' || key === 'deadline') {
+      if (taskScheduleDay(value) === null) throw invalid();
+    } else throw invalid();
+  }
+}
+function buildSourceEditPayload(input: ZentaoSourceEditRequest, snapshot: ZentaoSourceEditSnapshot, raw: Record<string, unknown>): Record<string, unknown> {
+  const keys = Object.keys(input.changes) as ZentaoSourceEditField[];
+  if (keys.some((key) => !snapshot.allowedFields.includes(key))) throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_UNSUPPORTED', '当前原单不支持所选编辑字段，请通过禅道原单处理。', 400);
+  if (keys.every((key) => snapshot.fields[key] === input.changes[key])) throw syncError('ASTRA_ZENTAO_SOURCE_EDIT_NO_CHANGE', '原单没有变化。', 400);
+  const startDate = input.changes.startDate ?? snapshot.fields.startDate;
+  const deadline = input.changes.deadline ?? snapshot.fields.deadline;
+  if (input.kind === 'task' && (input.changes.startDate !== undefined || input.changes.deadline !== undefined) && startDate && deadline && startDate > deadline)
+    throw syncError('ASTRA_ZENTAO_DATE_INVALID', '预计开始日期不能晚于截止日期。', 400);
+  const body: Record<string, unknown> = input.kind === 'bug' ? { title: raw.title, pri: snapshot.fields.priority, severity: snapshot.fields.severity, type: raw.type } : {};
+  const fieldMap: Record<ZentaoSourceEditField, string> = { title: input.kind === 'task' ? 'name' : 'title', priority: 'pri', estimate: 'estimate', startDate: 'estStarted', deadline: 'deadline', severity: 'severity' };
+  for (const key of keys) body[fieldMap[key]] = input.changes[key];
+  return body;
+}
+
 export function validateZentaoTaskCreateInput(input: ZentaoTaskCreateRequest): void {
   if (!input.title.trim()) throw syncError('ASTRA_ZENTAO_CREATE_INPUT_INVALID', '任务标题不能为空。', 400);
   if (!input.projectId.trim() || !input.executionId.trim()) throw syncError('ASTRA_ZENTAO_CREATE_INPUT_INVALID', '请选择完整的禅道项目和执行。', 400);

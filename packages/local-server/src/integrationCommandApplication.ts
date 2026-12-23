@@ -30,6 +30,7 @@ export const integrationCommandTypes = {
   robotInstanceSigningSecretClear: 'integration.robot_instance.signing_secret.clear',
   robotInstanceTestSend: 'integration.robot_instance.test_send',
   zentaoTaskSync: 'integration.zentao_task.sync',
+  zentaoSourceEdit: 'integration.zentao_source.edit',
   /** 日历转任务可直接创建禅道任务，不产生本地任务。 */
   zentaoTaskCreate: 'integration.zentao_task.create',
   /** 禅道工时写入使用独立操作身份和耐久回执。 */
@@ -115,6 +116,7 @@ export const integrationCommandRoutePolicy = {
     'DELETE /api/robot-instances/:instanceId/signing-secret',
     'POST /api/robot-instances/:instanceId/test',
     'POST /api/zentao-instances/:instanceId/sync-task',
+    'POST /api/zentao-instances/:instanceId/plan-items/:kind/:objectId/edit',
     'POST /api/zentao-instances/:instanceId/create-task',
     'PUT /api/security/secrets/external-api-key',
     'DELETE /api/security/secrets/external-api-key',

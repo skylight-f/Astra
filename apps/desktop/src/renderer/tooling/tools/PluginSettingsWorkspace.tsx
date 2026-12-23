@@ -1,9 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
-import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
-import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { PuzzlePieceIcon } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
-import { Button } from '../toolPageHost.js';
+import { Button, SourceListRow, WorkspaceEmptyState } from '../toolPageHost.js';
 import './pluginSettings.css';
 
 const settingsHash = '#skills/plugin-settings';
@@ -54,97 +52,133 @@ export function PluginSettingsWorkspace(props: {
   error?: boolean;
   refresh(): void;
   onSelect(id: string): void;
-  onBack(): void;
+  onBrowseCatalog(): void;
   renderSettings(item: PluginSettingsItem): ReactNode;
 }) {
   const { zh, items, selectedId, loading } = props;
-  const selected = items.find((entry) => entry.id === selectedId);
+  const selected = selectedId ? items.find((entry) => entry.id === selectedId) : loading ? undefined : (items.find((entry) => entry.configurable) ?? items[0]);
+  // 仅无明确地址的首次进入自动选中，并固定到设置路由，刷新时不因顺序变化跳转。
+  useEffect(() => {
+    if (!selectedId && !loading && selected) props.onSelect(selected.id);
+  }, [selectedId, loading, selected, props.onSelect]);
   return (
-    <section className="plugin-settings-workspace" aria-labelledby="plugin-settings-title">
-      <header className="plugin-settings-heading">
-        <div>
-          <h1 id="plugin-settings-title">{zh ? '插件设置' : 'Plugin settings'}</h1>
-          <p>{zh ? '只配置已安装的插件。安装、更新和卸载请回扩展管理。' : 'Configure installed plugins here. Return to Extensions to install, update, or uninstall.'}</p>
-        </div>
-        <div className="plugin-settings-heading-actions">
-          <Button size="compact" disabled={loading} onClick={props.refresh}>
-            <ArrowClockwiseIcon aria-hidden="true" /> {zh ? '刷新列表' : 'Refresh list'}
-          </Button>
-          <Button size="compact" onClick={props.onBack}>
-            <ArrowLeftIcon aria-hidden="true" /> {zh ? '返回扩展管理' : 'Back to Extensions'}
-          </Button>
-        </div>
-      </header>
-      {props.error ? (
-        <p className="skills-inline-error" role="alert">
-          {zh ? '部分插件状态无法核验。请刷新后再配置。' : 'Some plugin states could not be verified. Refresh before configuring them.'}
-        </p>
-      ) : null}
-      {items.length ? (
-        <div className="plugin-settings-layout">
-          <nav className="plugin-settings-list" aria-label={zh ? '已安装插件' : 'Installed plugins'} aria-busy={loading}>
-            <h2>{zh ? '已安装插件' : 'Installed plugins'}</h2>
+    <section className="plugin-settings-workspace" aria-label={zh ? '插件设置' : 'Plugin settings'}>
+      <div className="plugin-settings-layout">
+        <nav className="plugin-settings-list" aria-label={zh ? '已安装插件' : 'Installed plugins'} aria-busy={loading}>
+          <header className="plugin-settings-list-header">
+            <h2>
+              {zh ? '已安装插件' : 'Installed plugins'} <small>{items.length}</small>
+            </h2>
+            <Button size="compact" className="plugin-settings-list-refresh" title={zh ? '刷新列表' : 'Refresh list'} aria-label={zh ? '刷新列表' : 'Refresh list'} disabled={loading} onClick={props.refresh}>
+              <ArrowClockwiseIcon aria-hidden="true" size={15} />
+            </Button>
+          </header>
+          <div className="plugin-settings-items">
             {items.map((item) => (
-              <Button unstyled className="plugin-settings-item" key={item.id} aria-current={selected?.id === item.id ? 'true' : undefined} onClick={() => props.onSelect(item.id)}>
-                <PuzzlePieceIcon aria-hidden="true" size={18} />
-                <span className="plugin-settings-item-copy">
-                  <strong>{item.label}</strong>
-                  <small>{[item.metadata, item.status].filter(Boolean).join(' · ')}</small>
-                </span>
-                <CaretRightIcon aria-hidden="true" size={12} />
-              </Button>
+              <SourceListRow
+                key={item.id}
+                level="nested"
+                surface="fill"
+                selected={selected?.id === item.id}
+                icon={<PuzzlePieceIcon aria-hidden="true" size={16} />}
+                label={
+                  <span className="plugin-settings-item-copy">
+                    <strong>{item.label}</strong>
+                    {item.metadata ? <small>{item.metadata}</small> : null}
+                    <span className="plugin-settings-item-meta">
+                      <span className="plugin-settings-state" data-tone={item.tone}>
+                        {item.status}
+                      </span>
+                      {!item.configurable ? <small>{zh ? '无设置项' : 'No settings'}</small> : null}
+                    </span>
+                  </span>
+                }
+                buttonProps={{
+                  type: 'button',
+                  className: 'plugin-settings-item',
+                  'aria-current': selected?.id === item.id ? 'true' : undefined,
+                  title: item.label,
+                  onClick: () => props.onSelect(item.id),
+                }}
+              />
             ))}
-          </nav>
-          <section className="plugin-settings-content" aria-label={selected?.label ?? (zh ? '插件配置' : 'Plugin configuration')}>
-            {selected ? (
-              <>
-                <header className="plugin-settings-current">
-                  <div>
-                    <h2>{selected.label}</h2>
-                    {selected.description ? <p>{selected.description}</p> : null}
-                  </div>
+            {!items.length ? (
+              <p className="plugin-settings-list-empty" role="status">
+                {loading ? (zh ? '正在读取已安装插件…' : 'Loading installed plugins…') : zh ? '暂无已安装插件' : 'No plugins installed'}
+              </p>
+            ) : null}
+          </div>
+        </nav>
+        <section className="plugin-settings-content" aria-label={selected?.label ?? (zh ? '插件配置' : 'Plugin configuration')}>
+          {props.error ? (
+            <p className="skills-inline-error" role="alert">
+              {zh ? '部分插件状态无法核验。请刷新后再配置。' : 'Some plugin states could not be verified. Refresh before configuring them.'}
+            </p>
+          ) : null}
+          {selected ? (
+            <>
+              <header className="plugin-settings-current">
+                <h2 title={selected.description || selected.label}>{selected.label}</h2>
+                <div className="plugin-settings-current-meta">
+                  {selected.metadata ? <small>{selected.metadata}</small> : null}
                   <strong className="plugin-settings-state" data-tone={selected.tone}>
                     {selected.status}
                   </strong>
-                </header>
-                {selected.configurable ? props.renderSettings(selected) : <p className="plugin-settings-notice">{zh ? '这个插件没有向 Astra 提供设置项。' : 'This plugin does not provide settings in Astra.'}</p>}
-              </>
-            ) : (
-              <p className="plugin-settings-notice" role={selectedId ? 'status' : undefined}>
-                {loading
-                  ? zh
-                    ? '正在查看安装状态…'
-                    : 'Checking installation…'
-                  : selectedId
-                    ? zh
-                      ? '未找到这个已安装插件。请从列表重新选择。'
-                      : 'This installed plugin could not be found. Select one from the list.'
-                    : zh
-                      ? '从左侧选择要配置的插件。'
-                      : 'Select a plugin to configure.'}
-              </p>
-            )}
-          </section>
-        </div>
-      ) : (
-        <p className="plugin-settings-notice" role="status">
-          {loading
-            ? zh
-              ? '正在读取已安装插件…'
-              : 'Loading installed plugins…'
-            : props.error
-              ? zh
-                ? '暂时无法确认已安装插件。'
-                : 'Installed plugins could not be verified.'
-              : selectedId
-                ? zh
-                  ? '这个插件未安装或已移除。请返回扩展管理安装插件。'
-                  : 'This plugin is not installed or has been removed. Install plugins from Extensions.'
-                : zh
-                  ? '尚未安装插件。请先在扩展管理里安装需要的插件。'
-                  : 'No plugins installed. Install a plugin from Extensions first.'}
-        </p>
-      )}
+                </div>
+              </header>
+              <div className="plugin-settings-detail" key={selected.id}>
+                {selected.configurable ? (
+                  props.renderSettings(selected)
+                ) : (
+                  <div className="plugin-settings-empty" role="status">
+                    <WorkspaceEmptyState image={WorkspaceEmptyState.PRESENTED_IMAGE_SIMPLE} description={zh ? '这个插件没有向 Astra 提供设置项。' : 'This plugin does not provide settings in Astra.'} />
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="plugin-settings-detail plugin-settings-empty-detail">
+              <div className="plugin-settings-empty" role="status">
+                <WorkspaceEmptyState
+                  image={WorkspaceEmptyState.PRESENTED_IMAGE_SIMPLE}
+                  description={
+                    loading
+                      ? zh
+                        ? '正在查看安装状态…'
+                        : 'Checking installation…'
+                      : props.error && !items.length
+                        ? zh
+                          ? '暂时无法确认已安装插件，请刷新后重试。'
+                          : 'Installed plugins could not be verified. Refresh and try again.'
+                        : selectedId
+                          ? zh
+                            ? '未找到这个已安装插件，请从列表重新选择。'
+                            : 'The installed plugin could not be found. Select another from the list.'
+                          : items.length
+                            ? zh
+                              ? '从左侧选择要配置的插件。'
+                              : 'Select a plugin to configure.'
+                            : zh
+                              ? '尚未安装插件。请先在扩展管理里安装需要的插件。'
+                              : 'No plugins installed. Install a plugin from Extensions first.'
+                  }
+                >
+                  {!loading && !props.error && !items.length ? (
+                    <Button size="compact" variant="primary" onClick={props.onBrowseCatalog}>
+                      {zh ? '前往插件目录' : 'Open plugin catalog'}
+                    </Button>
+                  ) : null}
+                  {props.error && !loading && !items.length ? (
+                    <Button size="compact" onClick={props.refresh}>
+                      {zh ? '重新读取' : 'Retry'}
+                    </Button>
+                  ) : null}
+                </WorkspaceEmptyState>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
     </section>
   );
 }

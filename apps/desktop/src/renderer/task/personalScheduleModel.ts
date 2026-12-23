@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { parseZentaoSourceLink, taskScheduleDay, type ZentaoInstanceRecord, type ZentaoLinkKind, type ZentaoPlanItem } from '@astra/shared';
+import { normalizeTaskSchedule, parseZentaoSourceLink, taskScheduleDate, taskScheduleDay, type TaskSchedule, type ZentaoInstanceRecord, type ZentaoLinkKind, type ZentaoPlanItem, type ZentaoSourceLink } from '@astra/shared';
 import type { PlanItem, PlanKind } from './taskPlanModel.js';
+import type { UnifiedPlanState } from './unifiedPlanModel.js';
 
 export type Project = { id: string; name: string };
 export type ScheduleItem = {
@@ -16,21 +17,192 @@ export type ScheduleItem = {
   remotePlan?: boolean;
   complete: boolean;
   priority: string;
+  /** 仅显示本机规划状态，不改远端或真实业务执行状态。 */
+  status?: string;
+  /** 规划投影之前的源/本机任务日期，避免二次投影将覆盖值当成原始日期。 */
+  sourceSchedule?: TaskSchedule | null;
   codeProject?: string;
   relatedProjects?: string[];
 };
 export type Work = { project: string; hours: Record<number, number>; start?: number; end?: number };
-export type Allocation = { item: ScheduleItem; work: Work[]; manual?: boolean; cleared?: boolean };
-export type ScheduleData = { limit: number; ignored: Record<string, string>; entries: Record<string, Allocation> };
+export type LocalPlan = {
+  schedule?: TaskSchedule | null;
+  status?: string;
+  priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4';
+  owner?: string;
+  role?: string;
+  hours?: number;
+  release?: string;
+  risk?: string;
+};
+export type Allocation = { item: ScheduleItem; work: Work[]; manual?: boolean; cleared?: boolean; planning?: LocalPlan };
+/** 单事项忽略只控制可见性，与旧项目范围忽略和实际投入独立。 */
+export type IgnoredScheduleItem = { title: string; code: string; kind: PlanKind };
+export type ScheduleData = { limit: number; ignored: Record<string, string>; entries: Record<string, Allocation>; ignoredItems?: Record<string, IgnoredScheduleItem>; unifiedPlan?: UnifiedPlanState };
 export const sharedWork = ':integration';
 const key = 'astra:personal-schedule:v1';
 const empty = (): ScheduleData => ({ limit: 8, ignored: {}, entries: {} });
 const dictionary = (v: unknown) => v != null && typeof v === 'object' && !Array.isArray(v);
+/** 只接受包含真实实例与账号身份的既有禅道排期键，未配置实例的退化键不参与规划编辑。 */
+function isScopedPlanningItem(id: string): boolean {
+  if (id.length > 2048) return false;
+  const match = /^zt:(\[.*\]):(?:story|task|bug):[1-9]\d*$/u.exec(id);
+  if (!match) return false;
+  try {
+    const account: unknown = JSON.parse(match[1]);
+    return Array.isArray(account) && account.length === 4 && account.every((value) => typeof value === 'string') && Boolean(account[0] && account[1] && account[3]);
+  } catch {
+    return false;
+  }
+}
+
+export function isScheduleItemIgnored(data: ScheduleData, id: string): boolean {
+  return isScopedPlanningItem(id) && Object.hasOwn(data.ignoredItems ?? {}, id);
+}
+
+/** 与规划相同的 scoped identity；恢复仅删除可见性记录，不修改排期/工时、项目或远端。 */
+export function setScheduleItemIgnored(data: ScheduleData, item: ScheduleItem): ScheduleData | null {
+  if (!isScopedPlanningItem(item.id)) return null;
+  return { ...data, ignoredItems: { ...data.ignoredItems, [item.id]: { title: item.title.slice(0, 400), code: item.code.slice(0, 100), kind: item.kind } } };
+}
+
+export function restoreScheduleItem(data: ScheduleData, id: string): ScheduleData | null {
+  if (!isScheduleItemIgnored(data, id)) return null;
+  const ignoredItems = { ...data.ignoredItems };
+  delete ignoredItems[id];
+  return { ...data, ignoredItems };
+}
+
+function normalizeLocalPlan(value: unknown): LocalPlan | null {
+  if (!dictionary(value) || ![null, Object.prototype].includes(Object.getPrototypeOf(value))) return null;
+  const raw = value as Record<string, unknown>;
+  const plan: LocalPlan = {};
+  for (const [key, item] of Object.entries(raw)) {
+    if (key === 'schedule') {
+      if (item === null) plan.schedule = null;
+      else {
+        if (!dictionary(item) || Object.keys(item as object).some((key) => key !== 'startDate' && key !== 'endDate')) return null;
+        const schedule = normalizeTaskSchedule(item);
+        if (!schedule) return null;
+        plan.schedule = schedule;
+      }
+    } else if (key === 'priority') {
+      if (typeof item !== 'string' || !['p0', 'p1', 'p2', 'p3', 'p4'].includes(item)) return null;
+      plan.priority = item as LocalPlan['priority'];
+    } else if (key === 'hours') {
+      if (typeof item !== 'number' || !Number.isFinite(item) || item < 0.25 || item > 24) return null;
+      plan.hours = item;
+    } else if (key === 'status' || key === 'owner' || key === 'role' || key === 'release' || key === 'risk') {
+      if (
+        typeof item !== 'string' ||
+        item.length > (key === 'risk' ? 1000 : 120) ||
+        Array.from(item).some((character) => {
+          const code = character.charCodeAt(0);
+          return code < 32 || (code >= 127 && code <= 159);
+        })
+      )
+        return null;
+      const text = item.trim();
+      if (key === 'status' && !text) return null;
+      if (key === 'release' && text && taskScheduleDay(text) === null) return null;
+      plan[key] = text;
+    } else return null;
+  }
+  return plan;
+}
+
+export function localPlanFor(item: ScheduleItem, data: ScheduleData): LocalPlan | undefined {
+  const planning = isScopedPlanningItem(item.id) ? normalizeLocalPlan(data.entries[item.id]?.planning) : null;
+  return planning && Object.keys(planning).length ? planning : undefined;
+}
+
+/** 整份本机规划替换；不会移动或创建任何真实个人投入，也不会向禅道发送写入。 */
+export function setLocalPlanning(data: ScheduleData, item: ScheduleItem, planning: LocalPlan | undefined): ScheduleData | null {
+  if (!isScopedPlanningItem(item.id)) return null;
+  const validated = normalizeLocalPlan(planning === undefined ? {} : planning);
+  if (!validated) return null;
+  const previous = data.entries[item.id];
+  if (Object.keys(validated).length === 0) {
+    if (previous?.planning === undefined) return data;
+    // 单独创建的规划占位记录恢复继承后不留下空快照。任何真实项目、工时、范围、
+    // 手工/清除状态或额外的历史字段继续原样保留。
+    if (
+      previous.manual === undefined &&
+      previous.cleared === undefined &&
+      Object.keys(previous).every((key) => ['item', 'work', 'planning'].includes(key)) &&
+      previous.work.length === 1 &&
+      previous.work[0]?.project === '' &&
+      !hasPlannedWork(previous.work[0]) &&
+      Object.keys(previous.work[0]).every((key) => ['project', 'hours'].includes(key))
+    ) {
+      const entries = { ...data.entries };
+      delete entries[item.id];
+      return { ...data, entries };
+    }
+  }
+  const next: Allocation = previous ? { ...previous, item } : { item, work: [{ project: '', hours: {} }] };
+  if (Object.keys(validated).length) next.planning = validated;
+  else delete next.planning;
+  return { ...data, entries: { ...data.entries, [item.id]: next } };
+}
+
+function dateRange(start?: number, end?: number): TaskSchedule | null {
+  if (start == null || end == null || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) return null;
+  try {
+    return normalizeTaskSchedule({ startDate: taskScheduleDate(start), endDate: taskScheduleDate(end) });
+  } catch {
+    return null;
+  }
+}
+function actualWorkRange(work: readonly Work[]): TaskSchedule | null {
+  let first = Infinity;
+  let last = -Infinity;
+  const add = (day: number | undefined) => {
+    if (day == null || !Number.isSafeInteger(day)) return;
+    first = Math.min(first, day);
+    last = Math.max(last, day);
+  };
+  for (const row of work) {
+    add(row.start);
+    add(row.end);
+    for (const key of Object.keys(row.hours)) add(Number(key));
+  }
+  return dateRange(first, last);
+}
+
+function unionRanges(a: TaskSchedule | null, b: TaskSchedule | null): TaskSchedule | null {
+  if (!a || !b) return a ?? b;
+  return {
+    startDate: a.startDate < b.startDate ? a.startDate : b.startDate,
+    endDate: a.endDate > b.endDate ? a.endDate : b.endDate,
+  };
+}
+
+/** 真实个人投入不能被规划覆盖；未设置规划时才继承源日期，明确清空不复活源排期。 */
+export function effectivePlanSchedule(item: ScheduleItem, data: ScheduleData, sourceOrTaskRange?: TaskSchedule | null): TaskSchedule | null {
+  const source = sourceOrTaskRange !== undefined ? sourceOrTaskRange : item.sourceSchedule !== undefined ? item.sourceSchedule : dateRange(item.start, item.end);
+  if (!isScopedPlanningItem(item.id)) return source;
+  const saved = data.entries[item.id];
+  const planning = localPlanFor(item, data);
+  const actual = actualWorkRange(saved?.work ?? []);
+  if (planning?.schedule !== undefined) return unionRanges(planning.schedule, actual);
+  return actual ?? (saved?.cleared ? null : source);
+}
+
 function readSchedule(raw: string | null): ScheduleData {
   if (!raw) return empty();
   const state = JSON.parse(raw) as ScheduleData;
   if (!Number.isFinite(state.limit) || state.limit <= 0 || state.limit > 24 || !dictionary(state.entries) || !dictionary(state.ignored) || Object.values(state.ignored).some((name) => typeof name !== 'string')) throw Error();
-  for (const [id, { item, work }] of Object.entries(state.entries)) {
+  if (state.ignoredItems !== undefined) {
+    if (!dictionary(state.ignoredItems)) throw Error();
+    for (const [id, item] of Object.entries(state.ignoredItems)) {
+      if (!isScopedPlanningItem(id) || !dictionary(item) || typeof item.title !== 'string' || item.title.length > 400 || typeof item.code !== 'string' || item.code.length > 100 || !['requirement', 'task', 'defect'].includes(item.kind))
+        throw Error();
+    }
+  }
+  for (const [id, allocation] of Object.entries(state.entries)) {
+    const { item, work } = allocation;
+    // 未知或损坏的可选规划不影响历史工时读取，原始字段保留在账本；投影时单独检查。
     if (item.id !== id || ![item.title, item.code, item.group, item.groupName, item.priority].every((x) => typeof x === 'string') || !['requirement', 'task', 'defect'].includes(item.kind) || !Array.isArray(work) || !work.length)
       throw Error();
     if (new Set(work.map((w) => w.project)).size !== work.length) throw Error();
@@ -125,6 +297,11 @@ function checkScheduleBase(store: ScheduleStore, expected: ScheduleData | undefi
 
 function writeSchedule(store: ScheduleStore, next: ScheduleData): boolean {
   try {
+    // 无法解析的旧 planning 可保持原样或明确重置，但不得通过其它写入引入或改写坏值。
+    for (const [id, allocation] of Object.entries(next.entries)) {
+      if (allocation.planning === undefined || (isScopedPlanningItem(id) && normalizeLocalPlan(allocation.planning))) continue;
+      if (JSON.stringify(allocation.planning) !== JSON.stringify(store.data.entries[id]?.planning)) throw Error();
+    }
     const raw = JSON.stringify(next);
     readSchedule(raw);
     window.localStorage.setItem(key, raw);
@@ -180,17 +357,30 @@ export type ScheduleState = ReturnType<typeof usePersonalSchedule>;
 export function scheduleIdentity(instances: readonly ZentaoInstanceRecord[]) {
   const accounts = new Map(instances.map((v) => [v.id, JSON.stringify([v.id, v.host, v.basePath, v.account])]));
   const prefix = (id: string) => 'zt:' + (accounts.get(id) ?? JSON.stringify([id])) + ':';
+  const byId = new Map(instances.map((instance) => [instance.id, instance]));
+  const sourceMatches = (source: Pick<ZentaoSourceLink, 'instanceId' | 'kind' | 'objectId' | 'sourceUrl'>): boolean => {
+    const instance = byId.get(source.instanceId);
+    if (!instance || !instance.account || !/^[1-9]\d*$/u.test(source.objectId)) return false;
+    try {
+      const expected = new URL(`${instance.host}${instance.basePath}/${source.kind}-view-${encodeURIComponent(source.objectId)}.html`);
+      const actual = new URL(source.sourceUrl);
+      return !actual.username && !actual.password && !actual.search && !actual.hash && actual.href === expected.href;
+    } catch {
+      return false;
+    }
+  };
   return {
     prefix,
     issue: (instance: string, kind: string, id: string) => prefix(instance) + kind + ':' + id,
     project: (instance: string, id?: string) => (id && id !== '0' ? prefix(instance) + 'project:' + id : 'unknown'),
     accounts,
+    sourceMatches,
   };
 }
 type Identity = ReturnType<typeof scheduleIdentity>;
 /** 本地事项在排期数据中的稳定键，供归属需求后的项目拆分同步复用。 */
 export function localScheduleItemId(item: PlanItem, identity: Identity): string {
-  return item.source ? identity.issue(item.source.instanceId, item.source.kind, item.source.objectId) : 'local:' + item.task.id;
+  return item.source && identity.sourceMatches(item.source) ? identity.issue(item.source.instanceId, item.source.kind, item.source.objectId) : 'local:' + item.task.id;
 }
 function taskSourceLink(task: Pick<PlanItem['task'], 'sourceContextJson'>) {
   if (!task.sourceContextJson) return null;
@@ -204,13 +394,13 @@ function taskSourceLink(task: Pick<PlanItem['task'], 'sourceContextJson'>) {
 }
 export function scheduleItemIdForTask(task: Pick<PlanItem['task'], 'id' | 'sourceContextJson'>, identity: Identity): string {
   const source = taskSourceLink(task);
-  return source ? identity.issue(source.instanceId, source.kind, source.objectId) : 'local:' + task.id;
+  return source && identity.sourceMatches(source) ? identity.issue(source.instanceId, source.kind, source.objectId) : 'local:' + task.id;
 }
 /** 从任务记录还原计划页使用的拆分项，供任务详情等独立入口编辑同一份排期。 */
 export function scheduleItemForTask(task: PlanItem['task'], identity: Identity, projectNames: ReadonlyMap<string, string>, zh: boolean): ScheduleItem {
   const source = taskSourceLink(task);
   const id = scheduleItemIdForTask(task, identity);
-  const sourceProject = source ? identity.project(source.instanceId, source.projectId) : '';
+  const sourceProject = source && identity.sourceMatches(source) ? identity.project(source.instanceId, source.projectId) : '';
   const group = sourceProject || 'astra:' + task.projectId;
   const groupName =
     group === 'unknown'
@@ -251,8 +441,11 @@ export function workFor(item: ScheduleItem, data: ScheduleData): Work[] {
   const work = [...projects].map((project) => assigned.find((w) => w.project === project) ?? { project, hours: {} });
   const original = rows.find((w) => !w.project);
   // 禅道只给出任务总预计，不能据此推断每天或每个项目的个人投入。
-  if (item.remotePlan && !item.complete && !saved?.cleared && !rows.some(hasPlannedWork) && work.length <= 1) {
-    return [{ project: work[0]?.project ?? '', start: item.start, end: item.end, hours: {} }];
+  const planning = localPlanFor(item, data);
+  const planningDate = planning?.schedule !== undefined;
+  if ((planningDate || (item.remotePlan && !saved?.cleared)) && !item.complete && !rows.some(hasPlannedWork) && work.length <= 1) {
+    const effective = effectivePlanSchedule(item, data);
+    if (effective) return [{ project: work[0]?.project ?? '', start: taskScheduleDay(effective.startDate)!, end: taskScheduleDay(effective.endDate)!, hours: {} }];
   }
   if (!work.length) return [original ?? { project: '', hours: {} }];
   if (original && hasPlannedWork(original)) {
@@ -303,7 +496,10 @@ export function scheduleDayHours(items: readonly ScheduleItem[], data: ScheduleD
   return result;
 }
 export function updateScheduleItemProjects(data: ScheduleData, item: ScheduleItem, projectIds: readonly string[], destination?: string): ScheduleData | null {
-  const work = workFor(item, data);
+  const previous = data.entries[item.id];
+  const hadActual = previous?.work.some(hasPlannedWork) ?? false;
+  // 规划日期只是未分配范围的显示投影；改变项目归属时不得将该范围写成真实个人安排。
+  const work = hadActual ? workFor(item, data) : workFor(item, data).map(({ project, hours }) => ({ project, hours }));
   const wanted = new Set(projectIds.filter(Boolean));
   const next: Work[] = [...wanted].map((project) => work.find((w) => w.project === project) ?? { project, hours: {} });
   const active = work.find((w) => !w.project && hasPlannedWork(w));
@@ -314,7 +510,7 @@ export function updateScheduleItemProjects(data: ScheduleData, item: ScheduleIte
   }
   if (!validHours(next)) return null;
   if (!next.length) next.push({ project: '', hours: {} });
-  return { ...data, entries: { ...data.entries, [item.id]: { item, work: next, manual: true, cleared: !next.some(hasPlannedWork) } } };
+  return { ...data, entries: { ...data.entries, [item.id]: { ...previous, item, work: next, manual: true, cleared: !next.some(hasPlannedWork) && (hadActual || previous?.cleared === true) } } };
 }
 export function buildScheduleItems(
   local: readonly PlanItem[],
@@ -332,7 +528,7 @@ export function buildScheduleItems(
   const day = (date?: string) => (date ? (taskScheduleDay(date) ?? undefined) : undefined);
   const unknown = zh ? '未关联禅道项目' : 'No linked ZenTao project';
   const localKey = (i: PlanItem) => localScheduleItemId(i, identity);
-  const localGroups = new Map(local.map((i) => [i.task.id, i.source ? identity.project(i.source.instanceId, i.source.projectId) : undefined]));
+  const localGroups = new Map(local.map((i) => [i.task.id, i.source && identity.sourceMatches(i.source) ? identity.project(i.source.instanceId, i.source.projectId) : undefined]));
   for (const i of local) {
     const { source, task } = i;
     const id = localKey(i);
@@ -354,6 +550,7 @@ export function buildScheduleItems(
       groupName,
       codeProject: previous?.codeProject ?? task.projectId,
       relatedProjects: previous ? [...new Set([...(previous.relatedProjects ?? []), task.projectId])] : [],
+      sourceSchedule: i.schedule,
       start: day(i.schedule?.startDate),
       end: day(i.schedule?.endDate),
       complete: (previous?.complete ?? true) && task.managementStatus === completed,
@@ -379,20 +576,34 @@ export function buildScheduleItems(
       title: existing?.title ?? r.title,
       priority: existing?.priority || r.priority,
       estimate: r.estimate,
-      remotePlan: r.kind === 'task' && !!r.schedule,
-      start: day(r.startDate ?? r.schedule?.startDate) ?? existing?.start,
-      end: day(r.deadline ?? r.schedule?.endDate) ?? existing?.end,
-      complete: ['closed', 'done', 'cancel', 'resolved'].includes(r.status) || Boolean(existing?.complete),
+      remotePlan: r.kind === 'task' && (existing ? existing.sourceSchedule != null : !!(r.schedule || r.startDate || r.deadline)),
+      sourceSchedule: existing ? (existing.sourceSchedule ?? null) : (r.schedule ?? normalizeTaskSchedule({ startDate: r.startDate ?? r.deadline, endDate: r.deadline ?? r.startDate })),
+      start: existing ? existing.start : day(r.schedule?.startDate ?? r.startDate ?? r.deadline),
+      end: existing ? existing.end : day(r.schedule?.endDate ?? r.deadline ?? r.startDate),
+      complete: existing ? existing.complete : ['closed', 'done', 'cancel', 'resolved'].includes(r.status),
     });
   }
-  // 远端成功返回且完整时，缺失的远端事项不再回填；读取失败、未完成或被截断时保留本地已安排记录。
-  for (const { item } of Object.values(data.entries)) {
+  // 当前范围成功并不代表全库对象消失。凡已有本机规划或投入均保留；无本机安排的旧快照仅在读取不完整时兜底。
+  for (const { item, work } of Object.values(data.entries)) {
     if (result.has(item.id) || !item.id.startsWith(identity.prefix(instance))) continue;
     const remoteKind: ZentaoLinkKind = item.kind === 'requirement' ? 'story' : item.kind === 'defect' ? 'bug' : 'task';
-    if (confirmedKinds[remoteKind]) continue;
+    if (confirmedKinds[remoteKind] && !localPlanFor(item, data) && !work.some(hasPlannedWork)) continue;
     result.set(item.id, item);
   }
-  return [...result.values()];
+  return [...result.values()].map((item) => {
+    if (!isScopedPlanningItem(item.id)) return item;
+    const planning = localPlanFor(item, data);
+    const sourceSchedule = item.sourceSchedule !== undefined ? item.sourceSchedule : dateRange(item.start, item.end);
+    const effective = effectivePlanSchedule(item, data, sourceSchedule);
+    return {
+      ...item,
+      sourceSchedule,
+      priority: planning?.priority?.toUpperCase() ?? item.priority,
+      status: planning?.status,
+      start: day(effective?.startDate),
+      end: day(effective?.endDate),
+    };
+  });
 }
 export function span(work: Work[]) {
   const planned = work.filter((w) => w.start != null && w.end != null);

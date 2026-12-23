@@ -16,6 +16,7 @@ export function PaneSeparator(props: {
   max?: number;
   target?: string;
   /** 贴底或贴右的面板反向调整自身占比。 */ reverse?: boolean;
+  /** 按分隔条键盘规范使用 Home/End 到两端，保留 Enter 与双击复位。 */ keyboardBounds?: boolean;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const value = useRef(props.initial);
@@ -125,6 +126,9 @@ export function PaneSeparator(props: {
         if (event.key === previous || event.key === next) {
           event.preventDefault();
           apply(value.current + direction * (event.key === previous ? -1 : 1) * (unit === 'px' ? 16 : 2), true);
+        } else if (props.keyboardBounds && (event.key === 'Home' || event.key === 'End')) {
+          event.preventDefault();
+          apply(event.key === 'Home' ? minimum : maximum, true);
         } else if (event.key === 'Home' || event.key === 'Enter') {
           event.preventDefault();
           apply(props.initial, true);

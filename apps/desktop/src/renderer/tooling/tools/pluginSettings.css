@@ -1,6 +1,6 @@
 .macos-ai-app .workspace-header-slot:has(> .plugin-settings-header-action) {
   flex: 1 1 auto;
-  gap: 8px;
+  gap: var(--astra-space-8, 8px);
 }
 
 .macos-ai-app .plugin-settings-header-action {
@@ -9,138 +9,186 @@
   -webkit-app-region: no-drag;
 }
 
-.macos-ai-app .plugin-settings-header-action[aria-pressed='true'] {
-  background: var(--astra-product-panel-muted);
-  color: var(--astra-brand-text);
+.macos-ai-app .workspace-header-slot:has(> .plugin-settings-header-context) {
+  flex: 1 1 auto;
+  gap: var(--astra-space-8, 8px);
+}
+.macos-ai-app .plugin-settings-header-context {
+  min-inline-size: 0;
+  flex: 0 1 auto;
+  padding-inline-start: var(--astra-space-8, 8px);
+  border-inline-start: 1px solid var(--astra-product-line-soft);
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .macos-ai-app .extensions-workspace.is-plugin-settings .extensions-workspace-header-area {
   padding-block: 0;
 }
 
-.macos-ai-app .plugin-settings-workspace {
+.macos-ai-app .extensions-workspace.is-plugin-settings .extensions-workspace-body {
+  align-content: stretch;
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.macos-ai-app .plugin-settings-workspace,
+.macos-ai-app .plugin-settings-layout {
   inline-size: 100%;
-  box-sizing: border-box;
   min-inline-size: 0;
+  min-block-size: 0;
+  box-sizing: border-box;
   display: grid;
-  gap: 18px;
-  max-inline-size: 1180px;
-  margin-inline: auto;
+}
+
+/* 和聊天的 project-first-sidebar / ai-workspace 共用区域宽度及主工作区边界。
+   外层 ai-workspace 已拥有边框及下角圆角；内部只需要同高的左右工作面。 */
+.macos-ai-app .plugin-settings-layout {
+  grid-template-columns: var(--astra-project-sidebar-width, 248px) minmax(0, 1fr);
+  align-items: stretch;
+  background: var(--astra-card-background, var(--astra-product-panel));
 }
 
 .macos-ai-app .plugin-settings-workspace :is(h1, h2, p) {
   margin: 0;
 }
 
-.macos-ai-app .plugin-settings-heading,
-.macos-ai-app .plugin-settings-current {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.macos-ai-app .plugin-settings-heading-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.macos-ai-app .plugin-settings-heading h1 {
-  font-size: var(--astra-text-title-1);
-}
-
-.macos-ai-app .plugin-settings-heading p,
-.macos-ai-app .plugin-settings-current p {
-  color: var(--astra-product-muted);
-  margin-block-start: 6px;
-  font-size: var(--astra-text-small);
-  overflow-wrap: anywhere;
-}
-
-.macos-ai-app .plugin-settings-layout {
-  display: grid;
-  grid-template-columns: minmax(183px, 240px) minmax(0, 1fr);
-  align-items: start;
-  border-block-start: 1px solid var(--astra-product-line-soft);
-}
-
 .macos-ai-app .plugin-settings-list {
   display: grid;
-  gap: 4px;
-  align-content: start;
-  padding: 14px 13px 14px 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--astra-space-8, 8px);
   min-inline-size: 0;
+  min-block-size: 0;
+  padding: var(--astra-space-8, 8px);
+  border-inline-end: var(--workspace-edge, 1px solid var(--astra-product-line-soft));
+  background: var(--astra-card-background, var(--astra-product-panel));
 }
 
+.macos-ai-app .plugin-settings-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-inline-size: 0;
+  gap: 4px;
+  padding-inline: 4px;
+}
 .macos-ai-app .plugin-settings-list h2 {
-  padding: 0 8px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 4px;
   font-size: var(--astra-text-small);
   color: var(--astra-product-muted);
 }
+.macos-ai-app .plugin-settings-list-refresh {
+  flex: none;
+  padding-inline: 5px;
+}
+.macos-ai-app .plugin-settings-list h2 small {
+  font-variant-numeric: tabular-nums;
+  font-size: inherit;
+}
 
-.macos-ai-app .plugin-settings-item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  text-align: start;
+.macos-ai-app .plugin-settings-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-inline-size: 0;
-  padding: 8px;
-  gap: 8px;
-  font: inherit;
-  color: var(--astra-product-text);
-  border: 1px solid transparent;
-  border-radius: var(--astra-radius-control);
-  background: transparent;
-  cursor: pointer;
+  min-block-size: 0;
+  overflow: auto;
 }
 
-.macos-ai-app .plugin-settings-item:hover,
-.macos-ai-app .plugin-settings-item[aria-current='true'] {
-  background: var(--astra-product-panel-muted);
+.macos-ai-app .plugin-settings-items > .astra-source-list-row {
+  flex: 0 0 auto;
 }
 
-.macos-ai-app .plugin-settings-item[aria-current='true'] {
-  border-color: var(--astra-product-line);
-  color: var(--astra-brand-text);
+.macos-ai-app .plugin-settings-items .astra-source-list-row-main.plugin-settings-item {
+  align-items: start;
+  grid-template-columns: 18px minmax(0, 1fr);
+  padding: 7px 6px;
+  gap: var(--astra-space-8, 8px);
 }
 
-.macos-ai-app .plugin-settings-item:focus-visible {
-  outline: 2px solid var(--astra-brand-text);
-  outline-offset: -2px;
+.macos-ai-app .plugin-settings-item > .astra-source-list-row-icon {
+  padding-block-start: 2px;
+}
+
+.macos-ai-app .plugin-settings-item > .astra-source-list-row-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  inline-size: 100%;
 }
 
 .macos-ai-app .plugin-settings-item-copy {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   min-inline-size: 0;
 }
 
-.macos-ai-app .plugin-settings-item-copy :is(strong, small) {
-  overflow-wrap: anywhere;
+.macos-ai-app .plugin-settings-item-copy strong {
+  font-size: var(--astra-text-ui);
+  font-weight: 550;
 }
 
-.macos-ai-app .plugin-settings-item-copy small {
+.macos-ai-app .plugin-settings-item-copy small,
+.macos-ai-app .plugin-settings-current-meta small,
+.macos-ai-app .plugin-settings-list-empty {
   color: var(--astra-product-muted);
   font-size: var(--astra-text-small);
+  font-weight: 400;
+}
+
+.macos-ai-app .plugin-settings-list-empty {
+  padding: 8px;
+}
+
+.macos-ai-app .plugin-settings-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .macos-ai-app .plugin-settings-content {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   min-inline-size: 0;
-  align-content: start;
-  min-block-size: 180px;
-  border-inline-start: 1px solid var(--astra-product-line-soft);
-  padding: 14px 0 10px 18px;
-  gap: 12px;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--astra-card-background, var(--astra-product-panel));
 }
 
+.macos-ai-app .plugin-settings-current,
+.macos-ai-app .plugin-settings-current-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--astra-space-8, 8px);
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+.macos-ai-app .plugin-settings-current {
+  flex: 0 0 auto;
+  justify-content: space-between;
+  padding: var(--astra-space-8, 8px) var(--astra-space-16, 16px);
+  min-block-size: 38px;
+  border-block-end: var(--workspace-edge, 1px solid var(--astra-product-line-soft));
+}
 .macos-ai-app .plugin-settings-current h2 {
-  font-size: var(--astra-text-title-2);
+  min-inline-size: 0;
+  font-size: var(--astra-text-ui);
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
-
+.macos-ai-app .plugin-settings-current-meta {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
 .macos-ai-app .plugin-settings-state,
 .macos-ai-app .plugin-settings-notice {
   color: var(--astra-product-muted);
@@ -148,33 +196,108 @@
   line-height: 1.5;
 }
 
+.macos-ai-app .plugin-settings-state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-weight: 500;
+}
+
+.macos-ai-app .plugin-settings-state::before {
+  content: '';
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 6px;
+  align-self: center;
+}
+
 .macos-ai-app .plugin-settings-state[data-tone='enabled'] {
-  color: var(--astra-brand-text);
+  color: light-dark(#25754a, #71c996);
 }
 
 .macos-ai-app .plugin-settings-state[data-tone='warning'] {
   color: var(--astra-danger-text);
 }
 
+.macos-ai-app .plugin-settings-detail {
+  flex: 1 1 0;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  padding: var(--astra-space-16, 16px);
+}
+
+.macos-ai-app .plugin-settings-detail:has(> .official-network-settings-frame) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.macos-ai-app .plugin-settings-content > .skills-inline-error {
+  flex: 0 0 auto;
+  margin: var(--astra-space-8, 8px) var(--astra-space-16, 16px);
+}
+
 .macos-ai-app .plugin-settings-notice {
   border: 1px solid var(--astra-product-line-soft);
   background: var(--astra-product-panel-muted);
   border-radius: var(--astra-radius-control);
-  padding: 12px;
+  padding: 14px;
+  overflow-wrap: anywhere;
 }
 
-@media (max-width: 760px) {
+@container (width < 760px) {
   .macos-ai-app .plugin-settings-layout {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .macos-ai-app .plugin-settings-list {
-    padding-inline-end: 0;
+    padding: var(--astra-space-8, 8px);
+    gap: 4px;
+    border-inline-end: 0;
+    border-block-end: var(--workspace-edge, 1px solid var(--astra-product-line-soft));
   }
 
-  .macos-ai-app .plugin-settings-content {
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--astra-product-line-soft);
-    padding-inline-start: 0;
+  .macos-ai-app .plugin-settings-items {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
   }
+
+  .macos-ai-app .plugin-settings-items > .astra-source-list-row {
+    flex: 0 0 clamp(180px, 42cqw, 240px);
+  }
+}
+
+@media (max-height: 620px) {
+  .macos-ai-app .plugin-settings-content {
+    overflow-y: auto;
+  }
+
+  .macos-ai-app .plugin-settings-detail {
+    min-block-size: 300px;
+  }
+}
+
+.macos-ai-app .plugin-settings-empty-detail {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+}
+.macos-ai-app .plugin-settings-empty {
+  display: grid;
+  place-items: center;
+  min-inline-size: 0;
+  min-block-size: 100%;
+  padding: var(--astra-space-16, 16px);
+  box-sizing: border-box;
+  color: var(--astra-product-muted);
+  text-align: center;
+}
+.macos-ai-app .plugin-settings-empty .tl-empty-description {
+  color: var(--astra-product-muted);
+  overflow-wrap: anywhere;
+  font-size: var(--astra-text-ui);
 }

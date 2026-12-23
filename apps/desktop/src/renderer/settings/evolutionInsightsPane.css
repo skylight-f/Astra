@@ -353,3 +353,180 @@
 .evolution-verification[data-state='ineffective'] {
   background: rgba(220, 53, 69, 0.1);
 }
+
+/* 事件明细复用自进化原有面板，统计入口与独立过滤操作均可键盘访问。 */
+.evolution-event-stat-link {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  display: grid;
+  text-align: start;
+  gap: 4px;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.evolution-event-stat-link small {
+  color: var(--agentdesk-accent-strong);
+  opacity: 1;
+}
+.evolution-event-stat-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.evolution-event-stat-breakdown button {
+  border: 1px solid var(--astra-control-border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  padding: 3px 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.evolution-event-stat-link:hover,
+.evolution-event-stat-breakdown button:hover,
+.evolution-event-name:hover {
+  background: var(--astra-interaction-hover);
+}
+.evolution-event-stat-link:focus-visible,
+.evolution-event-stat-breakdown button:focus-visible,
+.evolution-event-name:focus-visible {
+  outline: 2px solid var(--agentdesk-accent);
+  outline-offset: 2px;
+}
+.evolution-event-explorer .settings-page-title {
+  margin-block-start: 8px;
+}
+.evolution-event-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px;
+}
+.evolution-event-filters label {
+  display: grid;
+  min-inline-size: 0;
+  gap: 5px;
+  color: var(--astra-product-muted);
+  font-size: 12px;
+}
+.evolution-event-filters label > .astra-select {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.evolution-event-dates,
+.evolution-event-search {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.evolution-event-dates > label,
+.evolution-event-search input {
+  flex: 1 1 160px;
+  min-inline-size: 0;
+}
+.evolution-event-filters input {
+  border: 1px solid var(--astra-control-border);
+  border-radius: 6px;
+  background: var(--agentdesk-control);
+  color: var(--astra-product-text);
+  min-block-size: 32px;
+  min-inline-size: 0;
+  padding-inline: 8px;
+  font: inherit;
+}
+.evolution-event-scope,
+.evolution-event-results small,
+.evolution-event-detail dt {
+  color: var(--astra-product-muted);
+  font-size: 12px;
+}
+.evolution-event-results {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.evolution-event-table-wrap {
+  overflow-x: auto;
+  min-inline-size: 0;
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+}
+.evolution-event-table {
+  inline-size: 100%;
+  min-inline-size: 430px;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 12px;
+}
+.evolution-event-table th,
+.evolution-event-table td {
+  text-align: start;
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+.evolution-event-table th,
+.evolution-event-table tr + tr {
+  border-top: 1px solid var(--astra-card-border);
+}
+.evolution-event-table thead {
+  background: var(--astra-product-panel-muted);
+}
+.evolution-event-table tr[data-selected='true'] {
+  background: var(--astra-interaction-hover);
+}
+.evolution-event-table td small {
+  display: block;
+  margin-block-start: 3px;
+}
+.evolution-event-table td:first-child {
+  white-space: nowrap;
+}
+.evolution-event-name {
+  display: grid;
+  gap: 2px;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  padding: 4px;
+}
+.evolution-event-severity[data-level='error'],
+.evolution-event-severity[data-level='critical'] {
+  color: var(--astra-status-danger-text, light-dark(#ad2929, #ffaaaa));
+}
+.evolution-event-severity[data-level='warning'] {
+  color: var(--astra-status-warning-text, light-dark(#8a530d, #f2bc70));
+}
+.evolution-event-detail {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--astra-card-border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.evolution-event-detail dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+.evolution-event-detail dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.evolution-event-paging {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.evolution-event-paging > small {
+  margin-inline-end: auto;
+}

@@ -1,6 +1,6 @@
 /** 工具页面唯一的宿主适配面：只导出控件、契约和现有客户端能力。 */
 export { MotionPresence } from '../ui/MotionPresence.js';
-export { WorkspaceHeaderTabs, useWorkspaceTab } from '../features/workspace/WorkspaceHeaderTabs.js';
+export { WorkspaceHeaderActions, WorkspaceHeaderTabs, useWorkspaceTab } from '../features/workspace/WorkspaceHeaderTabs.js';
 /** 工具页通过宿主识别内部临时工作区，沿用共享标识而不直接依赖系统包。 */
 export { temporaryWorkspaceId } from '@astra/shared';
 /** 自动化工具页通过宿主复用执行日校验和按规则时区转换时间的共享函数。 */
@@ -12,6 +12,11 @@ export { formatVisibleApplicationError, VisibleApplicationError, reportApplicati
 export { type CodexTaskPushModelCapability } from '../session/sessionTypes.js';
 export { type DashboardClient, type ProjectRecord } from '../apiClient.js';
 export { Button } from '../ui/Button.js';
+export { SourceListRow } from '../ui/SourceListRow.js';
+export { PaneSeparator } from '../ui/PaneSeparator.js';
+export { registerAutomationDraftGuard } from '../features/workspace/automationDraftGuard.js';
+/** 设置工具沿用计划等真实工作区的统一空态控件。 */
+export { Empty as WorkspaceEmptyState } from '@skylight-f/tl-design';
 /** 工具页行为埋点通过宿主统一出口上报。 */
 export { trackEvolutionEvent } from '../features/evolution/evolutionTelemetry.js';
 export { FormDialog } from '../ui/FormDialog.js';

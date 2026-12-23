@@ -11,6 +11,10 @@ import type {
   ZentaoInstanceVerifyResult,
   ZentaoPlanItemsRequest,
   ZentaoPlanItemsResult,
+  ZentaoLinkKind,
+  ZentaoSourceEditSnapshot,
+  ZentaoSourceEditRequest,
+  ZentaoSourceEditResult,
   ZentaoRemoteKind,
   ZentaoStoryDetail,
   ZentaoTaskSyncRequest,
@@ -106,6 +110,9 @@ export interface IntegrationApiClient {
   loadZentaoMyItems: (instanceId: string, input: { kind?: ZentaoRemoteKind; query?: string; offset?: number; limit?: number }) => Promise<ZentaoRemoteListResult>;
   loadZentaoItem: (instanceId: string, kind: ZentaoRemoteKind, objectId: string) => Promise<ZentaoRemoteItemDetail>;
   loadZentaoStory: (instanceId: string, objectId: string) => Promise<ZentaoStoryDetail>;
+  /** 读取可验证的原单可编辑字段，不使用本机镜像内容作为提交基准。 */
+  loadZentaoSourceEdit: (instanceId: string, kind: ZentaoLinkKind, objectId: string, signal?: AbortSignal) => Promise<ZentaoSourceEditSnapshot>;
+  editZentaoSource: (instanceId: string, kind: ZentaoLinkKind, objectId: string, input: ZentaoSourceEditRequest) => Promise<ZentaoSourceEditResult>;
   syncTaskToZentao: (instanceId: string, input: ZentaoTaskSyncRequest) => Promise<ZentaoTaskSyncResult>;
   /** 从表单直建禅道任务；requestId 是本次提交的稳定去重身份。 */
   createZentaoTask: (instanceId: string, input: ZentaoTaskCreateRequest, requestId: string) => Promise<ZentaoTaskCreateResult>;
@@ -278,11 +285,11 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
   };
 
   /** 读取时发现认证失效也通知所有入口重新核对服务端状态。 */
-  async function zentaoRead<T>(path: string): Promise<T> {
+  async function zentaoRead<T>(path: string, signal?: AbortSignal): Promise<T> {
     try {
-      return await transport.request<T>(path);
+      return await transport.request<T>(path, { signal });
     } catch (error) {
-      if (typeof window !== 'undefined') window.dispatchEvent(new Event(zentaoInstancesChangedEvent));
+      if (!signal?.aborted && typeof window !== 'undefined') window.dispatchEvent(new Event(zentaoInstancesChangedEvent));
       throw error;
     }
   }
@@ -412,6 +419,13 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
     },
     loadZentaoItem: (instanceId, kind, objectId) => zentaoRead(`${zentaoInstancePath(instanceId)}/items/${encodeURIComponent(kind)}/${encodeURIComponent(objectId)}`),
     loadZentaoStory: (instanceId, objectId) => zentaoRead(`${zentaoInstancePath(instanceId)}/stories/${encodeURIComponent(objectId)}`),
+    loadZentaoSourceEdit: (instanceId, kind, objectId, signal) => zentaoRead<ZentaoSourceEditSnapshot>(`${zentaoInstancePath(instanceId)}/plan-items/${encodeURIComponent(kind)}/${encodeURIComponent(objectId)}/edit`, signal),
+    editZentaoSource: (instanceId, kind, objectId, input) => {
+      if (input.kind !== kind || input.objectId !== objectId) return Promise.reject(new AstraApiError({ status: 400, error: 'ASTRA_ZENTAO_SOURCE_EDIT_INPUT_INVALID', message: '源事项编号或类型不匹配。' }));
+      // 同一真实账号、事项和确认修订的未知回执保留原 Envelope；不同正文不得占用该身份。
+      const key = 'zentao:source_edit:' + JSON.stringify([instanceId, kind, objectId, input.expectedRevision]);
+      return zentaoCommand(instanceId, integrationClientCommandTypes.zentaoSourceEdit, 'source_edit', 'POST', `/plan-items/${encodeURIComponent(kind)}/${encodeURIComponent(objectId)}/edit`, input, key) as Promise<ZentaoSourceEditResult>;
+    },
     syncTaskToZentao: (instanceId, input) => zentaoCommand(instanceId, integrationClientCommandTypes.zentaoTaskSync, 'task_sync', 'POST', '/sync-task', input) as ReturnType<IntegrationApiClient['syncTaskToZentao']>,
     createZentaoTask: (instanceId, input, requestId) =>
       zentaoCommand(instanceId, integrationClientCommandTypes.zentaoTaskCreate, 'task_create', 'POST', '/create-task', input, `zentao:${instanceId}:task_create:${requestId}`) as ReturnType<IntegrationApiClient['createZentaoTask']>,

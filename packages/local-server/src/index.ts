@@ -181,6 +181,7 @@ import { IntegrationCommandApplication } from './integrationCommandApplication.j
 import { migrateLegacyCodexThreads } from './legacyCodexThreadMigration.js';
 import { configureManagedDingTalkCli } from './dingTalkCalendarSource.js';
 import { registerDwsCliRoutes } from './dwsCliRoutes.js';
+import { registerDouyinCliRoutes } from './douyinCliRoutes.js';
 import { registerLocalServerPlatformRoutes } from './localServerPlatformRoutes.js';
 import { registerMessageAssistantRoutes } from './messageAssistantRoutes.js';
 import { registerPersonalScheduleRoutes } from './personalScheduleRoutes.js';
@@ -4320,6 +4321,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     canWrite: () => executionHostMutationFence.state() === 'open' && db.storageHealthSnapshot().writesAllowed,
     commit: (operation) => db.durableTransactionSync(operation),
     notify: () => publishRealtimeEvent('evolution.updated', {}),
+    projectExists: (id) => Boolean(projects.getById(id)),
     createTask: platformRoutes.createEvolutionTask,
     generateAiAnalysis: platformRoutes.generateEvolutionAnalysis,
     applyMemory: (input) => {
@@ -4343,6 +4345,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     },
   });
   registerDwsCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume });
+  registerDouyinCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume });
   const unsubscribeCodexRpcRetries = codexAppServerManager.subscribeRpcRetries((progress) => {
     publishRealtimeEvent('codex.rpc.retrying', { ...progress });
   });

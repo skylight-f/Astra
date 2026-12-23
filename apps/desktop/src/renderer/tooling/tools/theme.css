@@ -118,6 +118,13 @@
   overflow-y: auto;
 }
 
+/* 自动化双栏由外层工作区统一提供窗框；内部不重复描边和圆角。 */
+.macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace > .project-tools-layout > .project-main-content > .automations-workspace:has(> .automation-list-pane) {
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+}
+
 .macos-ai-app.astra-shell.project-navigation-rail-shell > .ai-workspace > .project-tools-layout > .project-main-content > .workspace-view.extensions-workspace {
   box-sizing: border-box;
   display: grid;

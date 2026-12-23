@@ -25,9 +25,24 @@ const zentaoMyWorkCacheMs = 30_000;
 export type ZentaoPersonalRelation = 'assignedTo' | 'openedBy' | 'reviewedBy' | 'closedBy' | 'resolvedBy' | 'myInvolved';
 export type ZentaoMyWorkPage = { page: number; pageSize: number; relation?: ZentaoPersonalRelation };
 
+/** 凭据身份只在服务器内用于绑定编辑快照，不返回账号或地址摘要原文给 UI。 */
+export function zentaoCredentialIdentity(instance: ZentaoInstanceRecord): string {
+  return JSON.stringify([instance.id, instance.host, instance.basePath, instance.account, instance.updatedAt, instance.passwordConfigured]);
+}
+
+export interface ZentaoCredentialRequest {
+  path: string;
+  method?: 'GET' | 'POST' | 'PUT';
+  body?: Record<string, unknown>;
+  expectedIdentity?: string;
+  retryAuth?: boolean;
+}
+
 export interface ZentaoCredentialService {
   list(): Promise<ZentaoInstanceRecord[]>;
   get(id: string): Promise<ZentaoInstanceRecord | undefined>;
+  /** 仅服务器内部用于绑定原单确认，包含当前凭据代次。 */
+  sourceEditIdentity?(instance: ZentaoInstanceRecord): string;
   create(input: SaveZentaoInstanceRequest): Promise<ZentaoInstanceRecord>;
   createWithId(id: string, input: SaveZentaoInstanceRequest): Promise<ZentaoInstanceRecord>;
   update(id: string, input: SaveZentaoInstanceRequest): Promise<ZentaoInstanceRecord>;
@@ -37,7 +52,7 @@ export interface ZentaoCredentialService {
   revealPassword(id: string): Promise<string | null>;
   verify(id: string): Promise<ZentaoInstanceVerifyResult>;
   /** 仅供本机禅道同步服务使用；密码和令牌不会离开此服务。 */
-  request(id: string, input: { path: string; method?: 'GET' | 'POST' | 'PUT'; body?: Record<string, unknown> }): Promise<{ status: number; payload: unknown }>;
+  request(id: string, input: ZentaoCredentialRequest): Promise<{ status: number; payload: unknown }>;
   /** 读取当前账号“我的地盘”列表；禅道此接口使用 Web 会话 Cookie。 */
   requestMyWork(id: string, kind: ZentaoLinkKind, pagination?: ZentaoMyWorkPage): Promise<{ status: number; payload: unknown }>;
 }
@@ -162,6 +177,7 @@ export function createZentaoCredentialService(options: { settings: SettingReposi
     try {
       const response = await fetcher(`${zentaoInstanceApiBase(instance)}/tokens`, {
         method: 'POST',
+        redirect: 'error',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ account, password }),
         signal: controller.signal,
@@ -222,18 +238,25 @@ export function createZentaoCredentialService(options: { settings: SettingReposi
     return token;
   }
 
+  const sourceEditIdentity = (instance: ZentaoInstanceRecord): string => JSON.stringify([zentaoCredentialIdentity(instance), generations.get(instance.id) ?? 0]);
+
   /** 所有禅道请求共用内存令牌，认证过期时刷新并最多重发一次。 */
-  async function withToken(id: string, send: (instance: ZentaoInstanceRecord, token: string) => Promise<ZentaoCredentialResponse>): Promise<ZentaoCredentialResponse> {
+  async function withToken(
+    id: string,
+    send: (instance: ZentaoInstanceRecord, token: string) => Promise<ZentaoCredentialResponse>,
+    guard: Pick<ZentaoCredentialRequest, 'expectedIdentity' | 'retryAuth'> = {},
+  ): Promise<ZentaoCredentialResponse> {
     /** 捕获当前凭据代次，异步请求不能恢复旧登录。 */
     const generation = generations.get(id) ?? 0;
     const instance = await requireInstance(id);
+    if (guard.expectedIdentity !== undefined && sourceEditIdentity(instance) !== guard.expectedIdentity) throw serviceError('ASTRA_ZENTAO_CREDENTIALS_CHANGED', '禅道凭据已变更，请重新读取。', 409);
     if (!instance.account) throw serviceError('ASTRA_ZENTAO_ACCOUNT_MISSING', '请先为禅道实例配置账号。', 400);
     if (!instance.passwordConfigured) throw serviceError('ASTRA_ZENTAO_PASSWORD_MISSING', '请先为禅道实例保存密码。', 401);
     /** 保留本次实际发送的令牌，较晚返回的失败不能撤销后来换取的令牌。 */
     let token = await requireToken(id, generation);
 
     let result = await send(instance, token);
-    if (result.status === 401 || result.status === 403) {
+    if (guard.retryAuth !== false && (result.status === 401 || result.status === 403)) {
       token = await requireToken(id, generation, token);
       result = await send(instance, token);
     }
@@ -279,33 +302,38 @@ export function createZentaoCredentialService(options: { settings: SettingReposi
   }
 
   /** REST 读写共用登录，写入成功后立即撤销列表复用。 */
-  async function request(id: string, input: { path: string; method?: 'GET' | 'POST' | 'PUT'; body?: Record<string, unknown> }): Promise<ZentaoCredentialResponse> {
+  async function request(id: string, input: ZentaoCredentialRequest): Promise<ZentaoCredentialResponse> {
     if (!input.path.startsWith('/') || input.path.includes('://')) throw serviceError('ASTRA_ZENTAO_PATH_INVALID', '禅道接口路径无效。', 400);
     /** 保留远端写入状态，成功后使任务归属和状态的后续读取重新访问禅道。 */
-    const result = await withToken(id, async (instance, token) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), zentaoVerifyTimeoutMs * 2);
-      try {
-        const response = await fetcher(`${zentaoInstanceApiBase(instance)}${input.path}`, {
-          method: input.method ?? 'GET',
-          headers: {
-            Accept: 'application/json',
-            // 禅道 RESTful API v1 约定使用 Token 头；Authorization Bearer 会导致业务接口返回 401。
-            Token: token,
-            ...(input.body ? { 'Content-Type': 'application/json' } : {}),
-          },
-          ...(input.body ? { body: JSON.stringify(input.body) } : {}),
-          signal: controller.signal,
-        });
-        return { status: response.status, payload: await readResponsePayload(response) };
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') throw serviceError('ASTRA_ZENTAO_TIMEOUT', '连接禅道实例超时，请检查地址与网络。', 504);
-        if (error && typeof error === 'object' && 'statusCode' in error) throw error;
-        throw serviceError('ASTRA_ZENTAO_NETWORK_FAILED', '无法连接禅道实例，请检查地址与网络。', 502);
-      } finally {
-        clearTimeout(timer);
-      }
-    });
+    const result = await withToken(
+      id,
+      async (instance, token) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), zentaoVerifyTimeoutMs * 2);
+        try {
+          const response = await fetcher(`${zentaoInstanceApiBase(instance)}${input.path}`, {
+            method: input.method ?? 'GET',
+            ...(input.expectedIdentity !== undefined ? { redirect: 'error' as const } : {}),
+            headers: {
+              Accept: 'application/json',
+              // 禅道 RESTful API v1 约定使用 Token 头；Authorization Bearer 会导致业务接口返回 401。
+              Token: token,
+              ...(input.body ? { 'Content-Type': 'application/json' } : {}),
+            },
+            ...(input.body ? { body: JSON.stringify(input.body) } : {}),
+            signal: controller.signal,
+          });
+          return { status: response.status, payload: await readResponsePayload(response) };
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw serviceError('ASTRA_ZENTAO_TIMEOUT', '连接禅道实例超时，请检查地址与网络。', 504);
+          if (error && typeof error === 'object' && 'statusCode' in error) throw error;
+          throw serviceError('ASTRA_ZENTAO_NETWORK_FAILED', '无法连接禅道实例，请检查地址与网络。', 502);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      input,
+    );
     if (input.method && input.method !== 'GET' && result.status >= 200 && result.status < 300) invalidateMyWork(id);
     return result;
   }
@@ -370,6 +398,7 @@ export function createZentaoCredentialService(options: { settings: SettingReposi
   }
 
   return {
+    sourceEditIdentity,
     async list() {
       // 每个宿主首次读取时验证已保存凭据，之后复用运行期结果。
       await Promise.all(

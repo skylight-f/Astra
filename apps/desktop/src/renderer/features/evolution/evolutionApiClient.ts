@@ -1,10 +1,10 @@
 import type { InputSuggestionModelOption } from '@astra/shared';
 import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
-import type { EvolutionCluster, EvolutionClusterStatus, EvolutionEventDraft, EvolutionEventRecord, EvolutionOverview, EvolutionProposal, EvolutionProposalStatus, EvolutionSettings } from './evolutionContracts.js';
+import type { EvolutionCluster, EvolutionClusterStatus, EvolutionEventDraft, EvolutionEventQuery, EvolutionEventPage, EvolutionOverview, EvolutionProposal, EvolutionProposalStatus, EvolutionSettings } from './evolutionContracts.js';
 
 export interface EvolutionApiClient {
   loadOverview(proposalOffset?: number): Promise<EvolutionOverview>;
-  loadEvents(kind?: string, limit?: number): Promise<EvolutionEventRecord[]>;
+  loadEvents(filters?: EvolutionEventQuery, signal?: AbortSignal): Promise<EvolutionEventPage>;
   recordEvents(events: EvolutionEventDraft[]): Promise<{ accepted: number }>;
   analyze(): Promise<{ outcome: { eventsExamined: number; clustersUpdated: number; proposalsCreated: number }; overview: EvolutionOverview }>;
   updateProposal(id: string, expectedRevision: number, status: EvolutionProposalStatus, note?: string | null): Promise<EvolutionProposal>;
@@ -25,11 +25,13 @@ export interface EvolutionApiClient {
 export function createEvolutionApiClient(transport: LocalApiTransport): EvolutionApiClient {
   return {
     loadOverview: (proposalOffset = 0) => transport.request<EvolutionOverview>(`/api/evolution/overview${proposalOffset > 0 ? `?proposalOffset=${encodeURIComponent(String(proposalOffset))}` : ''}`),
-    loadEvents: async (kind, limit) => {
+    loadEvents: (filters = {}, signal) => {
       const query = new URLSearchParams();
-      if (kind) query.set('kind', kind);
-      if (limit) query.set('limit', String(limit));
-      return (await transport.request<{ items: EvolutionEventRecord[] }>(`/api/evolution/events${query.size ? `?${query.toString()}` : ''}`)).items;
+      for (const key of ['kind', 'from', 'to', 'source', 'severity', 'q', 'projectId', 'cursor', 'limit'] as const) {
+        const value = filters[key];
+        if (value !== undefined && value !== '') query.set(key, String(value));
+      }
+      return transport.request<EvolutionEventPage>(`/api/evolution/events${query.size ? `?${query.toString()}` : ''}`, { signal });
     },
     recordEvents: (events) => transport.request<{ accepted: number }>('/api/evolution/events', jsonRequest('POST', { events })),
     analyze: () => transport.request('/api/evolution/analyze', jsonRequest('POST', {})),

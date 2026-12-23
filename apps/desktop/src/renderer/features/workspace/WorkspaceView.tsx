@@ -16,7 +16,6 @@ import { astraDistribution, astraReleaseBaseUrl, toolPages } from '../../tooling
 import { compareConversationWorkStartedDesc, describeUserFacingError, faultReportContext, isManagedWorkspaceId, temporaryWorkspaceId, type CommandRun } from '@astra/shared';
 import { MotionPresence } from '../../ui/MotionPresence.js';
 import { SettingsSaveStatus, useSettingsAutosave, type SettingsSaveState } from '../../settings/useSettingsAutosave.js';
-import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
 import type { UpdateAppShellSettingsRequest } from '../settings/settingsContracts.js';
 import type { ProjectSourceContentMatch, SidebarConversationFilters } from '@astra/shared';
@@ -2535,10 +2534,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                               aria-selected={settingsCategory === id}
                               tabIndex={settingsNavigationTabStop === id ? 0 : -1}
                               data-inline-rail-item="true"
-                              onClick={() => {
-                                trackEvolutionEvent('settings.open', { category: id });
-                                setSettingsCategory(id);
-                              }}
+                              onClick={() => setSettingsCategory(id)}
                             >
                               <SectionIcon className="settings-section-icon" weight="regular" aria-hidden="true" />
                               <span className="settings-section-label">{label}</span>
@@ -2580,6 +2576,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           client={props.nativeConversationClient ?? null}
                           language={appShellSettings.appLanguage}
                           refreshRevision={codexUsageRevision}
+                          providerId={props.shellNavigation?.usageProviderId}
+                          onProviderChange={props.shellNavigation?.onUsageProviderChange}
                           taskClient={props.nativeConversationClient?.tasks ?? null}
                           projects={orderedProjects.map((project) => ({ id: project.id, name: project.name }))}
                         />

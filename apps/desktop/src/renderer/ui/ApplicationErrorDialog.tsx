@@ -261,7 +261,8 @@ export function reportApplicationError(error: unknown, options: ApplicationError
   const explanation = describeUserFacingError(error, language);
   /** 网络异常直接使用非模态提示；原有结果未知状态优先于离线文案。 */
   const networkIssue = userFacingNetworkIssue(error, globalThis.navigator?.onLine === false);
-  trackEvolutionUiError({ code, operation, title: options.title ?? null, category: networkIssue ? 'network' : 'ui' });
+  // 打开旧错误的详情不等于重新发生一次错误。
+  if (!options.showDetails) trackEvolutionUiError({ code, operation, category: networkIssue ? 'network' : 'ui' });
   /** 同一说明用于原处反馈和调用方返回值。 */
   const summary = networkIssue === 'offline' && !explanation.outcomeUnconfirmed ? offlineNetworkNotice(language) : (options.summary ?? explanation.message);
   const message = errorMessage(error, language).replace(/\s+/gu, ' ').trim() || copy.unknown;

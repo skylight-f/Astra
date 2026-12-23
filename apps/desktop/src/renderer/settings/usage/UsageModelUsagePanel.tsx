@@ -1,65 +1,70 @@
 import { useMemo, useState } from 'react';
-import type { CodexLocalUsageGroup, UsageProviderHistory } from '@astra/shared';
+import type { CodexLocalUsageGroup, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
 import { CpuIcon as Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { assignModelColorSlots } from './usageChartModel.js';
 import { addLocalDays, formatOutputRate, formatPercent, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
 
-type ModelPeriod = 'today' | '7d' | '30d' | 'all';
+type ModelPeriod = '24h' | 'today' | '7d' | '30d' | 'all';
 
-const periodOrder: ModelPeriod[] = ['today', '7d', '30d', 'all'];
+const periodOrder: ModelPeriod[] = ['24h', 'today', '7d', '30d', 'all'];
 
 /** 模型用量表沿用 AgentDesk：周期切换、搜索、相对用量条和完整 Token/费用列。 */
-export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; lifetimeGroups?: CodexLocalUsageGroup[]; providerName?: string; language: UsageLanguage }) {
+export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; lifetimeGroups?: CodexLocalUsageGroup[]; last24h?: UsageProviderAnalytics['local']['last24h']; providerName?: string; language: UsageLanguage }) {
   const { language } = props;
   const zh = language === 'zh-CN';
-  const [period, setPeriod] = useState<ModelPeriod>('today');
+  const [requestedPeriod, setPeriod] = useState<ModelPeriod>('today');
+  const period = requestedPeriod === '24h' && !props.last24h ? 'today' : requestedPeriod;
+  const complete = period !== '24h' || props.last24h?.complete !== false;
   const [query, setQuery] = useState('');
   const today = new Date();
   const todayKey = localDateKey(today);
   const periodStart = period === 'today' ? todayKey : period === '7d' ? localDateKey(addLocalDays(today, -6)) : period === '30d' ? localDateKey(addLocalDays(today, -29)) : null;
-  const periodLabel = (option: ModelPeriod) => (option === 'today' ? (zh ? '今日' : 'Today') : option === '7d' ? (zh ? '7天' : '7d') : option === '30d' ? (zh ? '30天' : '30d') : zh ? '累计' : 'All');
+  const periodLabel = (option: ModelPeriod) =>
+    option === '24h' ? (zh ? '24小时' : '24h') : option === 'today' ? (zh ? '今日' : 'Today') : option === '7d' ? (zh ? '7天' : '7d') : option === '30d' ? (zh ? '30天' : '30d') : zh ? '累计' : 'All';
 
   const rows = useMemo(() => {
-    const speedByLabel = new Map((props.lifetimeGroups ?? []).map((group) => [group.label, group.outputTokensPerSecond]));
     const sourceGroups =
-      period === 'all' && props.lifetimeGroups?.length
-        ? props.lifetimeGroups
-        : (props.history?.byModel ?? []).flatMap<CodexLocalUsageGroup>((model) => {
-            const days = model.days.filter((day) => (period === 'today' ? day.date === todayKey : periodStart ? day.date >= periodStart : true));
-            if (days.length === 0) return [];
-            const totals = sumUsageDays(days);
-            if (totals.totalTokens <= 0 && totals.turnCount <= 0) return [];
-            return [{ id: model.id, label: model.label || model.id || (zh ? '未记录模型' : 'Unrecorded model'), deleted: false, ...totals }];
-          });
-    const normalized = sourceGroups.map((row) => ({
-      ...row,
-      outputTokensPerSecond: row.outputTokensPerSecond ?? speedByLabel.get(row.label) ?? null,
-    }));
+      period === '24h'
+        ? (props.last24h?.byModel ?? [])
+        : period === 'all' && props.lifetimeGroups
+          ? props.lifetimeGroups
+          : (props.history?.byModel ?? []).flatMap<CodexLocalUsageGroup>((model) => {
+              const days = model.days.filter((day) => (period === 'today' ? day.date === todayKey : periodStart ? day.date >= periodStart && day.date <= todayKey : day.date <= todayKey));
+              if (days.length === 0) return [];
+              // 单日已有实测时长加权值；跨日缺少权重，不用累计速率或日速率算术平均代替。
+              const totals = days.length === 1 ? days[0]! : sumUsageDays(days);
+              if (totals.totalTokens <= 0 && totals.turnCount <= 0) return [];
+              return [{ id: model.id, label: model.label || model.id || (zh ? '未记录模型' : 'Unrecorded model'), deleted: false, ...totals }];
+            });
     const needle = query.trim().toLowerCase();
-    const filtered = needle ? normalized.filter((row) => row.label.toLowerCase().includes(needle) || (props.providerName ?? '').toLowerCase().includes(needle)) : normalized;
+    const filtered = needle ? sourceGroups.filter((row) => row.label.toLowerCase().includes(needle) || (props.providerName ?? '').toLowerCase().includes(needle)) : [...sourceGroups];
     return filtered.sort((left, right) => right.totalTokens - left.totalTokens || left.label.localeCompare(right.label));
-  }, [period, periodStart, props.history, props.lifetimeGroups, props.providerName, query, todayKey, zh]);
+  }, [period, periodStart, props.history, props.lifetimeGroups, props.last24h, props.providerName, query, todayKey, zh]);
 
   const colorSlots = useMemo(() => assignModelColorSlots(rows.map((row) => row.id)), [rows]);
   const maximum = rows[0]?.totalTokens || 1;
   const emptyText =
-    period === 'today'
+    period === '24h'
       ? zh
-        ? '今天暂时还没有模型使用数据'
-        : 'No model usage yet today'
-      : period === '7d'
+        ? '最近 24 小时暂无模型使用数据'
+        : 'No model usage in the last 24 hours'
+      : period === 'today'
         ? zh
-          ? '最近 7 天暂无模型使用数据'
-          : 'No model usage in the last 7 days'
-        : period === '30d'
+          ? '今天暂时还没有模型使用数据'
+          : 'No model usage yet today'
+        : period === '7d'
           ? zh
-            ? '最近 30 天暂无模型使用数据'
-            : 'No model usage in the last 30 days'
-          : zh
-            ? '暂无模型使用数据'
-            : 'No model usage data';
+            ? '最近 7 天暂无模型使用数据'
+            : 'No model usage in the last 7 days'
+          : period === '30d'
+            ? zh
+              ? '最近 30 天暂无模型使用数据'
+              : 'No model usage in the last 30 days'
+            : zh
+              ? '暂无模型使用数据'
+              : 'No model usage data';
 
   return (
     <section className="astra-usage-card astra-usage-model-usage-card" aria-label={zh ? '模型用量' : 'Model usage'}>
@@ -80,15 +85,22 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
           </label>
           <small>{zh ? `${rows.length} 个模型` : `${rows.length} models`}</small>
           <span className="astra-usage-metric-control" role="group" aria-label={zh ? '模型统计周期' : 'Model usage period'}>
-            {periodOrder.map((option) => (
-              <button className="astra-usage-segmented-button" key={option} type="button" aria-pressed={period === option} onClick={() => setPeriod(option)}>
-                {periodLabel(option)}
-              </button>
-            ))}
+            {periodOrder
+              .filter((option) => option !== '24h' || props.last24h !== undefined)
+              .map((option) => (
+                <button className="astra-usage-segmented-button" key={option} type="button" aria-pressed={period === option} onClick={() => setPeriod(option)}>
+                  {periodLabel(option)}
+                </button>
+              ))}
           </span>
         </div>
       </header>
 
+      {!complete ? (
+        <p className="astra-usage-state" role="status">
+          {zh ? '统计不完整：消耗及已计价费用为已记录下限（≥），吞吐与缓存率仅反映已有样本。' : 'Incomplete records: usage and priced costs are known lower bounds (≥); throughput and cache rate cover recorded samples only.'}
+        </p>
+      ) : null}
       <div className="astra-usage-model-usage-scroll">
         <div className="astra-usage-model-usage-table">
           <div className="astra-usage-model-usage-row is-header" aria-hidden="true">
@@ -111,7 +123,9 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
             <span>{zh ? '费用' : 'Cost'}</span>
           </div>
           {rows.length === 0 ? (
-            <p className="astra-usage-state astra-usage-model-usage-empty">{query.trim() ? (zh ? '无匹配结果' : 'No matches') : emptyText}</p>
+            <p className="astra-usage-state astra-usage-model-usage-empty">
+              {query.trim() ? (zh ? '无匹配结果' : 'No matches') : !complete ? (zh ? '记录尚未补齐，无法确认当前用量。' : 'Records are incomplete; current usage cannot be confirmed.') : emptyText}
+            </p>
           ) : (
             rows.map((row) => {
               const split = usageTokenSplit(row);
@@ -129,14 +143,17 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
                     </span>
                   </span>
                   <span title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
-                    {row.outputTokensPerSecond === null ? '—' : formatOutputRate(row.outputTokensPerSecond, language).replace(' tok/s', '')}
+                    {row.outputTokensPerSecond == null || !Number.isFinite(row.outputTokensPerSecond) || row.outputTokensPerSecond < 0 ? '—' : formatOutputRate(row.outputTokensPerSecond, language).replace(' tok/s', '')}
                   </span>
-                  <span>{formatTokens(split.uncached, language)}</span>
-                  <span>{formatTokens(split.cached, language)}</span>
-                  <span>{formatTokens(split.output, language)}</span>
-                  <strong>{formatTokens(row.totalTokens, language)}</strong>
+                  <span>{formatTokens(split.uncached, language, complete)}</span>
+                  <span>{formatTokens(split.cached, language, complete)}</span>
+                  <span>{formatTokens(split.output, language, complete)}</span>
+                  <strong>{formatTokens(row.totalTokens, language, complete)}</strong>
                   <span>{row.cacheHitRate === null ? '—' : formatPercent(row.cacheHitRate, language)}</span>
-                  <span>{formatUsageCost(row, language)}</span>
+                  <span>
+                    {!complete && (row.costs?.length ?? (row.apiEquivalentUsd !== null ? 1 : 0)) > 0 && row.turnCount > 0 ? '≥ ' : ''}
+                    {formatUsageCost(row, language)}
+                  </span>
                 </div>
               );
             })

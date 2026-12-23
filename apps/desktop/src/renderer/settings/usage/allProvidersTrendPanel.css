@@ -1,0 +1,145 @@
+/* 全部供应商：紧凑的独立额度与按需展开的本机贡献。 */
+.macos-ai-app .astra-all-quota {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.macos-ai-app .astra-all-quota-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app .astra-all-quota-heading small,
+.macos-ai-app .astra-all-quota-extra small,
+.macos-ai-app .astra-all-contributions small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app .astra-all-bottleneck,
+.macos-ai-app .astra-all-quota-extra button,
+.macos-ai-app .astra-all-contribution-row {
+  min-inline-size: 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  cursor: pointer;
+  border: 1px solid var(--astra-usage-card-line);
+  border-radius: 6px;
+}
+.macos-ai-app .astra-all-bottleneck {
+  margin-inline-start: auto;
+  padding: 3px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-inline-size: 100%;
+}
+.macos-ai-app .astra-all-quota-slot {
+  position: relative;
+  min-inline-size: 0;
+}
+.macos-ai-app .astra-all-quota-slot > button {
+  inline-size: 100%;
+}
+.macos-ai-app .astra-all-quota-stale {
+  position: absolute;
+  inset-block-end: 5px;
+  inset-inline-end: 8px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--astra-usage-card-bg);
+  font-size: var(--astra-text-caption);
+  color: var(--astra-product-muted);
+  pointer-events: none;
+}
+.macos-ai-app .astra-all-quota-extra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.macos-ai-app .astra-all-quota-extra button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 3px 6px;
+  max-inline-size: 100%;
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app .astra-all-quota-extra strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.macos-ai-app .astra-all-quota-extra small { white-space: nowrap; }
+.macos-ai-app .astra-all-contributions {
+  min-inline-size: 0;
+  border: 1px solid var(--astra-usage-card-line);
+  border-radius: 8px;
+  background: var(--astra-usage-card-bg);
+  padding: 5px 8px;
+  font-size: var(--astra-text-caption);
+}
+.macos-ai-app .astra-all-contributions summary {
+  cursor: pointer;
+  padding: 2px 0;
+}
+.macos-ai-app .astra-all-contributions summary small { margin-inline-start: 8px; }
+.macos-ai-app .astra-all-contribution-content {
+  display: grid;
+  gap: 6px;
+  padding-block-start: 6px;
+}
+.macos-ai-app .astra-all-contribution-content > .astra-usage-metric-control {
+  justify-self: start;
+}
+.macos-ai-app .astra-all-contribution-list {
+  display: grid;
+  gap: 3px;
+  max-block-size: 205px;
+  overflow: auto;
+}
+.macos-ai-app .astra-all-contribution-row {
+  display: grid;
+  grid-template-columns: minmax(72px, .9fr) minmax(40px, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.macos-ai-app .astra-all-contribution-row > strong,
+.macos-ai-app .astra-all-contribution-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.macos-ai-app .astra-all-contribution-meter {
+  display: flex;
+  block-size: 4px;
+  border-radius: 3px;
+  background: var(--astra-usage-track);
+}
+.macos-ai-app .astra-all-contribution-meter i {
+  border-radius: 3px;
+  background: var(--astra-product-accent);
+}
+.macos-ai-app .astra-all-contribution-cost { text-align: end; }
+.macos-ai-app .astra-all-bottleneck:hover,
+.macos-ai-app .astra-all-quota-extra button:hover,
+.macos-ai-app .astra-all-contribution-row:hover {
+  border-color: var(--astra-product-accent);
+}
+.macos-ai-app .astra-all-bottleneck:focus-visible,
+.macos-ai-app .astra-all-quota-extra button:focus-visible,
+.macos-ai-app .astra-all-contribution-row:focus-visible,
+.macos-ai-app .astra-all-contributions summary:focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: -1px;
+}
+.macos-ai-app .astra-all-mtd small { color: var(--astra-product-muted); margin-inline-start: 3px; }
+@container usage-pane (max-width: 620px) {
+  .macos-ai-app .astra-all-contribution-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+  .macos-ai-app .astra-all-contribution-meter { display: none; }
+}

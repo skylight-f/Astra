@@ -106,6 +106,8 @@ export interface EvolutionProposal {
   updatedAt: string;
   reviewedAt: string | null;
   reviewNote: string | null;
+  implementedAt: string | null;
+  canMarkImplemented: boolean;
   verificationDueAt: string | null;
   verificationResult: Record<string, unknown> | null;
   appliedAction: EvolutionAppliedAction | null;
@@ -130,6 +132,8 @@ export interface EvolutionOverview {
   stats: EvolutionStats;
   clusters: EvolutionCluster[];
   proposals: EvolutionProposal[];
+  /** 旧后端无分页元数据时仍使用已有列表。 */
+  proposalPage?: { offset: number; limit: number; total: number };
   analysisRuns: EvolutionAnalysisRun[];
   captureEnabled: boolean;
 }

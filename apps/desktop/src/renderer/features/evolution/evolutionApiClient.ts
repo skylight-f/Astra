@@ -3,11 +3,12 @@ import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTra
 import type { EvolutionCluster, EvolutionClusterStatus, EvolutionEventDraft, EvolutionEventRecord, EvolutionOverview, EvolutionProposal, EvolutionProposalStatus, EvolutionSettings } from './evolutionContracts.js';
 
 export interface EvolutionApiClient {
-  loadOverview(): Promise<EvolutionOverview>;
+  loadOverview(proposalOffset?: number): Promise<EvolutionOverview>;
   loadEvents(kind?: string, limit?: number): Promise<EvolutionEventRecord[]>;
   recordEvents(events: EvolutionEventDraft[]): Promise<{ accepted: number }>;
   analyze(): Promise<{ outcome: { eventsExamined: number; clustersUpdated: number; proposalsCreated: number }; overview: EvolutionOverview }>;
   updateProposal(id: string, expectedRevision: number, status: EvolutionProposalStatus, note?: string | null): Promise<EvolutionProposal>;
+  markProposalImplemented(id: string, expectedRevision: number): Promise<EvolutionProposal>;
   applyProposalTask(id: string, expectedRevision: number, projectId: string): Promise<{ proposal: EvolutionProposal; task: { id: string; title: string; projectId: string } }>;
   applyProposalMemory(
     id: string,
@@ -23,7 +24,7 @@ export interface EvolutionApiClient {
 
 export function createEvolutionApiClient(transport: LocalApiTransport): EvolutionApiClient {
   return {
-    loadOverview: () => transport.request<EvolutionOverview>('/api/evolution/overview'),
+    loadOverview: (proposalOffset = 0) => transport.request<EvolutionOverview>(`/api/evolution/overview${proposalOffset > 0 ? `?proposalOffset=${encodeURIComponent(String(proposalOffset))}` : ''}`),
     loadEvents: async (kind, limit) => {
       const query = new URLSearchParams();
       if (kind) query.set('kind', kind);
@@ -34,6 +35,7 @@ export function createEvolutionApiClient(transport: LocalApiTransport): Evolutio
     analyze: () => transport.request('/api/evolution/analyze', jsonRequest('POST', {})),
     updateProposal: async (id, expectedRevision, status, note) =>
       (await transport.request<{ proposal: EvolutionProposal }>(`/api/evolution/proposals/${encodeURIComponent(id)}`, jsonRequest('PATCH', { expectedRevision, status, note: note ?? null }))).proposal,
+    markProposalImplemented: async (id, expectedRevision) => (await transport.request<{ proposal: EvolutionProposal }>(`/api/evolution/proposals/${encodeURIComponent(id)}/implement`, jsonRequest('POST', { expectedRevision }))).proposal,
     applyProposalTask: (id, expectedRevision, projectId) => transport.request(`/api/evolution/proposals/${encodeURIComponent(id)}/apply-task`, jsonRequest('POST', { expectedRevision, projectId })),
     applyProposalMemory: (id, expectedRevision, scopeKind, projectId) =>
       transport.request(`/api/evolution/proposals/${encodeURIComponent(id)}/apply-memory`, jsonRequest('POST', { expectedRevision, scopeKind, projectId: projectId ?? null })),

@@ -253,7 +253,7 @@ declare global {
       updateMenuBarUsageTray: (image: { dataUrl: string; darkDataUrl: string; tooltip: string }) => Promise<void>;
       onMenuBarUsageSettingsChanged: (listener: (settings: { language: 'zh-CN' | 'en-US'; appearance: 'light' | 'dark' | 'system' }) => void) => () => void;
       showMainWindowFromMenuBarUsage: () => Promise<{ shown: boolean }>;
-      openMenuBarUsageSettings: (category: 'usage' | 'runtime') => Promise<{ opened: boolean; category: 'usage' | 'runtime' }>;
+      openMenuBarUsageSettings: (category: 'usage' | 'runtime', providerId?: string) => Promise<{ opened: boolean; category: 'usage' | 'runtime' }>;
       /** 打开或唤回独立设置窗口。 */
       openSettings: () => Promise<{ opened: boolean }>;
       /** 只读取项目已有的 worktree，切换结果复用源码工作区身份。 */

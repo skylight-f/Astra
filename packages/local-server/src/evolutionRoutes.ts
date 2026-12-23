@@ -13,7 +13,7 @@ import {
   type RecordEvolutionEventInput,
   type SettingRepository,
 } from '@astra/storage';
-import { analyzeEvolution, type EvolutionAnalysisOutcome } from './evolutionAnalyzer.js';
+import { analyzeEvolution, captureEvolutionVerificationBaseline, type EvolutionAnalysisOutcome, type EvolutionCaptureContinuity } from './evolutionAnalyzer.js';
 import { evolutionSettingsKey, normalizeEvolutionSettings, type EvolutionSettings } from './evolutionSettings.js';
 
 export interface RegisterEvolutionRoutesOptions {
@@ -152,14 +152,32 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
   const { server, repository, settings, commit } = options;
   const now = options.now ?? (() => new Date());
   const readSettings = (): EvolutionSettings => normalizeEvolutionSettings(settings.getJson<unknown>(evolutionSettingsKey));
-  const readOverview = () => ({
-    settings: readSettings(),
-    stats: repository.stats(),
-    clusters: repository.listClusters({ limit: 100 }),
-    proposals: repository.listProposals({ limit: 100 }),
-    analysisRuns: repository.listAnalysisRuns(10),
-    captureEnabled: options.enabled,
-  });
+  const captureContinuityKey = 'evolution.captureContinuity';
+  const readCaptureContinuity = (): EvolutionCaptureContinuity => {
+    const raw = recordValue(settings.getJson<unknown>(captureContinuityKey));
+    const validTime = (value: unknown): string | null => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null);
+    return { errorSince: validTime(raw.errorSince), behaviorSince: validTime(raw.behaviorSince) };
+  };
+  const resetCaptureContinuity = (error: boolean, behavior: boolean, at: string): void => {
+    if (!error && !behavior) return;
+    const current = readCaptureContinuity();
+    settings.setJson(captureContinuityKey, { errorSince: error ? at : current.errorSince, behaviorSince: behavior ? at : current.behaviorSince });
+  };
+  const readOverview = (requestedOffset = 0) => {
+    const stats = repository.stats();
+    const limit = 100;
+    const lastOffset = Math.max(0, Math.ceil(stats.totalProposals / limit) - 1) * limit;
+    const offset = Math.min(lastOffset, Math.max(0, Math.floor(requestedOffset / limit) * limit));
+    return {
+      settings: readSettings(),
+      stats,
+      clusters: repository.listClusters({ limit: 100 }),
+      proposals: repository.listProposals({ limit, offset }),
+      proposalPage: { offset, limit, total: stats.totalProposals },
+      analysisRuns: repository.listAnalysisRuns(10),
+      captureEnabled: options.enabled,
+    };
+  };
   let closed = false;
   let inFlightAnalysis: Promise<EvolutionAnalysisOutcome> | null = null;
   const mayEnrich = (modelRef: string): boolean => {
@@ -204,11 +222,9 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     const actionPlan = sanitizeText(parsed.actionPlan, 1600);
     const verification = sanitizeText(parsed.verification, 600);
     if (!rootCause && !actionPlan) throw new Error('模型返回的分析字段为空。');
-    const rationale = [proposal.rationale, rootCause ? `模型根因分析：${rootCause}` : ''].filter(Boolean).join('\n\n');
-    const recommendation = [proposal.recommendation, actionPlan ? `模型行动方案：${actionPlan}` : '', verification ? `验证建议：${verification}` : ''].filter(Boolean).join('\n\n');
     const latest = repository.getProposal(proposal.id);
     if (!mayEnrich(modelRef) || latest?.status !== 'pending' || latest.revision !== proposal.revision) return;
-    commit(() => repository.upsertProposal({ ...latest, rationale, recommendation }, now().toISOString()));
+    commit(() => repository.upsertProposal({ ...latest, aiEnrichment: { rootCause, actionPlan, verification } }, now().toISOString()));
     options.notify?.();
   };
 
@@ -216,7 +232,7 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     if (closed || !options.enabled || !options.canWrite()) throw new Error('当前存储不可写，无法执行进化分析。');
     const current = readSettings();
     const outcome = commit(() => {
-      const outcome = analyzeEvolution({ repository, settings: current, trigger, now: now() });
+      const outcome = analyzeEvolution({ repository, settings: current, captureContinuity: readCaptureContinuity(), trigger, now: now() });
       settings.setJson(evolutionSettingsKey, { ...current, lastAnalysisAt: outcome.run.completedAt ?? now().toISOString() });
       return outcome;
     });
@@ -269,7 +285,10 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     }
   };
 
-  server.get('/api/evolution/overview', async () => readOverview());
+  server.get('/api/evolution/overview', async (request: FastifyRequest<{ Querystring: { proposalOffset?: string } }>) => {
+    const requestedOffset = Number(request.query.proposalOffset);
+    return readOverview(Number.isSafeInteger(requestedOffset) ? requestedOffset : 0);
+  });
 
   server.get('/api/evolution/events', async (request: FastifyRequest<{ Querystring: { kind?: string; limit?: string } }>) => {
     const kind = request.query.kind && evolutionEventKinds.includes(request.query.kind as EvolutionEventKind) ? (request.query.kind as EvolutionEventKind) : undefined;
@@ -283,12 +302,18 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     if (!current.enabled) return reply.code(202).send({ accepted: 0 });
     const body = recordValue(request.body);
     const rawEvents = Array.isArray(body.events) ? body.events : [body.event ?? body];
+    const continuity = readCaptureContinuity();
+    let hasValidEvent = false;
     const events: RecordEvolutionEventInput[] = [];
     for (const raw of rawEvents.slice(0, 50)) {
       const parsed = parseEventInput(raw);
       if (!parsed) continue;
+      hasValidEvent = true;
       if (parsed.kind === 'error' && !current.errorCaptureEnabled) continue;
       if (parsed.kind !== 'error' && !current.behaviorCaptureEnabled) continue;
+      const captureSince = parsed.kind === 'error' ? continuity.errorSince : continuity.behaviorSince;
+      // 渲染层成批上报有延迟，不能让关闭或清除前排队的事件重新进入账本。
+      if (captureSince && parsed.occurredAt && parsed.occurredAt < captureSince) continue;
       events.push({
         kind: parsed.kind,
         category: parsed.category,
@@ -306,12 +331,16 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       commit(() => {
         for (const event of events) repository.recordEvent(event);
       });
-    return reply.code(accepted ? 202 : 400).send({ accepted });
+    return reply.code(hasValidEvent ? 202 : 400).send({ accepted });
   });
 
   server.delete('/api/evolution/events', async (_request, reply) => {
     if (!options.canWrite()) return reply.code(503).send({ error: 'ASTRA_EVOLUTION_READ_ONLY', message: '当前存储不可写，无法清空事件。' });
-    const removed = commit(() => repository.clearEvents());
+    const removed = commit(() => {
+      const count = repository.clearEvents();
+      resetCaptureContinuity(true, true, now().toISOString());
+      return count;
+    });
     options.notify?.();
     return { removed };
   });
@@ -411,12 +440,36 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     }
   });
 
+  server.post('/api/evolution/proposals/:proposalId/implement', async (request: FastifyRequest<{ Params: { proposalId: string }; Body: unknown }>, reply) => {
+    if (!options.canWrite()) return reply.code(503).send({ error: 'ASTRA_EVOLUTION_READ_ONLY', message: '当前存储不可写，无法记录实施。' });
+    try {
+      const body = recordValue(request.body);
+      if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision)) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '缺少提案修订号。');
+      const expectedRevision = body.expectedRevision;
+      const proposal = commit(() => {
+        const existing = repository.getProposal(request.params.proposalId);
+        if (!existing) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '提案不存在。');
+        if (existing.implementedAt) return existing;
+        if (existing.revision !== expectedRevision) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已被更新，请重新加载后再操作。', { expectedRevision, actualRevision: existing.revision });
+        if (!existing.canMarkImplemented) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '当前提案不支持自动效果验证，或尚未采纳。');
+        const at = now();
+        const baseline = captureEvolutionVerificationBaseline({ repository, settings: readSettings(), captureContinuity: readCaptureContinuity(), proposal: existing, now: at });
+        return repository.markProposalImplemented(existing.id, expectedRevision, baseline, at.toISOString());
+      });
+      options.notify?.();
+      return { proposal };
+    } catch (error) {
+      return sendEvolutionError(reply, error);
+    }
+  });
+
   server.patch('/api/evolution/proposals/:proposalId', async (request: FastifyRequest<{ Params: { proposalId: string }; Body: unknown }>, reply) => {
     if (!options.canWrite()) return reply.code(503).send({ error: 'ASTRA_EVOLUTION_READ_ONLY', message: '当前存储不可写，无法审核提案。' });
     try {
       const body = recordValue(request.body);
       const status = body.status;
       if (typeof status !== 'string' || !evolutionProposalStatuses.includes(status as EvolutionProposalStatus)) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '未知的提案状态。');
+      if (status === 'verified' || status === 'ineffective') throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '验证结论由实施后的真实指标自动产生。');
       if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision)) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '缺少提案修订号。');
       const note = typeof body.note === 'string' ? body.note : null;
       const expectedRevision = body.expectedRevision;
@@ -448,7 +501,14 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       const current = readSettings();
       const patch = recordValue(request.body);
       const next = normalizeEvolutionSettings({ ...current, ...patch, lastAnalysisAt: current.lastAnalysisAt });
-      commit(() => settings.setJson(evolutionSettingsKey, next));
+      commit(() => {
+        const errorResumed = !(current.enabled && current.errorCaptureEnabled) && next.enabled && next.errorCaptureEnabled;
+        const behaviorResumed = !(current.enabled && current.behaviorCaptureEnabled) && next.enabled && next.behaviorCaptureEnabled;
+        // 短于七天的保留策略可能已清理窗口中间数据，恢复后也必须重新积累。
+        const retentionRestored = current.retentionDays < 7 && next.retentionDays >= 7;
+        resetCaptureContinuity(errorResumed || retentionRestored, behaviorResumed || retentionRestored, now().toISOString());
+        settings.setJson(evolutionSettingsKey, next);
+      });
       options.notify?.();
       return { settings: next };
     } catch (error) {

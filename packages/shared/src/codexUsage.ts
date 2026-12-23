@@ -366,7 +366,7 @@ export interface UsageProviderAnalytics {
   };
   local: {
     totals: CodexLocalUsageTotals;
-    /** 统计只计入用量完整的轮次；仍有未补齐写入（整轮缺失）时为 false。 */
+    /** 统计只计入用量完整的轮次；缺报或仍有未补齐写入时为 false。 */
     complete?: boolean;
     /** 筛选范围内有未补齐写入或用量不完整轮次的本地日期。 */
     incompleteDates?: string[];
@@ -379,6 +379,8 @@ export interface UsageProviderAnalytics {
     periods?: UsageProviderPeriodSummary[];
     /** 最近 180 天按日与按模型历史；缺失时前端只显示当前范围数据。 */
     history?: UsageProviderHistory;
+    /** 精确的滚动 24 小时模型汇总，不使用自然日历史近似。 */
+    last24h?: { byModel: CodexLocalUsageGroup[]; complete: boolean };
   };
   pricing: {
     catalogDate: string | null;

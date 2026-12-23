@@ -50,6 +50,9 @@ const copyByLanguage = {
     analyzeDone: (events: number, clusters: number, created: number) => `分析完成：检查 ${events} 条事件，更新 ${clusters} 个错误聚类，新增 ${created} 条提案。`,
     analyzeFailed: '分析失败，请稍后重试。',
     proposalsTitle: '优化提案',
+    previousPage: '上一页',
+    nextPage: '下一页',
+    proposalPageStatus: (from: number, to: number, total: number) => `${from}–${to} / ${total} · 活动提案优先`,
     emptyProposals: '暂无优化提案。积累更多事件后点击“立即分析”，或降低最小错误次数门槛。',
     targetProject: '修复任务目标项目',
     noProjects: '暂无可用项目，请先创建项目后再生成任务。',
@@ -61,9 +64,19 @@ const copyByLanguage = {
     writingMemory: '正在写入…',
     memoryCreated: (key: string) => `已写入长期记忆：${key}`,
     memoryFailed: '写入长期记忆失败。',
+    memoryScope: '记忆适用范围',
+    chooseMemoryScope: '请选择适用范围',
+    memoryGlobal: '全局',
+    memoryProject: (name: string) => `项目：${name}`,
+    memoryConfirm: (scope: string) => `确认将此提案写入长期记忆？适用范围：${scope}。`,
+    clearEvents: '清除原始事件',
+    clearingEvents: '正在清除…',
+    clearEventsConfirm: '确定清除本机全部原始事件？此操作不可撤销，不会删除已生成的提案及其中已有的证据。正在观察的提案可能需要重新积累样本。',
+    eventsCleared: (removed: number) => `已清除 ${removed} 条原始事件，保留已有提案及证据。`,
+    clearEventsFailed: '清除原始事件失败。',
     verificationTitle: '验证结果',
     verificationOutcome: { verified: '验证有效', ineffective: '验证无效', observing: '继续观察' },
-    verificationMetric: (metric: string, baseline: unknown, current: unknown) => `${metric}：采纳前 ${String(baseline)} → 采纳后 ${String(current)}`,
+    verificationMetric: (metric: string, baseline: unknown, current: unknown) => `${metric}：实施前 ${String(baseline)} → 实施后 ${String(current)}`,
     details: '查看依据与建议',
     rationale: '判断依据',
     recommendation: '建议方案',
@@ -72,8 +85,21 @@ const copyByLanguage = {
     accept: '采纳',
     reject: '拒绝',
     dismiss: '忽略',
-    verified: '验证有效',
-    ineffective: '标记无效',
+    waitingImplementation: '已采纳 · 待实施',
+    taskWaitingImplementation: '已生成跟进任务 · 待实际实施',
+    manualFollowup: '此类提案暂无自动验证指标，请自行跟进实际效果。',
+    markImplemented: '标记已实施',
+    markingImplemented: '正在记录…',
+    implementationConfirm: '确认优化已实际实施？记录后才开始为期至少 7 天的指标观察，生成任务不代表已实施。',
+    implementationRecorded: '已记录实际实施时间，开始观察效果。',
+    implementationFailed: '记录实施时间失败，请刷新后重试。',
+    implementationAt: (value: string) => `实施时间：${value}`,
+    observationWindow: (value: string) => `持续收集可比较指标；下次验证时间：${value}`,
+    observing: '观察中',
+    observingDue: '等待下次分析或更多样本',
+    insufficientSamples: '暂无足够的可比较样本，继续观察，不提前判定有效或无效。',
+    sampleCounts: (baseline: number, current: number) => `样本数：实施前 ${baseline} / 实施后 ${current}`,
+    unavailableMetric: '暂无数据',
     reviewBusy: '处理中…',
     reviewFailed: '更新提案失败。',
     clustersTitle: '错误聚类',
@@ -143,6 +169,9 @@ const copyByLanguage = {
     analyzeDone: (events: number, clusters: number, created: number) => `Analysis complete: ${events} events examined, ${clusters} error clusters updated, ${created} new proposals.`,
     analyzeFailed: 'Analysis failed. Please try again.',
     proposalsTitle: 'Optimization proposals',
+    previousPage: 'Previous',
+    nextPage: 'Next',
+    proposalPageStatus: (from: number, to: number, total: number) => `${from}–${to} / ${total} · Active first`,
     emptyProposals: 'No proposals yet. Accumulate more events and click “Analyze now”, or lower the minimum error count.',
     targetProject: 'Target project for follow-up tasks',
     noProjects: 'No project is available. Create a project before generating a task.',
@@ -154,6 +183,16 @@ const copyByLanguage = {
     writingMemory: 'Writing…',
     memoryCreated: (key: string) => `Written to long-term memory: ${key}`,
     memoryFailed: 'Failed to write long-term memory.',
+    memoryScope: 'Memory scope',
+    chooseMemoryScope: 'Choose a memory scope',
+    memoryGlobal: 'Global',
+    memoryProject: (name: string) => `Project: ${name}`,
+    memoryConfirm: (scope: string) => `Write this proposal to long-term memory? Scope: ${scope}.`,
+    clearEvents: 'Clear raw events',
+    clearingEvents: 'Clearing…',
+    clearEventsConfirm: 'Permanently clear all raw events on this device? Existing proposals and their evidence will remain. Proposals under observation may need to collect more samples.',
+    eventsCleared: (removed: number) => `Cleared ${removed} raw events. Existing proposals and evidence are retained.`,
+    clearEventsFailed: 'Failed to clear raw events.',
     verificationTitle: 'Verification',
     verificationOutcome: { verified: 'Verified effective', ineffective: 'No effect', observing: 'Still observing' },
     verificationMetric: (metric: string, baseline: unknown, current: unknown) => `${metric}: before ${String(baseline)} → after ${String(current)}`,
@@ -165,8 +204,21 @@ const copyByLanguage = {
     accept: 'Accept',
     reject: 'Reject',
     dismiss: 'Dismiss',
-    verified: 'Verified effective',
-    ineffective: 'Mark ineffective',
+    waitingImplementation: 'Accepted · awaiting implementation',
+    taskWaitingImplementation: 'Follow-up task created · awaiting implementation',
+    manualFollowup: 'No automated verification metric for this proposal. Follow up on the actual results manually.',
+    markImplemented: 'Mark implemented',
+    markingImplemented: 'Recording…',
+    implementationConfirm: 'Has the improvement actually been implemented? Recording this starts at least 7 days of metric observation. Creating a task does not mean implementation is complete.',
+    implementationRecorded: 'Implementation recorded. Observation has begun.',
+    implementationFailed: 'Could not record implementation. Refresh and retry.',
+    implementationAt: (value: string) => `Implemented: ${value}`,
+    observationWindow: (value: string) => `Collecting comparable metrics; next verification: ${value}`,
+    observing: 'Observing',
+    observingDue: 'Awaiting analysis or more samples',
+    insufficientSamples: 'Not enough comparable samples yet; continue observing without declaring success or failure.',
+    sampleCounts: (baseline: number, current: number) => `Samples: before ${baseline} / after ${current}`,
+    unavailableMetric: 'No data',
     reviewBusy: 'Working…',
     reviewFailed: 'Failed to update proposal.',
     clustersTitle: 'Error clusters',
@@ -218,6 +270,9 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
   const [status, setStatus] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id ?? '');
+  const [memoryScope, setMemoryScope] = useState('');
+  const memoryProject = projects.find((project) => memoryScope === `project:${project.id}`);
+  const validMemoryScope = memoryScope === 'global' || !!memoryProject;
   const [models, setModels] = useState<InputSuggestionModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsWarning, setModelsWarning] = useState('');
@@ -233,23 +288,57 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     setError(null);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!client) return;
-    setLoading(true);
-    setError(null);
-    try {
-      applyOverview(await client.loadOverview());
-    } catch {
-      setError(text.loadFailed);
-    } finally {
-      setLoading(false);
+  const applyProposalUpdate = async (updated: EvolutionProposal) => {
+    setOverview((previous) => {
+      if (!previous) return previous;
+      const old = previous.proposals.find((item) => item.id === updated.id);
+      const delta = Number(updated.status === 'pending') - Number(old?.status === 'pending');
+      return { ...previous, stats: { ...previous.stats, pendingProposals: Math.max(0, previous.stats.pendingProposals + delta) }, proposals: previous.proposals.map((item) => (item.id === updated.id ? updated : item)) };
+    });
+    // 审核改变排序；重新读取当前页，避免跨页时跳过刚被移入本页的活跃提案。
+    if (client && overview?.proposalPage) {
+      try {
+        setOverview(await client.loadOverview(overview.proposalPage.offset));
+      } catch {
+        setError(text.loadFailed);
+      }
     }
-  }, [applyOverview, client, text.loadFailed]);
+  };
+
+  const refresh = useCallback(
+    async (proposalOffset = 0) => {
+      if (!client) return;
+      setLoading(true);
+      setError(null);
+      try {
+        applyOverview(await client.loadOverview(proposalOffset));
+      } catch {
+        setError(text.loadFailed);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyOverview, client, text.loadFailed],
+  );
 
   useEffect(() => {
     if (!client) return;
     void refresh();
   }, [client, refresh]);
+
+  const loadProposalPage = async (offset: number) => {
+    if (!client) return;
+    setLoading(true);
+    setError(null);
+    try {
+      // 翻页只替换已读快照，不重置尚未保存的设置草稿。
+      setOverview(await client.loadOverview(offset));
+    } catch {
+      setError(text.loadFailed);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!client) return;
@@ -308,9 +397,25 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     setError(null);
     try {
       const updated = await client.updateProposal(proposal.id, proposal.revision, statusValue);
-      applyOverview({ ...overview, proposals: overview.proposals.map((item) => (item.id === updated.id ? updated : item)) });
+      await applyProposalUpdate(updated);
     } catch {
       setError(text.reviewFailed);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const markImplemented = async (proposal: EvolutionProposal) => {
+    if (!client || !overview || !proposal.canMarkImplemented || !window.confirm(text.implementationConfirm)) return;
+    setBusyAction(`implement:${proposal.id}`);
+    setError(null);
+    setStatus('');
+    try {
+      const updated = await client.markProposalImplemented(proposal.id, proposal.revision);
+      await applyProposalUpdate(updated);
+      setStatus(text.implementationRecorded);
+    } catch {
+      setError(text.implementationFailed);
     } finally {
       setBusyAction(null);
     }
@@ -322,7 +427,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     setError(null);
     try {
       const result = await client.applyProposalTask(proposal.id, proposal.revision, selectedProjectId);
-      applyOverview({ ...overview, proposals: overview.proposals.map((item) => (item.id === result.proposal.id ? result.proposal : item)) });
+      await applyProposalUpdate(result.proposal);
       setStatus(text.taskCreated(result.task.id));
     } catch {
       setError(text.taskFailed);
@@ -332,15 +437,38 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
   };
 
   const writeProposalMemory = async (proposal: EvolutionProposal) => {
-    if (!client || !overview) return;
+    if (!client || !overview || !validMemoryScope) return;
+    const scopeName = memoryProject ? text.memoryProject(memoryProject.name) : text.memoryGlobal;
+    if (!window.confirm(text.memoryConfirm(scopeName))) return;
     setBusyAction(`memory:${proposal.id}`);
     setError(null);
     try {
-      const result = await client.applyProposalMemory(proposal.id, proposal.revision, 'global');
-      applyOverview({ ...overview, proposals: overview.proposals.map((item) => (item.id === result.proposal.id ? result.proposal : item)) });
+      const result = await client.applyProposalMemory(proposal.id, proposal.revision, memoryProject ? 'project' : 'global', memoryProject?.id);
+      await applyProposalUpdate(result.proposal);
       setStatus(text.memoryCreated(result.memory.memoryKey));
     } catch {
       setError(text.memoryFailed);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const clearRawEvents = async () => {
+    if (!client || !overview || !window.confirm(text.clearEventsConfirm)) return;
+    setBusyAction('clear-events');
+    setError(null);
+    setStatus('');
+    try {
+      const result = await client.clearEvents();
+      setStatus(text.eventsCleared(result.removed));
+      // 清除操作已成功，即使后续读取失败也不能误报删除失败；刷新不丢未保存的设置。
+      try {
+        setOverview(await client.loadOverview(overview.proposalPage?.offset ?? 0));
+      } catch {
+        setError(text.loadFailed);
+      }
+    } catch {
+      setError(text.clearEventsFailed);
     } finally {
       setBusyAction(null);
     }
@@ -377,7 +505,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
           <p className="evolution-pane-description">{text.description}</p>
         </div>
         <div className="evolution-pane-actions">
-          <Button unstyled type="button" className="evolution-secondary-button" onClick={() => void refresh()} disabled={loading || busyAction !== null}>
+          <Button unstyled type="button" className="evolution-secondary-button" onClick={() => void refresh(overview?.proposalPage?.offset ?? 0)} disabled={loading || busyAction !== null}>
             {text.refresh}
           </Button>
           <Button
@@ -484,8 +612,11 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
             </div>
             <p className="evolution-ai-hint">{modelsWarning || text.aiHint}</p>
             <div className="evolution-section-actions">
-              <Button unstyled type="button" className="evolution-primary-button" onClick={() => void saveSettings()} disabled={busyAction !== null} busy={busyAction === 'save'} busyLabel={text.saving}>
+              <Button unstyled type="button" className="evolution-primary-button" onClick={() => void saveSettings()} disabled={loading || busyAction !== null} busy={busyAction === 'save'} busyLabel={text.saving}>
                 {text.saveSettings}
+              </Button>
+              <Button unstyled type="button" className="evolution-secondary-button" onClick={() => void clearRawEvents()} disabled={loading || busyAction !== null}>
+                {busyAction === 'clear-events' ? text.clearingEvents : text.clearEvents}
               </Button>
             </div>
           </section>
@@ -493,8 +624,34 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
           <section className="settings-product-section evolution-section" aria-label={text.proposalsTitle}>
             <div className="evolution-section-heading">
               <strong>{text.proposalsTitle}</strong>
-              <small>{overview.proposals.length}</small>
+              <small>
+                {overview.proposalPage
+                  ? text.proposalPageStatus(overview.proposalPage.total ? overview.proposalPage.offset + 1 : 0, Math.min(overview.proposalPage.offset + overview.proposals.length, overview.proposalPage.total), overview.proposalPage.total)
+                  : overview.proposals.length}
+              </small>
             </div>
+            {overview.proposalPage && overview.proposalPage.total > overview.proposalPage.limit ? (
+              <div className="evolution-proposal-toolbar">
+                <Button
+                  unstyled
+                  type="button"
+                  className="evolution-secondary-button"
+                  disabled={loading || busyAction !== null || overview.proposalPage.offset === 0}
+                  onClick={() => void loadProposalPage(Math.max(0, overview.proposalPage!.offset - overview.proposalPage!.limit))}
+                >
+                  {text.previousPage}
+                </Button>
+                <Button
+                  unstyled
+                  type="button"
+                  className="evolution-secondary-button"
+                  disabled={loading || busyAction !== null || overview.proposalPage.offset + overview.proposalPage.limit >= overview.proposalPage.total}
+                  onClick={() => void loadProposalPage(overview.proposalPage!.offset + overview.proposalPage!.limit)}
+                >
+                  {text.nextPage}
+                </Button>
+              </div>
+            ) : null}
             <div className="evolution-proposal-toolbar">
               <span>{text.targetProject}</span>
               {projects.length > 0 ? (
@@ -503,6 +660,18 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                 <small>{text.noProjects}</small>
               )}
             </div>
+            {overview.proposals.some((proposal) => proposal.category === 'memory' && !proposal.appliedAction && (proposal.status === 'pending' || proposal.status === 'accepted')) ? (
+              <div className="evolution-proposal-toolbar">
+                <span>{text.memoryScope}</span>
+                <AstraSelect
+                  size="regular"
+                  ariaLabel={text.memoryScope}
+                  value={validMemoryScope ? memoryScope : ''}
+                  onChange={setMemoryScope}
+                  options={[{ value: '', label: text.chooseMemoryScope }, { value: 'global', label: text.memoryGlobal }, ...projects.map((project) => ({ value: `project:${project.id}`, label: text.memoryProject(project.name) }))]}
+                />
+              </div>
+            ) : null}
             {overview.proposals.length === 0 ? (
               <p className="evolution-empty">{text.emptyProposals}</p>
             ) : (
@@ -510,18 +679,38 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                 {overview.proposals.map((proposal) => (
                   <li key={proposal.id} className="evolution-proposal-card" data-status={proposal.status}>
                     <div className="evolution-proposal-meta">
-                      <span className={`evolution-status-pill is-${proposal.status}`}>{text.proposalStatus[proposal.status]}</span>
+                      <span className={`evolution-status-pill is-${proposal.status}`}>{proposal.status === 'accepted' && proposal.implementedAt ? text.observing : text.proposalStatus[proposal.status]}</span>
                       <span className="evolution-category-pill">{text.categories[proposal.category]}</span>
                       <span>{text.impact(Math.round(proposal.impactScore))}</span>
                       <span>{text.confidence(proposal.confidence)}</span>
                     </div>
                     <strong className="evolution-proposal-title">{proposal.title}</strong>
                     <p className="evolution-proposal-summary">{proposal.summary}</p>
+                    {proposal.status === 'accepted' && !proposal.implementedAt && proposal.appliedAction?.kind !== 'memory' ? (
+                      <p className="evolution-verification" data-state="waiting">
+                        {proposal.canMarkImplemented ? (proposal.appliedAction?.kind === 'task' ? text.taskWaitingImplementation : text.waitingImplementation) : text.manualFollowup}
+                      </p>
+                    ) : null}
+                    {proposal.implementedAt && proposal.status === 'accepted' ? (
+                      <p className="evolution-verification" data-state="waiting">
+                        {text.implementationAt(formatTime(proposal.implementedAt, language))}
+                        {proposal.verificationDueAt ? ` · ${text.observationWindow(formatTime(proposal.verificationDueAt, language))}` : ` · ${text.observingDue}`}
+                      </p>
+                    ) : null}
                     {proposal.verificationResult && typeof proposal.verificationResult.outcome === 'string' ? (
-                      <p className="evolution-verification">
+                      <p className="evolution-verification" data-state={proposal.verificationResult.outcome}>
                         <strong>{text.verificationTitle}：</strong>
                         {text.verificationOutcome[proposal.verificationResult.outcome as 'verified' | 'ineffective' | 'observing'] ?? proposal.verificationResult.outcome}
-                        {typeof proposal.verificationResult.metric === 'string' ? ` · ${text.verificationMetric(proposal.verificationResult.metric, proposal.verificationResult.baseline, proposal.verificationResult.current)}` : ''}
+                        {typeof proposal.verificationResult.metric === 'string'
+                          ? ` · ${text.verificationMetric(proposal.verificationResult.metric, proposal.verificationResult.baseline ?? text.unavailableMetric, proposal.verificationResult.current ?? text.unavailableMetric)}`
+                          : ''}
+                        {typeof proposal.verificationResult.baselineSampleCount === 'number' && typeof proposal.verificationResult.currentSampleCount === 'number'
+                          ? ` · ${text.sampleCounts(proposal.verificationResult.baselineSampleCount, proposal.verificationResult.currentSampleCount)}`
+                          : ''}
+                        {proposal.verificationResult.outcome === 'observing' &&
+                        (proposal.verificationResult.baselineSampleCount === 0 || proposal.verificationResult.currentSampleCount === 0 || typeof proposal.verificationResult.note === 'string')
+                          ? ` · ${text.insufficientSamples}`
+                          : ''}
                       </p>
                     ) : null}
                     <details className="evolution-proposal-details">
@@ -541,37 +730,32 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                         <span className="evolution-applied-task">{proposal.appliedAction.kind === 'task' ? text.taskCreated(proposal.appliedAction.taskId) : text.memoryCreated(proposal.appliedAction.memoryKey)}</span>
                       ) : null}
                       {proposal.category === 'memory' && (proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction ? (
-                        <Button unstyled type="button" className="evolution-primary-button" disabled={busyAction !== null} onClick={() => void writeProposalMemory(proposal)}>
+                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null || !validMemoryScope} onClick={() => void writeProposalMemory(proposal)}>
                           {busyAction === `memory:${proposal.id}` ? text.writingMemory : text.writeMemory}
                         </Button>
                       ) : null}
-                      {(proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction && !['memory', 'skill'].includes(proposal.category) ? (
-                        <Button unstyled type="button" className="evolution-primary-button" disabled={busyAction !== null || !selectedProjectId} onClick={() => void createProposalTask(proposal)}>
+                      {(proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction && !proposal.implementedAt && !['memory', 'skill'].includes(proposal.category) ? (
+                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null || !selectedProjectId} onClick={() => void createProposalTask(proposal)}>
                           {busyAction === `task:${proposal.id}` ? text.creatingTask : text.createTask}
                         </Button>
                       ) : null}
                       {proposal.status === 'pending' ? (
                         <>
-                          <Button unstyled type="button" className="evolution-primary-button" disabled={busyAction !== null} onClick={() => void reviewProposal(proposal, 'accepted')}>
+                          <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'accepted')}>
                             {busyAction === `proposal:${proposal.id}` ? text.reviewBusy : text.accept}
                           </Button>
-                          <Button unstyled type="button" className="evolution-secondary-button" disabled={busyAction !== null} onClick={() => void reviewProposal(proposal, 'dismissed')}>
+                          <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'dismissed')}>
                             {text.dismiss}
                           </Button>
-                          <Button unstyled type="button" className="evolution-secondary-button" disabled={busyAction !== null} onClick={() => void reviewProposal(proposal, 'rejected')}>
+                          <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'rejected')}>
                             {text.reject}
                           </Button>
                         </>
                       ) : null}
-                      {proposal.status === 'accepted' ? (
-                        <>
-                          <Button unstyled type="button" className="evolution-primary-button" disabled={busyAction !== null} onClick={() => void reviewProposal(proposal, 'verified')}>
-                            {text.verified}
-                          </Button>
-                          <Button unstyled type="button" className="evolution-secondary-button" disabled={busyAction !== null} onClick={() => void reviewProposal(proposal, 'ineffective')}>
-                            {text.ineffective}
-                          </Button>
-                        </>
+                      {proposal.canMarkImplemented && proposal.status === 'accepted' && !proposal.implementedAt ? (
+                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null} onClick={() => void markImplemented(proposal)}>
+                          {busyAction === `implement:${proposal.id}` ? text.markingImplemented : text.markImplemented}
+                        </Button>
                       ) : null}
                     </div>
                   </li>
@@ -601,11 +785,11 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                     <div className="evolution-cluster-actions">
                       <span className={`evolution-status-pill is-${cluster.status}`}>{cluster.status === 'active' ? text.clusterActive : cluster.status === 'ignored' ? text.clusterIgnored : text.clusterResolved}</span>
                       {cluster.status === 'active' ? (
-                        <Button unstyled type="button" className="evolution-secondary-button" disabled={busyAction !== null} onClick={() => void updateCluster(cluster, 'ignored')}>
+                        <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'ignored')}>
                           {text.ignore}
                         </Button>
                       ) : (
-                        <Button unstyled type="button" className="evolution-secondary-button" disabled={busyAction !== null} onClick={() => void updateCluster(cluster, 'active')}>
+                        <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'active')}>
                           {text.restore}
                         </Button>
                       )}

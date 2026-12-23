@@ -146,6 +146,7 @@ delete process.env.ASTRA_COMPUTER_TARGET_DISPLAY_ID;
 let mainWindow: BrowserWindow | undefined;
 /** 设置独立窗口：复用完整 app 的 hash 路由，单实例且与主窗口可同时存在。 */
 let settingsWindow: BrowserWindow | undefined;
+let settingsWindowLoad: Promise<void> | undefined;
 const windows = new Set<BrowserWindow>();
 /** 独立故障监控不依赖任何业务窗口的 Renderer。 */
 let desktopFaultMonitor: ReturnType<typeof startFaultMonitor> | undefined;
@@ -459,9 +460,11 @@ const execFile = promisify(execFileCallback);
 const savedDisplayAvailabilityTimeoutMs = 2_000;
 const testDistributionName = 'Astra Test';
 const developmentDistributionName = `${distributionAppName} Dev`;
-/** 菜单栏和系统托盘共用浮窗宽度；高度随卡片内容增长，超出屏幕可用区域时由内容区滚动。 */
-const menuBarUsageWindowSize = { width: 360, height: 520 } as const;
-const menuBarUsageWindowMinHeight = 320;
+/** 参考 AgentDesk 的首卡 246、后续每卡 128。初开按四卡占位，测量后至少保留三卡空间。 */
+const menuBarUsageReferenceFirstCardHeight = 246;
+const menuBarUsageReferenceCardStep = 128;
+const menuBarUsageWindowSize = { width: 380, height: menuBarUsageReferenceFirstCardHeight + 3 * menuBarUsageReferenceCardStep } as const;
+const menuBarUsageWindowMinHeight = menuBarUsageReferenceFirstCardHeight + 2 * menuBarUsageReferenceCardStep;
 const menuBarUsageWindowMaxHeight = 4096;
 const menuBarUsageWindowGap = 6;
 const menuBarUsageWindowBlurDelayMs = 150;
@@ -1549,16 +1552,21 @@ async function startNewConversationFromMenu(): Promise<void> {
  * 设置使用独立窗口：加载完整 app 并定位到设置锚点，主窗口的研发上下文不被覆盖。
  * 单实例复用，已存在时只唤回并切换分类；不复制用量或账户配置流程。
  */
-async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Promise<void> {
+async function openSettingsWindow(category: 'general' | 'usage' | 'runtime', providerId?: string): Promise<void> {
   if (fatalStartup) return;
-  const categoryHash = `#settings-${category}`;
+  const usageFilter = category === 'usage' && providerId ? `?${new URLSearchParams({ provider: providerId })}` : '';
+  const categoryHash = `#settings-${category}${usageFilter}`;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
-    if (settingsWindow.isMinimized()) settingsWindow.restore();
-    settingsWindow.setOpacity(1);
-    if (!settingsWindow.isVisible()) settingsWindow.show();
-    settingsWindow.moveTop();
-    settingsWindow.focus();
-    await settingsWindow.webContents.executeJavaScript(`globalThis.location.hash = ${JSON.stringify(categoryHash)};`, true).catch(() => undefined);
+    const window = settingsWindow;
+    /** 快速重开可能发生在首次加载时，等真实设置页就绪后再更新地址。 */
+    await settingsWindowLoad;
+    if (window.isDestroyed()) throw new Error(nativeText('设置窗口已关闭。', 'The Settings window was closed.'));
+    await window.webContents.executeJavaScript(`globalThis.location.hash = ${JSON.stringify(categoryHash)};`, true);
+    if (window.isMinimized()) window.restore();
+    window.setOpacity(1);
+    if (!window.isVisible()) window.show();
+    window.moveTop();
+    window.focus();
     return;
   }
   /** 不传 surface：启动完整 app，由 App.tsx 的 hash 路由进入设置；settingsWindow=1 供渲染层识别返回按钮。 */
@@ -1623,7 +1631,16 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
       mainWindow.focus();
     }
   });
-  await window.loadURL(loadUrl);
+  const loading = window.loadURL(loadUrl);
+  settingsWindowLoad = loading;
+  try {
+    await loading;
+  } catch (error) {
+    if (!window.isDestroyed()) window.close();
+    throw error;
+  } finally {
+    if (settingsWindowLoad === loading) settingsWindowLoad = undefined;
+  }
   /** packaged file:// 下 ready-to-show 可能延迟，兜底显示避免只剩后台进程。 */
   setTimeout(() => {
     if (!window.isDestroyed() && !window.isVisible()) {
@@ -1636,12 +1653,6 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime'): Pr
 /** 从 macOS 原生 Settings 菜单进入独立设置窗口。 */
 async function openSettingsFromMenu(): Promise<void> {
   await openSettingsWindow('general');
-}
-
-/** 菜单栏浮窗只能跳转到已存在的设置页，不复制用量或账户配置流程。 */
-async function openSettingsFromMenuBarUsage(category: 'usage' | 'runtime'): Promise<void> {
-  hideMenuBarUsageWindow();
-  await openSettingsWindow(category);
 }
 
 /** 更新弹窗只能触发既有更新动作，不接受任意命令或参数。 */
@@ -2520,10 +2531,12 @@ function setupIpc(): void {
     await requestMainWindow();
     return { shown: !fatalStartup };
   });
-  ipcMain.handle('astra:menu-bar-usage:open-settings', async (event, category: unknown) => {
+  ipcMain.handle('astra:menu-bar-usage:open-settings', async (event, category: unknown, providerId: unknown) => {
     requireMenuBarUsageWindow(event);
     if (category !== 'usage' && category !== 'runtime') throw new TypeError('菜单栏用量浮窗设置目标无效。');
-    await openSettingsFromMenuBarUsage(category);
+    if (providerId !== undefined && (category !== 'usage' || typeof providerId !== 'string' || !/^[\w:-]{1,250}$/u.test(providerId))) throw new TypeError('菜单栏用量供应商身份无效。');
+    await openSettingsWindow(category, providerId);
+    if (!fatalStartup) hideMenuBarUsageWindow();
     return { opened: !fatalStartup, category };
   });
   /** 主窗口设置入口与原生菜单共用独立设置窗口，不从渲染层接收任意目标。 */

@@ -81,12 +81,13 @@ export function formatSignedPercent(value: number): string {
   return `${percent > 0 ? '+' : ''}${new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(percent)}%`;
 }
 
-/** Token 构成条使用未缓存、缓存与输出三段，保持和现有统计口径一致。 */
+/** Token 构成拆分普通输入、缓存读、缓存写和输出；缓存写不重复计入普通输入。 */
 export function usageTokenSplit(totals: Pick<CodexLocalUsageTotals, 'inputTokens' | 'cachedInputTokens' | 'cacheWriteInputTokens' | 'outputTokens'>) {
   const uncached = calculateUncachedInputTokens(totals);
   const cached = Math.max(0, totals.cachedInputTokens);
+  const write = Math.max(0, totals.cacheWriteInputTokens);
   const output = Math.max(0, totals.outputTokens);
-  return { uncached, cached, output, splitTotal: uncached + cached + output };
+  return { uncached, cached, write, output, splitTotal: uncached + cached + write + output };
 }
 
 /** 将本地日期格式化为键，避免跨时区日期偏移。 */

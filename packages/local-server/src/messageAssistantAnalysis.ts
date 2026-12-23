@@ -50,6 +50,7 @@ function parseResult(raw: string, model: string): MessageAnalysis {
     !result.intent.trim() ||
     typeof result.verify !== 'string' ||
     !['normal', 'important', 'ignore'].includes(result.priority ?? '') ||
+    typeof result.todo !== 'boolean' ||
     typeof result.reply !== 'string' ||
     (result.priority !== 'ignore' && !result.reply.trim())
   )

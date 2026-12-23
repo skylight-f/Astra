@@ -179,12 +179,14 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
         const scopedRows = rows.filter((row) => (!input.projectId || row.projectId === input.projectId) && (!input.model || row.model === input.model));
         const scopedStatsRows = scopedRows.filter((row) => row.usageComplete);
         const scopedFailures = providerFailures.filter((failure) => (!input.projectId || failure.projectId === input.projectId) && (!input.model || failure.model === input.model));
+        const scopedMissingUsage = [...scopedFailures, ...scopedRows.filter((row) => !row.usageComplete)];
         /** 明细按项目和模型共同筛选。 */
         const filteredRows = rangeRows.filter((row) => (!input.projectId || row.projectId === input.projectId) && (!input.model || row.model === input.model));
         /** 统计只计入用量完整的轮次，缺报轮次只标记日期，不影响整体指标。 */
         const statsRows = filteredRows.filter((row) => row.usageComplete);
         /** 日趋势和完整性摘要使用同一批失败记录。 */
         const filteredFailures = providerFailures.filter((failure) => (!since || failure.occurredAt >= since) && (!input.projectId || failure.projectId === input.projectId) && (!input.model || failure.model === input.model));
+        const filteredMissingUsage = [...filteredFailures, ...filteredRows.filter((row) => !row.usageComplete)];
         /** 保留仅有失败记录的项目或模型选项，便于核对该范围。 */
         const filterSources = [...rows, ...providerFailures];
         const connection = connections.get(providerId);
@@ -215,8 +217,8 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
           },
           local: {
             totals: aggregateRows(statsRows, outputRateByTurn),
-            complete: filteredFailures.length === 0,
-            incompleteDates: [...new Set([...filteredFailures, ...filteredRows.filter((row) => !row.usageComplete)].map((entry) => localDate(new Date(entry.occurredAt))))],
+            complete: filteredMissingUsage.length === 0,
+            incompleteDates: [...new Set(filteredMissingUsage.map((entry) => localDate(new Date(entry.occurredAt))))],
             daily: groupRows(statsRows, (row) => localDate(new Date(row.occurredAt))).map(([date, entries]) => ({ date, ...aggregateRows(entries, outputRateByTurn) })),
             byModel: groupRows(statsRows, (row) => row.model).map(([model, entries]) => ({ id: model, label: model, deleted: false, ...aggregateRows(entries, outputRateByTurn) })),
             byProject: groupRows(statsRows, (row) => row.projectId).map(([projectId, entries]) => {
@@ -228,8 +230,9 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
               return { id: conversationId, label: conversation?.title || '已删除会话', deleted: !conversation, ...aggregateRows(entries, outputRateByTurn) };
             }),
             collectionStartedAt: rows[0]?.occurredAt ?? null,
-            periods: buildProviderPeriods(scopedStatsRows, scopedFailures, outputRateByTurn, readAt),
+            periods: buildProviderPeriods(scopedStatsRows, scopedMissingUsage, outputRateByTurn, readAt),
             history: buildProviderHistory(scopedStatsRows, scopedFailures, outputRateByTurn, readAt, options.projects),
+            last24h: buildLast24HourModelUsage(scopedRows, scopedFailures, outputRateByTurn, readAt),
           },
           pricing: {
             ...(isCodex ? { sync: pricingStatus } : {}),
@@ -277,6 +280,29 @@ function buildProviderPeriods(
     local: aggregateRows(boundary ? rows.filter((row) => row.occurredAt >= boundary) : rows, outputRateByTurn),
     complete: !(boundary ? failures.some((failure) => failure.occurredAt >= boundary) : failures.length > 0),
   }));
+}
+
+/** 使用同一读取时刻和项目/模型过滤后的原始账本，计算精确滚动 24 小时。 */
+function buildLast24HourModelUsage(rows: readonly CodexUsageLedgerRecord[], failures: readonly { occurredAt: string }[], outputRateByTurn: OutputRateIndex, readAt: Date): NonNullable<UsageProviderAnalytics['local']['last24h']> {
+  const end = readAt.getTime();
+  const start = end - 24 * 60 * 60 * 1000;
+  const inWindow = (entry: { occurredAt: string }) => {
+    const time = Date.parse(entry.occurredAt);
+    return time >= start && time <= end;
+  };
+  const windowRows = rows.filter(inWindow);
+  return {
+    byModel: groupRows(
+      windowRows.filter((row) => row.usageComplete),
+      (row) => row.model,
+    ).map(([model, entries]) => ({
+      id: model,
+      label: model,
+      deleted: false,
+      ...aggregateRows(entries, outputRateByTurn),
+    })),
+    complete: !failures.some(inWindow) && windowRows.every((row) => row.usageComplete),
+  };
 }
 
 /** 最近 180 个自然日的按日、按模型和按项目序列；前端按所选窗口补齐缺失日期。 */

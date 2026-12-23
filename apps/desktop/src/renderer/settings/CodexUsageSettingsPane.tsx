@@ -14,6 +14,7 @@ import { UsageDashboardTabs, type UsageDashboardTab } from './usage/UsageDashboa
 import { buildInferenceData, UsageInferencePerformancePanel, UsageInferencePulse } from './usage/UsageInference.js';
 import { UsageLeadershipCard, UsageLeadershipPanel } from './usage/UsageLeadership.js';
 import { UsageModelUsagePanel } from './usage/UsageModelUsagePanel.js';
+import { UsageOfficialOverview } from './usage/UsageOfficialOverview.js';
 import { UsageOverviewCards } from './usage/UsageOverviewCards.js';
 import { UsageProviderSwitcher } from './usage/UsageProviderSwitcher.js';
 import { UsageQuotaResetSummary, UsageWoolProgressCard } from './usage/UsageProviderSupplement.js';
@@ -22,7 +23,7 @@ import { UsageProjectBoard } from './usage/UsageRankingList.js';
 import { UsageSkillToolPanel } from './usage/UsageSkillToolPanel.js';
 import { UsageTodayTasksPanel, type UsageTaskClient } from './usage/UsageTodayTasks.js';
 import { UsageTrendPanel } from './usage/UsageTrendPanel.js';
-import { formatUpdatedAt, type UsageLanguage } from './usage/usageFormat.js';
+import { formatDateTime, localDateKey, type UsageLanguage } from './usage/usageFormat.js';
 import './usage/usageStatistics.css';
 
 /** 用量详情只依赖统一分析接口。 */
@@ -41,6 +42,7 @@ const text = {
     loading: '正在读取用量…',
     unavailable: '不可用',
     stale: '本次刷新未完成，当前显示上次成功读取的数据。',
+    providerUnavailable: '该供应商的用量暂不可用，当前显示全部供应商。',
     refresh: '刷新',
   },
   'en-US': {
@@ -48,22 +50,33 @@ const text = {
     loading: 'Loading usage…',
     unavailable: 'Unavailable',
     stale: 'Refresh did not complete. Showing the last successful snapshot.',
+    providerUnavailable: 'Usage for that provider is currently unavailable. Showing all providers.',
     refresh: 'Refresh',
   },
 } as const;
 
 /** 用量读取失败只影响本页；保留旧数据、刷新入口和可主动查看的错误详情。 */
-export function CodexUsageSettingsPane(props: { client: UsageClient | null; language: Language; refreshRevision: number; taskClient?: UsageTaskClient | null; projects?: Array<{ id: string; name: string }> }) {
+export function CodexUsageSettingsPane(props: {
+  client: UsageClient | null;
+  language: Language;
+  refreshRevision: number;
+  providerId?: string;
+  onProviderChange?: (providerId: string) => void;
+  taskClient?: UsageTaskClient | null;
+  projects?: Array<{ id: string; name: string }>;
+}) {
   const copy = text[props.language];
   const [snapshot, setSnapshot] = useState<UsageAnalyticsSnapshot | null>(null);
-  const [selectedProviderId, setSelectedProviderId] = useState('all');
+  const [localProviderId, setLocalProviderId] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const loadRevision = useRef(0);
   const providers = snapshot?.providers ?? [];
+  const selectedProviderId = props.providerId ?? localProviderId;
   const selectedProvider = providers.find((entry) => entry.provider.providerId === selectedProviderId);
+  const selectedInference = selectedProvider ? buildInferenceData(selectedProvider) : null;
 
-  const selectProvider = (providerId: string) => setSelectedProviderId(providerId);
+  const selectProvider = (providerId: string) => (props.onProviderChange ?? setLocalProviderId)(providerId);
 
   const load = useCallback(async () => {
     const revision = ++loadRevision.current;
@@ -76,7 +89,6 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
     try {
       const next = await props.client.loadUsageAnalytics({ range: 'all' });
       if (revision !== loadRevision.current) return;
-      setSelectedProviderId((current) => (next.providers.some((entry) => entry.provider.providerId === current) ? current : 'all'));
       setSnapshot(next);
       setError(null);
     } catch (cause) {
@@ -97,9 +109,9 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
   return (
     <section className="settings-product-pane codex-usage-settings astra-usage-pane" aria-label={copy.title}>
       <header className="codex-usage-page-header astra-usage-page-header">
-        <span>
+        <span className="astra-usage-page-heading">
           <h2 className="settings-page-title">{copy.title}</h2>
-          <small>{snapshot ? formatUpdatedAt(snapshot.updatedAt, props.language) : null}</small>
+          {snapshot ? <UsageSourceStatus snapshot={snapshot} selected={selectedProvider} language={props.language} /> : null}
         </span>
         <div className="astra-usage-header-actions">
           {snapshot ? <UsageProviderSwitcher providers={providers} selectedProviderId={selectedProvider ? selectedProviderId : 'all'} onSelect={selectProvider} language={props.language} /> : null}
@@ -119,11 +131,16 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
           <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
         </p>
       ) : null}
+      {snapshot && selectedProviderId !== 'all' && !selectedProvider ? (
+        <p className="codex-usage-state" role="status">
+          {copy.providerUnavailable}
+        </p>
+      ) : null}
       {snapshot ? (
         <div className="codex-usage-content astra-usage-content" aria-busy={loading}>
           {selectedProvider ? (
             <>
-              <div className="astra-usage-single-overview">
+              <div className="astra-usage-single-overview" aria-label={props.language === 'zh-CN' ? '用量总览' : 'Usage overview'}>
                 <UsageLeadershipCard history={selectedProvider.local.history} language={props.language} />
                 <div className="astra-usage-single-side">
                   <ProviderQuotaRingCard provider={selectedProvider.provider} language={props.language} />
@@ -131,11 +148,15 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
                 </div>
                 <div className="astra-usage-single-main">
                   <UsageOverviewCards analytics={selectedProvider} language={props.language} />
-                  <UsageWoolProgressCard analytics={selectedProvider} language={props.language} />
+                  <UsageWoolProgressCard analytics={selectedProvider} language={props.language} referenceDate={snapshot.updatedAt} />
                 </div>
               </div>
-              <UsageInferencePulse data={buildInferenceData(selectedProvider)} history={selectedProvider.local.history} language={props.language} />
-              <LocalUsageTabs analytics={selectedProvider} language={props.language} taskClient={props.taskClient} projects={props.projects} />
+              {selectedInference ? (
+                <>
+                  <UsageInferencePulse key={selectedProviderId} data={selectedInference} history={selectedProvider.local.history} language={props.language} />
+                  <LocalUsageTabs analytics={selectedProvider} inferenceData={selectedInference} observedAt={snapshot.updatedAt} language={props.language} taskClient={props.taskClient} projects={props.projects} />
+                </>
+              ) : null}
             </>
           ) : (
             <AllProvidersUsageView providers={providers} language={props.language} onSelectProvider={selectProvider} taskClient={props.taskClient} projects={props.projects} />
@@ -146,15 +167,58 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
   );
 }
 
+/** 本机页读取时间与官方额度快照时间是两个来源；旧额度不会随页面刷新变成新数据。 */
+function UsageSourceStatus(props: { snapshot: UsageAnalyticsSnapshot; selected: UsageProviderAnalytics | undefined; language: Language }) {
+  const { snapshot, selected, language } = props;
+  const zh = language === 'zh-CN';
+  const sources = selected ? [selected] : snapshot.providers;
+  const officialSources = sources.flatMap(({ official, provider }) => {
+    const observedAt = official?.fetchedAt ?? provider.kiloAccount?.checkedAt;
+    return observedAt ? [{ observedAt, stale: official?.stale ?? provider.kiloAccount?.stale ?? false }] : [];
+  });
+  const incompleteToday = sources.some(({ local, provider }) => {
+    const today = localDateKey(new Date(snapshot.updatedAt));
+    return local.incompleteDates?.includes(today) || !(local.periods?.find((period) => period.id === 'today')?.complete ?? provider.overviewRanges.today.complete);
+  });
+  const quotaText = selected
+    ? officialSources[0]
+      ? `${formatDateTime(officialSources[0].observedAt, language)}${officialSources[0].stale ? (zh ? '（上次结果）' : ' (cached)') : ''}`
+      : zh
+        ? '未取得快照'
+        : 'No snapshot'
+    : zh
+      ? `${officialSources.filter((source) => !source.stale).length}/${sources.length} 来源有新鲜快照`
+      : `${officialSources.filter((source) => !source.stale).length}/${sources.length} fresh sources`;
+  return (
+    <small className="astra-usage-source-status">
+      <span title={zh ? '只统计 Astra 记录的用量，不包含服务商网页或其他客户端的账本。' : 'Astra-recorded usage only, not the provider’s web or other client usage.'}>
+        {zh ? '本机统计' : 'Local usage'} <strong>{formatDateTime(snapshot.updatedAt, language)}</strong>
+      </span>
+      <span data-notice={officialSources.some((source) => source.stale) || undefined}>
+        {zh ? '官方额度' : 'Official quota'} <strong>{quotaText}</strong>
+      </span>
+      {incompleteToday ? <span data-notice="true">{zh ? '今日统计不完整' : 'Today incomplete'}</span> : null}
+    </small>
+  );
+}
+
 /** 单供应商视图使用与 AgentDesk 相同的仪表盘页签。 */
-function LocalUsageTabs(props: { analytics: UsageProviderAnalytics; language: Language; taskClient?: UsageTaskClient | null; projects?: Array<{ id: string; name: string }> }) {
+function LocalUsageTabs(props: {
+  analytics: UsageProviderAnalytics;
+  inferenceData: ReturnType<typeof buildInferenceData>;
+  observedAt: string;
+  language: Language;
+  taskClient?: UsageTaskClient | null;
+  projects?: Array<{ id: string; name: string }>;
+}) {
   const zh = props.language === 'zh-CN';
   const analytics = props.analytics;
   const history = analytics.local.history;
-  const modelCount = history?.byModel.length ?? analytics.local.byModel.length;
   const activeDays = history?.days.filter((day) => day.totalTokens > 0).length ?? 0;
   const projectCount = history?.byProject?.length ?? analytics.local.byProject.length;
-  const inferenceData = buildInferenceData(analytics);
+  const today = localDateKey(new Date(props.observedAt));
+  const todayModels = history?.byModel.filter((model) => model.days.some((day) => day.date === today && day.turnCount > 0)).length;
+  const measuredCombos = props.inferenceData.periods['30d'].length || props.inferenceData.periods['7d'].length || props.inferenceData.periods.today.length;
   const tabs: UsageDashboardTab[] = [
     {
       id: 'tasks',
@@ -174,22 +238,32 @@ function LocalUsageTabs(props: { analytics: UsageProviderAnalytics; language: La
       id: 'trend',
       label: zh ? '用量趋势' : 'Usage trend',
       icon: ChartLineUp,
-      summary: zh ? `${activeDays} 活跃日 · ${modelCount} 个模型` : `${activeDays} active days · ${modelCount} models`,
-      content: <UsageTrendPanel analytics={analytics} language={props.language} />,
+      summary: zh ? `${activeDays} 活跃日 · 本机统计` : `${activeDays} active days · local records`,
+      content: (
+        <>
+          <UsageTrendPanel analytics={analytics} language={props.language} />
+          {analytics.official?.dailyUsageBuckets?.length ? (
+            <details className="astra-usage-card astra-usage-official-disclosure">
+              <summary>{zh ? 'Codex 官方账户统计（单独显示）' : 'Codex official account usage (separate)'}</summary>
+              <UsageOfficialOverview snapshot={analytics.official} language={props.language} />
+            </details>
+          ) : null}
+        </>
+      ),
     },
     {
       id: 'models',
       label: zh ? '模型用量' : 'Model usage',
       icon: ChartBar,
-      summary: zh ? `${modelCount} 个模型` : `${modelCount} models`,
-      content: <UsageModelUsagePanel history={history} lifetimeGroups={analytics.local.byModel} providerName={analytics.provider.name} language={props.language} />,
+      summary: todayModels === undefined ? (zh ? '本机模型统计' : 'Local model usage') : zh ? `今日 ${todayModels} 个模型` : `${todayModels} models today`,
+      content: <UsageModelUsagePanel history={history} lifetimeGroups={analytics.local.byModel} last24h={analytics.local.last24h} providerName={analytics.provider.name} language={props.language} />,
     },
     {
       id: 'inference',
       label: zh ? '推理性能' : 'Inference',
       icon: Gauge,
-      summary: zh ? `${inferenceData.periods.today.length} 个组合` : `${inferenceData.periods.today.length} combinations`,
-      content: <UsageInferencePerformancePanel data={inferenceData} language={props.language} />,
+      summary: measuredCombos ? (zh ? `近 30 日 · ${measuredCombos} 个实测组合` : `Last 30 days · ${measuredCombos} measured combinations`) : zh ? '近 30 日暂无测速' : 'No recent timing samples',
+      content: <UsageInferencePerformancePanel data={props.inferenceData} language={props.language} />,
     },
     {
       id: 'projects',
@@ -206,5 +280,5 @@ function LocalUsageTabs(props: { analytics: UsageProviderAnalytics; language: La
       content: <UsageSkillToolPanel language={props.language} />,
     },
   ];
-  return <UsageDashboardTabs tabs={tabs} language={props.language} defaultTab="trend" />;
+  return <UsageDashboardTabs tabs={tabs} language={props.language} defaultTab="tasks" />;
 }

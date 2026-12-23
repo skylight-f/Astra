@@ -204,8 +204,10 @@ export type WorkspacePageProps = {
   shellNavigation?: {
     activeNavTarget: MainNavTarget;
     settingsCategory: SettingsCategory;
+    usageProviderId: string;
     onNavigate: (target: MainNavTarget) => void;
     onSettingsCategoryChange: (category: SettingsCategory) => void;
+    onUsageProviderChange: (providerId: string) => void;
     /** 外部地址变化进入工作区已有的未保存保护。 */
     onRegisterLeaveGuard?: (guard: ((leave: () => void, cancel?: () => void) => void) | null) => void;
   };

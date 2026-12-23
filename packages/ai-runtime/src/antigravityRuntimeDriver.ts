@@ -141,7 +141,8 @@ export function createAntigravityRuntimeRegistration(readAccount: () => Antigrav
   return {
     kind,
     readDescriptor: () => describeAcpRuntime(kind, isActive()),
-    readUsageProvider: () => ({ name: acpRuntimeIdentities[kind].displayName, kind: 'subscription', active: isActive() }),
+    /** WorkBuddy 的积分入口可能早于 CodeBuddy 首次使用，仍可从浮窗定位到对应的用量页。 */
+    readUsageProvider: () => ({ name: acpRuntimeIdentities[kind].displayName, kind: 'subscription', active: isActive(), ...(kind === 'codebuddy' ? { showInAnalytics: true } : {}) }),
   };
 }
 

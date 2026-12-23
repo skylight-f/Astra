@@ -118,7 +118,8 @@ export function UsageHeatmapCard(props: {
         ...(hoveredDay
           ? ([
               [zh ? '未缓存' : 'Uncached', formatTokens(Math.max(0, hoveredDay.inputTokens - hoveredDay.cachedInputTokens - hoveredDay.cacheWriteInputTokens), language, hover.cell.complete)],
-              [zh ? '缓存' : 'Cached', formatTokens(hoveredDay.cachedInputTokens, language, hover.cell.complete)],
+              [zh ? '缓存读' : 'Cache read', formatTokens(hoveredDay.cachedInputTokens, language, hover.cell.complete)],
+              ...(hoveredDay.cacheWriteInputTokens > 0 ? [[zh ? '缓存写' : 'Cache write', formatTokens(hoveredDay.cacheWriteInputTokens, language, hover.cell.complete)]] : []),
               [zh ? '输出' : 'Output', formatTokens(hoveredDay.outputTokens, language, hover.cell.complete)],
               [zh ? '估算费用' : 'Estimated cost', formatUsageCost(hoveredDay, language)],
             ] as Array<[string, string]>)

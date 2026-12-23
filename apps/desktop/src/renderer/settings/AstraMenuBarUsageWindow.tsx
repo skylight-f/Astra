@@ -1,10 +1,10 @@
 import { distributionAppName } from '../tooling/distribution.js';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
-import type { CodexOfficialRateWindow, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewSnapshot, UsageProviderSummary, UsageOverviewRange, CodexLocalUsageTotals } from '@astra/shared';
-import type { WorkBuddyAccountItem, WorkBuddyAccountSnapshot, WorkBuddyCheckInStatus, WorkBuddyCredits } from '@astra/ai-runtime';
-import { isCodexSubscriptionUsage, hasPositiveCodexCredits, formatCodexCredits } from '@astra/shared';
+import type { CodexOfficialRateWindow, UsageOverviewSnapshot, UsageProviderSummary } from '@astra/shared';
+import type { WorkBuddyAccountItem, WorkBuddyAccountSnapshot } from '@astra/ai-runtime';
+import { hasPositiveCodexCredits, formatCodexCredits } from '@astra/shared';
 import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { menuBarRateLimitWindows, renderClassicTray } from './menuBarClassicTray.js';
@@ -13,58 +13,47 @@ import './AstraMenuBarUsageWindow.css';
 
 type Language = AppShellSettings['appLanguage'];
 type Appearance = AppShellSettings['appearance'];
-type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'switchCodeBuddyAccount' | 'subscribeEvents'>;
+type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'subscribeEvents'>;
 
 // 两端共用界面。原生浮窗由系统提供玻璃背景，隐藏时仍需绘制菜单栏额度。
 const parameters = new URLSearchParams(window.location.search);
 const nativePopover = parameters.get('nativePopover') === '1';
 const applicationName = parameters.get('applicationName')?.trim() || distributionAppName;
 
-const overviewRangeOrder: UsageOverviewRange[] = ['today', '7d', '30d', 'all'];
 const snapshotStorageKey = 'astra.menu-bar-usage.snapshot';
 const selectionStorageKey = 'astra.menu-bar-usage.selection';
 
 const copy = {
   'zh-CN': {
-    overviewRanges: { today: '今日', '7d': '近 7 日', '30d': '近 30 日', all: '全部' },
-    overview: '统计范围',
-    tokens: 'Token 总量',
-    outputRate: '输出速率',
-    estimatedCost: '估算费用',
-    equivalentCost: 'API 等价费用',
-    equivalentCostHint: '按 API 单价换算的等价费用，不代表订阅实际扣款。',
     remainingCredits: '剩余点数',
     balance: '余额',
     allProviders: '全部供应商',
-    providers: '供应商',
+    providers: '状态栏显示供应商',
+    automaticProvider: '托盘：自动',
+    accountUsage: '查看账号用量',
+    noAccounts: '暂无可查看的账号',
+    activeAccount: '当前模型账号',
+    desktopAccount: '桌面端',
+    accountViewHint: '只切换查看，不改登录',
+    manageAccounts: '管理登录账号',
+    manageAccountsTitle: '在运行时设置管理登录账号',
+    currentConnectionQuota: '官方额度属于当前连接，不随查看账号切换。',
+    providerTotal: '（供应商汇总）',
+    navigationFailed: '暂时无法打开用量详情，请重试。',
     loading: '正在读取用量',
     noProviders: '还没有可统计的用量',
     noProvidersDetail: '使用 AI 后，这里会显示各个服务的用量。',
     quota: '配额剩余',
     noQuota: '暂无官方配额数据',
     signedOut: '未登录',
-    today: `今日 ${applicationName} Token`,
     todayShort: `今日 ${applicationName} Token`,
-    todaySummary: '今日',
-    cache: '缓存命中率',
-    cacheUnsupported: '供应源未提供',
-    pricingBackfill: '含历史补算：按补价时价格估算',
-    noPrice: '暂无价格',
-    localUsage: `${applicationName} 本机用量`,
-    sevenDayTrend: '近 7 日 Token 趋势',
-    costDetail: '查看模型费用依据',
-    unitPrice: '单价',
-    consumedTokens: '消耗 Token',
-    model: '模型',
-    insufficientHistory: '用量积累后显示趋势',
-    missingDay: '暂无数据',
+    todayCompact: '今日 Token',
     fullStatistics: '查看用量详情',
     showAstra: `显示 ${applicationName}`,
     retry: '重新读取',
     stale: '上次成功结果',
     failed: '暂时无法更新用量',
     codexOnlyCompatibility: '当前后台版本只能显示 Codex 用量；后台更新后将显示其他服务。',
-    resets: '重置',
     subscription: '订阅账户',
     api: 'API 供应源',
     deleted: '配置已移除，历史用量保留',
@@ -77,50 +66,37 @@ const copy = {
     workBuddyNotCheckedIn: '今日未签到',
     checkingIn: '签到中',
     checkIn: '签到',
-    quickSwitchAccount: '快速切换账号',
-    switchingAccount: '切换中…',
-    selectAccount: '选择账号',
   },
   'en-US': {
-    overviewRanges: { today: 'Today', '7d': '7 days', '30d': '30 days', all: 'All' },
-    overview: 'Statistics range',
-    tokens: 'Total tokens',
-    outputRate: 'Output rate',
-    estimatedCost: 'Estimated cost',
-    equivalentCost: 'API equivalent cost',
-    equivalentCostHint: 'Converted at API rates; this is not an actual subscription charge.',
     remainingCredits: 'Credits remaining',
     balance: 'Balance',
     allProviders: 'All providers',
-    providers: 'Provider',
+    providers: 'Tray provider',
+    automaticProvider: 'Tray: Auto',
+    accountUsage: 'Account usage',
+    noAccounts: 'No accounts to view',
+    activeAccount: 'Active model account',
+    desktopAccount: 'Desktop',
+    accountViewHint: 'View only; sign-in unchanged',
+    manageAccounts: 'Manage sign-in',
+    manageAccountsTitle: 'Manage sign-in accounts in Runtime settings',
+    currentConnectionQuota: 'Official quota is for the current connection and does not change when viewing other accounts.',
+    providerTotal: ' (provider total)',
+    navigationFailed: 'Could not open usage details. Please retry.',
     loading: 'Loading usage',
     noProviders: 'No usage recorded yet',
     noProvidersDetail: 'Usage for each AI service appears here after you use it.',
     quota: 'Quota remaining',
     noQuota: 'No official quota data',
     signedOut: 'Signed out',
-    today: `${applicationName} tokens today`,
     todayShort: `${applicationName} today`,
-    todaySummary: 'Today',
-    cache: 'Cache hit rate',
-    cacheUnsupported: 'Not provided',
-    pricingBackfill: 'Includes historical usage estimated at backfill-time prices',
-    noPrice: 'No pricing',
-    localUsage: `${applicationName} local usage`,
-    sevenDayTrend: 'Tokens over the last 7 days',
-    costDetail: 'View model cost details',
-    unitPrice: 'Unit price',
-    consumedTokens: 'Tokens used',
-    model: 'Model',
-    insufficientHistory: 'A trend appears after usage is recorded',
-    missingDay: 'No data',
+    todayCompact: 'Tokens today',
     fullStatistics: 'Usage details',
     showAstra: `Show ${applicationName}`,
     retry: 'Reload',
     stale: 'Last successful result',
     failed: 'Usage cannot be updated',
     codexOnlyCompatibility: 'The current background service can only show Codex usage. Other services will appear after it is updated.',
-    resets: 'Resets',
     subscription: 'Subscription',
     api: 'API provider',
     deleted: 'Configuration removed; usage history retained',
@@ -133,9 +109,6 @@ const copy = {
     workBuddyNotCheckedIn: 'Not checked in today',
     checkingIn: 'Checking in',
     checkIn: 'Check in',
-    quickSwitchAccount: 'Quick switch account',
-    switchingAccount: 'Switching…',
-    selectAccount: 'Select account',
   },
 } as const;
 
@@ -152,7 +125,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const [workBuddyLoading, setWorkBuddyLoading] = useState(false);
   const [workBuddyError, setWorkBuddyError] = useState<string | null>(null);
   const [workBuddyCheckingInId, setWorkBuddyCheckingInId] = useState<string | null>(null);
-  const [workBuddySwitching, setWorkBuddySwitching] = useState(false);
+  const [viewedWorkBuddyAccountId, setViewedWorkBuddyAccountId] = useState<string | null>(null);
+  const [navigationError, setNavigationError] = useState<unknown>(null);
   const workBuddyRevision = useRef(0);
   const rootRef = useRef<HTMLElement>(null);
   const reportedWindowHeight = useRef(0);
@@ -248,7 +222,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     const refreshTimer = nativePopover ? window.setInterval(refreshWhenShown, 60_000) : undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('.menu-bar-usage-cost-detail:popover-open, .menu-bar-usage-provider-select:open')) return;
+      if (document.querySelector('.menu-bar-usage-provider-select:open, .menu-bar-usage-workbuddy-switch-control select:open')) return;
       event.preventDefault();
       void window.astra?.hideMenuBarUsage?.();
     };
@@ -281,10 +255,12 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   async function checkInWorkBuddy(accountId: string): Promise<void> {
     if (workBuddyCheckingInId !== null) return;
     setWorkBuddyCheckingInId(accountId);
+    const revision = ++workBuddyRevision.current;
+    setWorkBuddyLoading(false);
     setWorkBuddyError(null);
     try {
       const response = await props.client.checkInWorkBuddy(accountId);
-      setWorkBuddy(response.snapshot);
+      if (revision === workBuddyRevision.current) setWorkBuddy(response.snapshot);
       const result = response.results.find((item) => item.accountId === accountId)?.result;
       if (result?.outcome === 'failed' || result?.outcome === 'unavailable') setWorkBuddyError(result.message);
     } catch (cause) {
@@ -294,20 +270,26 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     }
   }
 
-  /** 状态栏直接切换 CodeBuddy 当前模型账号，成功后刷新各账号的当前标记。 */
-  async function switchWorkBuddyAccount(accountId: string): Promise<void> {
-    if (workBuddySwitching) return;
-    setWorkBuddySwitching(true);
-    setWorkBuddyError(null);
+  /** 点击卡片直接在主窗口打开对应供应商；不更改托盘偏好或模型账号。 */
+  async function openUsage(providerId?: string): Promise<void> {
+    setNavigationError(null);
     try {
-      await props.client.switchCodeBuddyAccount(accountId);
-      await loadWorkBuddy();
+      const result = providerId ? await window.astra?.openMenuBarUsageSettings?.('usage', providerId) : await window.astra?.openMenuBarUsageSettings?.('usage');
+      if (!result?.opened) throw new Error(text.navigationFailed);
     } catch (cause) {
-      setWorkBuddyError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setWorkBuddySwitching(false);
+      setNavigationError(cause);
     }
   }
+  async function openAccountSettings(): Promise<void> {
+    setNavigationError(null);
+    try {
+      const result = await window.astra?.openMenuBarUsageSettings?.('runtime');
+      if (!result?.opened) throw new Error(text.navigationFailed);
+    } catch (cause) {
+      setNavigationError(cause);
+    }
+  }
+
   /** 列表与标签共用后台返回的供应商顺序。 */
   const providers = (snapshot?.providers ?? []).filter((provider) => !provider.deleted);
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
@@ -326,18 +308,21 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   }, [trayProvider, hasLoaded, error, surfaceSettings.language]);
   // 顶部时间表示本次用量读取完成时间，供应源数据的新鲜度仍由卡片单独提示。
   const updatedAt = snapshot?.updatedAt;
-  const stale = Boolean(selectedProvider?.stale || error);
+  const stale = Boolean(providers.some((provider) => provider.stale) || error);
   const freshness = updatedAt ? formatUpdatedAt(updatedAt, surfaceSettings.language, stale ? text.stale : '') : loading ? text.loading : error ? text.failed : text.loading;
+  // 只改变展示对象，账号数据只能来自对应账号自身的快照。
+  const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, viewedWorkBuddyAccountId);
   const workBuddyCard = (
     <WorkBuddyMenuBarCredits
       snapshot={workBuddy}
+      account={viewedWorkBuddyAccount}
       loading={workBuddyLoading}
       error={workBuddyError}
       checkingInId={workBuddyCheckingInId}
-      switching={workBuddySwitching}
       language={surfaceSettings.language}
       onCheckIn={(accountId) => void checkInWorkBuddy(accountId)}
-      onSwitch={(accountId) => void switchWorkBuddyAccount(accountId)}
+      onSelect={setViewedWorkBuddyAccountId}
+      onManage={() => void openAccountSettings()}
     />
   );
 
@@ -384,11 +369,29 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       aria-label={surfaceSettings.language === 'zh-CN' ? `${applicationName} 菜单栏用量浮窗` : `${applicationName} menu bar usage`}
     >
       <section className="menu-bar-usage-surface">
-        <header className="menu-bar-usage-header">
+        <header className="menu-bar-usage-toolbar">
           <span className="menu-bar-usage-identity">
             <span className="menu-bar-usage-mark" aria-hidden="true" />
-            <strong>{applicationName}</strong>
+            <strong title={applicationName}>{applicationName}</strong>
           </span>
+          <div className="menu-bar-usage-provider-picker">
+            <select
+              className="menu-bar-usage-provider-select"
+              aria-label={text.providers}
+              title={`${text.providers}：${selectedProvider ? providerDisplayName(selectedProvider) : text.automaticProvider}`}
+              value={selectedProvider?.providerId ?? 'all'}
+              disabled={providers.length === 0}
+              onChange={(event) => select(event.currentTarget.value)}
+            >
+              <option value="all">{text.automaticProvider}</option>
+              {providers.map((provider) => (
+                <option key={provider.providerId} value={provider.providerId}>
+                  {providerDisplayName(provider)}
+                </option>
+              ))}
+            </select>
+            <CaretDownIcon aria-hidden="true" />
+          </div>
           <span className="menu-bar-usage-refresh-status">
             <small className="menu-bar-usage-freshness" data-stale={stale && !loading ? 'true' : 'false'} aria-live="polite" title={freshness}>
               {freshness}
@@ -399,19 +402,12 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
           </span>
         </header>
 
-        <div className="menu-bar-usage-provider-picker">
-          <select className="menu-bar-usage-provider-select" aria-label={text.providers} value={selectedProvider?.providerId ?? 'all'} disabled={providers.length === 0} onChange={(event) => select(event.currentTarget.value)}>
-            <option value="all">{text.allProviders}</option>
-            {providers.map((provider) => (
-              <option key={provider.providerId} value={provider.providerId}>
-                {providerDisplayName(provider)}
-              </option>
-            ))}
-          </select>
-          <CaretDownIcon aria-hidden="true" />
-        </div>
-
         <div className="menu-bar-usage-status-stack">
+          {navigationError ? (
+            <div className="menu-bar-usage-notice" role="alert">
+              <VisibleApplicationError error={navigationError} language={surfaceSettings.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+            </div>
+          ) : null}
           {snapshot?.providerCoverage === 'codex-only-compatibility' ? (
             <div className="menu-bar-usage-notice" data-tone="warning" role="status">
               <span>{text.codexOnlyCompatibility}</span>
@@ -420,22 +416,19 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         </div>
 
         <div className="menu-bar-usage-content">
-          {!snapshot && error ? (
-            <UsageLoadFailure error={error} language={surfaceSettings.language} loading={loading} onRetry={() => load('force')} />
-          ) : !snapshot ? (
+          {!snapshot && error ? <UsageLoadFailure error={error} language={surfaceSettings.language} loading={loading} onRetry={() => load('force')} /> : null}
+          {snapshot || workBuddy?.accounts.length ? (
+            <AllProviders providers={providers} workBuddyPanel={workBuddyCard} hasWorkBuddyAccounts={Boolean(workBuddy?.accounts.length)} language={surfaceSettings.language} onOpen={(providerId) => void openUsage(providerId)} />
+          ) : !error ? (
             <UsageSkeleton label={text.loading} />
-          ) : selectedProvider ? (
-            <ProviderDetail provider={selectedProvider} language={surfaceSettings.language} workBuddy={isCodeBuddyProvider(selectedProvider) ? workBuddyCard : null} />
-          ) : (
-            <AllProviders providers={providers} workBuddy={workBuddy} language={surfaceSettings.language} onSelect={select} />
-          )}
+          ) : null}
         </div>
 
         <footer className="menu-bar-usage-actions">
           <button type="button" onClick={() => void window.astra?.showMainWindowFromMenuBarUsage?.()}>
             {text.showAstra}
           </button>
-          <button className="menu-bar-usage-primary-action" type="button" onClick={() => void window.astra?.openMenuBarUsageSettings?.('usage')}>
+          <button className="menu-bar-usage-primary-action" type="button" onClick={() => void openUsage()}>
             {text.fullStatistics}
             <ArrowRightIcon aria-hidden="true" />
           </button>
@@ -457,10 +450,10 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
   );
 }
 
-/** 全部供应商列表：每张卡片展示供应商、余额与今日用量，点击打开供应商详情。 */
-function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: WorkBuddyAccountSnapshot | null; language: Language; onSelect: (providerId: string) => void }) {
+/** 大卡片保留所有用量信息：供应商、套餐、官方额度、余额和本机今日用量。 */
+function AllProviders(props: { providers: UsageProviderSummary[]; workBuddyPanel: ReactNode; hasWorkBuddyAccounts: boolean; language: Language; onOpen: (providerId: string) => void }) {
   const text = copy[props.language];
-  if (props.providers.length === 0) {
+  if (props.providers.length === 0 && !props.hasWorkBuddyAccounts) {
     return (
       <div className="menu-bar-usage-empty">
         <strong>{text.noProviders}</strong>
@@ -468,218 +461,209 @@ function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: Wor
       </div>
     );
   }
+  const accountProviderId = props.providers.find((provider) => provider.providerId === 'codebuddy')?.providerId ?? props.providers.find(isCodeBuddyProvider)?.providerId;
   return (
     <section className="menu-bar-usage-provider-list" aria-label={text.allProviders}>
       {props.providers.map((provider) => {
         const fullName = providerDisplayName(provider);
-        const quotaCount = menuBarRateLimitWindows(provider).length;
+        const windows = menuBarRateLimitWindows(provider);
         const providerDetail = provider.deleted
           ? text.deleted
           : isCodeBuddyProvider(provider)
             ? provider.planType || (provider.kind === 'subscription' ? text.subscription : text.api)
             : provider.kind === 'subscription'
-              ? [provider.planType || text.subscription, quotaCount && provider.providerId !== 'codex' ? (props.language === 'zh-CN' ? `${quotaCount} 项官方额度` : `${quotaCount} quota windows`) : null].filter(Boolean).join(' · ')
+              ? [provider.planType || text.subscription, windows.length && provider.providerId !== 'codex' ? (props.language === 'zh-CN' ? `${windows.length} 项官方额度` : `${windows.length} quota windows`) : null]
+                  .filter(Boolean)
+                  .join(' · ')
               : text.api;
-        const balanceText = providerBalanceText(provider, props.workBuddy, props.language);
-        const weekly = codexWeeklyQuota(provider);
-        const weeklyPercent = weekly && Number.isFinite(weekly.remainingPercent) ? Math.round(Math.max(0, Math.min(100, weekly.remainingPercent))) : null;
+        const hasAccountPanel = provider.providerId === accountProviderId;
+        const balanceText = providerBalanceText(provider, props.language);
+        const quotaWindows = provider.officialState === 'available' ? windows.filter((window) => Number.isFinite(window.remainingPercent)) : [];
+        const status = [
+          provider.stale ? text.stale : null,
+          provider.officialState === 'signed_out' ? text.signedOut : provider.officialState && provider.officialState !== 'available' && provider.officialState !== 'unsupported' ? text.noQuota : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return (
-          <button className="menu-bar-usage-provider-open" key={provider.providerId} type="button" title={provider.deleted ? fullName : undefined} onClick={() => props.onSelect(provider.providerId)}>
-            <strong className="menu-bar-usage-provider-title model-provider-labelled" title={provider.deleted ? fullName : undefined}>
-              <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
-              <span className="menu-bar-usage-provider-name">{fullName}</span>
-              {providerDetail ? <small className="menu-bar-usage-provider-plan">{providerDetail}</small> : null}
-            </strong>
-            {balanceText || weeklyPercent !== null ? (
-              <span className="menu-bar-usage-provider-balance">
-                {weeklyPercent !== null ? (
-                  <span
-                    className="menu-bar-usage-provider-weekly"
-                    role="progressbar"
-                    aria-label={props.language === 'zh-CN' ? `周额度剩余 ${weeklyPercent}%` : `Weekly quota remaining ${weeklyPercent}%`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={weeklyPercent}
-                  >
-                    <WeeklyQuotaRing percent={weeklyPercent} secondary={weekly?.kind === 'secondary'} />
+          <div className="menu-bar-usage-provider-group" key={provider.providerId} data-account-panel={hasAccountPanel}>
+            <button className="menu-bar-usage-provider-open" data-has-quota={quotaWindows.length > 0} type="button" title={fullName} onClick={() => props.onOpen(provider.providerId)}>
+              <span className="menu-bar-usage-provider-heading">
+                <span className="menu-bar-usage-provider-heading-main">
+                  <span className="menu-bar-usage-provider-title model-provider-labelled">
+                    <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
+                    <span className="menu-bar-usage-provider-identity">
+                      <strong className="menu-bar-usage-provider-name">{fullName}</strong>
+                      {providerDetail ? <small className="menu-bar-usage-provider-plan">{providerDetail}</small> : null}
+                    </span>
                   </span>
-                ) : null}
-                {balanceText ? <span className="menu-bar-usage-provider-balance-text">{balanceText}</span> : null}
+                  <span className="menu-bar-usage-provider-totals">
+                    <span className="menu-bar-usage-provider-value">
+                      <small title={`${text.todayShort}${hasAccountPanel ? text.providerTotal : ''}`}>
+                        {text.todayCompact}
+                        {hasAccountPanel ? text.providerTotal : null}
+                      </small>
+                      <strong>{formatIncompleteTokens(provider.overviewRanges.today.local.totalTokens, provider.overviewRanges.today.complete, props.language)}</strong>
+                    </span>
+                    {balanceText ? (
+                      <span className="menu-bar-usage-provider-balance">
+                        <small>{balanceText.label}</small>
+                        <strong>{balanceText.value}</strong>
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+                <Chevron />
               </span>
-            ) : null}
-            <span className="menu-bar-usage-provider-value">
-              <small>{text.todayShort}</small>
-              <strong>{formatIncompleteTokens(provider.overviewRanges.today.local.totalTokens, provider.overviewRanges.today.complete, props.language)}</strong>
-            </span>
-            <Chevron />
-          </button>
+              {status ? <small className="menu-bar-usage-provider-status">{status}</small> : null}
+              {quotaWindows.length ? (
+                <span className="menu-bar-usage-provider-metrics" title={hasAccountPanel ? text.currentConnectionQuota : undefined}>
+                  {quotaWindows.map((window, index) => {
+                    const percent = Math.max(0, Math.min(100, window.remainingPercent));
+                    const label = windowRemainingLabel(window, provider, props.language);
+                    return (
+                      <span className="menu-bar-usage-provider-metric" key={`${window.limitId ?? 'default'}-${window.kind}-${index}`}>
+                        <small>{label}</small>
+                        <strong>{formatPercent(percent / 100, props.language)}</strong>
+                        <span className="menu-bar-usage-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+                          <i style={{ inlineSize: `${percent}%` }} />
+                        </span>
+                      </span>
+                    );
+                  })}
+                </span>
+              ) : null}
+            </button>
+            {hasAccountPanel ? props.workBuddyPanel : null}
+          </div>
         );
       })}
+      {!accountProviderId && props.hasWorkBuddyAccounts ? (
+        <div className="menu-bar-usage-provider-group" data-account-panel="true">
+          <button className="menu-bar-usage-account-usage-link" type="button" onClick={() => props.onOpen('codebuddy')}>
+            {text.workBuddyCredits} <Chevron />
+          </button>
+          {props.workBuddyPanel}
+        </div>
+      ) : null}
     </section>
   );
 }
 
-function ProviderDetail(props: { provider: UsageProviderSummary; language: Language; workBuddy?: ReactNode }) {
-  const { provider, language } = props;
-  const text = copy[language];
-  const [range, setRange] = useState<UsageOverviewRange>('today');
-  const summary = provider.overviewRanges[range];
-  const today = provider.overviewRanges.today;
-  const local = summary.local;
-  const complete = summary.complete === true;
-  const equivalentCost = isCodexSubscriptionUsage(provider);
-  const costLabel = equivalentCost ? text.equivalentCost : text.estimatedCost;
-  return (
-    <article className="menu-bar-usage-detail">
-      {props.workBuddy}
-      <ProviderSummaryCard provider={provider} language={language} />
-      <section className="menu-bar-usage-local" aria-label={text.localUsage}>
-        <header className="menu-bar-usage-local-header">
-          <h2>{text.localUsage}</h2>
-          {range !== 'today' ? (
-            <small>
-              {text.todaySummary} <strong>{formatIncompleteTokens(today.local.totalTokens, today.complete, language)} Token</strong>
-            </small>
-          ) : null}
-        </header>
-        <div className="menu-bar-usage-range" role="group" aria-label={text.overview}>
-          {overviewRangeOrder.map((entry) => (
-            <button key={entry} type="button" aria-pressed={range === entry} onClick={() => setRange(entry)}>
-              {text.overviewRanges[entry]}
-            </button>
-          ))}
-        </div>
-        <dl className="menu-bar-usage-metrics">
-          <Metric label={text.tokens} value={formatIncompleteTokens(local.totalTokens, summary.complete, language)} />
-          <Metric label={costLabel} accessibleLabel={equivalentCost ? text.equivalentCostHint : costLabel} value={complete ? formatCost(local, language, text.noPrice) : '—'} costBreakdown={summary.costBreakdown} language={language} />
-          <Metric label={text.cache} value={!complete ? '—' : provider.cacheUsageAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported} />
-          <Metric label={text.outputRate} value={local.outputTokensPerSecond == null ? '—' : `${formatTokens(local.outputTokensPerSecond, language)} Token/s`} outputRateBreakdown={summary.outputRateBreakdown} language={language} />
-        </dl>
-        {local.hasBackfilledPricing && <small className="menu-bar-usage-data-note">{text.pricingBackfill}</small>}
-      </section>
-      <DailyBars provider={provider} language={language} />
-    </article>
-  );
+/** 选中的查看对象必须仍在当前快照中；缺省选择当前模型账号。 */
+function findViewedWorkBuddyAccount(snapshot: WorkBuddyAccountSnapshot | null, selectedId: string | null): WorkBuddyAccountItem | null {
+  const accounts = snapshot?.accounts ?? [];
+  return accounts.find((account) => account.id === selectedId) ?? accounts.find((account) => account.source === 'codebuddy' && account.active) ?? accounts.find((account) => account.status === 'ready') ?? accounts[0] ?? null;
 }
 
-/** 状态栏只展示积分总数和今日签到，详细分类与自动签到留在设置页。 */
+/** 账号选择仅决定展示哪份积分/签到快照；签到是独立的显式按钮动作。 */
 function WorkBuddyMenuBarCredits(props: {
   snapshot: WorkBuddyAccountSnapshot | null;
+  account: WorkBuddyAccountItem | null;
   loading: boolean;
   error: string | null;
   checkingInId: string | null;
-  switching: boolean;
   language: Language;
   onCheckIn: (accountId: string) => void;
-  onSwitch: (accountId: string) => void;
+  onSelect: (accountId: string) => void;
+  onManage: () => void;
 }) {
-  const { language } = props;
+  const { language, account } = props;
   const text = copy[language];
   const zh = language === 'zh-CN';
   const accounts = props.snapshot?.accounts ?? [];
-  const readyAccounts = accounts.filter(
-    (account): account is WorkBuddyAccountItem & { status: 'ready'; credits: WorkBuddyCredits; checkIn: WorkBuddyCheckInStatus } => account.status === 'ready' && Boolean(account.credits) && Boolean(account.checkIn),
-  );
-  const unavailableCount = accounts.length - readyAccounts.length;
-  /** 快速切换只在多个 CodeBuddy 账号之间进行，WorkBuddy 桌面端登录不参与模型账号切换。 */
-  const codeBuddyAccounts = accounts.filter((account) => account.source === 'codebuddy');
-  const activeCodeBuddyId = codeBuddyAccounts.find((account) => account.active)?.id ?? '';
   const notice = props.error ?? (props.loading && accounts.length === 0 ? text.loading : props.snapshot ? workBuddySnapshotMessage(props.snapshot, language) : text.loading);
-  /** 状态栏只显示当前模型账号；没有当前标记时退回第一个可用账号，避免整块留空。 */
-  const currentAccount = readyAccounts.find((account) => account.active) ?? readyAccounts[0] ?? null;
-  if (!currentAccount) {
-    return (
-      <div className="menu-bar-usage-workbuddy-list">
-        <section className="menu-bar-usage-account-card menu-bar-usage-workbuddy" aria-label={text.workBuddyCredits}>
-          <div className="menu-bar-usage-workbuddy-status">
-            <strong>{text.workBuddyCredits}</strong>
-            <small>{notice}</small>
-          </div>
-        </section>
-        {props.loading && accounts.length > 0 ? <small className="menu-bar-usage-data-note">{text.loading}</small> : null}
-      </div>
-    );
-  }
-  const account = currentAccount;
-  const totalCapacity = account.credits.groups.reduce((sum, group) => sum + Math.max(0, group.total), 0);
-  const remainingCapacity = account.credits.groups.reduce((sum, group) => sum + Math.max(0, group.remain), 0);
-  const remainingPercent = totalCapacity > 0 ? Math.max(0, Math.min(100, (remainingCapacity / totalCapacity) * 100)) : null;
-  const meterText = [account.name, account.credits.planName].filter(Boolean).join(' · ');
-  const checkInSecondary = [
-    ...(account.checkIn.streakDays > 0 ? [zh ? `连续签到 ${account.checkIn.streakDays} 天` : `Streak ${account.checkIn.streakDays} days`] : []),
-    zh ? `自动签到${account.checkIn.active ? (props.snapshot?.autoCheckin ? '已开启' : '未开启') : '不可用'}` : `Auto check-in ${props.snapshot?.autoCheckin ? 'on' : 'off'}`,
-  ].join(' · ');
+  const accountLabel = (entry: WorkBuddyAccountItem) => [entry.name, entry.source === 'codebuddy' && entry.active ? text.activeAccount : entry.source === 'workbuddy' ? text.desktopAccount : null].filter(Boolean).join(' · ');
+  const ready = account?.status === 'ready' ? account : null;
+  const checkIn = ready?.checkIn;
+  const creditGroups = ready?.credits?.groups ?? [];
+  const capacity = creditGroups.reduce((sum, group) => sum + Math.max(0, group.total), 0);
+  const remaining = creditGroups.reduce((sum, group) => sum + Math.max(0, group.remain), 0);
+  const remainingPercent = capacity > 0 ? Math.max(0, Math.min(100, (remaining / capacity) * 100)) : null;
   return (
-    <div className="menu-bar-usage-workbuddy-list">
-      {codeBuddyAccounts.length > 1 ? (
-        <label className="menu-bar-usage-workbuddy-switch">
-          <span>{props.switching ? text.switchingAccount : text.quickSwitchAccount}</span>
-          <span className="menu-bar-usage-workbuddy-switch-control">
-            <select
-              aria-label={text.quickSwitchAccount}
-              value={activeCodeBuddyId}
-              disabled={props.switching}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                if (next && next !== activeCodeBuddyId) props.onSwitch(next);
-              }}
-            >
-              {activeCodeBuddyId ? null : <option value="">{text.selectAccount}</option>}
-              {codeBuddyAccounts.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.name}
-                </option>
-              ))}
-            </select>
-            <CaretDownIcon aria-hidden="true" />
-          </span>
-        </label>
-      ) : null}
-      <section className="menu-bar-usage-account-card menu-bar-usage-workbuddy" aria-label={`${text.workBuddyCredits} · ${account.name}`}>
-        <div className="menu-bar-usage-account-quota">
-          <div className="menu-bar-usage-quota-heading">
-            <span>{text.workBuddyCredits}</span>
-            <strong>{formatCreditValue(account.credits.total, language)}</strong>
-          </div>
-          {remainingPercent !== null ? (
-            <span className="menu-bar-usage-progress" role="progressbar" aria-label={`${account.name} ${text.availableCredits}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(remainingPercent)}>
-              <i style={{ inlineSize: `${remainingPercent}%` }} />
-            </span>
-          ) : null}
-          <div className="menu-bar-usage-quota-meta menu-bar-usage-workbuddy-meta">
-            <span>{meterText}</span>
-            {account.checkIn.todayCheckedIn ? (
-              <small>
-                {text.workBuddyCheckedIn}
-                {account.checkIn.todayCredit > 0 ? ` +${formatCreditValue(account.checkIn.todayCredit, language)}` : ''}
-              </small>
-            ) : account.checkIn.active ? (
-              <button className="menu-bar-usage-workbuddy-action" type="button" disabled={props.checkingInId !== null} aria-busy={props.checkingInId === account.id || undefined} onClick={() => props.onCheckIn(account.id)}>
-                {props.checkingInId === account.id ? text.checkingIn : `${text.checkIn}${account.checkIn.dailyCredit > 0 ? ` +${formatCreditValue(account.checkIn.dailyCredit, language)}` : ''}`}
-              </button>
+    <section className="menu-bar-usage-workbuddy-list" aria-label={text.accountUsage}>
+      {account ? (
+        <>
+          <div className="menu-bar-usage-workbuddy-summary">
+            {accounts.length > 1 ? (
+              <label className="menu-bar-usage-workbuddy-switch">
+                <span>{text.accountUsage}</span>
+                <span className="menu-bar-usage-workbuddy-switch-control">
+                  <select aria-label={text.accountUsage} title={accountLabel(account)} value={account.id} onChange={(event) => props.onSelect(event.currentTarget.value)}>
+                    {accounts.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {accountLabel(entry)}
+                      </option>
+                    ))}
+                  </select>
+                  <CaretDownIcon aria-hidden="true" />
+                </span>
+              </label>
             ) : (
-              <small>{text.workBuddyNotCheckedIn}</small>
+              <div className="menu-bar-usage-workbuddy-single">
+                <span>{text.accountUsage}</span>
+                <strong>{accountLabel(account)}</strong>
+              </div>
+            )}
+            {ready?.credits && Number.isFinite(ready.credits.total) ? (
+              <div className="menu-bar-usage-workbuddy-credit">
+                <span>
+                  {text.availableCredits} <strong>{formatCreditValue(ready.credits.total, language)}</strong>
+                </span>
+                {ready.credits.planName ? <small>{ready.credits.planName}</small> : null}
+                {remainingPercent !== null ? (
+                  <span className="menu-bar-usage-progress" role="progressbar" aria-label={`${ready.name} ${text.availableCredits}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(remainingPercent)}>
+                    <i style={{ inlineSize: `${remainingPercent}%` }} />
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <small className="menu-bar-usage-workbuddy-note">{account.message ?? (account.status === 'signed_out' ? text.signedOut : text.workBuddyUnavailable)}</small>
             )}
           </div>
-          <small className="menu-bar-usage-workbuddy-note">{checkInSecondary}</small>
+          {checkIn ? (
+            <div className="menu-bar-usage-workbuddy-checkin">
+              <small>
+                {checkIn.todayCheckedIn ? text.workBuddyCheckedIn : text.workBuddyNotCheckedIn}
+                {checkIn.todayCheckedIn && checkIn.todayCredit > 0 ? ` +${formatCreditValue(checkIn.todayCredit, language)}` : ''}
+                {checkIn.streakDays > 0 ? (zh ? ` · 连续 ${checkIn.streakDays} 天` : ` · ${checkIn.streakDays} days`) : ''}
+                {zh ? ` · 自动签到${checkIn.active ? (props.snapshot?.autoCheckin ? '已开启' : '未开启') : '不可用'}` : ` · Auto check-in ${props.snapshot?.autoCheckin && checkIn.active ? 'on' : 'off'}`}
+              </small>
+              {!checkIn.todayCheckedIn && checkIn.active ? (
+                <button type="button" className="menu-bar-usage-workbuddy-action" disabled={props.checkingInId !== null} aria-busy={props.checkingInId === account.id || undefined} onClick={() => props.onCheckIn(account.id)}>
+                  {props.checkingInId === account.id ? text.checkingIn : `${text.checkIn}${checkIn.dailyCredit > 0 ? ` +${formatCreditValue(checkIn.dailyCredit, language)}` : ''}`}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="menu-bar-usage-workbuddy-view-actions">
+            <small className="menu-bar-usage-workbuddy-note">{text.accountViewHint}</small>
+            <button className="menu-bar-usage-workbuddy-manage" type="button" title={text.manageAccountsTitle} onClick={props.onManage}>
+              {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="menu-bar-usage-workbuddy-view-actions">
+          <small className="menu-bar-usage-workbuddy-note">{notice}</small>
+          <button className="menu-bar-usage-workbuddy-manage" type="button" title={text.manageAccountsTitle} onClick={props.onManage}>
+            {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
+          </button>
         </div>
-      </section>
-      {unavailableCount > 0 ? (
-        <small className="menu-bar-usage-data-note">{zh ? `${unavailableCount} 个账号暂不可用，请在设置中查看。` : `${unavailableCount} account${unavailableCount > 1 ? 's' : ''} unavailable; check Settings.`}</small>
-      ) : null}
+      )}
       {props.error ? (
         <small className="menu-bar-usage-workbuddy-error" role="alert">
           {props.error}
         </small>
       ) : null}
-      {props.loading ? <small className="menu-bar-usage-data-note">{text.loading}</small> : null}
-    </div>
+      {props.loading && account ? <small className="menu-bar-usage-workbuddy-note">{text.loading}</small> : null}
+    </section>
   );
 }
 
 function workBuddySnapshotMessage(snapshot: WorkBuddyAccountSnapshot, language: Language): string {
   const text = copy[language];
-  if (snapshot.status === 'ready') return snapshot.accounts.map((account) => account.name).join(' · ');
+  if (snapshot.status === 'ready') return snapshot.accounts.map((account) => account.name).join(' · ') || text.noAccounts;
   if (snapshot.status === 'signed_out') return snapshot.message || text.workBuddySignedOut;
   if (snapshot.status === 'error') return snapshot.message || text.workBuddyUnavailable;
   if (snapshot.reason === 'workbuddy_not_installed') return text.workBuddyNotInstalled;
@@ -692,229 +676,6 @@ function formatCreditValue(value: number, language: Language): string {
 
 function isCodeBuddyProvider(provider: UsageProviderSummary): boolean {
   return provider.providerId === 'codebuddy' || provider.sourceId === 'codebuddy';
-}
-
-/** 官方额度按自身周期展示，不受本机统计范围影响。 */
-function ProviderSummaryCard(props: { provider: UsageProviderSummary; language: Language }) {
-  const { provider, language } = props;
-  const text = copy[language];
-  const windows = menuBarRateLimitWindows(provider);
-  if (windows.length === 0) {
-    if (!provider.officialState || provider.officialState === 'unsupported') return null;
-    return <small className="menu-bar-usage-data-note">{provider.officialState === 'signed_out' ? text.signedOut : text.noQuota}</small>;
-  }
-  return (
-    <section className="menu-bar-usage-account-card" aria-label={text.quota}>
-      {windows.map((window, index) => {
-        const quotaHeading = windowRemainingLabel(window, provider, language);
-        const quotaValue = formatPercent(window.remainingPercent / 100, language);
-        const resetsAt = window.resetsAt;
-        const showCredits = index === 0 && provider.providerId === 'codex' && hasPositiveCodexCredits(provider.officialCreditBalance);
-        return (
-          <div key={`${window.limitId ?? 'default'}-${window.kind}-${index}`} className="menu-bar-usage-account-quota">
-            <div className="menu-bar-usage-quota-heading">
-              <span>{quotaHeading}</span>
-              <strong>{quotaValue}</strong>
-            </div>
-            <span className="menu-bar-usage-progress" role="progressbar" aria-label={quotaHeading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.remainingPercent}>
-              <i style={{ inlineSize: `${Math.max(0, Math.min(100, window.remainingPercent))}%` }} />
-            </span>
-            {resetsAt || showCredits ? (
-              <div className="menu-bar-usage-quota-meta">
-                {resetsAt ? <time dateTime={new Date(resetsAt * 1_000).toISOString()}>{formatReset(resetsAt, language, text.resets)}</time> : null}
-                {showCredits ? (
-                  <small title={provider.officialCreditBalance ?? undefined}>
-                    {text.remainingCredits} {formatCodexCredits(provider.officialCreditBalance, language)}
-                  </small>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
-/** 趋势始终使用最近七个自然日的本机 Token，保留缺失与零用量的区别。 */
-function DailyBars({ provider, language }: { provider: UsageProviderSummary; language: Language }) {
-  const text = copy[language];
-  const slots = buildDailySlots(provider);
-  const maximum = Math.max(1, ...slots.map((slot) => slot.value ?? 0));
-  return (
-    <figure className="menu-bar-usage-bars">
-      <figcaption>{text.sevenDayTrend}</figcaption>
-      {slots.every((slot) => slot.value === null) ? (
-        <small className="menu-bar-usage-data-note">{text.insufficientHistory}</small>
-      ) : (
-        <>
-          <ol className="menu-bar-usage-bars-plot" aria-label={text.sevenDayTrend}>
-            {slots.map(({ date, value, incomplete }) => {
-              const dateLabel = formatShortDate(date, language);
-              const usageLabel = value === null ? text.missingDay : `${incomplete ? '≥' : ''}${formatTokens(value, language)} Token`;
-              return (
-                <li key={date} title={`${dateLabel} · ${usageLabel}`}>
-                  <span className="menu-bar-usage-sr-only">
-                    {dateLabel} · {usageLabel}
-                  </span>
-                  {value === null ? (
-                    <span className="menu-bar-usage-bar-missing" aria-hidden="true">
-                      —
-                    </span>
-                  ) : (
-                    <span className="menu-bar-usage-bar" data-zero={value === 0} aria-hidden="true" style={value === 0 ? undefined : { blockSize: `${(value / maximum) * 100}%` }} />
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-          <div className="menu-bar-usage-bars-dates" aria-hidden="true">
-            <span>{formatShortDate(slots[0].date, language)}</span>
-            <span>{formatShortDate(slots[slots.length - 1].date, language)}</span>
-          </div>
-        </>
-      )}
-    </figure>
-  );
-}
-
-/** 菜单栏指标只显示名称和数值，减少重复说明占用的空间。 */
-function Metric(props: { label: string; accessibleLabel?: string; value: string; costBreakdown?: UsageModelCostBreakdown[]; outputRateBreakdown?: UsageModelOutputRateBreakdown[]; language?: Language }) {
-  const detailId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const detailRef = useRef<HTMLDivElement>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const positionDetail = useCallback(() => {
-    const trigger = triggerRef.current;
-    const panel = detailRef.current;
-    if (!trigger || !panel?.matches(':popover-open')) return;
-    const anchor = trigger.getBoundingClientRect();
-    const width = panel.getBoundingClientRect().width;
-    const height = panel.getBoundingClientRect().height;
-    panel.style.left = `${Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12))}px`;
-    panel.style.top = `${Math.max(12, Math.min(anchor.bottom + 8, window.innerHeight - height - 12))}px`;
-  }, []);
-  useEffect(() => {
-    window.addEventListener('resize', positionDetail);
-    window.addEventListener('scroll', positionDetail, true);
-    return () => {
-      window.removeEventListener('resize', positionDetail);
-      window.removeEventListener('scroll', positionDetail, true);
-    };
-  }, [positionDetail]);
-  const hasDetail = Boolean((props.costBreakdown?.length || props.outputRateBreakdown?.length) && props.language);
-  const text = props.language ? copy[props.language] : null;
-  return (
-    <div>
-      <dt aria-label={props.accessibleLabel}>
-        {props.label}
-        {hasDetail ? (
-          <button
-            ref={triggerRef}
-            className="menu-bar-usage-cost-detail-trigger"
-            type="button"
-            aria-label={props.outputRateBreakdown ? props.label : text?.costDetail}
-            aria-controls={detailId}
-            aria-expanded={detailOpen}
-            title={props.outputRateBreakdown ? props.label : text?.costDetail}
-            onClick={() => {
-              const panel = detailRef.current;
-              if (!panel) return;
-              if (panel.matches(':popover-open')) panel.hidePopover();
-              else {
-                panel.showPopover();
-                positionDetail();
-              }
-            }}
-          >
-            i
-          </button>
-        ) : null}
-      </dt>
-      <dd>{props.value}</dd>
-      {hasDetail ? (
-        <div
-          ref={detailRef}
-          id={detailId}
-          className="menu-bar-usage-cost-detail"
-          popover="auto"
-          onToggle={(event) => {
-            const open = event.currentTarget.matches(':popover-open');
-            setDetailOpen(open);
-            if (open) positionDetail();
-          }}
-        >
-          <strong>{props.accessibleLabel ?? props.label}</strong>
-          {props.outputRateBreakdown ? (
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">{text?.model}</th>
-                  <th scope="col">{props.label}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {props.outputRateBreakdown.map((entry) => (
-                  <tr key={`${entry.model}:${entry.serviceTier ?? ''}`}>
-                    <th scope="row">
-                      {entry.model}
-                      {entry.serviceTier ? <small>{entry.serviceTier}</small> : null}
-                    </th>
-                    <td title={props.language === 'zh-CN' ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
-                      {formatTokens(entry.outputTokensPerSecond, props.language!)} Token / s
-                      <small>
-                        {props.language === 'zh-CN' ? '可见 ' : 'Visible '}
-                        {formatTokens(entry.visibleOutputTokensPerSecond, props.language!)} Token / s
-                      </small>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : null}
-          <table hidden={Boolean(props.outputRateBreakdown)}>
-            <thead>
-              <tr>
-                <th scope="col">{text?.model}</th>
-                <th scope="col">{text?.unitPrice}</th>
-                <th scope="col">{text?.consumedTokens}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.costBreakdown?.map((entry, index) => (
-                <tr key={`${entry.model}:${index}`}>
-                  <th scope="row">
-                    {entry.model}
-                    {entry.serviceTier || entry.longContext ? <small>{[entry.serviceTier, entry.longContext ? 'Long context' : null].filter(Boolean).join(' · ')}</small> : null}
-                  </th>
-                  <td>
-                    {formatModelRate(entry, props.language!)}
-                    {entry.pricePeriod ? <small>{formatPricePeriod(entry.pricePeriod, props.language!)}</small> : null}
-                  </td>
-                  <td>
-                    {formatTokens(entry.usage.totalTokens, props.language!)} Token<small>{formatModelEstimatedCost(entry, props.language!)}</small>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** 费用明细保留请求当时的原币单价；未知缓存价不写成零。 */
-function formatModelRate(entry: UsageModelCostBreakdown, language: Language): string {
-  const rate = entry.rate;
-  if (!rate) return copy[language].noPrice;
-  const amount = (value: number) => `${rate.currency} ${new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value)}`;
-  if (rate.perRequest !== null) return `${amount(rate.perRequest)} / ${language === 'zh-CN' ? '次' : 'request'}`;
-  if (!rate.perMillion) return copy[language].noPrice;
-  const parts = [`${language === 'zh-CN' ? '输入' : 'Input'} ${amount(rate.perMillion.input)}`, `${language === 'zh-CN' ? '输出' : 'Output'} ${amount(rate.perMillion.output)}`];
-  if (rate.perMillion.cachedInput !== null) parts.push(`${language === 'zh-CN' ? '缓存读取' : 'Cached input'} ${amount(rate.perMillion.cachedInput)}`);
-  if (rate.perMillion.cacheWrite !== null) parts.push(`${language === 'zh-CN' ? '缓存写入' : 'Cache write'} ${amount(rate.perMillion.cacheWrite)}`);
-  return `${parts.join(' · ')} / 1M Token`;
 }
 
 function UsageSkeleton(props: { label: string }) {
@@ -950,92 +711,19 @@ function providerDisplayName(provider: UsageProviderSummary): string {
 }
 
 /** 当前账户余额只取账户快照中的可信数值；没有权威余额的连接不在列表里占位。 */
-function providerBalanceText(provider: UsageProviderSummary, workBuddy: WorkBuddyAccountSnapshot | null, language: Language): string | null {
+function providerBalanceText(provider: UsageProviderSummary, language: Language): { label: string; value: string } | null {
   const text = copy[language];
   if (provider.deleted) return null;
-  /** WorkBuddy 行展示当前 CodeBuddy 模型账号的可用积分。 */
-  if (isCodeBuddyProvider(provider)) {
-    const active = workBuddy?.accounts.find((account) => account.source === 'codebuddy' && account.active && account.status === 'ready' && account.credits);
-    if (active?.status === 'ready' && active.credits) return `${text.availableCredits} ${formatCreditValue(active.credits.total, language)}`;
-    return null;
-  }
+  // WorkBuddy 余额由同卡内独立账号区域展示。
+  if (isCodeBuddyProvider(provider)) return null;
   if (provider.providerId === 'codex' && hasPositiveCodexCredits(provider.officialCreditBalance)) {
-    return `${text.remainingCredits} ${formatCodexCredits(provider.officialCreditBalance, language)}`;
+    return { label: text.remainingCredits, value: formatCodexCredits(provider.officialCreditBalance, language) };
   }
   const balanceUsd = provider.kiloAccount?.balanceUsd;
   if (balanceUsd !== null && balanceUsd !== undefined && Number.isFinite(balanceUsd)) {
-    return `${text.balance} ${new Intl.NumberFormat(language, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(balanceUsd)}`;
+    return { label: text.balance, value: new Intl.NumberFormat(language, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(balanceUsd) };
   }
   return null;
-}
-
-/** 周额度取官方回包中最长的日级窗口，剩余百分比只使用官方数值。 */
-function codexWeeklyQuota(provider: UsageProviderSummary): CodexOfficialRateWindow | null {
-  if (provider.providerId !== 'codex' || provider.officialState !== 'available') return null;
-  return (
-    menuBarRateLimitWindows(provider)
-      .filter((window) => window.kind === 'secondary' || (window.windowDurationMins ?? 0) >= 1_440)
-      .sort((a, b) => (b.windowDurationMins ?? 0) - (a.windowDurationMins ?? 0))[0] ?? null
-  );
-}
-
-/** 与状态栏经典圆环同款：细描边、按周期配色，百分比居中显示。 */
-function WeeklyQuotaRing(props: { percent: number; secondary: boolean }) {
-  const gradientId = `weekly-ring-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const radius = 9.25;
-  const circumference = 2 * Math.PI * radius;
-  const progress = Math.max(0, Math.min(100, props.percent)) / 100;
-  const start = props.secondary ? '#f0a3ed' : '#a875ff';
-  const end = props.secondary ? '#d932d3' : '#7638f5';
-  return (
-    <svg viewBox="0 0 22 22" aria-hidden="true">
-      <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor={start} />
-          <stop offset="100%" stopColor={end} />
-        </linearGradient>
-      </defs>
-      <circle cx="11" cy="11" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.1" strokeWidth="1.5" />
-      {progress > 0 ? (
-        <circle cx="11" cy="11" r={radius} fill="none" stroke={`url(#${gradientId})`} strokeWidth="1.5" strokeDasharray={`${circumference * progress} ${circumference}`} transform="translate(22 0) scale(-1 1) rotate(-90 11 11)" />
-      ) : null}
-      <text x="11" y="11.4" textAnchor="middle" dominantBaseline="central" fill="currentColor" stroke="none" fontSize="8.2" fontWeight="700">
-        {props.percent}
-      </text>
-    </svg>
-  );
-}
-
-function buildDailySlots(provider: UsageProviderSummary) {
-  const buckets = new Map(provider.dailyLocal.map((day) => [day.date, day.totalTokens]));
-  const collectionStart = timestampDateKey(provider.collectionStartedAt);
-  const incompleteDates = new Set(provider.incompleteLocalDates);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(today);
-    date.setDate(date.getDate() - 6 + index);
-    const dateKey = localDateKey(date);
-    const recorded = buckets.get(dateKey);
-    const incomplete = incompleteDates.has(dateKey);
-    /** 采集后的空白日期才可能是零，缺报且没有已知用量时按缺失展示。 */
-    const hasLocalHistory = recorded !== undefined || (collectionStart !== null && dateKey >= collectionStart);
-    const value = recorded && recorded > 0 ? recorded : !incomplete && hasLocalHistory ? 0 : null;
-    return { date: dateKey, value, incomplete };
-  });
-}
-
-function timestampDateKey(value: string | null): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : localDateKey(date);
-}
-
-function localDateKey(value: Date): string {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, '0');
-  const day = String(value.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 }
 
 /** 已选供应商的同名额度池省去重复名称，独立额度池仍保留名称。 */
@@ -1074,36 +762,9 @@ function formatPercent(value: number | null, language: Language, unavailable = '
   return value === null ? unavailable : new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 }).format(Math.max(0, value));
 }
 
-/** 原币种分别展示，不把人民币等费用折算成美元。 */
-function formatCost(local: CodexLocalUsageTotals, language: Language, unavailable: string): string {
-  if (!local.priceCoverage) return unavailable;
-  const costs = local.costs ?? (local.apiEquivalentUsd === null ? [] : [{ currency: 'USD', amount: local.apiEquivalentUsd }]);
-  if (!costs.length) return unavailable;
-  const formatted = costs.map(({ currency, amount }) => {
-    if (!Number.isFinite(amount)) return null;
-    try {
-      return new Intl.NumberFormat(language, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: amount > 0 && amount < 0.01 ? 4 : 2, maximumFractionDigits: 4 }).format(amount);
-    } catch {
-      // 旧快照中的币种不合法时保留数值，避免整个浮窗渲染失败。
-      return `${currency} ${new Intl.NumberFormat(language, { maximumFractionDigits: 4 }).format(amount)}`;
-    }
-  });
-  return formatted.every(Boolean) ? `~${formatted.join(' + ')}` : unavailable;
-}
-
-/** 直接显示本地日期和时间，跨日重置无需悬停猜测。 */
-function formatReset(timestamp: number, language: Language, prefix: string): string {
-  const date = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(timestamp * 1_000));
-  return language === 'zh-CN' ? `${date} ${prefix}` : `${prefix} ${date}`;
-}
-
 /** 正常状态仅显示时间；读取失败时保留过期数据说明。 */
 function formatUpdatedAt(value: string, language: Language, prefix: string): string {
   return `${prefix ? `${prefix} ` : ''}${new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' }).format(new Date(value))}`;
-}
-
-function formatShortDate(value: string, language: Language): string {
-  return new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(new Date(`${value}T12:00:00`));
 }
 
 /** 按实际内容高度计算浮窗尺寸；窗口变高后内容区仍可滚动兜底。 */
@@ -1132,24 +793,14 @@ function measureMenuBarUsageHeight(root: HTMLElement): number {
     contentBottom = Math.max(contentBottom, rect.bottom + content.scrollTop + (parseFloat(style.marginBottom) || 0));
   }
   const contentHeight = Math.max(0, contentBottom - contentTop) + (parseFloat(contentStyle.paddingTop) || 0) + (parseFloat(contentStyle.paddingBottom) || 0);
-  return Math.max(1, Math.ceil(paddingBlock + chromeHeight + contentHeight));
+  return Math.min(4096, Math.max(1, Math.ceil(paddingBlock + chromeHeight + contentHeight)));
 }
 
 function readStoredSnapshot(): UsageOverviewSnapshot | null {
   try {
     const value = JSON.parse(localStorage.getItem(snapshotStorageKey) ?? 'null') as UsageOverviewSnapshot | null;
     /** 缓存可能来自旧版结构；缺少当前渲染必需字段时等待实时读取，不能让菜单栏整页崩溃。 */
-    const compatible = value?.providers.every(
-      (provider) =>
-        Array.isArray(provider.dailyLocal) &&
-        overviewRangeOrder.every(
-          (range) =>
-            Boolean(provider.overviewRanges?.[range]?.local) &&
-            Array.isArray(provider.overviewRanges[range].outputRateBreakdown) &&
-            Array.isArray(provider.overviewRanges[range].costBreakdown) &&
-            provider.overviewRanges[range].costBreakdown.every((entry) => typeof entry.longContext === 'boolean' && (entry.serviceTier === null || typeof entry.serviceTier === 'string')),
-        ),
-    );
+    const compatible = value?.providers.every((provider) => Array.isArray(provider.rateLimitWindows) && Boolean(provider.overviewRanges?.today?.local));
     return value && Array.isArray(value.providers) && compatible && typeof value.updatedAt === 'string' ? value : null;
   } catch {
     return null;
@@ -1178,21 +829,4 @@ function storeSelection(value: string): void {
   } catch {
     // 选择偏好不可写时，仅保留当前窗口内状态。
   }
-}
-
-function formatPricePeriod(period: NonNullable<UsageModelCostBreakdown['pricePeriod']>, language: Language): string {
-  return `${period.from}～${period.to ?? (language === 'zh-CN' ? '至今' : 'now')}`;
-}
-
-function formatModelEstimatedCost(entry: UsageModelCostBreakdown, language: Language): string {
-  return entry.estimatedCosts?.length ? entry.estimatedCosts.map(({ currency, amount }) => `~${formatCostAmount(amount, currency, language)}`).join(' + ') : copy[language].noPrice;
-}
-
-function formatCostAmount(value: number, currency: string, language: Language): string {
-  /** 非零的小额费用不能四舍五入成零，使用最小展示单位表达。 */
-  const lessThanMinimum = value > 0 && value < 0.01;
-  const amount = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
-  if (currency === 'USD') return `${lessThanMinimum ? '<' : ''}$${lessThanMinimum ? '0.01' : amount}`;
-  if (currency === 'CNY') return `${lessThanMinimum ? '<' : ''}¥${lessThanMinimum ? '0.01' : amount}`;
-  return `${currency} ${lessThanMinimum ? '<0.01' : amount}`;
 }

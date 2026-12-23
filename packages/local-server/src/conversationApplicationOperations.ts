@@ -2578,6 +2578,9 @@ export function createConversationApplicationOperations(dependencies: Conversati
     if (!latestTurn?.providerTurnId || latestTurn.providerTurnId !== entry.interruptedTurnProviderTurnId || latestTurn.status !== 'interrupted') return 'skipped';
     const turnError = parseJsonObject(latestTurn.errorJson ?? '{}');
     if ((typeof turnError.code === 'string' ? turnError.code : typeof turnError.error === 'string' ? turnError.error : null) !== 'ASTRA_FORCED_QUIT_INTERRUPTED') return 'skipped';
+    // 正式回答或计划可能在退出前已持久交付，而 Provider 的轮次终态还未到达。
+    // 自动恢复不能因此重新执行已完成的请求；保留真实中断记录与用户主动续接入口。
+    if (conversationTurnHasCompletedOutput(conversation.id, latestTurn.providerTurnId, { turns: conversationTurns, providerItems: conversationProviderItems, planActions: conversationPlanActions })) return 'skipped';
     const idempotencyKey = `connection-retry:${latestTurn.providerTurnId}`;
     const existingContinuation = remainingSubmissions.find((submission) => submission.idempotencyKey === idempotencyKey);
     if (existingContinuation) return existingContinuation.status === 'queued' ? 'resumed' : 'skipped';

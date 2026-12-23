@@ -14,27 +14,26 @@ function ringWindowLabel(minutes: number | null, zh: boolean): string {
 export function ProviderQuotaRingCard(props: { provider: UsageProviderSummary; language: UsageLanguage; onSelect?: () => void }) {
   const zh = props.language === 'zh-CN';
   const provider = props.provider;
-  const windows = (provider.rateLimitWindows ?? []).slice().sort((left, right) => (left.windowDurationMins ?? 0) - (right.windowDurationMins ?? 0));
-  const center = windows.find((window) => window.kind === 'secondary') ?? windows[windows.length - 1] ?? windows[0];
+  const windows = provider.rateLimitWindows.filter((window) => Number.isFinite(window.remainingPercent)).sort((left, right) => (left.windowDurationMins ?? 0) - (right.windowDurationMins ?? 0));
+  const primaryBucket = windows.filter((window) => window.limitId === provider.providerId || !window.limitId);
+  const preferred = primaryBucket.length ? primaryBucket : windows;
+  const center = preferred.find((window) => window.windowDurationMins === 7 * 1440) ?? preferred.find((window) => window.kind === 'secondary') ?? preferred.at(-1);
   const hasQuota = windows.length > 0 && center !== undefined;
   const emptyLabel = provider.officialState === 'signed_out' ? (zh ? '未登录' : 'Signed out') : provider.officialState === 'unsupported' ? (zh ? '不支持额度' : 'No quota source') : zh ? '暂无额度数据' : 'No quota data';
-  const description = hasQuota
-    ? windows
-        .slice(0, 2)
-        .map((window) => `${ringWindowLabel(window.windowDurationMins, zh)} ${zh ? '剩余' : 'left'} ${formatPercent(window.remainingPercent / 100, props.language)}`)
-        .join('，')
-    : emptyLabel;
+  const description = hasQuota ? windows.map((window) => `${ringWindowLabel(window.windowDurationMins, zh)} ${zh ? '剩余' : 'left'} ${formatPercent(window.remainingPercent / 100, props.language)}`).join('，') : emptyLabel;
   const badge = provider.planType ?? (provider.kind === 'api' ? 'API' : zh ? '订阅' : 'Subscription');
-  const rings = windows.slice(0, 2);
+  /** 确保中心窗口至少有一条匹配的环；额外套餐窗口可在摘要列表逐一查看。 */
+  const rings = [...new Set([...preferred.filter((window) => window.kind === 'primary').slice(0, 1), ...(center ? [center] : []), ...windows])].slice(0, 3);
+  const Root = props.onSelect ? 'button' : 'div';
   return (
-    <button
-      type="button"
+    <Root
+      type={props.onSelect ? 'button' : undefined}
       className="astra-usage-quota-ring-card astra-usage-card-button"
       data-empty={hasQuota ? undefined : 'true'}
-      title={`${provider.name} · ${description}`}
+      title={`${provider.name} · ${description}${provider.stale ? (zh ? ' · 上次结果' : ' · Cached') : ''}`}
       aria-label={`${provider.name}，${description}${props.onSelect ? (zh ? '，点击查看该供应商' : ', click to view provider') : ''}`}
       onClick={props.onSelect}
-      tabIndex={props.onSelect ? undefined : -1}
+      data-stale={provider.stale || undefined}
     >
       <span className="astra-usage-ring-provider">
         <ModelProviderBadge sourceId={provider.sourceId} sourceName={provider.name} />
@@ -46,7 +45,7 @@ export function ProviderQuotaRingCard(props: { provider: UsageProviderSummary; l
           <>
             <svg viewBox="0 0 120 120">
               {rings.map((window, index) => {
-                const radius = index === 0 ? 46 : 36;
+                const radius = 46 - index * 8;
                 const remaining = Math.max(0, Math.min(100, window.remainingPercent));
                 return (
                   <g key={`${window.limitId ?? 'limit'}-${window.kind}-${index}`}>
@@ -56,11 +55,12 @@ export function ProviderQuotaRingCard(props: { provider: UsageProviderSummary; l
                       cy="60"
                       r={radius}
                       fill="none"
-                      stroke={index === 0 ? 'var(--astra-product-accent)' : 'var(--astra-brand-highlight, var(--astra-product-accent))'}
-                      strokeWidth={index === 0 ? 7 : 6}
+                      stroke={index === 0 ? 'var(--astra-product-accent)' : index === 1 ? 'var(--astra-usage-series-2)' : 'var(--astra-usage-series-4)'}
+                      strokeWidth={index === 0 ? 6 : 5}
                       strokeLinecap="round"
                       pathLength={100}
                       strokeDasharray={`${remaining} ${100 - remaining}`}
+                      opacity={remaining > 0 ? 1 : 0}
                       transform="rotate(-90 60 60)"
                     />
                   </g>
@@ -70,9 +70,7 @@ export function ProviderQuotaRingCard(props: { provider: UsageProviderSummary; l
             <span className="astra-usage-ring-center">
               <strong>{formatPercent(center.remainingPercent / 100, props.language)}</strong>
               <small>
-                {rings.length > 1
-                  ? rings.map((window) => `${ringWindowLabel(window.windowDurationMins, zh)} ${Math.round(window.remainingPercent)}%`).join(' · ')
-                  : `${ringWindowLabel(center.windowDurationMins, zh)} ${zh ? '剩余' : 'left'}`}
+                {ringWindowLabel(center.windowDurationMins, zh)} {zh ? '剩余' : 'left'}
               </small>
             </span>
           </>
@@ -83,6 +81,6 @@ export function ProviderQuotaRingCard(props: { provider: UsageProviderSummary; l
           </span>
         )}
       </span>
-    </button>
+    </Root>
   );
 }

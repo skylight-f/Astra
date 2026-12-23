@@ -132,7 +132,8 @@ function analyzeBehavior(events: EvolutionEventRecord[]): ProposalCandidate[] {
     if (detail.outcome === 'failed' || detail.success === false || event.severity === 'error') group.failed += 1;
     if (event.sessionId) group.sessions.add(event.sessionId);
     if (typeof detail.durationMs === 'number' && Number.isFinite(detail.durationMs) && detail.durationMs >= 0) group.durations.push(detail.durationMs);
-    if (event.sessionId) {
+    // 导航/选择事件的不同目标共用事件名，正常浏览不属于重复提交。
+    if (event.sessionId && !['navigation.switch', 'settings.open', 'skill.select'].includes(event.name)) {
       const stamps = group.repeatSessions.get(event.sessionId) ?? [];
       stamps.push(event.occurredAt);
       group.repeatSessions.set(event.sessionId, stamps);
@@ -272,103 +273,174 @@ function evidenceRecord(proposal: { evidence: unknown[] }): Record<string, unkno
   return first && typeof first === 'object' && !Array.isArray(first) ? (first as Record<string, unknown>) : {};
 }
 
-/** 对到期提案比较采纳前后同等长度窗口的真实指标，避免凭主观判断标记有效。 */
-function evaluateDueProposals(options: { repository: EvolutionRepository; now: Date }): { evaluated: number; verified: number; ineffective: number } {
+const verificationWindowMs = 7 * 86_400_000;
+const verificationEventLimit = 20_000;
+
+interface VerificationMetric {
+  name: string;
+  minSamples: number;
+  verifiedThreshold: number;
+  ineffectiveThreshold: number;
+  select: (event: EvolutionEventRecord) => boolean;
+  measure: (events: EvolutionEventRecord[]) => number | null;
+  capture: 'error' | 'behavior';
+}
+
+function verificationMetric(proposal: EvolutionProposalRecord): VerificationMetric | null {
+  const evidence = evidenceRecord(proposal);
+  const name = typeof evidence.name === 'string' ? evidence.name : null;
+  const behavior = (event: EvolutionEventRecord) => (event.kind === 'behavior' || event.kind === 'performance') && event.name === name;
+  const failureRate = (events: EvolutionEventRecord[]) => (events.length ? round(failureCount(events) / events.length, 4) : null);
+  if (proposal.category === 'error_fix' && evidence.type === 'error_cluster' && typeof evidence.fingerprint === 'string' && evidence.fingerprint) {
+    return {
+      name: 'error_count',
+      minSamples: 1,
+      verifiedThreshold: 0.7,
+      ineffectiveThreshold: 1.2,
+      capture: 'error',
+      select: (event) => event.kind === 'error' && event.fingerprint === evidence.fingerprint,
+      measure: (events) => events.length,
+    };
+  }
+  if (proposal.category === 'interaction' && evidence.type === 'behavior_pattern' && name) {
+    return { name: 'failure_rate', minSamples: 3, verifiedThreshold: 0.7, ineffectiveThreshold: 1.2, capture: 'behavior', select: behavior, measure: failureRate };
+  }
+  if (proposal.category === 'interaction' && evidence.type === 'behavior_repetition' && name) {
+    return { name: 'extra_repeats', minSamples: 3, verifiedThreshold: 0.65, ineffectiveThreshold: 1.25, capture: 'behavior', select: (event) => behavior(event) && Boolean(event.sessionId), measure: repeatExtra };
+  }
+  if (proposal.category === 'performance' && evidence.type === 'behavior_duration' && name) {
+    return {
+      name: 'average_duration_ms',
+      minSamples: 3,
+      verifiedThreshold: 0.85,
+      ineffectiveThreshold: 1.1,
+      capture: 'behavior',
+      select: (event) => behavior(event) && typeof event.detail.durationMs === 'number' && Number.isFinite(event.detail.durationMs) && event.detail.durationMs >= 0,
+      measure: averageDuration,
+    };
+  }
+  if (proposal.category === 'workflow' && evidence.type === 'workflow_delivery' && (evidence.worstMode === 'queue' || evidence.worstMode === 'steer_now')) {
+    return {
+      name: 'workflow_delivery_failure_rate',
+      minSamples: 5,
+      verifiedThreshold: 0.7,
+      ineffectiveThreshold: 1.2,
+      capture: 'behavior',
+      select: (event) => event.kind === 'behavior' && event.name === 'conversation.send' && event.detail.delivery === evidence.worstMode,
+      measure: failureRate,
+    };
+  }
+  return null;
+}
+
+export interface EvolutionCaptureContinuity {
+  errorSince: string | null;
+  behaviorSince: string | null;
+}
+
+function captureSince(continuity: EvolutionCaptureContinuity | undefined, metric: VerificationMetric): string | null {
+  return (metric.capture === 'error' ? continuity?.errorSince : continuity?.behaviorSince) ?? null;
+}
+
+function coversWindow(continuity: EvolutionCaptureContinuity | undefined, metric: VerificationMetric, from: string): boolean {
+  const since = captureSince(continuity, metric);
+  return !since || since <= from;
+}
+
+function captureAvailable(settings: EvolutionSettings, metric: VerificationMetric): boolean {
+  return settings.enabled && settings.retentionDays >= 7 && (metric.capture === 'error' ? settings.errorCaptureEnabled : settings.behaviorCaptureEnabled);
+}
+
+function sampleMetric(repository: EvolutionRepository, metric: VerificationMetric, from: string, until: string): { value: number | null; count: number } {
+  const events = repository.listEventsInRange(from, until, verificationEventLimit);
+  // 数据达到上限时不能确认窗口完整，也不能将零错误当作已修复。
+  if (events.length >= verificationEventLimit) return { value: null, count: 0 };
+  const related = events.filter(metric.select);
+  return { value: related.length >= metric.minSamples ? metric.measure(related) : null, count: related.length };
+}
+
+/** 实施确认时固定前七天基线，不依赖后续可能被保留策略清理的原始事件。 */
+export function captureEvolutionVerificationBaseline(options: {
+  repository: EvolutionRepository;
+  settings: EvolutionSettings;
+  captureContinuity?: EvolutionCaptureContinuity;
+  proposal: EvolutionProposalRecord;
+  now: Date;
+}): Record<string, unknown> {
+  const implementedAt = options.now.toISOString();
+  const baselineWindowStart = new Date(options.now.getTime() - verificationWindowMs).toISOString();
+  const metric = verificationMetric(options.proposal);
+  const sample =
+    metric && captureAvailable(options.settings, metric) && coversWindow(options.captureContinuity, metric, baselineWindowStart) ? sampleMetric(options.repository, metric, baselineWindowStart, implementedAt) : { value: null, count: 0 };
+  return {
+    metric: metric?.name ?? null,
+    baseline: sample.value,
+    baselineSampleCount: sample.count,
+    baselineWindowStart,
+    baselineWindowEnd: implementedAt,
+    implementedAt,
+    note: sample.value === null ? '实施前缺少可比较样本，继续观察。' : '已记录实施前基线，等待实施后七天的样本。',
+  };
+}
+
+/** 仅实际实施后，按固定七天基线与等长后续窗口比较。 */
+function evaluateDueProposals(options: { repository: EvolutionRepository; settings: EvolutionSettings; captureContinuity?: EvolutionCaptureContinuity; now: Date }): { evaluated: number; verified: number; ineffective: number } {
   const nowIso = options.now.toISOString();
-  const proposals = options.repository.listProposals({ status: 'accepted', limit: 500 }).filter((proposal) => proposal.verificationDueAt && Date.parse(proposal.verificationDueAt) <= options.now.getTime());
+  const proposals = options.repository.listDueVerifications(nowIso);
+  let evaluated = 0;
   let verified = 0;
   let ineffective = 0;
   for (const proposal of proposals) {
-    const evidence = evidenceRecord(proposal);
-    const reviewedAt = proposal.reviewedAt ?? proposal.updatedAt;
-    const reviewedTime = Date.parse(reviewedAt);
-    // 旧数据可能从提案生成日设置了过早的截止日；至少等待采纳满七天。
-    // 创建后续任务或记忆本身不证明优化已经实施。
-    if (!Number.isFinite(reviewedTime) || proposal.appliedAction || options.now.getTime() - reviewedTime < 7 * 86_400_000) continue;
-    const span = options.now.getTime() - reviewedTime;
-    const beforeStart = new Date(reviewedTime - span).toISOString();
-    const beforeEvents = options.repository.listEventsInRange(beforeStart, reviewedAt);
-    const afterEvents = options.repository.listEventsInRange(reviewedAt, nowIso);
-    const type = evidence.type;
-    const name = typeof evidence.name === 'string' ? evidence.name : null;
-    const fingerprint = typeof evidence.fingerprint === 'string' ? evidence.fingerprint : null;
-    let metric: string | null = null;
-    let before: number | null = null;
-    let after: number | null = null;
-    let verifiedThreshold = 0.7;
-    let ineffectiveThreshold = 1.2;
-    if (type === 'error_cluster' && fingerprint) {
-      metric = 'error_count';
-      const relevantBefore = beforeEvents.filter((event) => event.kind === 'error' && event.fingerprint === fingerprint);
-      const relevantAfter = afterEvents.filter((event) => event.kind === 'error' && event.fingerprint === fingerprint);
-      // 只有同类事件仍有观测样本时才比较；零事件不等于已被修复。
-      if (relevantBefore.length > 0 && relevantAfter.length > 0) {
-        before = relevantBefore.length;
-        after = relevantAfter.length;
-      }
-    } else if (type === 'behavior_pattern' && name) {
-      const relevantBefore = beforeEvents.filter((event) => event.name === name);
-      const relevantAfter = afterEvents.filter((event) => event.name === name);
-      if (relevantBefore.length > 0 && relevantAfter.length > 0) {
-        metric = 'failure_rate';
-        before = round(failureCount(relevantBefore) / relevantBefore.length, 4);
-        after = round(failureCount(relevantAfter) / relevantAfter.length, 4);
-      }
-    } else if (type === 'behavior_repetition' && name) {
-      metric = 'extra_repeats';
-      const relevantBefore = beforeEvents.filter((event) => event.name === name);
-      const relevantAfter = afterEvents.filter((event) => event.name === name);
-      if (relevantBefore.length > 0 && relevantAfter.length > 0) {
-        before = repeatExtra(relevantBefore);
-        after = repeatExtra(relevantAfter);
-      }
-      verifiedThreshold = 0.65;
-      ineffectiveThreshold = 1.25;
-    } else if (type === 'behavior_duration' && name) {
-      metric = 'average_duration_ms';
-      before = averageDuration(beforeEvents.filter((event) => event.name === name));
-      after = averageDuration(afterEvents.filter((event) => event.name === name));
-      if (before === null || after === null) {
-        metric = null;
-      } else {
-        verifiedThreshold = 0.85;
-        ineffectiveThreshold = 1.1;
-      }
-    }
+    const implementedAt = proposal.implementedAt;
+    const implementedTime = implementedAt ? Date.parse(implementedAt) : NaN;
+    const metric = verificationMetric(proposal);
+    if (!metric || !Number.isFinite(implementedTime) || options.now.getTime() - implementedTime < verificationWindowMs) continue;
+    evaluated += 1;
+    const baselineResult = proposal.verificationResult ?? {};
+    const baseline = baselineResult.metric === metric.name && typeof baselineResult.baseline === 'number' && Number.isFinite(baselineResult.baseline) ? baselineResult.baseline : null;
+    const currentWindowStart = new Date(options.now.getTime() - verificationWindowMs).toISOString();
+    const continuousSince = captureSince(options.captureContinuity, metric);
+    const available = captureAvailable(options.settings, metric) && coversWindow(options.captureContinuity, metric, currentWindowStart);
+    const current = available ? sampleMetric(options.repository, metric, currentWindowStart, nowIso) : { value: null, count: 0 };
     const base = {
-      metric,
-      baseline: before,
-      current: after,
-      windowStart: beforeStart,
-      reviewedAt,
+      ...baselineResult,
+      metric: metric.name,
+      baseline,
+      current: current.value,
+      currentSampleCount: current.count,
+      currentWindowStart,
+      currentWindowEnd: nowIso,
+      captureContinuousSince: continuousSince,
+      implementedAt,
       evaluatedAt: nowIso,
     };
+    const earliestContinuousEnd = continuousSince ? Date.parse(continuousSince) + verificationWindowMs : 0;
+    const nextObservationAt = earliestContinuousEnd > options.now.getTime() ? earliestContinuousEnd : options.now.getTime() + verificationWindowMs;
     let status: 'accepted' | 'verified' | 'ineffective' = 'accepted';
-    if (metric && before !== null && after !== null && (before > 0 || after > 0)) {
-      const ratio = before > 0 ? round(after / before, 3) : after > 0 ? 99 : 1;
-      if (before > 0 && ratio <= verifiedThreshold) {
+    let ratio: number | null = null;
+    if (baseline !== null && current.value !== null && (baseline > 0 || current.value > 0)) {
+      ratio = baseline > 0 ? round(current.value / baseline, 3) : 99;
+      if (baseline > 0 && ratio <= metric.verifiedThreshold) {
         status = 'verified';
         verified += 1;
-      } else if (ratio >= ineffectiveThreshold) {
+      } else if (ratio >= metric.ineffectiveThreshold) {
         status = 'ineffective';
         ineffective += 1;
       }
-      options.repository.recordProposalVerification(proposal.id, {
-        status,
-        result: { ...base, ratio, outcome: status === 'accepted' ? 'observing' : status },
-        nextDueAt: status === 'accepted' ? new Date(options.now.getTime() + 7 * 86_400_000).toISOString() : null,
-        now: nowIso,
-      });
-    } else {
-      options.repository.recordProposalVerification(proposal.id, {
-        status,
-        result: { ...base, outcome: 'observing', note: '等待可比较的采纳后样本。' },
-        nextDueAt: new Date(options.now.getTime() + 7 * 86_400_000).toISOString(),
-        now: nowIso,
-      });
     }
+    options.repository.recordProposalVerification(proposal.id, {
+      status,
+      result: {
+        ...base,
+        ratio,
+        outcome: status === 'accepted' ? 'observing' : status,
+        note: status !== 'accepted' ? null : !available ? '采集未覆盖完整七天，等待新的连续观察窗口。' : baseline === null || current.value === null ? '等待完整、可比较的实施前后样本。' : '指标变化未达到验证阈值，继续观察。',
+      },
+      nextDueAt: status === 'accepted' ? new Date(nextObservationAt).toISOString() : null,
+      now: nowIso,
+    });
   }
-  return { evaluated: proposals.length, verified, ineffective };
+  return { evaluated, verified, ineffective };
 }
 
 /** 从 Skill 选择与带 Skill 的操作结果中归纳 Skill 改进建议，并比较不同提交方式的失败差异。 */
@@ -488,7 +560,7 @@ function memoryCandidates(verifiedProposals: EvolutionProposalRecord[]): Proposa
 }
 
 /** 规则先行地汇总错误与操作行为，生成待审核的结构化优化提案。 */
-export function analyzeEvolution(options: { repository: EvolutionRepository; settings: EvolutionSettings; trigger: 'scheduled' | 'manual'; now?: Date }): EvolutionAnalysisOutcome {
+export function analyzeEvolution(options: { repository: EvolutionRepository; settings: EvolutionSettings; captureContinuity?: EvolutionCaptureContinuity; trigger: 'scheduled' | 'manual'; now?: Date }): EvolutionAnalysisOutcome {
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
   const windowStart = new Date(now.getTime() - options.settings.retentionDays * 86_400_000).toISOString();
@@ -496,7 +568,7 @@ export function analyzeEvolution(options: { repository: EvolutionRepository; set
   try {
     const removed = options.repository.deleteEventsOlderThan(windowStart);
     const events = options.repository.listEventsForAnalysis(windowStart);
-    const verification = evaluateDueProposals({ repository: options.repository, now });
+    const verification = evaluateDueProposals({ repository: options.repository, settings: options.settings, captureContinuity: options.captureContinuity, now });
     const errorGroups = buildErrorGroups(events);
     const candidates: ProposalCandidate[] = [];
     for (const group of errorGroups) {

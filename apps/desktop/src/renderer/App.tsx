@@ -15,6 +15,7 @@ type AppProps = Omit<ComponentProps<typeof WorkspacePage>, 'shellNavigation'>;
 export function App(props: AppProps) {
   const [activeNavTarget, setActiveNavTarget] = useState<MainNavTarget>(() => initialMainRoute(props));
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>(() => initialSettingsCategory(props));
+  const [usageProviderId, setUsageProviderId] = useState(() => usageProviderFromHash(typeof window === 'undefined' ? undefined : window.location.hash));
   /** 地址栏导航复用工作区草稿保护，不在根组件复制保存逻辑。 */
   const leaveGuardRef = useRef<((leave: () => void, cancel?: () => void) => void) | null>(null);
   /** 工作区始终通过自己的最新状态处理离开。 */
@@ -33,7 +34,12 @@ export function App(props: AppProps) {
         setActiveNavTarget(routeFromHash(targetHash));
         /** 地址栏切换也保留当前设置内容，直到目标模块加载完成。 */
         const category = settingsCategoryFromHash(targetHash);
-        if (category) startTransition(() => setSettingsCategory(category));
+        if (category) {
+          startTransition(() => {
+            setSettingsCategory(category);
+            setUsageProviderId(usageProviderFromHash(targetHash));
+          });
+        }
       };
       if (leaveGuardRef.current) leaveGuardRef.current(applyRoute);
       else applyRoute();
@@ -49,10 +55,21 @@ export function App(props: AppProps) {
   }, []);
 
   const selectSettingsCategory = useCallback((category: SettingsCategory): void => {
-    trackEvolutionEvent('settings.open', { category });
+    const sameCategory = typeof window !== 'undefined' && settingsCategoryFromHash(window.location.hash) === category;
+    if (!sameCategory) trackEvolutionEvent('settings.open', { category });
     setSettingsCategory(category);
     setActiveNavTarget('settings');
-    if (typeof window !== 'undefined') window.history.replaceState(null, '', `#settings-${category}`);
+    if (!sameCategory) {
+      setUsageProviderId('all');
+      if (typeof window !== 'undefined') window.history.replaceState(null, '', `#settings-${category}`);
+    }
+  }, []);
+
+  /** 用量页的供应商切换与浮窗深链接使用同一份地址状态。 */
+  const selectUsageProvider = useCallback((providerId: string): void => {
+    setUsageProviderId(providerId);
+    const filter = providerId === 'all' ? '' : `?${new URLSearchParams({ provider: providerId })}`;
+    if (typeof window !== 'undefined') window.history.replaceState(null, '', `#settings-usage${filter}`);
   }, []);
 
   const language = props.initialAppShellSettings?.appLanguage ?? 'zh-CN';
@@ -70,8 +87,10 @@ export function App(props: AppProps) {
         shellNavigation={{
           activeNavTarget,
           settingsCategory,
+          usageProviderId,
           onNavigate: navigate,
           onSettingsCategoryChange: selectSettingsCategory,
+          onUsageProviderChange: selectUsageProvider,
           onRegisterLeaveGuard: registerLeaveGuard,
         }}
       />
@@ -118,10 +137,15 @@ function routeFromHash(hash: string | undefined): MainNavTarget {
 }
 
 function settingsCategoryFromHash(hash: string | undefined): SettingsCategory | undefined {
-  const target = hash?.replace(/^#settings-/, '');
+  const target = hash?.split('?', 1)[0]?.replace(/^#settings-/, '');
   if (target === 'telegram') {
     if (typeof window !== 'undefined') window.history.replaceState(null, '', '#settings-im');
     return 'im';
   }
   return SETTINGS_CATEGORIES.includes(target as SettingsCategory) ? (target as SettingsCategory) : undefined;
+}
+
+function usageProviderFromHash(hash: string | undefined): string {
+  const [route, filter] = hash?.split('?', 2) ?? [];
+  return route === '#settings-usage' ? new URLSearchParams(filter).get('provider') || 'all' : 'all';
 }

@@ -40,7 +40,7 @@ export function UsageOverviewCards(props: { analytics: UsageProviderAnalytics; l
               totals={period.local}
               complete={period.complete}
               cacheUsageAvailable={analytics.provider.cacheUsageAvailable}
-              costText={formatUsageCost(period.local, language)}
+              costText={knownEstimate(period.local, period.complete, language)}
               costLabel={usageCostLabel(analytics.provider, language)}
               language={language}
             />
@@ -57,17 +57,27 @@ export function UsageOverviewCards(props: { analytics: UsageProviderAnalytics; l
   );
 }
 
+function knownEstimate(totals: CodexLocalUsageTotals, complete: boolean, language: UsageLanguage): string {
+  const amount = formatUsageCost(totals, language);
+  const hasAmount = Boolean(totals.costs?.length || (totals.costs === undefined && totals.apiEquivalentUsd !== null));
+  return hasAmount && (!complete || (totals.priceCoverage !== null && totals.priceCoverage < 1)) ? `≥ ${amount}` : amount;
+}
+
 /** 「全部供应商」保守合并可比的 Token 与缓存率，不合并不同币种费用。 */
 export function UsageAllProvidersOverview(props: { providers: UsageProviderAnalytics[]; language: UsageLanguage; compact?: boolean }) {
   const zh = props.language === 'zh-CN';
   const periods = periodOrder.map((id) => {
     const summaries = props.providers.map((entry) => {
       const fromPeriod = entry.local.periods?.find((period) => period.id === id);
-      return fromPeriod ?? { id, local: entry.provider.overviewRanges[id].local, complete: entry.provider.overviewRanges[id].complete };
+      const period = fromPeriod ?? { id, local: entry.provider.overviewRanges[id].local, complete: entry.provider.overviewRanges[id].complete };
+      const costs = period.local.costs ?? (period.local.apiEquivalentUsd === null ? [] : [{ currency: 'USD', amount: period.local.apiEquivalentUsd }]);
+      return { ...period, local: { ...period.local, costs }, cacheKnown: entry.provider.cacheUsageAvailable };
     });
     const usage = sumUsageTotals(summaries.map((entry) => entry.local));
-    usage.cacheHitRate = calculateCacheHitRate(usage);
-    return { id, local: usage, complete: summaries.every((entry) => entry.complete) };
+    usage.cacheHitRate = calculateCacheHitRate(sumUsageTotals(summaries.filter((entry) => entry.cacheKnown).map((entry) => entry.local)));
+    const complete = summaries.every((entry) => entry.complete);
+    const costComparable = complete && usage.costs?.length === 1 && summaries.every(({ local }) => !local.turnCount || (local.costs.length > 0 && (local.priceCoverage === null || local.priceCoverage >= 1)));
+    return { id, local: usage, complete, costComparable };
   });
   const cacheUsageAvailable = props.providers.some((entry) => entry.provider.cacheUsageAvailable);
   return (
@@ -83,8 +93,8 @@ export function UsageAllProvidersOverview(props: { providers: UsageProviderAnaly
               totals={period.local}
               complete={period.complete}
               cacheUsageAvailable={cacheUsageAvailable}
-              costText={period.local.costs?.length === 1 ? formatUsageCost(period.local, props.language) : zh ? '费用不合计' : 'Costs separate'}
-              costLabel={period.local.costs?.length === 1 ? (zh ? '合计估算费用' : 'Combined estimated cost') : zh ? '不同供应商与币种费用不合计' : 'Costs are not summed across providers or currencies'}
+              costText={period.costComparable ? formatUsageCost(period.local, props.language) : zh ? '费用不合计' : 'Costs separate'}
+              costLabel={period.costComparable ? (zh ? '合计估算费用' : 'Combined estimated cost') : zh ? '异币或计价缺失时不合计费用' : 'Costs are not summed across currencies or with missing pricing'}
               compact={props.compact}
               language={props.language}
             />
@@ -93,8 +103,8 @@ export function UsageAllProvidersOverview(props: { providers: UsageProviderAnaly
       </div>
       <p className="astra-usage-overview-meta">
         {zh
-          ? `${props.providers.length} 个供应商 · Token 与缓存率跨供应商合并，费用、币种和官方额度保持各自口径`
-          : `${props.providers.length} providers · Tokens and cache rate are combined; costs, currencies and official quotas stay separate`}
+          ? `${props.providers.length} 个供应商 · Token 来自 Astra 本机账本 · 缓存率仅计有缓存统计的供应商 · 官方额度独立`
+          : `${props.providers.length} providers · Astra-local tokens · Cache rate covers reporting providers only · Official quotas are separate`}
       </p>
     </section>
   );
@@ -105,13 +115,8 @@ function OverviewPeriodCard(props: { id: PeriodId; totals: CodexLocalUsageTotals
   const copy = periodCopy[props.id];
   const Icon = copy.icon;
   const cachedRate = props.cacheUsageAvailable ? props.totals.cacheHitRate : null;
+  const costTitle = `${props.costLabel} · ${props.costText}`;
   if (props.compact) {
-    const split = usageTokenSplit(props.totals);
-    const rows = [
-      { segment: 'input', label: zh ? '未缓存' : 'Input', value: split.uncached },
-      { segment: 'cached', label: zh ? '缓存' : 'Cached', value: split.cached, cacheRate: cachedRate ?? undefined },
-      { segment: 'output', label: zh ? '输出' : 'Output', value: split.output },
-    ] as Array<{ segment: string; label: string; value: number; cacheRate?: number }>;
     return (
       <article className="astra-usage-overview-card is-compact" aria-label={zh ? copy.zh : copy.en}>
         <header>
@@ -122,7 +127,7 @@ function OverviewPeriodCard(props: { id: PeriodId; totals: CodexLocalUsageTotals
               </span>
               <strong>{zh ? copy.zh : copy.en}</strong>
             </span>
-            <small className="astra-usage-overview-cost" title={props.costLabel}>
+            <small className="astra-usage-overview-cost" title={costTitle}>
               {props.costText}
             </small>
           </span>
@@ -130,18 +135,7 @@ function OverviewPeriodCard(props: { id: PeriodId; totals: CodexLocalUsageTotals
         </header>
         <div className="astra-usage-inline-split">
           <TokenSplitBar totals={props.totals} />
-          <dl className="astra-usage-inline-legend">
-            {rows.map((row) => (
-              <div key={row.segment}>
-                <dt>
-                  <i data-segment={row.segment} aria-hidden="true" />
-                  {row.label}
-                  {row.cacheRate !== undefined ? <TokenCacheHitPill rate={row.cacheRate} language={props.language} /> : null}
-                </dt>
-                <dd>{formatTokens(row.value, props.language, props.complete)}</dd>
-              </div>
-            ))}
-          </dl>
+          <TokenSplitLegend compact totals={props.totals} language={props.language} complete={props.complete} cachedRate={cachedRate} />
         </div>
         {!props.complete ? <small className="astra-usage-incomplete-note">{zh ? '本周期统计不完整' : 'Incomplete usage in this period'}</small> : null}
       </article>
@@ -156,7 +150,7 @@ function OverviewPeriodCard(props: { id: PeriodId; totals: CodexLocalUsageTotals
           </span>
           <strong>{zh ? copy.zh : copy.en}</strong>
         </span>
-        <span className="astra-usage-overview-cost" title={props.costLabel}>
+        <span className="astra-usage-overview-cost" title={costTitle}>
           {props.costText}
         </span>
       </header>
@@ -203,6 +197,7 @@ function TokenSplitBar(props: { totals: CodexLocalUsageTotals }) {
         <>
           <i data-segment="input" style={{ inlineSize: `${(split.uncached / split.splitTotal) * 100}%` }} />
           <i data-segment="cached" style={{ inlineSize: `${(split.cached / split.splitTotal) * 100}%` }} />
+          {split.write > 0 ? <i data-segment="write" style={{ inlineSize: `${(split.write / split.splitTotal) * 100}%` }} /> : null}
           <i data-segment="output" style={{ inlineSize: `${(split.output / split.splitTotal) * 100}%` }} />
         </>
       ) : null}
@@ -210,16 +205,17 @@ function TokenSplitBar(props: { totals: CodexLocalUsageTotals }) {
   );
 }
 
-function TokenSplitLegend(props: { totals: CodexLocalUsageTotals; language: UsageLanguage; complete: boolean; cachedRate: number | null }) {
+function TokenSplitLegend(props: { totals: CodexLocalUsageTotals; language: UsageLanguage; complete: boolean; cachedRate: number | null; compact?: boolean }) {
   const split = usageTokenSplit(props.totals);
   const zh = props.language === 'zh-CN';
   const rows: Array<{ segment: string; label: string; value: number; cacheRate?: number }> = [
     { segment: 'input', label: zh ? '未缓存' : 'Input', value: split.uncached },
-    { segment: 'cached', label: zh ? '缓存' : 'Cached', value: split.cached, cacheRate: props.cachedRate ?? undefined },
+    { segment: 'cached', label: zh ? '缓存读' : 'Cache read', value: split.cached, cacheRate: props.cachedRate ?? undefined },
+    ...(split.write > 0 ? [{ segment: 'write', label: zh ? '缓存写' : 'Cache write', value: split.write }] : []),
     { segment: 'output', label: zh ? '输出' : 'Output', value: split.output },
   ];
   return (
-    <dl className="astra-usage-split-legend">
+    <dl className={props.compact ? 'astra-usage-inline-legend' : 'astra-usage-split-legend'}>
       {rows.map((row) => (
         <div key={row.segment}>
           <dt>

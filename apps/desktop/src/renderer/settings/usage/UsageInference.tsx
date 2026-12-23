@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CodexLocalUsageGroup, CodexLocalUsageTotals, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
 import { GaugeIcon as Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
-import { addLocalDays, formatPercent, formatTokens, localDateKey, sumUsageTotals, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
+import { formatOutputRate, sumUsageTotals, type UsageLanguage } from './usageFormat.js';
 
 type InferencePeriod = 'today' | '7d' | '30d' | 'all';
-type OutputRateEntry = { model: string; serviceTier: string | null; outputTokensPerSecond: number; visibleOutputTokensPerSecond?: number | null; providerName?: string };
+type OutputRateEntry = { model: string; serviceTier: string | null; outputTokensPerSecond: number; visibleOutputTokensPerSecond?: number | null; providerId?: string; providerName?: string };
 
 export type InferencePerformanceData = {
   periods: Record<InferencePeriod, OutputRateEntry[]>;
@@ -18,6 +18,7 @@ const periodOrder: InferencePeriod[] = ['today', '7d', '30d', 'all'];
 export function buildInferenceData(analytics: UsageProviderAnalytics): InferencePerformanceData {
   const mapRange = (range: 'today' | '7d' | '30d' | 'all') =>
     analytics.provider.overviewRanges[range].outputRateBreakdown.map((entry) => ({
+      providerId: analytics.provider.providerId,
       model: entry.model,
       serviceTier: entry.serviceTier,
       outputTokensPerSecond: entry.outputTokensPerSecond,
@@ -39,6 +40,7 @@ export function mergeInferenceData(providers: UsageProviderAnalytics[], mergedMo
         serviceTier: breakdown.serviceTier,
         outputTokensPerSecond: breakdown.outputTokensPerSecond,
         visibleOutputTokensPerSecond: breakdown.visibleOutputTokensPerSecond,
+        providerId: entry.provider.providerId,
         providerName: entry.provider.name,
       })),
     );
@@ -50,79 +52,113 @@ export function mergeInferenceData(providers: UsageProviderAnalytics[], mergedMo
   };
 }
 
+type InferenceCombo = { key: string; period: InferencePeriod; entry: OutputRateEntry };
+const inferenceFocusEvent = 'astra:usage-inference-focus';
+
 function combinationLabel(entry: OutputRateEntry, zh: boolean) {
-  const tier = entry.serviceTier ? ` · ${entry.serviceTier}` : '';
-  return `${entry.providerName ? `${entry.providerName} · ` : ''}${entry.model}${tier}${zh ? '' : ''}`;
+  const tier = entry.serviceTier ?? (zh ? '未知速度档位' : 'Unknown speed tier');
+  return [entry.providerName, entry.model, tier].filter(Boolean).join(' · ');
 }
 
-function dispatchInferenceTab() {
+function combinationKey(entry: OutputRateEntry) {
+  return JSON.stringify([entry.providerId ?? entry.providerName ?? null, entry.model, entry.serviceTier]);
+}
+
+function periodLabel(period: InferencePeriod, zh: boolean) {
+  return period === 'today' ? (zh ? '今日' : 'Today') : period === '7d' ? (zh ? '近 7 天' : 'Last 7 days') : period === '30d' ? (zh ? '近 30 天' : 'Last 30 days') : zh ? '累计' : 'All';
+}
+
+/** 只显示有观测的值，真实零速率不是缺失值。 */
+function measuredRate(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function measuredEntries(entries: readonly OutputRateEntry[]): OutputRateEntry[] {
+  return entries.filter((entry) => measuredRate(entry.outputTokensPerSecond) !== null);
+}
+
+/** 优先当日有效样本，其次最近历史。每个组合只保留最新有数据的周期。 */
+export function recentInferenceCombos(data: InferencePerformanceData): InferenceCombo[] {
+  const combos = new Map<string, InferenceCombo>();
+  for (const period of periodOrder) {
+    for (const entry of measuredEntries(data.periods[period])) {
+      const key = combinationKey(entry);
+      if (!combos.has(key)) combos.set(key, { key, period, entry });
+    }
+  }
+  return [...combos.values()];
+}
+
+function dispatchInferenceTab(combo: InferenceCombo) {
+  window.dispatchEvent(new CustomEvent(inferenceFocusEvent, { detail: { key: combo.key, period: combo.period } }));
   window.dispatchEvent(new CustomEvent('astra:usage-tab', { detail: 'inference' }));
 }
 
-/** 首页常驻的推理脉搏条：有实测输出速率样本时展示。 */
+/** 首页显示最新有真实观测的组合；没有延迟基线时不模拟推理健康状态。 */
 export function UsageInferencePulse(props: { data: InferencePerformanceData; history?: UsageProviderHistory; language: UsageLanguage }) {
   const { language } = props;
   const zh = language === 'zh-CN';
-  const entries = [...props.data.periods.all].filter((entry) => Number.isFinite(entry.outputTokensPerSecond) && entry.outputTokensPerSecond > 0).sort((left, right) => right.outputTokensPerSecond - left.outputTokensPerSecond);
-  if (entries.length === 0) return null;
-  const selected = entries[0]!;
-  const today = new Date();
-  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const dayIndex = new Map((props.history?.days ?? []).map((day) => [day.date, day.totalTokens]));
-  const bars = Array.from({ length: 14 }, (_, index) => dayIndex.get(localDateKey(addLocalDays(todayStart, -(13 - index)))) ?? 0);
-  const maxBar = Math.max(1, ...bars);
-  const output = props.data.totals.outputTokens;
-  const thinkingShare = output > 0 ? props.data.totals.reasoningOutputTokens / output : null;
+  const combos = recentInferenceCombos(props.data);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selected = combos.find((combo) => combo.key === selectedKey) ?? combos[0];
+  if (!selected) return null;
   return (
-    <button type="button" className="astra-usage-inference-pulse astra-usage-card-button" aria-label={zh ? '实测推理表现，点击查看推理性能' : 'Inference performance, click for details'} onClick={dispatchInferenceTab}>
-      <span className="astra-usage-inference-pulse-status" data-tone={selected.outputTokensPerSecond >= 12 ? 'good' : 'warn'}>
-        {selected.outputTokensPerSecond >= 12 ? (zh ? '流速正常' : 'Normal') : zh ? '关注' : 'Watch'}
-      </span>
+    <section className="astra-usage-inference-pulse" aria-label={zh ? '实测推理表现' : 'Observed inference'}>
+      <span className="astra-usage-inference-pulse-status">{zh ? '实测吞吐' : 'Measured TPS'}</span>
       <span className="astra-usage-inference-pulse-model">
-        <strong>{combinationLabel(selected, zh)}</strong>
-        <small>{zh ? '实测推理表现' : 'Measured inference'}</small>
-      </span>
-      <span className="astra-usage-inference-pulse-bars-wrap">
-        <span className="astra-usage-inference-pulse-bars-caption" aria-hidden="true">
-          <small>{zh ? '思考律动' : 'Think EQ'}</small>
-          <small>{zh ? '28 日基线' : '28d baseline'}</small>
-        </span>
-        <span className="astra-usage-inference-pulse-bars" aria-hidden="true">
-          {bars.map((value, index) => (
-            <i key={index} style={{ blockSize: `${Math.max(8, (value / maxBar) * 100)}%` }} />
+        <select className="astra-usage-inference-combo-select" aria-label={zh ? '选择模型与速度档位' : 'Select model and speed tier'} value={selected.key} onChange={(event) => setSelectedKey(event.target.value)}>
+          {combos.map((combo) => (
+            <option value={combo.key} key={combo.key}>
+              {combinationLabel(combo.entry, zh)} · {periodLabel(combo.period, zh)}
+            </option>
           ))}
-        </span>
+        </select>
+        <small>
+          {periodLabel(selected.period, zh)} · {zh ? '模型 × 请求速度档位' : 'Model × request speed tier'}
+        </small>
       </span>
       <span className="astra-usage-inference-pulse-metric">
-        <small>{zh ? '流速' : 'Speed'}</small>
-        <strong>{`${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(selected.outputTokensPerSecond)} tok/s`}</strong>
+        <small>{zh ? '全部输出' : 'Total output'}</small>
+        <strong>{formatOutputRate(measuredRate(selected.entry.outputTokensPerSecond), language)}</strong>
       </span>
       <span className="astra-usage-inference-pulse-metric">
-        <small>P50</small>
-        <strong>—</strong>
+        <small>{zh ? '可见输出' : 'Visible output'}</small>
+        <strong>{formatOutputRate(measuredRate(selected.entry.visibleOutputTokensPerSecond), language)}</strong>
       </span>
-      <span className="astra-usage-inference-pulse-metric">
-        <small>{zh ? '思考占比' : 'Thinking'}</small>
-        <strong>{thinkingShare === null ? '—' : formatPercent(thinkingShare, language)}</strong>
-      </span>
-      <span className="astra-usage-inference-pulse-arrow" aria-hidden="true">
-        →
-      </span>
-    </button>
+      <button
+        type="button"
+        className="astra-usage-inference-pulse-detail astra-usage-card-button"
+        aria-label={zh ? '查看所选组合的推理性能' : 'View inference performance for selected combination'}
+        onClick={() => dispatchInferenceTab(selected)}
+      >
+        {zh ? '详情' : 'Details'} <span aria-hidden="true">→</span>
+      </button>
+    </section>
   );
 }
 
-/** 推理性能页：按最新 AgentDesk 的四卡纵向诊断结构，使用 Astra 可得的吞吐/Token 结构数据。 */
+/** 按实际模型请求与选中周期展示可验证的时长加权吞吐，不混入累计 Token。 */
 export function UsageInferencePerformancePanel(props: { data: InferencePerformanceData; language: UsageLanguage }) {
   const { data, language } = props;
   const zh = language === 'zh-CN';
   const [period, setPeriod] = useState<InferencePeriod>('today');
-  const entries = [...data.periods[period]].sort((left, right) => right.outputTokensPerSecond - left.outputTokensPerSecond);
-  const maxSpeed = Math.max(1, ...entries.map((entry) => entry.outputTokensPerSecond));
-  const models = data.models;
-  const outputModels = models.filter((model) => model.outputTokens > 0).sort((left, right) => right.outputTokens - left.outputTokens);
-  const inputModels = models.filter((model) => model.inputTokens > 0).sort((left, right) => right.inputTokens - left.inputTokens);
-  const periodLabel = (option: InferencePeriod) => (option === 'today' ? (zh ? '今日' : 'Today') : option === '7d' ? (zh ? '7 日均' : '7d avg') : option === '30d' ? (zh ? '30 日均' : '30d avg') : zh ? '累计' : 'All');
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  useEffect(() => {
+    const handleFocus = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; period?: InferencePeriod }>).detail;
+      if (detail?.key && detail.period && periodOrder.includes(detail.period)) {
+        setPeriod(detail.period);
+        setFocusedKey(detail.key);
+      }
+    };
+    window.addEventListener(inferenceFocusEvent, handleFocus);
+    return () => window.removeEventListener(inferenceFocusEvent, handleFocus);
+  }, []);
+  const periodEntries = measuredEntries(data.periods[period]);
+  const focusedEntry = periodEntries.find((entry) => combinationKey(entry) === focusedKey);
+  const entries = [...periodEntries].sort((left, right) => right.outputTokensPerSecond - left.outputTokensPerSecond || combinationKey(left).localeCompare(combinationKey(right)));
+  const visibleEntries = focusedEntry ? [focusedEntry] : entries;
+  const maxSpeed = Math.max(1, ...visibleEntries.map((entry) => entry.outputTokensPerSecond));
 
   return (
     <div className="astra-usage-inference-panel">
@@ -132,136 +168,75 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
           <strong>{zh ? '推理性能' : 'Inference performance'}</strong>
         </span>
         <div className="astra-usage-inference-controls">
-          <small>{zh ? `${entries.length} 个组合 · ${periodLabel(period)}` : `${entries.length} combinations · ${periodLabel(period)}`}</small>
+          <small>
+            {periodEntries.length} {zh ? '个组合' : 'combinations'} · {periodLabel(period, zh)}
+          </small>
           <span className="astra-usage-metric-control" role="group" aria-label={zh ? '推理统计周期' : 'Inference period'}>
             {periodOrder.map((option) => (
               <button className="astra-usage-segmented-button" key={option} type="button" aria-pressed={period === option} onClick={() => setPeriod(option)}>
-                {periodLabel(option)}
+                {periodLabel(option, zh)}
               </button>
             ))}
           </span>
         </div>
       </header>
-
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '推理耗时与流速' : 'Latency and throughput'}>
+      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '实测有效吞吐' : 'Measured effective throughput'}>
         <header className="astra-usage-card-header">
           <span className="astra-usage-card-title">
-            <strong>{zh ? '推理耗时与流速' : 'Latency & throughput'}</strong>
+            <strong>{zh ? '实测有效吞吐' : 'Measured effective throughput'}</strong>
           </span>
-          <span className="astra-usage-info-chip">
-            <small>{zh ? '口径' : 'Source'}</small>
-            <span>{zh ? '有效吞吐' : 'Effective TPS'}</span>
-          </span>
+          {entries.length > 0 ? (
+            <select
+              className="astra-usage-inference-combo-select"
+              aria-label={zh ? '筛选模型与速度档位' : 'Filter model and speed tier'}
+              value={focusedEntry ? combinationKey(focusedEntry) : ''}
+              onChange={(event) => setFocusedKey(event.target.value || null)}
+            >
+              <option value="">{zh ? '全部组合' : 'All combinations'}</option>
+              {entries.map((entry) => (
+                <option key={combinationKey(entry)} value={combinationKey(entry)}>
+                  {combinationLabel(entry, zh)}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </header>
-        {entries.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <p className="astra-usage-state">{zh ? '当前周期暂无实测输出速率样本。' : 'No measured output-rate samples in this period.'}</p>
         ) : (
           <div className="astra-usage-inference-rows">
-            {entries.slice(0, 12).map((entry) => (
-              <div className="astra-usage-inference-row" key={`${entry.providerName ?? ''}:${entry.model}:${entry.serviceTier ?? 'default'}`}>
+            {visibleEntries.map((entry) => (
+              <div className="astra-usage-inference-row" key={combinationKey(entry)}>
                 <span className="astra-usage-inference-row-label" title={combinationLabel(entry, zh)}>
                   {combinationLabel(entry, zh)}
                 </span>
                 <span className="astra-usage-inference-row-bar" aria-hidden="true">
-                  <i style={{ inlineSize: `${Math.max(2, (entry.outputTokensPerSecond / maxSpeed) * 100)}%` }} />
+                  <i style={{ inlineSize: String((entry.outputTokensPerSecond / maxSpeed) * 100) + '%' }} />
                 </span>
-                <strong
-                  title={
-                    zh
-                      ? `有效吞吐：全部输出 ÷ 完整耗时；可见输出 ${entry.visibleOutputTokensPerSecond == null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.visibleOutputTokensPerSecond)} tok/s`}`
-                      : `Effective throughput: all output ÷ full duration; visible ${entry.visibleOutputTokensPerSecond == null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.visibleOutputTokensPerSecond)} tok/s`}`
-                  }
-                >{`${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(entry.outputTokensPerSecond)} tok/s`}</strong>
+                <strong>
+                  {formatOutputRate(measuredRate(entry.outputTokensPerSecond), language)}
+                  <small className="astra-usage-inference-visible-rate">
+                    {zh ? '可见' : 'Visible'} {formatOutputRate(measuredRate(entry.visibleOutputTokensPerSecond), language)}
+                  </small>
+                </strong>
               </div>
             ))}
           </div>
         )}
         <p className="astra-usage-wool-foot">
           {zh
-            ? '按模型调用加权有效吞吐展示（全部输出 ÷ 完整耗时，含思考与首字等待，工具调用请求同样计入）；Astra 暂未记录调用级 P50/P90 耗时样本，尾部延迟暂不可用。'
-            : 'Shows weighted effective throughput per model call (all output ÷ full duration, including reasoning and time to first token, including tool-calling calls); call-level P50/P90 latency samples are not recorded yet.'}
+            ? '按实际模型 × 请求速度档位统计：全部输出（含思考 Token）÷ 完整耗时，包含首字等待与工具调用请求；可见输出排除思考 Token。速度档位不等于推理强度，结果不是逐 Token 解码流速。'
+            : 'Grouped by actual model × request speed tier: total output (including reasoning tokens) ÷ full duration, including first-token waiting and tool-calling requests. Visible output excludes reasoning tokens. Speed tier is not reasoning effort; this is not decoding speed.'}
         </p>
       </section>
-
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '思考 Token 占比' : 'Thought token share'}>
-        <header className="astra-usage-card-header">
-          <span className="astra-usage-card-title">
-            <strong>{zh ? '思考 Token 占比' : 'Thought token share'}</strong>
-          </span>
-          <span className="astra-usage-info-chip">
-            <small>Token</small>
-            <span>{zh ? '推理输出 / 输出总量' : 'Reasoning / output'}</span>
-          </span>
-        </header>
-        {outputModels.length === 0 ? (
-          <p className="astra-usage-state">{zh ? '暂无输出 Token 记录。' : 'No output token records.'}</p>
-        ) : (
-          <div className="astra-usage-inference-rows">
-            {outputModels.map((model) => {
-              const share = model.reasoningOutputTokens / model.outputTokens;
-              return (
-                <div className="astra-usage-inference-row" key={model.id}>
-                  <span className="astra-usage-inference-row-label" title={model.label}>
-                    {model.label}
-                  </span>
-                  <span className="astra-usage-inference-row-bar" aria-hidden="true">
-                    <i style={{ inlineSize: `${Math.max(2, Math.min(100, share * 100))}%` }} data-tone="thinking" />
-                  </span>
-                  <strong>{`${formatPercent(share, language)} · ${formatTokens(model.reasoningOutputTokens, language)}`}</strong>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '时段表现与降智监测' : 'Time-of-day and degradation monitor'}>
-        <header className="astra-usage-card-header">
-          <span className="astra-usage-card-title">
-            <strong>{zh ? '时段表现与降智监测' : 'Time-of-day & degradation'}</strong>
-          </span>
-          <span className="astra-usage-info-chip" data-tone="muted">
-            <small>{zh ? '状态' : 'Status'}</small>
-            <span>{zh ? '记录不足' : 'Insufficient'}</span>
-          </span>
-        </header>
-        <p className="astra-usage-state">{zh ? '样本不足：Astra 尚未记录按时段的推理样本与降智标记，无法评估拥堵或降智风险。' : 'Insufficient samples: time-of-day inference samples and degradation markers are not recorded yet.'}</p>
-      </section>
-
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '上下文负载与缓存' : 'Context load and cache'}>
-        <header className="astra-usage-card-header">
-          <span className="astra-usage-card-title">
-            <strong>{zh ? '上下文负载与缓存' : 'Context load & cache'}</strong>
-          </span>
-          <span className="astra-usage-info-chip">
-            <small>{zh ? '缓存' : 'Cache'}</small>
-            <span>{zh ? '缓存输入 / 输入总量' : 'Cached / total input'}</span>
-          </span>
-        </header>
-        {inputModels.length === 0 ? (
-          <p className="astra-usage-state">{zh ? '暂无输入 Token 记录。' : 'No input token records.'}</p>
-        ) : (
-          <div className="astra-usage-inference-rows">
-            {inputModels.map((model) => {
-              const split = usageTokenSplit(model);
-              const uncached = model.inputTokens > 0 ? split.uncached / model.inputTokens : 0;
-              const cachedShare = model.inputTokens > 0 ? model.cachedInputTokens / model.inputTokens : 0;
-              return (
-                <div className="astra-usage-inference-row" key={model.id}>
-                  <span className="astra-usage-inference-row-label" title={model.label}>
-                    {model.label}
-                  </span>
-                  <span className="astra-usage-inference-row-bar astra-usage-inference-row-split" aria-hidden="true">
-                    <i data-segment="cached" style={{ inlineSize: `${Math.max(0, Math.min(100, cachedShare * 100))}%` }} />
-                    <i data-segment="input" style={{ inlineSize: `${Math.max(0, Math.min(100, uncached * 100))}%` }} />
-                  </span>
-                  <strong>{model.cacheHitRate === null ? '—' : formatPercent(model.cacheHitRate, language)}</strong>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      <details className="astra-usage-card astra-usage-inference-card">
+        <summary>{zh ? '尚未采集的推理诊断指标' : 'Inference diagnostics not yet measured'}</summary>
+        <p className="astra-usage-state">
+          {zh
+            ? '调用级 P50/P90 耗时、按推理强度区分的思考指标、跨日/小时级降智监测与上下文负载分档尚无足够样本。不会使用累计 Token、任意流速阈值或不同周期样本代替。'
+            : 'Call-level P50/P90 latency, reasoning metrics by effort, daily/hourly degradation monitoring and context-load buckets are not tracked with sufficient detail. Lifetime tokens, arbitrary throughput thresholds and other periods are not substitutes.'}
+        </p>
+      </details>
     </div>
   );
 }

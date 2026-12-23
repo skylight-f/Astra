@@ -65,11 +65,14 @@ export function trackEvolutionEvent(name: string, detail: Record<string, unknown
   else scheduleFlush();
 }
 
-/** 用户可见错误进入自进化错误聚类，只保留错误码和操作身份，不含错误正文。 */
-export function trackEvolutionUiError(input: { code?: string | null; operation?: string | null; title?: string | null; category?: string }): void {
+/** 仅保留可聚类的错误码和 API 类别，不记录标题、对象 ID、查询参数或错误正文。 */
+export function trackEvolutionUiError(input: { code?: string | null; operation?: string | null; category?: 'network' | 'ui' }): void {
   if (!sink) return;
-  const code = input.code?.trim() || 'unknown';
-  const operation = input.operation?.trim() || 'unknown';
+  const structuredCode = input.code?.trim() ?? '';
+  const code = /^[A-Z][A-Z0-9_]{1,63}$/u.test(structuredCode) ? structuredCode : 'unknown';
+  const structuredOperation = input.operation?.trim() ?? '';
+  const api = /^(?:(GET|POST|PUT|PATCH|DELETE|HEAD)\s+)?(\/api\/[a-z][a-z-]{0,39})(?:[/?]|$)/u.exec(structuredOperation);
+  const operation = api ? [api[1], api[2]].filter(Boolean).join(' ') : /^[a-zA-Z][\w.-]{0,63}$/u.test(structuredOperation) ? structuredOperation : 'unknown';
   const event: EvolutionEventDraft = {
     kind: 'error',
     category: input.category ?? 'ui',
@@ -77,11 +80,7 @@ export function trackEvolutionUiError(input: { code?: string | null; operation?:
     severity: 'error',
     source: 'renderer',
     message: `${code}: ${operation}`,
-    detail: {
-      code,
-      operation,
-      ...(input.title ? { title: input.title.slice(0, 80) } : {}),
-    },
+    detail: { code, operation },
     sessionId: sessionId(),
     occurredAt: new Date().toISOString(),
   };

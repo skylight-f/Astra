@@ -130,10 +130,24 @@ export interface EvolutionProposalRecord {
   createdAt: string;
   updatedAt: string;
   reviewedAt: string | null;
+  implementedAt: string | null;
+  canMarkImplemented: boolean;
   reviewNote: string | null;
   verificationDueAt: string | null;
   verificationResult: Record<string, unknown> | null;
   appliedAction: EvolutionAppliedAction | null;
+}
+
+function canVerifyEvidence(category: EvolutionProposalCategory, evidence: unknown[]): boolean {
+  const first = evidence[0];
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return false;
+  const item = first as Record<string, unknown>;
+  const nonempty = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+  if (category === 'error_fix') return item.type === 'error_cluster' && nonempty(item.fingerprint);
+  if (category === 'interaction') return (item.type === 'behavior_pattern' || item.type === 'behavior_repetition') && nonempty(item.name);
+  if (category === 'performance') return item.type === 'behavior_duration' && nonempty(item.name);
+  if (category === 'workflow') return item.type === 'workflow_delivery' && (item.worstMode === 'queue' || item.worstMode === 'steer_now');
+  return false;
 }
 
 export interface UpsertEvolutionProposalInput {
@@ -148,6 +162,8 @@ export interface UpsertEvolutionProposalInput {
   confidence: number;
   clusterId?: string | null;
   verificationDueAt?: string | null;
+  /** 模型假设独立保存，不覆盖可验证的规则事实。 */
+  aiEnrichment?: { rootCause: string; actionPlan: string; verification: string };
 }
 
 export interface EvolutionAnalysisRunRecord {
@@ -280,6 +296,21 @@ export function migrateEvolutionSchema(db: AstraDatabasePort): void {
       db.execute('INSERT OR IGNORE INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [actionMigrationId, '自进化提案已执行动作引用', actionChecksum, now]);
     });
   }
+  // 旧提案的采纳、建任务及历史验证都不能反推出实际实施时间。
+  const implementationMigrationId = '20261223_evolution_implementation_window';
+  const implementationSchema = 'ALTER TABLE evolution_proposals ADD COLUMN implemented_at TEXT';
+  const implementationReset = "UPDATE evolution_proposals SET verification_due_at = NULL, verification_result_json = NULL WHERE status = 'accepted' AND implemented_at IS NULL";
+  const implementationChecksum = `sha256:${createHash('sha256')
+    .update(implementationSchema + '\n' + implementationReset)
+    .digest('hex')}`;
+  db.transaction(() => {
+    const previous = db.get<{ checksum: string }>('SELECT checksum FROM schema_migrations WHERE migration_id = ?', [implementationMigrationId]);
+    if (previous && previous.checksum !== implementationChecksum) throw new EvolutionStoreError('ASTRA_EVOLUTION_SCHEMA_CONFLICT', '进化实施窗口迁移定义与账本不一致。');
+    if (previous) return;
+    if (!db.select<{ name: string }>('PRAGMA table_info(evolution_proposals)').some((column) => column.name === 'implemented_at')) db.execute(implementationSchema);
+    db.execute(implementationReset);
+    db.execute('INSERT INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [implementationMigrationId, '自进化提案实际实施与观察窗口', implementationChecksum, new Date().toISOString()]);
+  });
 }
 
 interface DbEventRow {
@@ -333,6 +364,7 @@ interface DbProposalRow {
   created_at: string;
   updated_at: string;
   reviewed_at: string | null;
+  implemented_at: string | null;
   review_note: string | null;
   verification_due_at: string | null;
   verification_result_json: string | null;
@@ -431,6 +463,8 @@ function mapProposalRow(row: DbProposalRow): EvolutionProposalRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     reviewedAt: row.reviewed_at,
+    implementedAt: row.implemented_at,
+    canMarkImplemented: row.status === 'accepted' && !row.implemented_at && canVerifyEvidence(row.category, parseJsonArray(row.evidence_json)),
     reviewNote: row.review_note,
     verificationDueAt: row.verification_due_at,
     verificationResult: row.verification_result_json ? parseJsonObject(row.verification_result_json) : null,
@@ -457,8 +491,85 @@ function mapAnalysisRunRow(row: DbAnalysisRunRow): EvolutionAnalysisRunRecord {
 const eventSelect = 'SELECT id, kind, category, name, fingerprint, severity, source, message, detail_json, session_id, occurred_at, created_at FROM evolution_events';
 const clusterSelect = 'SELECT id, fingerprint, kind, category, name, severity, summary, count, affected_sessions, first_seen_at, last_seen_at, status, first_analyzed_at, last_analyzed_at, created_at, updated_at FROM evolution_clusters';
 const proposalSelect =
-  'SELECT id, dedupe_key, category, title, summary, rationale, recommendation, evidence_json, impact_score, confidence, status, revision, cluster_id, created_at, updated_at, reviewed_at, review_note, verification_due_at, verification_result_json, applied_action_json FROM evolution_proposals';
+  'SELECT id, dedupe_key, category, title, summary, rationale, recommendation, evidence_json, impact_score, confidence, status, revision, cluster_id, created_at, updated_at, reviewed_at, review_note, verification_due_at, verification_result_json, applied_action_json, implemented_at FROM evolution_proposals';
 const analysisRunSelect = 'SELECT id, trigger, status, started_at, completed_at, window_start, events_examined, clusters_updated, proposals_created, summary, error_message FROM evolution_analysis_runs';
+
+type EvolutionAiEnrichment = NonNullable<UpsertEvolutionProposalInput['aiEnrichment']>;
+const aiRootMarkers = ['模型根因分析：', '模型根因假设（历史分析，供参考）：'];
+const aiPlanMarkers = ['模型行动方案：', '模型行动建议（历史分析，供参考）：'];
+const aiVerificationMarkers = ['验证建议：', '模型验证建议（供参考）：'];
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function ruleEvidenceIdentity(category: EvolutionProposalCategory, dedupeKey: string, evidence: unknown[]): string | null {
+  const item = recordOf(evidence[0]);
+  const key =
+    item.type === 'error_cluster'
+      ? item.fingerprint
+      : item.type === 'behavior_pattern' || item.type === 'behavior_repetition' || item.type === 'behavior_duration'
+        ? item.name
+        : item.type === 'skill_usage'
+          ? item.skillId
+          : item.type === 'workflow_delivery'
+            ? item.worstMode
+            : item.type === 'verified_proposal'
+              ? item.proposalId
+              : null;
+  return typeof key === 'string' && key.length > 0 ? JSON.stringify([category, dedupeKey, item.type, key]) : null;
+}
+
+function splitAiParts(text: string, markerGroups: string[][]): { rule: string; parts: string[] } {
+  const paragraphs = text.split('\n\n');
+  const parts = markerGroups.map((markers) => paragraphs.flatMap((paragraph) => markers.flatMap((marker) => (paragraph.startsWith(marker) ? [paragraph.slice(marker.length)] : []))).at(-1) ?? '');
+  return { rule: paragraphs.filter((paragraph) => !markerGroups.flat().some((marker) => paragraph.startsWith(marker))).join('\n\n'), parts };
+}
+
+function prepareProposalFacts(input: UpsertEvolutionProposalInput, existing: DbProposalRow | undefined, now: string): { rationale: string; recommendation: string; evidenceJson: string } {
+  const ruleEvidence = input.evidence.filter((item) => recordOf(item).type !== 'ai_enrichment');
+  const identity = ruleEvidenceIdentity(input.category, input.dedupeKey, ruleEvidence);
+  const rationale = splitAiParts(input.rationale, [aiRootMarkers]);
+  const recommendation = splitAiParts(input.recommendation, [aiPlanMarkers, aiVerificationMarkers]);
+  let enrichment: (EvolutionAiEnrichment & { analyzedAt: string }) | null = null;
+  if (identity && input.aiEnrichment) enrichment = { ...input.aiEnrichment, analyzedAt: now };
+  else if (identity && existing) {
+    const previousEvidence = parseJsonArray(existing.evidence_json);
+    if (identity === ruleEvidenceIdentity(existing.category, existing.dedupe_key, previousEvidence)) {
+      const stored = previousEvidence.map(recordOf).find((item) => item.type === 'ai_enrichment' && item.identity === identity);
+      if (stored && typeof stored.analyzedAt === 'string') {
+        const text = (value: unknown) => (typeof value === 'string' ? value : '');
+        enrichment = { rootCause: text(stored.rootCause), actionPlan: text(stored.actionPlan), verification: text(stored.verification), analyzedAt: stored.analyzedAt };
+      } else {
+        // 兼容旧版本已保存的附加段，随后改为结构化数据，不再重复拼接。
+        const rootCause = splitAiParts(existing.rationale, [aiRootMarkers]).parts[0] ?? '';
+        const [actionPlan = '', verification = ''] = splitAiParts(existing.recommendation, [aiPlanMarkers, aiVerificationMarkers]).parts;
+        if (rootCause || actionPlan) enrichment = { rootCause, actionPlan, verification, analyzedAt: existing.updated_at };
+      }
+    }
+  }
+  if (identity && enrichment) {
+    const bounded = {
+      type: 'ai_enrichment',
+      identity,
+      analyzedAt: enrichment.analyzedAt,
+      rootCause: truncate(enrichment.rootCause, 800),
+      actionPlan: truncate(enrichment.actionPlan, 1600),
+      verification: truncate(enrichment.verification, 600),
+    };
+    const evidenceJson = JSON.stringify([...ruleEvidence, bounded]);
+    if (evidenceJson.length <= 32_000) {
+      return {
+        rationale: [rationale.rule, bounded.rootCause ? `${aiRootMarkers[1]}${bounded.rootCause}` : ''].filter(Boolean).join('\n\n'),
+        recommendation: [recommendation.rule, bounded.actionPlan ? `${aiPlanMarkers[1]}${bounded.actionPlan}` : '', bounded.verification ? `${aiVerificationMarkers[1]}${bounded.verification}` : ''].filter(Boolean).join('\n\n'),
+        evidenceJson,
+      };
+    }
+  }
+  const evidenceJson = JSON.stringify(ruleEvidence);
+  if (evidenceJson.length > 32_000) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '提案证据超过存储上限。');
+  return { rationale: rationale.rule, recommendation: recommendation.rule, evidenceJson };
+}
 
 export class EvolutionRepository {
   constructor(
@@ -596,24 +707,35 @@ export class EvolutionRepository {
     return mapClusterRow(this.db.get<DbClusterRow>(`${clusterSelect} WHERE id = ?`, [id])!);
   }
 
-  listProposals(input: { status?: EvolutionProposalStatus; limit?: number } = {}): EvolutionProposalRecord[] {
+  listProposals(input: { status?: EvolutionProposalStatus; limit?: number; offset?: number } = {}): EvolutionProposalRecord[] {
     const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
+    const offset = Number.isSafeInteger(input.offset) ? Math.max(0, input.offset!) : 0;
     const rows = input.status
-      ? this.db.select<DbProposalRow>(`${proposalSelect} WHERE status = ? ORDER BY impact_score DESC, created_at DESC LIMIT ?`, [input.status, limit])
-      : this.db.select<DbProposalRow>(`${proposalSelect} ORDER BY impact_score DESC, created_at DESC LIMIT ?`, [limit]);
+      ? this.db.select<DbProposalRow>(`${proposalSelect} WHERE status = ? ORDER BY impact_score DESC, created_at DESC, id DESC LIMIT ? OFFSET ?`, [input.status, limit, offset])
+      : this.db.select<DbProposalRow>(`${proposalSelect} ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, impact_score DESC, created_at DESC, id DESC LIMIT ? OFFSET ?`, [limit, offset]);
     return rows.map(mapProposalRow);
   }
 
   /** 从持久化验证结果恢复尚未生成记忆提案的候选，已审核过的记忆提案不重复创建。 */
   listVerifiedProposalsAwaitingMemory(limit = 500): EvolutionProposalRecord[] {
     const rows = this.db.select<DbProposalRow>(
-      `${proposalSelect} WHERE status = 'verified' AND category <> 'memory'
+      `${proposalSelect} WHERE status = 'verified' AND category <> 'memory' AND implemented_at IS NOT NULL
        AND json_extract(verification_result_json, '$.outcome') = 'verified'
        AND NOT EXISTS (SELECT 1 FROM evolution_proposals AS memory WHERE memory.dedupe_key = 'memory:' || evolution_proposals.dedupe_key)
        ORDER BY impact_score DESC, created_at DESC, id DESC LIMIT ?`,
       [Math.max(1, Math.min(limit, 500))],
     );
     return rows.map(mapProposalRow);
+  }
+
+  listDueVerifications(now: string, limit = 500): EvolutionProposalRecord[] {
+    return this.db
+      .select<DbProposalRow>(
+        `${proposalSelect} WHERE status = 'accepted' AND implemented_at IS NOT NULL AND verification_due_at IS NOT NULL AND verification_due_at <= ?
+       ORDER BY verification_due_at ASC, id ASC LIMIT ?`,
+        [now, Math.max(1, Math.min(limit, 500))],
+      )
+      .map(mapProposalRow);
   }
 
   getProposal(id: string): EvolutionProposalRecord | undefined {
@@ -629,9 +751,9 @@ export class EvolutionRepository {
 
   upsertProposal(input: UpsertEvolutionProposalInput, now = this.now()): { proposal: EvolutionProposalRecord; created: boolean } {
     const existing = this.db.get<DbProposalRow>(`${proposalSelect} WHERE dedupe_key = ?`, [input.dedupeKey]);
-    const evidenceJson = JSON.stringify(input.evidence).slice(0, 32_000);
+    if (existing && existing.status !== 'pending') return { proposal: mapProposalRow(existing), created: false };
+    const facts = prepareProposalFacts(input, existing, now);
     if (existing) {
-      if (existing.status !== 'pending') return { proposal: mapProposalRow(existing), created: false };
       const revision = existing.revision + 1;
       this.db.execute(
         `UPDATE evolution_proposals SET category = ?, title = ?, summary = ?, rationale = ?, recommendation = ?, evidence_json = ?, impact_score = ?, confidence = ?, cluster_id = ?, verification_due_at = ?, revision = ?, updated_at = ? WHERE id = ? AND revision = ?`,
@@ -639,13 +761,13 @@ export class EvolutionRepository {
           input.category,
           truncate(input.title, 200),
           truncate(input.summary, 1000),
-          truncate(input.rationale, 2000),
-          truncate(input.recommendation, 4000),
-          evidenceJson,
+          truncate(facts.rationale, 2000),
+          truncate(facts.recommendation, 4000),
+          facts.evidenceJson,
           input.impactScore,
           input.confidence,
           input.clusterId ?? null,
-          input.verificationDueAt ?? null,
+          null,
           revision,
           now,
           existing.id,
@@ -664,15 +786,15 @@ export class EvolutionRepository {
         input.category,
         truncate(input.title, 200),
         truncate(input.summary, 1000),
-        truncate(input.rationale, 2000),
-        truncate(input.recommendation, 4000),
-        evidenceJson,
+        truncate(facts.rationale, 2000),
+        truncate(facts.recommendation, 4000),
+        facts.evidenceJson,
         input.impactScore,
         input.confidence,
         input.clusterId ?? null,
         now,
         now,
-        input.verificationDueAt ?? null,
+        null,
       ],
     );
     return { proposal: mapProposalRow(this.db.get<DbProposalRow>(`${proposalSelect} WHERE id = ?`, [id])!), created: true };
@@ -688,18 +810,24 @@ export class EvolutionRepository {
       }
       const reviewedAt = ['accepted', 'rejected', 'dismissed', 'verified', 'ineffective'].includes(status) ? now : null;
       const nextRevision = existing.revision + 1;
-      // 显式采纳开启新的观察窗口，不沿用待审核提案的旧截止日。
-      const verificationDueAt = status === 'accepted' && existing.status !== 'accepted' ? new Date(Date.parse(now) + 7 * 86_400_000).toISOString() : status === 'accepted' ? existing.verification_due_at : null;
-      this.db.execute(`UPDATE evolution_proposals SET status = ?, revision = ?, reviewed_at = COALESCE(?, reviewed_at), review_note = ?, verification_due_at = ?, updated_at = ? WHERE id = ? AND revision = ?`, [
-        status,
-        nextRevision,
-        reviewedAt,
-        note ? truncate(note, 1000) : existing.review_note,
-        verificationDueAt,
-        now,
-        id,
-        expectedRevision,
-      ]);
+      // 采纳仅审核建议；重新开启审核时不继承历史实施或验证事实。
+      const restarting = status === 'accepted' && existing.status !== 'accepted';
+      const verificationDueAt = status === 'accepted' && !restarting ? existing.verification_due_at : null;
+      this.db.execute(
+        `UPDATE evolution_proposals SET status = ?, revision = ?, reviewed_at = COALESCE(?, reviewed_at), review_note = ?, verification_due_at = ?, implemented_at = ?, verification_result_json = ?, updated_at = ? WHERE id = ? AND revision = ?`,
+        [
+          status,
+          nextRevision,
+          reviewedAt,
+          note ? truncate(note, 1000) : existing.review_note,
+          verificationDueAt,
+          restarting ? null : existing.implemented_at,
+          restarting ? null : existing.verification_result_json,
+          now,
+          id,
+          expectedRevision,
+        ],
+      );
       return mapProposalRow(this.db.get<DbProposalRow>(`${proposalSelect} WHERE id = ?`, [id])!);
     });
   }
@@ -719,7 +847,31 @@ export class EvolutionRepository {
         nextRevision,
         now,
         JSON.stringify(action),
-        null,
+        existing.implemented_at ? existing.verification_due_at : null,
+        now,
+        id,
+        expectedRevision,
+      ]);
+      return mapProposalRow(this.db.get<DbProposalRow>(`${proposalSelect} WHERE id = ?`, [id])!);
+    });
+  }
+
+  /** 用户确认实际实施：独立于采纳和任务创建，重复请求不重置实施时间。 */
+  markProposalImplemented(id: string, expectedRevision: number, baseline: Record<string, unknown>, now = this.now()): EvolutionProposalRecord {
+    return this.db.transaction(() => {
+      const existing = this.db.get<DbProposalRow>(`${proposalSelect} WHERE id = ?`, [id]);
+      if (!existing) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '提案不存在。');
+      if (existing.implemented_at) return mapProposalRow(existing);
+      if (existing.revision !== expectedRevision) {
+        throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已被更新，请重新加载后再操作。', { expectedRevision, actualRevision: existing.revision });
+      }
+      if (!mapProposalRow(existing).canMarkImplemented) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '当前提案不支持自动效果验证，或尚未采纳。');
+      const dueAt = new Date(Date.parse(now) + 7 * 86_400_000).toISOString();
+      this.db.execute('UPDATE evolution_proposals SET implemented_at = ?, verification_due_at = ?, verification_result_json = ?, revision = ?, updated_at = ? WHERE id = ? AND revision = ?', [
+        now,
+        dueAt,
+        JSON.stringify({ ...baseline, implementedAt: now, outcome: 'observing' }),
+        existing.revision + 1,
         now,
         id,
         expectedRevision,
@@ -734,6 +886,7 @@ export class EvolutionRepository {
     return this.db.transaction(() => {
       const existing = this.db.get<DbProposalRow>(`${proposalSelect} WHERE id = ?`, [id]);
       if (!existing) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '提案不存在。');
+      if (existing.status !== 'accepted' || !existing.implemented_at) throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '提案尚未实施，无法自动验证。');
       const nextRevision = existing.revision + 1;
       this.db.execute(`UPDATE evolution_proposals SET status = ?, revision = ?, verification_result_json = ?, verification_due_at = ?, updated_at = ? WHERE id = ?`, [
         input.status,

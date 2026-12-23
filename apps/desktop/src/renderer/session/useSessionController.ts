@@ -2830,14 +2830,17 @@ export function createSessionController(options: CreateSessionControllerOptions)
         if (disposed || !current || current.deliveryState === 'accepted') return current?.acceptance;
         /** 统一错误结构只写入当前消息气泡。 */
         const failure = toSessionError(error, true);
-        const failedSkillIds = trackedEnvelope.skillReferences?.map((reference) => reference.id).filter(Boolean) ?? [];
-        trackEvolutionEvent(
-          'conversation.send',
-          { delivery: trackedEnvelope.delivery, code: failure.code ?? null, ...(failedSkillIds.length ? { skillIds: failedSkillIds } : {}) },
-          { category: 'conversation', outcome: 'failed', durationMs: Date.now() - sendStartedAt },
-        );
         /** 明确拒绝可继续接纳后续消息，未知结果必须先核对顺序。 */
         const explicitFailure = sendFailureIsExplicit(failure) || failure.code === 'ASTRA_ASYNC_QUESTION_TURN_ENDED';
+        // 回执不明不等于失败，避免把仍可能成功的提交计入优化依据。
+        if (explicitFailure) {
+          const failedSkillIds = trackedEnvelope.skillReferences?.map((reference) => reference.id).filter(Boolean) ?? [];
+          trackEvolutionEvent(
+            'conversation.send',
+            { delivery: trackedEnvelope.delivery, code: failure.code ?? null, ...(failedSkillIds.length ? { skillIds: failedSkillIds } : {}) },
+            { category: 'conversation', outcome: 'failed', durationMs: Date.now() - sendStartedAt },
+          );
+        }
         /** 失败副本保留原附件、消息身份和幂等键。 */
         const unresolvedEnvelope: PendingSendEnvelope = {
           ...trackedEnvelope,

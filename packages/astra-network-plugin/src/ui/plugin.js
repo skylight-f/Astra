@@ -42,10 +42,10 @@
       localEndpoint: '实际本机监听',
       portHelp: '仅供明确配置代理的应用使用；监听成功不代表外网可达。',
       subscriptionsTitle: '订阅',
-      subscriptionsHelp: '订阅地址不回显。刷新失败保留上次成功导入的数据。',
+      subscriptionsHelp: '支持内嵌节点的 Clash/Mihomo YAML 和受支持的节点链接列表（含 Base64），不保证所有协议兼容。刷新失败保留上次成功导入的数据。',
       subscriptionName: '订阅名称（可选）',
       subscriptionLabel: 'HTTPS 订阅地址',
-      subscriptionHelp: '提交后清空地址输入；宿主按其安全存储策略管理，不在页面记录。',
+      subscriptionHelp: '地址始终遮罩；成功后清空。失败仅在当前输入框保留以便重试，不保存失败地址。关闭页面即清空。',
       importTitle: '导入订阅',
       import: '导入',
       fillDemoSubscription: '填入演示订阅地址',
@@ -144,6 +144,34 @@
       skipped: '已跳过',
       duplicates: '已去重',
       subscriptionFailed: '刷新失败，保留旧数据',
+      subscriptionUnknown: '订阅操作结果未确认，请先刷新状态核对已有订阅，确认后再手动重试。',
+      subscriptionExists: '此订阅已存在；请在订阅列表刷新。',
+      subscriptionLimit: '订阅数量或节点配置已达上限。',
+      subscriptionNameInvalid: '请输入有效的 1–80 个字符订阅名称。',
+      subscriptionSaveFailed: '无法安全保存配置，原配置未变更。请检查宿主状态后重试。',
+      subscriptionSaveUnconfirmed: '配置保存未确认，请重新打开插件并核对订阅列表。',
+      subscriptionNoChange: '订阅未更新。请刷新状态核对列表后重试。',
+      subscriptionFeedbackPending: '正在读取订阅，请稍候…',
+      ASTRA_SUB_ADDRESS: '订阅地址无效。请使用提供方的公网 HTTPS 订阅链接。',
+      ASTRA_SUB_DESTINATION: '订阅目标不是可核验的公网地址，已拒绝。请使用提供方明确公开的订阅地址。',
+      ASTRA_SUB_DNS: '无法解析订阅服务域名。请核对链接并检查本机 DNS 或网络后重试。',
+      ASTRA_SUB_NETWORK: '无法连接订阅服务器。请检查网络是否可达，稍后重试。',
+      ASTRA_SUB_TLS: '订阅服务 HTTPS 证书无法核验。请联系提供方确认正确地址或证书。',
+      ASTRA_SUB_TIMEOUT: '订阅服务响应超时。请检查网络、服务状态后重试。',
+      ASTRA_SUB_AUTH: '订阅服务拒绝访问。请核对订阅是否已过期，必要时续订或获取新链接。',
+      ASTRA_SUB_REDIRECT: '订阅服务要求跳转，已拒绝。请向提供方获取最终公网 HTTPS 订阅链接。',
+      ASTRA_SUB_RATE_LIMIT: '订阅服务限制读取频率。请稍后重试。',
+      ASTRA_SUB_NOT_FOUND: '订阅服务未找到此链接。请核对链接是否已失效或更换。',
+      ASTRA_SUB_SERVER: '订阅服务暂时异常。请稍后重试或联系提供方。',
+      ASTRA_SUB_HTTP: '订阅服务返回非正常状态。请核对正确的订阅链接或联系提供方。',
+      ASTRA_SUB_WEBPAGE: '返回的是网页而不是订阅数据。请使用提供方的实际订阅链接，不是登录或套餐页面。',
+      ASTRA_SUB_EMPTY: '订阅内容为空。请确认订阅有效且至少有可用节点。',
+      ASTRA_SUB_TOO_LARGE: '订阅内容超过本机安全限制。请向提供方获取较小的订阅列表。',
+      ASTRA_SUB_FORMAT: '订阅格式无法识别。请使用内嵌节点的 Clash/Mihomo YAML 或受支持的节点链接列表。',
+      ASTRA_SUB_UNSUPPORTED: '未发现受支持的安全节点。请向提供方确认节点协议和配置是否兼容。',
+      ASTRA_SUB_REFERENCES: '订阅包含间接节点引用。请使用含内嵌节点的 Clash/Mihomo 输出；不会自动请求间接地址。',
+      ASTRA_SUB_ENCODING: '无法解码订阅数据。请使用提供方的标准 Clash/Mihomo 或节点链接输出。',
+      ASTRA_SUB_CANCELLED: '订阅读取已取消。可再次手动导入或刷新。',
       savedRules: '已保存规则',
       activeRules: '实际应用规则',
       unsavedRules: '有未保存修改',
@@ -179,10 +207,10 @@
       localEndpoint: 'Actual local listener',
       portHelp: 'For explicitly configured apps only. A listening port is not proof of internet reachability.',
       subscriptionsTitle: 'Subscriptions',
-      subscriptionsHelp: 'URLs are never displayed. A failed refresh preserves previously imported data.',
+      subscriptionsHelp: 'Embedded Clash/Mihomo YAML or supported node-link lists (including Base64). Not all protocols are supported. Failed refreshes preserve the last successful import.',
       subscriptionName: 'Subscription name (optional)',
       subscriptionLabel: 'HTTPS subscription URL',
-      subscriptionHelp: 'The URL input is cleared on submit and never stored on this page. The host manages it according to its storage policy.',
+      subscriptionHelp: 'The URL stays masked and clears after success. On failure it remains only in this input for retry, never saved. Closing the page clears it.',
       importTitle: 'Import subscription',
       import: 'Import',
       fillDemoSubscription: 'Fill demo subscription URL',
@@ -282,6 +310,34 @@
       skipped: 'Skipped',
       duplicates: 'Duplicates',
       subscriptionFailed: 'Refresh failed; previous data retained',
+      subscriptionUnknown: 'The subscription result is unconfirmed. Refresh status, check existing subscriptions, then retry manually.',
+      subscriptionExists: 'This subscription already exists. Refresh it from the list.',
+      subscriptionLimit: 'The subscription or node configuration limit has been reached.',
+      subscriptionNameInvalid: 'Enter a valid subscription name of 1–80 characters.',
+      subscriptionSaveFailed: 'Configuration could not be saved safely; previous data was unchanged. Check host status and retry.',
+      subscriptionSaveUnconfirmed: 'Configuration saving was not confirmed. Reopen the plugin and check the subscription list.',
+      subscriptionNoChange: 'The subscription was not updated. Refresh status and check the list before retrying.',
+      subscriptionFeedbackPending: 'Reading subscription…',
+      ASTRA_SUB_ADDRESS: 'Invalid subscription URL. Use a public HTTPS subscription link from your provider.',
+      ASTRA_SUB_DESTINATION: 'The destination could not be verified as public and was rejected. Use your provider’s explicitly public subscription URL.',
+      ASTRA_SUB_DNS: 'The subscription hostname could not be resolved. Check the link and your local DNS or network, then retry.',
+      ASTRA_SUB_NETWORK: 'Could not reach the subscription server. Check connectivity and retry later.',
+      ASTRA_SUB_TLS: 'The HTTPS certificate could not be verified. Ask your provider for the correct address or certificate.',
+      ASTRA_SUB_TIMEOUT: 'The subscription server timed out. Check connectivity and the service status, then retry.',
+      ASTRA_SUB_AUTH: 'The subscription service denied access. Check whether the subscription expired; renew it or obtain a new link if needed.',
+      ASTRA_SUB_REDIRECT: 'The server requested a redirect, which was rejected. Ask your provider for the final public HTTPS subscription URL.',
+      ASTRA_SUB_RATE_LIMIT: 'The subscription service is rate limiting requests. Try again later.',
+      ASTRA_SUB_NOT_FOUND: 'The subscription link was not found. Check whether it expired or changed.',
+      ASTRA_SUB_SERVER: 'The subscription service is temporarily unavailable. Try again later or contact the provider.',
+      ASTRA_SUB_HTTP: 'The subscription service returned an unexpected HTTP status. Check the link or contact your provider.',
+      ASTRA_SUB_WEBPAGE: 'The response is a webpage, not subscription data. Use the actual subscription link, not a sign-in or plan page.',
+      ASTRA_SUB_EMPTY: 'The subscription is empty. Check that it is valid and contains nodes.',
+      ASTRA_SUB_TOO_LARGE: 'The subscription exceeds the local safety limit. Ask your provider for a smaller list.',
+      ASTRA_SUB_FORMAT: 'Unrecognized subscription format. Use embedded Clash/Mihomo YAML or a supported node-link list.',
+      ASTRA_SUB_UNSUPPORTED: 'No supported safe nodes were found. Check protocol and configuration compatibility with your provider.',
+      ASTRA_SUB_REFERENCES: 'The subscription uses indirect node references. Use embedded-node Clash/Mihomo output; indirect addresses are never fetched automatically.',
+      ASTRA_SUB_ENCODING: 'The subscription data could not be decoded. Use standard Clash/Mihomo or node-link output from your provider.',
+      ASTRA_SUB_CANCELLED: 'Subscription reading was cancelled. You can manually import or refresh again.',
       savedRules: 'Saved rules',
       activeRules: 'Actually applied rules',
       unsavedRules: 'Unsaved changes',
@@ -314,6 +370,7 @@
     portDirty = false,
     tab = 'subscriptions',
     subscriptionEdit = null,
+    refreshFeedback = null,
     filter = '',
     nextId = 1,
     transitionTimer,
@@ -343,7 +400,56 @@
       .replace(/\bBearer\s+[^\s,;]+/giu, '[redacted]')
       .slice(0, max);
   }
-  function hostError(error) {
+  // 编号顺序与旧版宿主允许的固定中文错误契约一致，不由显示语言推断。
+  const subscriptionErrorCodes = [
+    'ASTRA_SUB_ADDRESS',
+    'ASTRA_SUB_DESTINATION',
+    'ASTRA_SUB_DNS',
+    'ASTRA_SUB_NETWORK',
+    'ASTRA_SUB_TLS',
+    'ASTRA_SUB_TIMEOUT',
+    'ASTRA_SUB_AUTH',
+    'ASTRA_SUB_REDIRECT',
+    'ASTRA_SUB_RATE_LIMIT',
+    'ASTRA_SUB_NOT_FOUND',
+    'ASTRA_SUB_SERVER',
+    'ASTRA_SUB_HTTP',
+    'ASTRA_SUB_WEBPAGE',
+    'ASTRA_SUB_EMPTY',
+    'ASTRA_SUB_TOO_LARGE',
+    'ASTRA_SUB_FORMAT',
+    'ASTRA_SUB_UNSUPPORTED',
+    'ASTRA_SUB_REFERENCES',
+    'ASTRA_SUB_ENCODING',
+    'ASTRA_SUB_CANCELLED',
+  ];
+  const subscriptionErrorKeys = new Set(subscriptionErrorCodes);
+  const legacySubscriptionErrors = new Map([
+    ['订阅地址无效。', 'ASTRA_SUB_ADDRESS'],
+    ['订阅地址必须为有效的 HTTPS 地址。', 'ASTRA_SUB_ADDRESS'],
+    ['该订阅已存在，请使用刷新。', 'subscriptionExists'],
+    ['订阅数量已达上限。', 'subscriptionLimit'],
+    ['订阅节点总数超过上限。', 'subscriptionLimit'],
+    ['订阅配置大小超过上限。', 'subscriptionLimit'],
+    ['请输入 1–80 个字符的订阅名称。', 'subscriptionNameInvalid'],
+    ['无法安全保存网络配置，原配置未变更。', 'subscriptionSaveFailed'],
+    ['配置保存结果不确定，请重新打开网络插件后核对。', 'subscriptionSaveUnconfirmed'],
+    ['配置保存未获确认，请重新打开插件后核对。', 'subscriptionSaveUnconfirmed'],
+    ['订阅读取已取消。', 'ASTRA_SUB_CANCELLED'],
+    ['订阅读取失败或格式不受支持，原配置未变更。', 'subscriptionNoChange'],
+    ['订阅刷新失败，旧节点已保留。', 'subscriptionNoChange'],
+    ['订阅未提供可用节点，旧节点未变更。', 'ASTRA_SUB_UNSUPPORTED'],
+  ]);
+  const isSubscriptionRead = (action) => action === 'loadSubscription' || action === 'refreshSubscription';
+  function subscriptionErrorKey(error) {
+    const value = typeof error === 'string' ? error : isRecord(error) ? error.message : '';
+    if (subscriptionErrorKeys.has(value)) return value;
+    const wire = typeof value === 'string' ? /^订阅错误代码：([0-9]{2})$/u.exec(value) : null;
+    if (wire && wire[0] === value) return subscriptionErrorCodes[Number(wire[1]) - 1] || 'subscriptionUnknown';
+    return legacySubscriptionErrors.get(value) || 'subscriptionUnknown';
+  }
+  function hostError(error, action) {
+    if (isSubscriptionRead(action)) return new Error(t(subscriptionErrorKey(error)));
     return new Error(safeText(typeof error === 'string' ? error : isRecord(error) ? error.message : '') || t('operationFailed'));
   }
   function request(action, input) {
@@ -357,7 +463,7 @@
         },
         ['loadSubscription', 'refreshSubscription', 'apply'].includes(action) ? 60000 : 30000,
       );
-      waiting.set(id, { resolve, reject, timeout });
+      waiting.set(id, { resolve, reject, timeout, action });
       try {
         window.parent.postMessage({ protocol, type: 'request', id, action, ...(input === undefined ? {} : { input }) }, '*');
       } catch {
@@ -421,7 +527,7 @@
           skipped: count(sub.skipped),
           duplicates: count(sub.duplicates),
           lastRefreshedAt: typeof sub.lastRefreshedAt === 'string' ? sub.lastRefreshedAt : null,
-          error: safeText(sub.error),
+          error: typeof sub.error === 'string' && sub.error ? subscriptionErrorKey(sub.error) : '',
         });
     }
     return {
@@ -468,8 +574,15 @@
       copy.append(element('strong', sub.label || t('subscriptionName')));
       copy.append(element('small', `${t('lastRefresh')}：${dateText(sub.lastRefreshedAt)}`));
       copy.append(element('small', `${t('imported')} ${sub.imported ?? '—'} · ${t('skipped')} ${sub.skipped ?? '—'} · ${t('duplicates')} ${sub.duplicates ?? '—'}`));
-      if (sub.error) {
-        const p = element('p', `${t('subscriptionFailed')} · ${sub.error}`, 'inline-error');
+      const feedback = refreshFeedback?.id === sub.id ? refreshFeedback : null;
+      if (feedback && feedback.tone !== 'error') {
+        const p = element('p', feedback.message, 'hint');
+        p.setAttribute('role', 'status');
+        copy.append(p);
+      }
+      if (sub.error || feedback?.tone === 'error') {
+        const p = element('p', sub.error ? `${t('subscriptionFailed')} · ${t(sub.error)}` : feedback.message, 'inline-error');
+        p.setAttribute('role', 'status');
         copy.append(p);
       }
       row.append(copy);
@@ -779,6 +892,13 @@
       scheduleTransition();
     }
   }
+  function subscriptionNotice(action, input, message, tone) {
+    if (action === 'loadSubscription') setNotice('subscription-import-status', message, tone);
+    else if (action === 'refreshSubscription') {
+      refreshFeedback = { id: input.id, message, tone };
+      renderSubscriptions();
+    }
+  }
   async function run(action, input, successKey) {
     if (!ready || busy) return false;
     busy = true;
@@ -791,7 +911,10 @@
     }
     if (action === 'testConnection') setNotice('test-result', t('operationBusy'));
     render();
-    setNotice('operation', t('operationBusy'));
+    if (isSubscriptionRead(action)) {
+      setNotice('operation', '');
+      subscriptionNotice(action, input, t('subscriptionFeedbackPending'), 'neutral');
+    } else setNotice('operation', t('operationBusy'));
     try {
       const value = await request(action, input);
       if (action === 'setRules') rulesDirty = false;
@@ -817,13 +940,15 @@
           value.action === 'ASTRA_PUBLIC' ? 'success' : 'warning',
         );
       }
-      setNotice('operation', successKey ? t(successKey) : '', 'success');
-      await refreshState();
+      if (!isSubscriptionRead(action)) setNotice('operation', successKey ? t(successKey) : '', 'success');
+      await refreshState(!isSubscriptionRead(action));
+      if (isSubscriptionRead(action)) subscriptionNotice(action, input, stateVerified ? t(successKey) : t('subscriptionUnknown'), stateVerified ? 'success' : 'warning');
       return true;
     } catch (error) {
       await refreshState(false);
       if (action === 'testConnection' && allowedTestDomains().includes(input.target)) setNotice('test-result', `${t('testFailed')} · ${error.message}`, 'error');
-      setNotice('operation', `${error.message}${action === 'apply' && previousActive && stateVerified && state.phase === 'running' && state.activeNodeId === previousActive ? ` · ${t('activeUnchanged')}` : ''}`, 'error');
+      if (isSubscriptionRead(action)) subscriptionNotice(action, input, error.message, 'error');
+      else setNotice('operation', `${error.message}${action === 'apply' && previousActive && stateVerified && state.phase === 'running' && state.activeNodeId === previousActive ? ` · ${t('activeUnchanged')}` : ''}`, 'error');
       return false;
     } finally {
       busy = false;
@@ -853,7 +978,7 @@
     waiting.delete(message.id);
     window.clearTimeout(pending.timeout);
     if (message.ok) pending.resolve(message.value);
-    else pending.reject(hostError(message.error));
+    else pending.reject(hostError(message.error, pending.action));
   });
   $('refresh').addEventListener('click', () => {
     if (!ready) {
@@ -864,27 +989,30 @@
     void refreshState();
   });
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
-  function submitSubscription() {
+  async function submitSubscription() {
     if ($('import').disabled) return;
     const field = $('subscription');
     const url = field.value.trim();
     let valid = false;
     try {
       const parsed = new URL(url);
-      valid = parsed.protocol === 'https:' && Boolean(parsed.hostname);
+      valid = parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password && !parsed.hash && !url.includes('#') && (!parsed.port || parsed.port === '443') && url.length <= 4096;
     } catch {
       /* 不访问网络 */
     }
     if (!valid) {
-      setNotice('operation', t('badUrl'), 'warning');
+      setNotice('subscription-import-status', t('ASTRA_SUB_ADDRESS'), 'warning');
       return;
     }
-    field.value = '';
-    const label = $('subscription-label').value.trim();
-    $('subscription-label').value = '';
-    void run('loadSubscription', { url, ...(label ? { label } : {}) }, 'loaded');
+    const nameField = $('subscription-label');
+    const label = nameField.value.trim();
+    if (await run('loadSubscription', { url, ...(label ? { label } : {}) }, 'loaded')) {
+      field.value = '';
+      nameField.value = '';
+    }
   }
   $('import').addEventListener('click', submitSubscription);
+  $('subscription').addEventListener('input', () => setNotice('subscription-import-status', ''));
   $('subscription').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();

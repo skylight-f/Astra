@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type TcpNetConnectOpts } from 'node:net';
 import { domainToASCII } from 'node:url';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { isMap, isSeq, parseDocument } from 'yaml';
+import { readSubscriptionLinkList } from './subscriptionLinks.js';
+import { NetworkSubscriptionError, subscriptionFailure, type SubscriptionFailure } from './subscriptionErrors.js';
 
 export interface NetworkNode {
   id: string;
@@ -16,6 +20,10 @@ const maximumSubscriptionBytes = 1024 * 1024;
 const maximumNodes = 512;
 const maximumRules = 512;
 const subscriptionTimeoutMs = 12_000;
+const unpackSubscription = promisify(gunzip);
+// 保留自身应用名，并明确声明可接收的配置族，避免通用入口默认返回其他客户端的配置。
+const subscriptionUserAgent = 'Astra-Network/1.1 (clashmeta; mihomo)';
+const addressFamilyOptions: Pick<TcpNetConnectOpts, 'autoSelectFamily'> = { autoSelectFamily: true };
 
 /** 这些非全球可路由和保留范围不允许作为订阅或代理节点的目标。 */
 const blockedIpv4 = [
@@ -89,56 +97,91 @@ function hasControl(value: string, allowLineWhitespace = false): boolean {
   });
 }
 function subscriptionUrl(rawUrl: string): URL {
-  if (typeof rawUrl !== 'string' || rawUrl.length > 8192 || hasControl(rawUrl) || /[\s\\]/u.test(rawUrl)) throw new Error('订阅地址格式无效。');
+  if (typeof rawUrl !== 'string' || rawUrl.length > 4096 || hasControl(rawUrl) || /[\s\\]/u.test(rawUrl)) return subscriptionFailure('ADDRESS');
   const authority = rawUrl.match(/^https:\/\/([^/?#]+)/iu)?.[1];
-  if (!authority || authority.includes('@')) throw new Error('订阅地址格式无效。');
+  if (!authority || authority.includes('@')) return subscriptionFailure('ADDRESS');
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    throw new Error('订阅地址格式无效。');
+    return subscriptionFailure('ADDRESS');
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash || rawUrl.includes('#') || !url.hostname) throw new Error('订阅必须使用无账号密码和片段的 HTTPS 地址。');
-  // 标准 HTTPS 端口以外的地址不纳入 V1，避免把订阅读取器作为任意端口探针。
-  if (url.port && url.port !== '443') throw new Error('订阅只支持标准 HTTPS 端口。');
-  publicHost(url.hostname);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || rawUrl.includes('#') || !url.hostname || (url.port && url.port !== '443')) return subscriptionFailure('ADDRESS');
   return url;
 }
 
-/** 只接受全部解析结果均为公网的域名，并固定一个已校验地址。DNS 查询本身不可中止，但超时后其回执不再可用。 */
-async function selectPublicAddress(host: string, signal: AbortSignal, rules?: NetworkRulesInput): Promise<{ address: string; family: number }> {
+/** 一次解析、先拒绝全部含非公网结果的域名；HTTPS 连接只允许本次已复验的同主机地址。 */
+async function selectPublicAddresses(host: string, signal: AbortSignal, rules?: NetworkRulesInput): Promise<{ address: string; family: number }[]> {
   const enterprise = rules ? enterpriseEndpoints(rules) : undefined;
-  if (signal.aborted || enterprise?.matchesDomain(host) || enterprise?.matchesAddress(host, isIP(host))) throw new Error('invalid address');
+  if (signal.aborted) return subscriptionFailure('CANCELLED');
+  if (enterprise?.matchesDomain(host) || enterprise?.matchesAddress(host, isIP(host))) return subscriptionFailure('DESTINATION');
   const resolveHost = isIP(host) ? Promise.resolve([{ address: host, family: isIP(host) }]) : lookup(`${host}.`, { all: true, verbatim: true });
   let abort: (() => void) | undefined;
   try {
     const answers = await Promise.race([
       resolveHost,
       new Promise<never>((_resolve, reject) => {
-        abort = () => reject(new Error('aborted'));
+        abort = () => reject(new NetworkSubscriptionError('CANCELLED'));
         signal.addEventListener('abort', abort, { once: true });
       }),
     ]);
-    if (signal.aborted || !answers.length || answers.some((answer) => !publicAddress(answer.address) || isIP(answer.address) !== answer.family || enterprise?.matchesAddress(answer.address, answer.family)))
-      throw new Error('invalid address');
-    return answers[0];
+    if (signal.aborted) return subscriptionFailure('CANCELLED');
+    if (!answers.length) return subscriptionFailure('DNS');
+    if (answers.some((answer) => !publicAddress(answer.address) || isIP(answer.address) !== answer.family || enterprise?.matchesAddress(answer.address, answer.family))) return subscriptionFailure('DESTINATION');
+    // 双栈保留两族，连接择路交给 Node，同一个 HTTPS 请求不因响应码重复发出。
+    return [...answers.filter((answer) => answer.family === 4).slice(0, 4), ...answers.filter((answer) => answer.family === 6).slice(0, 4)].sort((left, right) => answers.indexOf(left) - answers.indexOf(right));
+  } catch (error) {
+    if (error instanceof NetworkSubscriptionError) throw error;
+    return subscriptionFailure('DNS');
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
   }
 }
 
-/** 只解析公网 DNS 一次，HTTPS socket 使用同一已校验地址，不能在建立连接时重新解析。 */
+async function selectPublicAddress(host: string, signal: AbortSignal, rules?: NetworkRulesInput) {
+  return (await selectPublicAddresses(host, signal, rules))[0]!;
+}
+
+function subscriptionStatus(status?: number): SubscriptionFailure | undefined {
+  if (status === 200) return undefined;
+  if (status === 204) return 'EMPTY';
+  if (status === 401 || status === 403) return 'AUTH';
+  if (status === 404 || status === 410) return 'NOT_FOUND';
+  if (status === 408) return 'TIMEOUT';
+  if (status === 413) return 'TOO_LARGE';
+  if (status === 429) return 'RATE_LIMIT';
+  if (status && status >= 300 && status < 400) return 'REDIRECT';
+  if (status && status >= 500) return 'SERVER';
+  return 'HTTP';
+}
+
+function subscriptionNetworkError(error: unknown): NetworkSubscriptionError {
+  if (error instanceof NetworkSubscriptionError) return error;
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_SELF_SIGNED_CERT$|SELF_SIGNED_CERT_IN_CHAIN$|UNABLE_TO_VERIFY_LEAF_SIGNATURE$|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?$|INVALID_CA$)/u.test(code)) {
+    return new NetworkSubscriptionError('TLS');
+  }
+  if (code === 'ETIMEDOUT') return new NetworkSubscriptionError('TIMEOUT');
+  return new NetworkSubscriptionError('NETWORK');
+}
+
+/** 只向用户输入的原 HTTPS 地址发送一次 GET，不跟随跳转，不借道第三方转换或代理。 */
 export async function fetchNetworkSubscription(rawUrl: string, signal?: AbortSignal, rules?: NetworkRulesInput): Promise<string> {
   const url = subscriptionUrl(rawUrl);
-  const host = publicHost(url.hostname);
+  let host: string;
+  try {
+    host = publicHost(url.hostname);
+  } catch {
+    return subscriptionFailure('DESTINATION');
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), subscriptionTimeoutMs);
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
   else signal?.addEventListener('abort', abort, { once: true });
   try {
-    const selected = await selectPublicAddress(host, controller.signal, rules);
-    return await new Promise<string>((resolve, reject) => {
+    const addresses = await selectPublicAddresses(host, controller.signal, rules);
+    const { wire, gzip } = await new Promise<{ wire: Buffer; gzip: boolean }>((resolve, reject) => {
       const client = request(
         url,
         {
@@ -146,59 +189,69 @@ export async function fetchNetworkSubscription(rawUrl: string, signal?: AbortSig
           agent: false,
           rejectUnauthorized: true,
           signal: controller.signal,
-          family: selected.family,
+          ...addressFamilyOptions,
           maxHeaderSize: 16 * 1024,
-          // TLS 原始主机名仍由 https.request 校验证书；仅 TCP DNS 地址固定。
+          // TLS 仍用原始主机名校验证书，只有 TCP 连接地址改为已白名单验证的 DNS 快照。
           lookup: (_hostname, options, callback) => {
-            if (options.all) callback(null, [{ address: selected.address, family: selected.family }]);
-            else callback(null, selected.address, selected.family);
+            const selected = options.family ? addresses.filter((entry) => entry.family === options.family) : addresses;
+            const first = selected[0];
+            if (!first) return callback(new NetworkSubscriptionError('DESTINATION'), '', 0);
+            if (options.all) callback(null, selected);
+            else callback(null, first.address, first.family);
           },
-          headers: { Accept: 'application/yaml, text/yaml, text/plain, application/octet-stream', 'Accept-Encoding': 'identity', 'User-Agent': 'Astra-Network/1.0' },
+          headers: { Accept: 'application/yaml, text/yaml, text/plain, application/octet-stream', 'Accept-Encoding': 'gzip, identity', 'User-Agent': subscriptionUserAgent },
         },
         (response) => {
-          if (response.statusCode !== 200 || (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
+          const fail = (reason: SubscriptionFailure) => {
+            reject(new NetworkSubscriptionError(reason));
             response.destroy();
-            reject(new Error('response unavailable'));
-            return;
-          }
+          };
+          response.once('error', reject);
+          response.once('aborted', () => reject(new NetworkSubscriptionError('NETWORK')));
+          const status = subscriptionStatus(response.statusCode);
+          if (status) return fail(status);
+          const encoding = response.headers['content-encoding']?.trim().toLowerCase();
+          const gzip = encoding === 'gzip' || encoding === 'x-gzip';
+          if (encoding && !gzip && encoding !== 'identity') return fail('ENCODING');
           const declaredLength = response.headers['content-length'];
-          if (declaredLength && (!/^\d+$/u.test(declaredLength) || Number(declaredLength) > maximumSubscriptionBytes)) {
-            response.destroy();
-            reject(new Error('response too large'));
-            return;
-          }
+          if (declaredLength && (!/^\d+$/u.test(declaredLength) || Number(declaredLength) > maximumSubscriptionBytes)) return fail('TOO_LARGE');
           const parts: Buffer[] = [];
           let size = 0;
           response.on('data', (chunk: Buffer) => {
             size += chunk.length;
-            if (size > maximumSubscriptionBytes) {
-              response.destroy();
-              reject(new Error('response too large'));
-              return;
-            }
-            parts.push(chunk);
+            if (size > maximumSubscriptionBytes) fail('TOO_LARGE');
+            else parts.push(chunk);
           });
-          response.once('error', reject);
-          response.once('aborted', () => reject(new Error('response incomplete')));
           response.once('end', () => {
-            if (!response.complete || !size) {
-              reject(new Error('response incomplete'));
-              return;
-            }
-            try {
-              resolve(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
-            } catch {
-              reject(new Error('response encoding'));
-            }
+            if (!response.complete) return fail('NETWORK');
+            if (!size) return fail('EMPTY');
+            resolve({ wire: Buffer.concat(parts), gzip });
           });
         },
       );
       client.once('error', reject);
       client.end();
     });
-  } catch {
-    // 不向日志、界面或异常链暴露订阅 URL、查询令牌、DNS 答案或响应原文。
-    throw new Error('无法安全读取订阅，请检查公网 HTTPS 地址、连接状态及订阅大小。');
+    let bytes = wire;
+    if (gzip || (wire[0] === 0x1f && wire[1] === 0x8b)) {
+      try {
+        bytes = await unpackSubscription(wire, { maxOutputLength: maximumSubscriptionBytes });
+      } catch (error) {
+        const exceedsLimit = (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE';
+        return subscriptionFailure(exceedsLimit ? 'TOO_LARGE' : 'ENCODING');
+      }
+    }
+    controller.signal.throwIfAborted();
+    if (!bytes.length) return subscriptionFailure('EMPTY');
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return subscriptionFailure('ENCODING');
+    }
+  } catch (error) {
+    if (signal?.aborted) return subscriptionFailure('CANCELLED');
+    if (controller.signal.aborted) return subscriptionFailure('TIMEOUT');
+    throw subscriptionNetworkError(error);
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', abort);
@@ -231,6 +284,9 @@ function bool(value: unknown): boolean {
 function integer(value: unknown, min: number, max: number): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max ? value : invalid();
 }
+function nodePort(value: unknown): number {
+  return integer(typeof value === 'string' && /^[1-9]\d{0,4}$/u.test(value) ? Number(value) : value, 1, 65_535);
+}
 function exactKeys(record: Mapping, allowed: Set<string>): void {
   for (const key of record.keys()) if (!allowed.has(String(key))) invalid();
 }
@@ -251,12 +307,16 @@ function constrainedTransport(raw: Mapping, config: Record<string, unknown>, typ
   if (type === 'trojan' && !tls) invalid();
   if (raw.has('tls') || type !== 'trojan') config.tls = tls;
   if (raw.has('skip-cert-verify') && bool(raw.get('skip-cert-verify'))) invalid();
-  const sni = raw.get('servername') ?? raw.get('sni');
-  if (sni !== undefined) {
+  // 常见生成器会写空的可选 TLS 服务器名，空值按没提供处理，连接时仍校验原主机名。
+  const tlsName = (value: unknown) => (value === undefined || value === null || value === '' ? undefined : publicHost(text(value, 253)));
+  const servername = tlsName(raw.get('servername'));
+  const explicitSni = tlsName(raw.get('sni'));
+  if (servername && explicitSni && servername !== explicitSni) invalid();
+  const sni = servername ?? explicitSni;
+  if (sni) {
     if (!tls) invalid();
-    config[type === 'trojan' ? 'sni' : 'servername'] = publicHost(text(sni, 253));
+    config[type === 'trojan' ? 'sni' : 'servername'] = sni;
   }
-  if (raw.has('servername') && raw.has('sni') && raw.get('servername') !== raw.get('sni')) invalid();
   if (raw.has('alpn')) {
     const alpn = raw.get('alpn');
     if (!tls || !Array.isArray(alpn) || !alpn.length || alpn.length > 4 || alpn.some((item) => item !== 'h2' && item !== 'http/1.1')) invalid();
@@ -278,8 +338,8 @@ function constrainedTransport(raw: Mapping, config: Record<string, unknown>, typ
       const headers = mapping(ws.get('headers'));
       exactKeys(headers, new Set(['Host', 'host']));
       const host = headers.get('Host') ?? headers.get('host');
-      if (headers.size !== 1) invalid();
-      options.headers = { Host: publicHost(text(host, 253)) };
+      if (headers.size > 1) invalid();
+      if (headers.size === 1) options.headers = { Host: publicHost(text(host, 253)) };
     }
     config['ws-opts'] = options;
   }
@@ -303,7 +363,7 @@ function prepareNode(raw: Mapping): Omit<NetworkNode, 'id'> {
   const config: Record<string, unknown> = {
     type,
     server: publicHost(text(raw.get('server'), 253)),
-    port: integer(raw.get('port'), 1, 65535),
+    port: nodePort(raw.get('port')),
   };
   // V1 只使用 TCP 代理请求，不开放 UDP 流量；不要接受会控制本机路由或串联其他节点的字段。
   for (const key of ['dialer-proxy', 'interface-name', 'routing-mark', 'mptcp', 'ip-version']) if (raw.has(key)) invalid();
@@ -346,14 +406,17 @@ function prepareNode(raw: Mapping): Omit<NetworkNode, 'id'> {
     config.cipher = cipher;
     constrainedTransport(raw, config, type);
   } else {
-    exactKeys(raw, new Set([...commonFields, ...transportFields, 'uuid', 'flow']));
+    exactKeys(raw, new Set([...commonFields, ...transportFields, 'uuid', 'flow', 'alterId', 'cipher', 'encryption']));
+    // v2board/Xboard 可能给 VLESS 冗余输出这些默认值；不将它们加入运行配置。
+    if ((raw.has('alterId') && raw.get('alterId') !== 0) || (raw.has('cipher') && raw.get('cipher') !== 'auto') || (raw.has('encryption') && raw.get('encryption') !== 'none')) invalid();
     config.uuid = uuid(raw.get('uuid'));
     constrainedTransport(raw, config, type);
     // VLESS 本身不加密认证或目标元数据，实验通道拒绝无 TLS/Reality 的节点。
     if (config.tls !== true) invalid();
-    if (raw.has('flow')) {
-      if (raw.get('flow') !== 'xtls-rprx-vision' || config.network !== 'tcp') invalid();
-      config.flow = raw.get('flow');
+    const flow = raw.get('flow');
+    if (flow !== undefined && flow !== null && flow !== '') {
+      if (flow !== 'xtls-rprx-vision' || config.network !== 'tcp') invalid();
+      config.flow = flow;
     }
   }
   return { name, type, config };
@@ -460,41 +523,61 @@ function assignNetworkNodeIdentities(prepared: readonly PreparedNetworkNode[]): 
   return resolved.sort((a, b) => a.order - b.order).map(({ id, name, type, config }) => ({ id, name, type, config }));
 }
 
-/** 支持 Clash/Mihomo YAML 的 proxies 列表；其他顶层字段从不被转换成配置。三个计数互斥。 */
+function subscriptionCandidates(text: string): (Mapping | null)[] {
+  let links: ReturnType<typeof readSubscriptionLinkList>;
+  try {
+    links = readSubscriptionLinkList(text, maximumNodes);
+  } catch {
+    return subscriptionFailure('TOO_LARGE');
+  }
+  if (links) return links;
+  let doc;
+  try {
+    doc = parseDocument(text, { version: '1.2', schema: 'core', merge: false, strict: true, uniqueKeys: true, prettyErrors: false });
+  } catch {
+    return subscriptionFailure('FORMAT');
+  }
+  if (doc.errors.length || doc.warnings.length || !isMap(doc.contents)) return subscriptionFailure('FORMAT');
+  const proxies = doc.get('proxies', true);
+  if ((!proxies || (isSeq(proxies) && !proxies.items.length)) && doc.has('proxy-providers')) return subscriptionFailure('REFERENCES');
+  if (!isSeq(proxies)) return subscriptionFailure('FORMAT');
+  if (proxies.items.length > maximumNodes) return subscriptionFailure('TOO_LARGE');
+  return proxies.items.map((node) => {
+    try {
+      if (isMap(node)) return mapping(node.toJS(doc, { mapAsMap: true, maxAliasCount: 0 }));
+    } catch {
+      // 不回传 YAML 节点异常；单个不能安全解析的节点只计为跳过。
+    }
+    return null;
+  });
+}
+
+/** Clash/Mihomo 内嵌节点及受支持的链接列表走同一限制。不导入顶层配置或间接地址。 */
 export function parseNetworkSubscriptionWithStats(text: string): NetworkSubscriptionParseResult {
-  if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > maximumSubscriptionBytes) throw new Error('订阅内容为空或超过大小限制。');
+  if (typeof text !== 'string' || !text.trim()) return subscriptionFailure('EMPTY');
+  if (Buffer.byteLength(text, 'utf8') > maximumSubscriptionBytes) return subscriptionFailure('TOO_LARGE');
+  // 供应商可能用 text/html 返回正常 YAML，按内容检测登录/拦截网页，不按 MIME 误拒订阅。
+  if (/^\s*</u.test(text)) return subscriptionFailure('WEBPAGE');
   const equivalent = new Map<string, PreparedNetworkNode>();
   let skipped = 0;
   let duplicates = 0;
-  try {
-    const doc = parseDocument(text, { version: '1.2', schema: 'core', merge: false, strict: true, uniqueKeys: true, prettyErrors: false });
-    if (doc.errors.length || doc.warnings.length || !isMap(doc.contents)) throw new Error('invalid YAML');
-    const proxies = doc.get('proxies', true);
-    if (!isSeq(proxies) || proxies.items.length > maximumNodes) throw new Error('invalid proxies');
-    for (const [order, node] of proxies.items.entries()) {
-      try {
-        if (!isMap(node)) {
-          skipped += 1;
-          continue;
-        }
-        const prepared = prepareNode(mapping(node.toJS(doc, { mapAsMap: true, maxAliasCount: 0 })));
-        const name = safeDisplayName(prepared.name, prepared.config);
-        const comparison = comparableConfiguration(prepared.config);
-        const previous = equivalent.get(comparison);
-        if (previous) {
-          duplicates += 1;
-          // 等价配置若有多个别名，采用稳定的安全名称，而不是依赖订阅排列。
-          if (lexical(name, previous.name) < 0) previous.name = name;
-          continue;
-        }
-        equivalent.set(comparison, { ...prepared, name, comparison, order });
-      } catch {
-        // 节点错误可能包含凭据，只排除无效节点，不公开或记录底层异常。
+  for (const [order, candidate] of subscriptionCandidates(text).entries()) {
+    try {
+      if (!candidate) {
         skipped += 1;
+        continue;
       }
+      const prepared = prepareNode(candidate);
+      const name = safeDisplayName(prepared.name, prepared.config);
+      const comparison = comparableConfiguration(prepared.config);
+      const previous = equivalent.get(comparison);
+      if (previous) {
+        duplicates += 1;
+        if (lexical(name, previous.name) < 0) previous.name = name;
+      } else equivalent.set(comparison, { ...prepared, name, comparison, order });
+    } catch {
+      skipped += 1;
     }
-  } catch {
-    throw new Error('订阅格式不受支持。请使用有限大小的 Clash/Mihomo YAML 代理列表。');
   }
   const nodes = assignNetworkNodeIdentities([...equivalent.values()]);
   return { nodes, imported: nodes.length, skipped, duplicates };

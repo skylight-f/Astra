@@ -73,10 +73,12 @@
             <h3 id="import-title" data-i18n="importTitle"></h3>
             <div class="import-fields">
               <label><span data-i18n="subscriptionName"></span><input id="subscription-label" maxlength="80" autocomplete="off" disabled /></label
-              ><label><span data-i18n="subscriptionLabel"></span><input id="subscription" type="password" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" disabled /></label
+              ><label
+                ><span data-i18n="subscriptionLabel"></span><input id="subscription" type="password" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" maxlength="4096" disabled /></label
               ><button id="import" type="button" class="primary" data-i18n="import" disabled>导入</button>
             </div>
             <p class="hint" data-i18n="subscriptionHelp"></p>
+            <p id="subscription-import-status" class="notice" role="status" aria-live="polite" hidden></p>
             <div id="demo-subscription" class="control-row" hidden>
               <button id="fill-demo-subscription" type="button" data-i18n="fillDemoSubscription" disabled></button><button id="example" type="button" data-i18n="example" disabled></button>
               <p class="hint" data-i18n="demoSubscriptionHelp"></p>

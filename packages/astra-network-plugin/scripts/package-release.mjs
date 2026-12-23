@@ -60,7 +60,7 @@ async function assembleArtifact(arch) {
   const base = JSON.parse(await readFile(join(packageRoot, 'manifest.json'), 'utf8'));
   if (
     base.id !== 'astra-network' ||
-    base.version !== '0.1.2' ||
+    base.version !== '0.1.3' ||
     base.apiVersion !== 3 ||
     base.minHostVersion !== '0.1.146' ||
     base.platform !== 'darwin' ||

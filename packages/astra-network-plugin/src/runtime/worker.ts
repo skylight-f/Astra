@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fetchNetworkSubscription, parseNetworkSubscriptionWithStats, prepareNetworkRules, resolveNetworkNode, validateNetworkNodes, explainNetworkRule, sameNetworkNodeConfiguration, type NetworkNode } from './policy.js';
 import { probeNetworkConnection } from './probe.js';
 import { createNetworkCoreLeaseChannel } from './coreLease.js';
+import { NetworkSubscriptionError, subscriptionWireMessage } from './subscriptionErrors.js';
 import { NetworkRuntimeError, readNetworkCoreOptions, startNetworkCore, stopPendingNetworkCores, type NetworkCoreOptions, type RunningNetworkCore } from './supervisor.js';
 
 type Phase = 'idle' | 'ready' | 'starting' | 'running' | 'stopping' | 'error';
@@ -83,12 +84,12 @@ function label(value: unknown): string {
   return value.trim();
 }
 function url(value: unknown): string {
-  if (typeof value !== 'string' || !value.length || value.length > 8192 || value !== value.trim()) throw new NetworkRuntimeError('订阅地址无效。');
+  if (typeof value !== 'string' || !value.length || value.length > 4096 || value !== value.trim()) throw new NetworkRuntimeError(subscriptionWireMessage('ADDRESS'));
   try {
     const parsed = new URL(value);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) throw Error();
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || value.includes('#') || (parsed.port && parsed.port !== '443')) throw Error();
   } catch {
-    throw new NetworkRuntimeError('订阅地址必须为有效的 HTTPS 地址。');
+    throw new NetworkRuntimeError(subscriptionWireMessage('ADDRESS'));
   }
   if (options?.demo && value !== subscriptionDemoUrl && value !== invalidSubscriptionDemoUrl) throw new NetworkRuntimeError('隔离演示只接受固定示例地址，不访问真实订阅。');
   return value;
@@ -300,7 +301,7 @@ async function importSubscription(value: string, signal: AbortSignal) {
   const text = options?.demo ? (value === subscriptionDemoUrl ? subscriptionDemoYaml : 'proxies: [') : await fetchNetworkSubscription(value, signal, profile.rules);
   signal.throwIfAborted();
   const stats = parseNetworkSubscriptionWithStats(text);
-  if (!stats.nodes.length) throw new NetworkRuntimeError('订阅未提供可用节点，旧节点未变更。');
+  if (!stats.nodes.length) throw new NetworkSubscriptionError(stats.skipped ? 'UNSUPPORTED' : 'EMPTY');
   return { ...stats, lastRefreshedAt: new Date().toISOString() };
 }
 async function preparedDesired(signal: AbortSignal): Promise<ActiveConfiguration> {
@@ -433,7 +434,7 @@ async function invoke(request: Request, signal: AbortSignal, epoch: number): Pro
       try {
         stats = await importSubscription(privateUrl, signal);
       } catch (error) {
-        throw new NetworkRuntimeError(signal.aborted ? '订阅读取已取消。' : report(error, '订阅读取失败或格式不受支持，原配置未变更。'));
+        throw new NetworkRuntimeError(signal.aborted ? subscriptionWireMessage('CANCELLED') : error instanceof NetworkSubscriptionError ? subscriptionWireMessage(error.reason) : '订阅读取失败，原配置未变更。');
       }
       await persist(preserveSelection({ ...profile, subscriptions: [...profile.subscriptions, { id: randomBytes(12).toString('hex'), label: name, url: privateUrl, ...stats }] }));
       return snapshot();
@@ -445,7 +446,7 @@ async function invoke(request: Request, signal: AbortSignal, epoch: number): Pro
       try {
         stats = await importSubscription(sub.url, signal);
       } catch (error) {
-        const message = signal.aborted ? '订阅读取已取消。' : report(error, '订阅刷新失败，旧节点已保留。');
+        const message = signal.aborted ? subscriptionWireMessage('CANCELLED') : error instanceof NetworkSubscriptionError ? subscriptionWireMessage(error.reason) : '订阅刷新失败，旧节点已保留。';
         subscriptionErrors.set(sub.id, message);
         throw new NetworkRuntimeError(message);
       }

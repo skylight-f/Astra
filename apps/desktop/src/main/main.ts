@@ -220,6 +220,8 @@ let externalBrowserHost: ExternalBrowserHost | undefined;
 let conversationInputResources: ConversationInputResourceBroker | undefined;
 let systemNotificationBridge: SystemNotificationBridge | undefined;
 let dockNotificationBadge: ReturnType<typeof createDockNotificationBadge> | undefined;
+let dockNotificationConfig: { baseUrl: string; apiToken: string } | undefined;
+let dockVisibilityRequest: Promise<void> | undefined;
 let astraDataRootPath: string | undefined;
 let astraDataLayout: AstraDataLayout | undefined;
 let astraDataRootIdentity: AstraDataRootIdentityMarker | undefined;
@@ -797,12 +799,22 @@ function applyApplicationVisualIdentity(): void {
 /** 只要主进程仍在运行，macOS 就保持 Astra 为普通应用并保留 Dock 图标。 */
 function ensureMacOSDockIconVisible(): void {
   if (process.platform !== 'darwin' || !app.isReady()) return;
-  app.setActivationPolicy('regular');
   const dock = app.dock;
   if (!dock) return;
-  void dock.show().catch((error: unknown) => {
-    console.error('Astra 无法保持 macOS Dock 图标可见。', error);
-  });
+  // 已是 regular 状态时不再调用 show；重复转换可能重建 Dock 图标并影响当前焦点。
+  if (dock.isVisible()) {
+    dockNotificationBadge?.refresh(true);
+    return;
+  }
+  if (dockVisibilityRequest) return;
+  app.setActivationPolicy('regular');
+  const visible = dock.isVisible() ? Promise.resolve() : dock.show();
+  dockVisibilityRequest = visible
+    .then(() => dockNotificationBadge?.refresh(true))
+    .catch((error: unknown) => console.error('Astra 无法保持 macOS Dock 图标可见。', error))
+    .finally(() => {
+      dockVisibilityRequest = undefined;
+    });
 }
 
 function nativeUpdateProgressHelperPath(): string {
@@ -5296,6 +5308,7 @@ function isRuntimeLogSourcePathAllowed(sourceFilePath: string): boolean {
 function stopDockNotificationBadge(clear: boolean): void {
   dockNotificationBadge?.close();
   dockNotificationBadge = undefined;
+  dockNotificationConfig = undefined;
   if (clear && process.platform === 'darwin') {
     try {
       app.dock?.setBadge('');
@@ -5305,21 +5318,20 @@ function stopDockNotificationBadge(clear: boolean): void {
   }
 }
 
-/** 按本机通知设置重建订阅；Dock 与系统横幅共用实时连接，但不受前后台横幅抑制影响。 */
+/** 应用内未读数独立于系统横幅开关；仍使用 macOS 原生角标，尊重系统通知许可。 */
 function applySystemNotificationBridge(): void {
   try {
-    const config = localServerRuntime?.config;
-    const enabled =
-      Boolean(config) &&
-      shouldUseSystemNotifications({
-        desktopNotificationsEnabled: appShellSettings.desktopNotificationsEnabled,
-        notificationSupported: Notification.isSupported(),
-      });
-    stopDockNotificationBadge(!enabled);
-    systemNotificationBridge?.close();
-    systemNotificationBridge = undefined;
-    if (!enabled || !config) return;
-    if (process.platform === 'darwin' && app.dock) {
+    const config = readOnlyValidationDescriptor || desktopShutdown.signal.aborted ? undefined : localServerRuntime?.config;
+    const bannerEnabled = shouldUseSystemNotifications({
+      desktopNotificationsEnabled: appShellSettings.desktopNotificationsEnabled,
+      notificationSupported: Notification.isSupported(),
+    });
+    const dockEnabled = Boolean(config && process.platform === 'darwin' && app.dock);
+    if (!dockEnabled || !config) {
+      stopDockNotificationBadge(true);
+    } else if (!dockNotificationBadge || dockNotificationConfig?.baseUrl !== config.baseUrl || dockNotificationConfig?.apiToken !== config.apiToken) {
+      stopDockNotificationBadge(false);
+      dockNotificationConfig = { baseUrl: config.baseUrl, apiToken: config.apiToken };
       dockNotificationBadge = createDockNotificationBadge({
         loadUnreadCount: async () => {
           const response = await fetch(`${config.baseUrl}/api/notifications`, { headers: { authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(10000) });
@@ -5328,10 +5340,15 @@ function applySystemNotificationBridge(): void {
           return page.unreadCount;
         },
         setBadge: (text) => app.dock?.setBadge(text),
+        getBadge: () => app.dock?.getBadge() ?? '',
         onError: (error) => console.warn('Astra Dock 通知角标刷新失败，将稍后重试。', error),
       });
+    } else {
+      dockNotificationBadge.refresh();
     }
-    systemNotificationBridge = startSystemNotificationBridge(config);
+    systemNotificationBridge?.close();
+    systemNotificationBridge = undefined;
+    if (config && (bannerEnabled || dockEnabled)) systemNotificationBridge = startSystemNotificationBridge(config, bannerEnabled);
   } catch (error) {
     systemNotificationBridge = undefined;
     console.warn('Astra 系统通知初始化失败，继续运行。', error);
@@ -5353,8 +5370,7 @@ function applyLoginItemSettings(): void {
 }
 
 /** 建立系统通知连接；连接失败只停用通知，不影响会话。 */
-function startSystemNotificationBridge(config: { baseUrl: string; apiToken: string }): SystemNotificationBridge | undefined {
-  if (!Notification.isSupported()) return undefined;
+function startSystemNotificationBridge(config: { baseUrl: string; apiToken: string }, bannerEnabled: boolean): SystemNotificationBridge | undefined {
   try {
     return createSystemNotificationBridge({
       language: () => appShellSettings.appLanguage,
@@ -5373,24 +5389,29 @@ function startSystemNotificationBridge(config: { baseUrl: string; apiToken: stri
           }
         ).WebSocket(url, protocol),
       /** 持久队列补读不受 WebSocket 连接时序影响。 */
-      loadTaskReminders: async () => {
-        /** 本地请求带上已有认证，超时后留到下次重试。 */
-        const response = await fetch(`${config.baseUrl}/api/task-reminders/system-pending`, { headers: { authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(10000) });
-        if (!response.ok) throw new Error(`读取任务提醒失败：${response.status}`);
-        return response.json() as Promise<{ ids: string[]; first: import('@astra/shared').TaskReminder | null }>;
-      },
+      loadTaskReminders: bannerEnabled
+        ? async () => {
+            /** 本地请求带上已有认证，超时后留到下次重试。 */
+            const response = await fetch(`${config.baseUrl}/api/task-reminders/system-pending`, { headers: { authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(10000) });
+            if (!response.ok) throw new Error(`读取任务提醒失败：${response.status}`);
+            return response.json() as Promise<{ ids: string[]; first: import('@astra/shared').TaskReminder | null }>;
+          }
+        : undefined,
       /** 精确确认已处理的身份，应用内未读保持独立。 */
-      acknowledgeTaskReminders: async (ids) => {
-        /** 已确认身份可安全重试，不批量确认未来提醒。 */
-        const response = await fetch(`${config.baseUrl}/api/task-reminders/acknowledge`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ ids, system: true }),
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!response.ok) throw new Error(`确认系统提醒失败：${response.status}`);
-      },
+      acknowledgeTaskReminders: bannerEnabled
+        ? async (ids) => {
+            /** 已确认身份可安全重试，不批量确认未来提醒。 */
+            const response = await fetch(`${config.baseUrl}/api/task-reminders/acknowledge`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ ids, system: true }),
+              signal: AbortSignal.timeout(10000),
+            });
+            if (!response.ok) throw new Error(`确认系统提醒失败：${response.status}`);
+          }
+        : undefined,
       showNotification: (payload) => {
+        if (!bannerEnabled) return;
         // 系统通知只展示真实事件摘要，不包含 token、证书、命令明文等敏感数据。
         const notification = new Notification({ title: payload.title, body: payload.body });
         if (payload.messageThreadId) {
@@ -5426,7 +5447,7 @@ function startSystemNotificationBridge(config: { baseUrl: string; apiToken: stri
       onRealtimeEvent: (event) => {
         if (notificationBadgeNeedsRefresh(event.type)) dockNotificationBadge?.refresh();
       },
-      shouldNotify: () => !isAstraApplicationForeground(),
+      shouldNotify: () => bannerEnabled && !isAstraApplicationForeground(),
     });
   } catch (error) {
     console.warn('Astra 系统通知连接失败，继续运行。', error);

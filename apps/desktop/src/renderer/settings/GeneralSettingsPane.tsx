@@ -180,7 +180,14 @@ export function GeneralSettingsPane(props: {
               })}
             </span>
           </NativeControlRow>
-          <NativeControlRow title={zh ? '桌面通知' : 'Desktop notifications'} description={zh ? '在任务完成或需要你处理时提醒。' : 'Notify when work finishes or needs your attention.'}>
+          <NativeControlRow
+            title={zh ? '桌面通知' : 'Desktop notifications'}
+            description={
+              zh
+                ? '控制系统横幅提醒。macOS Dock 未读角标独立显示；如未显示，请在系统设置 → 通知 → Astra 中开启允许通知及应用图标标记。'
+                : 'Controls system banners. On macOS, Dock unread badges are independent; if hidden, enable notifications and badge app icon in System Settings → Notifications → Astra.'
+            }
+          >
             <label className="settings-switch-state">
               <input
                 className="native-switch-input"

@@ -85,6 +85,9 @@ export const workManagementCommandTypes = {
   taskWorkOutcomeResolve: 'work_management.task_work_outcome.resolve',
   /** 保存数字团队流程模板草稿或已校验定义。 */
   digitalTeamTemplateSave: 'work_management.digital_team_template.save',
+  /** 原子保存老板确认的父任务及冻结父流程，不派发工作。 */
+  digitalDispatchConfirm: 'work_management.digital_dispatch.confirm',
+  digitalDispatchAppend: 'work_management.digital_dispatch.append',
   /** 软删除尚未被运行快照依赖的数字团队模板。 */
   digitalTeamTemplateDelete: 'work_management.digital_team_template.delete',
   /** 原子创建任务并冻结数字团队运行快照。 */

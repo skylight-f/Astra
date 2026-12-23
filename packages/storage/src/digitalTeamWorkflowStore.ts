@@ -28,6 +28,7 @@ import {
   type DigitalTeamStructuredPlan,
   type DigitalTeamStructuredResult,
   type DigitalTeamWorkflowDefinition,
+  type DigitalDispatchDraft,
   type DigitalTeamWorkflowRunRecord,
   type DigitalTeamWorkflowTemplateRecord,
   type DigitalTeamRoleSnapshot,
@@ -209,6 +210,51 @@ export function migrateDigitalTeamWorkflowSchema(db: AstraDatabasePort): void {
   if (!db.select<{ name: string }>('PRAGMA table_info(digital_team_workflow_runs)').some((column) => column.name === 'runtime_state_json'))
     db.execute("ALTER TABLE digital_team_workflow_runs ADD COLUMN runtime_state_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(runtime_state_json))");
   migrateWorkflowPrimitiveAttempts(db);
+  /** 老板目标只绑定由本次命令创建的项目内冻结模板与任务，不从普通任务正文推断。 */
+  const dispatchMigration = '20261223_digital_dispatch_template_binding';
+  const dispatchSql = [
+    'ALTER TABLE digital_team_workflow_templates ADD COLUMN dispatch_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL',
+    'ALTER TABLE digital_team_workflow_templates ADD COLUMN dispatch_draft_json TEXT CHECK (dispatch_draft_json IS NULL OR json_valid(dispatch_draft_json))',
+    'CREATE UNIQUE INDEX idx_digital_dispatch_task ON digital_team_workflow_templates(dispatch_task_id) WHERE dispatch_task_id IS NOT NULL',
+  ];
+  db.transaction(() => {
+    const checksum = createHash('sha256').update(dispatchSql.join(';')).digest('hex');
+    const existing = db.get<{ checksum: string }>('SELECT checksum FROM schema_migrations WHERE migration_id = ?', [dispatchMigration]);
+    if (existing) {
+      if (existing.checksum !== checksum) throw storeError('ASTRA_DIGITAL_TEAM_SCHEMA_CONFLICT', '老板目标迁移账本与当前定义不一致。', 500);
+      return;
+    }
+    for (const statement of dispatchSql) db.execute(statement);
+    db.execute('INSERT INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [dispatchMigration, '冻结老板目标模板与父任务绑定', checksum, new Date().toISOString()]);
+  });
+  migrateDigitalDispatchSupplements(db);
+}
+
+/** 补充要求单独记录，不能改写已冻结的目标、流程与运行快照。 */
+function migrateDigitalDispatchSupplements(db: AstraDatabasePort): void {
+  const migrationId = '20261223_digital_dispatch_supplements';
+  const sql = [
+    'CREATE TABLE digital_dispatch_supplements (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, text TEXT NOT NULL, actor_id TEXT NOT NULL, created_at TEXT NOT NULL, task_updated_at TEXT NOT NULL)',
+    'CREATE INDEX idx_digital_dispatch_supplements_task ON digital_dispatch_supplements(task_id, created_at, id)',
+  ];
+  db.transaction(() => {
+    const checksum = createHash('sha256').update(sql.join(';')).digest('hex');
+    const existing = db.get<{ checksum: string }>('SELECT checksum FROM schema_migrations WHERE migration_id = ?', [migrationId]);
+    if (existing) {
+      if (existing.checksum !== checksum) throw storeError('ASTRA_DIGITAL_TEAM_SCHEMA_CONFLICT', '老板目标补充记录迁移不一致。', 500);
+      return;
+    }
+    for (const statement of sql) db.execute(statement);
+    db.execute('INSERT INTO schema_migrations(migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [migrationId, '保留老板目标人工补充记录', checksum, new Date().toISOString()]);
+  });
+}
+export interface DigitalDispatchSupplementRecord {
+  id: string;
+  taskId: string;
+  text: string;
+  createdAt: string;
+  actorId: string;
+  taskUpdatedAt: string;
 }
 
 /** 扩展原尝试账本的节点和状态约束，保留全部身份、关联与历史数据。 */
@@ -362,7 +408,9 @@ export function migrateUnifiedDigitalTeamTemplates(db: AstraDatabasePort, status
     /** 调用方只在实际迁移后持久保存，不让正常启动重复写文件。 */
     let migrated = false;
     /** ponytail: 启动扫描可编辑团队；目录量大时按作用域与员工变更筛选。 */
-    const templates = db.select<Pick<DigitalTeamWorkflowTemplateRow, 'id' | 'project_id' | 'definition_json'>>('SELECT id,project_id,definition_json FROM digital_team_workflow_templates WHERE deleted_at IS NULL');
+    const templates = db.select<Pick<DigitalTeamWorkflowTemplateRow, 'id' | 'project_id' | 'definition_json'>>(
+      'SELECT id,project_id,definition_json FROM digital_team_workflow_templates WHERE deleted_at IS NULL AND dispatch_draft_json IS NULL',
+    );
     /** 同轮迁移使用一致更新时间。 */
     const timestamp = new Date().toISOString();
     for (const template of templates) {
@@ -479,6 +527,106 @@ export class DigitalTeamWorkflowTemplateRepository {
     /** 全目录共用一次身份索引，员工删除后立即反映团队可运行状态。 */
     const employeeIds = this.createdEmployeeIds();
     return this.db.select<DigitalTeamWorkflowTemplateRow>('SELECT * FROM digital_team_workflow_templates WHERE project_id IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC, id').map((row) => mapTemplate(row, employeeIds));
+  }
+
+  /** 同项目可作为子团队的正常模板；已确认老板目标不能作为通用子模板。 */
+  listDispatchCatalog(projectId: string): DigitalTeamWorkflowTemplateRecord[] {
+    const ids = this.createdEmployeeIds();
+    return this.db
+      .select<DigitalTeamWorkflowTemplateRow>('SELECT * FROM digital_team_workflow_templates WHERE deleted_at IS NULL AND dispatch_draft_json IS NULL AND (project_id IS NULL OR project_id = ?) ORDER BY updated_at DESC, id', [
+        identity(projectId, 'projectId'),
+      ])
+      .map((row) => mapTemplate(row, ids));
+  }
+
+  /** 真实绑定存储在冻结模板中，不能通过普通任务 sourceContext 伪造。 */
+  listDispatchBindings(projectId: string): Array<{ templateId: string; projectId: string; taskId: string; templateRevision: number; draft: DigitalDispatchDraft }> {
+    return this.db
+      .select<{ templateId: string; projectId: string; taskId: string; templateRevision: number; draftJson: string }>(
+        'SELECT id AS templateId, project_id AS projectId, dispatch_task_id AS taskId, revision AS templateRevision, dispatch_draft_json AS draftJson FROM digital_team_workflow_templates WHERE project_id = ? AND dispatch_task_id IS NOT NULL AND dispatch_draft_json IS NOT NULL AND deleted_at IS NULL ORDER BY created_at DESC, id',
+        [identity(projectId, 'projectId')],
+      )
+      .map(({ draftJson, ...row }) => ({ ...row, draft: parseJson<DigitalDispatchDraft>(draftJson, 'dispatch.draft') }));
+  }
+
+  getDispatchBinding(templateId: string): { projectId: string; taskId: string | null; draft: DigitalDispatchDraft } | undefined {
+    const row = this.db.get<{ projectId: string; taskId: string | null; draftJson: string }>(
+      'SELECT project_id AS projectId, dispatch_task_id AS taskId, dispatch_draft_json AS draftJson FROM digital_team_workflow_templates WHERE id = ? AND dispatch_draft_json IS NOT NULL',
+      [identity(templateId, 'templateId')],
+    );
+    return row ? { projectId: row.projectId, taskId: row.taskId, draft: parseJson<DigitalDispatchDraft>(row.draftJson, 'dispatch.draft') } : undefined;
+  }
+
+  getDispatchForTask(taskId: string): string | undefined {
+    return this.db.get<{ id: string }>('SELECT id FROM digital_team_workflow_templates WHERE dispatch_task_id = ?', [identity(taskId, 'taskId')])?.id;
+  }
+
+  /** 已归档项目允许读取历史，但禁止新增目标执行或补充。 */
+  assertDispatchProjectAvailable(projectId: string): void {
+    if (!this.db.get('SELECT id FROM projects WHERE id=? AND archived=0 AND deleted_at IS NULL', [identity(projectId, 'projectId')])) throw storeError('ASTRA_PROJECT_NOT_FOUND', '目标项目不存在或已归档。', 404);
+  }
+
+  /** 有界候选只来自项目内未归档的真实父任务。额外一项用于识别目录截断。 */
+  listDispatchTriageCandidates(projectId: string) {
+    this.assertDispatchProjectAvailable(projectId);
+    return this.db
+      .select<{ projectId: string; taskId: string; title: string; expectedTaskUpdatedAt: string; status: string; draftJson: string }>(
+        'SELECT t.project_id AS projectId,t.id AS taskId,t.title,t.updated_at AS expectedTaskUpdatedAt,t.status,d.dispatch_draft_json AS draftJson FROM digital_team_workflow_templates d JOIN tasks t ON t.id=d.dispatch_task_id AND t.project_id=d.project_id WHERE t.project_id=? AND t.deleted_at IS NULL AND t.archived=0 AND d.deleted_at IS NULL AND d.dispatch_draft_json IS NOT NULL ORDER BY t.updated_at DESC,t.id LIMIT 33',
+        [identity(projectId, 'projectId')],
+      )
+      .map(({ draftJson, ...row }) => {
+        const draft = parseJson<DigitalDispatchDraft>(draftJson, 'dispatch.draft');
+        return { ...row, goal: draft.goal, acceptance: draft.acceptance };
+      });
+  }
+
+  listDispatchSupplements(taskId: string): DigitalDispatchSupplementRecord[] {
+    return this.db.select<DigitalDispatchSupplementRecord>(
+      'SELECT id,task_id AS taskId,text,actor_id AS actorId,created_at AS createdAt,task_updated_at AS taskUpdatedAt FROM digital_dispatch_supplements WHERE task_id=? ORDER BY created_at,id',
+      [identity(taskId, 'taskId')],
+    );
+  }
+
+  /** CAS 只推进父任务修订，原需求、运行事实与审批均不可变。与命令收据共用事务。 */
+  appendDispatchSupplement(projectId: string, input: { taskId: string; expectedTaskUpdatedAt: string; text: string }, id: string, actorId: string): DigitalDispatchSupplementRecord {
+    return this.db.transaction(() => {
+      this.assertDispatchProjectAvailable(projectId);
+      const row = this.db.get<{ updatedAt: string }>(
+        'SELECT t.updated_at AS updatedAt FROM tasks t JOIN digital_team_workflow_templates d ON d.dispatch_task_id=t.id AND d.project_id=t.project_id WHERE t.id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.archived=0 AND d.deleted_at IS NULL AND d.dispatch_draft_json IS NOT NULL',
+        [identity(input.taskId, 'taskId'), identity(projectId, 'projectId')],
+      );
+      if (!row) throw storeError('ASTRA_DIGITAL_DISPATCH_TASK_NOT_FOUND', '目标不属于当前项目或已归档。', 404);
+      if (row.updatedAt !== input.expectedTaskUpdatedAt) throw storeError('ASTRA_DIGITAL_DISPATCH_STALE', '目标已变化，请重新核对后确认补充。', 409);
+      const taskUpdatedAt = nextTimestamp(row.updatedAt, this.now());
+      const record: DigitalDispatchSupplementRecord = { id: identity(id, 'supplement.id'), taskId: input.taskId, text: boundedText(input.text, '补充要求', 4000), createdAt: taskUpdatedAt, actorId, taskUpdatedAt };
+      this.db.execute('UPDATE tasks SET updated_at=? WHERE id=? AND updated_at=?', [taskUpdatedAt, input.taskId, row.updatedAt]);
+      this.db.execute('INSERT INTO digital_dispatch_supplements(id,task_id,text,actor_id,created_at,task_updated_at) VALUES (?,?,?,?,?,?)', [record.id, record.taskId, record.text, record.actorId, record.createdAt, record.taskUpdatedAt]);
+      return record;
+    });
+  }
+
+  /** 只在老板目标确认的 Core 事务中使用，普通模板接口不能建立这项绑定。 */
+  createDispatchTemplate(input: CreateDigitalTeamWorkflowTemplateInput & { id: string }, projectId: string, taskId: string, draft: DigitalDispatchDraft): DigitalTeamWorkflowTemplateRecord {
+    const definition = normalizeDigitalTeamWorkflowDefinition(input.definition);
+    const issues = validateDigitalTeamWorkflowDefinition(definition);
+    if (issues.length) throw storeError('ASTRA_DIGITAL_DISPATCH_PLAN_INVALID', '老板目标流程未通过校验。', 409);
+    const timestamp = this.now();
+    this.db.execute(
+      'INSERT INTO digital_team_workflow_templates(id,project_id,name,description,definition_json,ready,validation_issues_json,revision,created_at,updated_at,deleted_at,dispatch_task_id,dispatch_draft_json) VALUES (?,?,?,?,?,1,?,1,?,?,NULL,?,?)',
+      [
+        identity(input.id, 'template.id'),
+        identity(projectId, 'projectId'),
+        boundedText(input.name, 'name', 160),
+        boundedText(input.description, 'description', 2000, true),
+        boundedJson(definition, 'definition'),
+        '[]',
+        timestamp,
+        timestamp,
+        identity(taskId, 'taskId'),
+        boundedJson(draft, 'dispatch.draft'),
+      ],
+    );
+    return this.getById(input.id)!;
   }
 
   /** 按身份读取未删除模板。 */

@@ -1,5 +1,6 @@
 import {
   knowledgeDocumentTextLimit,
+  locateKnowledgePassage,
   knowledgeFileByteLimit,
   knowledgeImageExtensions,
   knowledgeScanByteLimit,
@@ -182,71 +183,184 @@ function fileExtension(file: File) {
   return file.name.split('.').at(-1)?.toLowerCase() ?? '';
 }
 
+type ImportFileState = { file: File; status: 'pending' | 'reading' | 'done' | 'failed' | 'uncertain'; error?: string };
+
 export function ImportDocuments({ zh, client, onClose, onSave }: ActionProps & { client: KnowledgeApiClient; onSave(inputs: KnowledgeDocumentInput[]): Promise<void> }) {
-  const [files, setFiles] = useState<File[]>([]);
-  const { busy, error, submit } = useSave(zh, onClose);
-  async function readFiles() {
-    const invalid = files.find((file) => !fileExtensions.has(fileExtension(file)) || file.size > (scanExtensions.has(fileExtension(file)) ? knowledgeScanByteLimit : knowledgeFileByteLimit));
-    if (invalid) throw new Error(zh ? `格式不支持或文件过大：${invalid.name}` : `Unsupported format or file too large: ${invalid.name}`);
-    if (files.reduce((bytes, file) => bytes + file.size, 0) > knowledgeScanByteLimit) throw new Error(zh ? '单次导入的文件总大小不能超过 20 MB。' : 'The selected files exceed 20 MB in total.');
-    const inputs: KnowledgeDocumentInput[] = [];
-    for (const file of files) {
-      const content = (
-        await readKnowledgeFile(file, client).catch((error: unknown) => {
-          throw new Error(`${file.name} · ${error instanceof Error ? error.message : zh ? '无法提取文字。' : 'Could not extract text.'}`);
-        })
-      ).trim();
-      if (!content || content.length > knowledgeDocumentTextLimit || content.includes('\0')) {
-        throw new Error(zh ? `没有可提取的文字，或正文超过限制：${file.name}` : `No extractable text or text limit exceeded: ${file.name}`);
-      }
-      inputs.push({ title: (file.name.replace(/\.[^.]+$/u, '') || file.name).slice(0, 160), kind: 'document', content, tags: [], sourceName: file.name.slice(0, 300) });
-    }
-    await onSave(inputs);
+  const [files, setFiles] = useState<ImportFileState[]>([]);
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const totalBytes = files.reduce((bytes, item) => bytes + item.file.size, 0);
+  const validBatch = files.length <= knowledgeImportBatchLimit && totalBytes <= knowledgeScanByteLimit;
+  const retryable = files.some(({ status }) => status === 'pending' || status === 'failed');
+  const done = files.filter(({ status }) => status === 'done').length;
+  const committedOrUncertain = files.some(({ status }) => status === 'done' || status === 'uncertain');
+  function update(index: number, status: ImportFileState['status'], error?: string) {
+    setFiles((current) => current.map((item, i) => (i === index ? { ...item, status, error } : item)));
   }
+
+  async function importFiles(indexes: number[]) {
+    if (running.current || !validBatch) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      for (const index of indexes) {
+        const item = files[index];
+        if (!item || (item.status !== 'pending' && item.status !== 'failed')) continue;
+        const file = item.file;
+        update(index, 'reading');
+        let input: KnowledgeDocumentInput;
+        try {
+          if (!fileExtensions.has(fileExtension(file)) || file.size > (scanExtensions.has(fileExtension(file)) ? knowledgeScanByteLimit : knowledgeFileByteLimit)) {
+            throw new Error(zh ? '格式不支持或文件过大。' : 'Unsupported format or file too large.');
+          }
+          const content = (await readKnowledgeFile(file, client)).trim();
+          if (!content || content.length > knowledgeDocumentTextLimit || content.includes('\0')) {
+            throw new Error(zh ? '没有可提取的文字，或正文超过限制。' : 'No extractable text or text limit exceeded.');
+          }
+          input = { title: (file.name.replace(/\.[^.]+$/u, '') || file.name).slice(0, 160), kind: 'document', content, tags: [], sourceName: file.name.slice(0, 300) };
+        } catch (error) {
+          update(index, 'failed', error instanceof Error ? error.message : zh ? '无法提取文字。' : 'Could not extract text.');
+          continue;
+        }
+        try {
+          await onSave([input]);
+          update(index, 'done');
+        } catch (error) {
+          // 回执丢失时不能确认是否已写入，禁止自动重试可能已成功的资料。
+          update(index, 'uncertain', error instanceof Error ? error.message : zh ? '无法确认保存。' : 'Could not confirm save.');
+        }
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
   return (
     <FormDialog
       zh={zh}
       title={zh ? '导入本地文件' : 'Import files'}
       busy={busy}
-      submitLabel={zh ? '导入' : 'Import'}
-      submitDisabled={!files.length || files.length > knowledgeImportBatchLimit}
+      submitLabel={files.some(({ status }) => status === 'failed') ? (zh ? '重试未完成项' : 'Retry unfinished files') : zh ? '导入' : 'Import'}
+      submitDisabled={!files.length || !validBatch || !retryable}
+      footerHint={committedOrUncertain ? (zh ? '已保存的资料不会因关闭而撤销。' : 'Closing does not undo imported documents.') : undefined}
       onClose={onClose}
       onSubmit={(event) => {
         event.preventDefault();
-        if (files.length && files.length <= knowledgeImportBatchLimit) void submit(readFiles);
+        void importFiles(files.flatMap(({ status }, index) => (status === 'pending' || status === 'failed' ? [index] : [])));
       }}
     >
       <label>
         <span>{zh ? '选择 PDF、扫描图片、Word 或文本文件' : 'Select PDF, scanned images, Word, or text files'}</span>
-        <input type="file" multiple accept={knowledgeFileExtensions.map((extension) => '.' + extension).join(',')} onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+        <input
+          type="file"
+          multiple
+          disabled={committedOrUncertain}
+          accept={knowledgeFileExtensions.map((extension) => '.' + extension).join(',')}
+          onChange={(event) => setFiles(Array.from(event.target.files ?? [], (file) => ({ file, status: 'pending' })))}
+        />
       </label>
-      {files.length > knowledgeImportBatchLimit ? (
-        <ErrorMessage error={zh ? '每次最多导入 10 份文件。' : 'Select up to 10 files.'} />
+      {!validBatch ? (
+        <ErrorMessage error={zh ? '每次最多 10 份文件，合计不超过 20 MB。' : 'Select up to 10 files (20 MB total).'} />
       ) : (
-        <ul className="knowledge-import-files">
-          {files.map((file, index) => (
-            <li key={`${file.name}:${index}`}>{file.name}</li>
-          ))}
-        </ul>
+        <>
+          {files.length ? (
+            <p className="knowledge-hint" role="status">
+              {zh ? `成功导入 ${done} / ${files.length} 份` : `${done} of ${files.length} imported`}
+            </p>
+          ) : null}
+          <ul className="knowledge-import-files">
+            {files.map(({ file, status, error }, index) => (
+              <li key={`${file.name}:${index}`} className="knowledge-import-row" data-import-status={status}>
+                <div>
+                  <strong>{file.name}</strong>
+                  <small>
+                    {status === 'done'
+                      ? zh
+                        ? '已导入'
+                        : 'Imported'
+                      : status === 'failed'
+                        ? zh
+                          ? '提取失败'
+                          : 'Extraction failed'
+                        : status === 'uncertain'
+                          ? zh
+                            ? '保存结果待确认，请先检查资料列表'
+                            : 'Save unconfirmed; check the document list first'
+                          : status === 'reading'
+                            ? zh
+                              ? '正在处理…'
+                              : 'Processing…'
+                            : zh
+                              ? '等待导入'
+                              : 'Pending'}
+                  </small>
+                  {error ? <small className="knowledge-error">{error}</small> : null}
+                </div>
+                {status === 'failed' ? (
+                  <Button size="compact" disabled={busy} onClick={() => void importFiles([index])}>
+                    {zh ? '重试' : 'Retry'}
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-      <ErrorMessage error={error} />
     </FormDialog>
   );
 }
 
 export type DocumentTarget = Pick<KnowledgeDocumentSummary, 'id' | 'libraryId' | 'title'> & { excerpt?: string };
 
+/** 阅读页标题与正文开头完全相同才去掉渲染副本；原文、检索及引用仍使用未修改的内容。 */
+function readerMarkdown(markdown: string, heading?: string): string {
+  const firstHeading = /^(?:[ \t]*\r?\n)* {0,3}#[ \t]+([^\r\n]+)(?:\r?\n|$)/u.exec(markdown);
+  if (!heading || !firstHeading || firstHeading[1]?.replace(/[ \t]+#+[ \t]*$/u, '').trim() !== heading.trim()) return markdown;
+  return markdown.slice(firstHeading[0].length).replace(/^(?:[ \t]*\r?\n)+/u, '');
+}
+
 /** 长文只标记当前位置，避免高频词产生大量 DOM 节点。 */
-function PreviewText({ text, excerpt, zh, markdownId, showFind, inputRef }: { text: string; excerpt?: string; zh: boolean; markdownId?: string; showFind: boolean; inputRef: RefObject<HTMLInputElement | null> }) {
+function PreviewText({
+  text,
+  excerpt,
+  verifiedPassage,
+  zh,
+  markdownId,
+  heading,
+  showFind,
+  inputRef,
+}: {
+  text: string;
+  excerpt?: string;
+  verifiedPassage?: number;
+  zh: boolean;
+  markdownId?: string;
+  heading?: string;
+  showFind: boolean;
+  inputRef: RefObject<HTMLInputElement | null>;
+}) {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const mark = useRef<HTMLElement>(null);
   const needle = showFind ? query || excerpt || '' : '';
   const note = useMemo(() => (markdownId ? parseKnowledgeFrontmatter(text) : undefined), [markdownId, text]);
-  const offsets = useMemo(() => (needle ? Array.from(knowledgeTextMatches(text, needle), (hit) => hit.index) : []), [text, needle]);
+  const exact = useMemo(() => (verifiedPassage && excerpt ? locateKnowledgePassage(text, verifiedPassage, excerpt) : undefined), [text, verifiedPassage, excerpt]);
+  // 有引用身份但偏移不一致时不把相同文本的首个命中误标为指定片段。
+  const offsets = useMemo(() => (!needle ? [] : !query && verifiedPassage !== undefined ? (exact ? [exact.start] : []) : Array.from(knowledgeTextMatches(text, needle), (hit) => hit.index)), [text, needle, query, verifiedPassage, exact]);
   const offset = offsets[cursor];
-  const noMatch = query ? (zh ? '未找到' : 'No matches') : zh ? '未定位到原文片段' : 'Excerpt not found';
-  const matchLabel = !query && excerpt ? (zh ? '原文片段 · ' : 'Excerpt · ') : '';
+  const noMatch = query
+    ? zh
+      ? '未找到'
+      : 'No matches'
+    : verifiedPassage !== undefined
+      ? zh
+        ? '未能确认指定原文片段位置，可使用查找。'
+        : 'The exact cited passage location could not be confirmed. Use Find.'
+      : zh
+        ? '未定位到摘录'
+        : 'Excerpt not found';
+  const matchLabel = !query && excerpt ? (exact ? (zh ? `原文片段 ${verifiedPassage} · ` : `Passage ${verifiedPassage} · `) : zh ? '摘录文本匹配 · ' : 'Excerpt text match · ') : '';
   const previous = zh ? '上一处' : 'Previous match';
   const next = zh ? '下一处' : 'Next match';
 
@@ -312,7 +426,7 @@ function PreviewText({ text, excerpt, zh, markdownId, showFind, inputRef }: { te
               </dl>
             </section>
           )}
-          <ConversationMarkdown text={note?.body ?? text} streamId={markdownId} phase="final" language={zh ? 'zh-CN' : 'en-US'} documentMode showDocumentOutline={false} />
+          <ConversationMarkdown text={readerMarkdown(note?.body ?? text, heading)} streamId={markdownId} phase="final" language={zh ? 'zh-CN' : 'en-US'} documentMode showDocumentOutline={false} />
         </div>
       ) : (
         <div className="knowledge-text knowledge-preview-content" tabIndex={0}>
@@ -337,20 +451,24 @@ export function DocumentPreview({
   document,
   title,
   excerpt,
+  verifiedPassage,
   libraryName,
   message,
   onClose,
   onEdit,
   onRemove,
+  referenceAction,
 }: ActionProps & {
   inline?: boolean;
   document?: KnowledgeDocument;
   title: string;
   excerpt?: string;
+  verifiedPassage?: number;
   libraryName?: string;
   message: ReactNode;
   onEdit(): void;
   onRemove(): void;
+  referenceAction?: ReactNode;
 }) {
   const titleId = useId();
   const [finding, setFinding] = useState(false);
@@ -358,9 +476,34 @@ export function DocumentPreview({
   useLayoutEffect(() => {
     if (finding) findInput.current?.select();
   }, [finding]);
+  const documentBody = document ? (
+    <>
+      {!inline && referenceAction ? <div className="knowledge-preview-reference-actions">{referenceAction}</div> : null}
+      {inline ? (
+        <p className="knowledge-preview-meta knowledge-reader-meta">{[document.kind === 'faq' ? 'FAQ' : null, ...document.tags, new Date(document.updatedAt).toLocaleDateString(zh ? 'zh-CN' : 'en-US')].filter(Boolean).join(' · ')}</p>
+      ) : libraryName || document.sourceName || document.tags.length ? (
+        <p className="knowledge-preview-meta">{[libraryName, document.sourceName, ...document.tags].filter(Boolean).join(' · ')}</p>
+      ) : null}
+      <div className="knowledge-reader-body">
+        <PreviewText
+          inputRef={findInput}
+          showFind={!inline || finding}
+          text={document.content}
+          excerpt={excerpt}
+          verifiedPassage={verifiedPassage}
+          zh={zh}
+          markdownId={inline && (!document.sourceName || /\.(md|markdown)$/iu.test(document.sourceName)) ? document.id : undefined}
+          heading={inline ? title : undefined}
+        />
+      </div>
+    </>
+  ) : (
+    message
+  );
   const preview = (
     <section
-      className={inline ? 'knowledge-reader' : 'knowledge-preview astra-solid-form-surface'}
+      className={inline ? 'knowledge-reader' : 'astra-form-dialog knowledge-preview knowledge-document-preview astra-solid-form-surface'}
+      data-modal-surface={inline ? undefined : 'dialog'}
       onKeyDown={(event) => {
         if (inline && event.key === 'Escape' && finding) {
           event.stopPropagation();
@@ -377,47 +520,42 @@ export function DocumentPreview({
     >
       <header className={inline ? 'knowledge-reader-title' : undefined}>
         <h2 id={titleId}>{title}</h2>
-        {inline ? (
-          <Button size="compact" aria-label={zh ? '在资料中查找' : 'Find in document'} aria-pressed={finding} disabled={!document} onClick={() => setFinding(!finding)}>
-            <MagnifyingGlassIcon size={15} aria-hidden="true" />
-          </Button>
-        ) : (
-          <Button size="compact" aria-label={zh ? '关闭' : 'Close'} onClick={onClose}>
-            <XIcon size={16} aria-hidden="true" />
-          </Button>
-        )}
-      </header>
-      {document ? (
-        <>
+        <div className="knowledge-reader-actions">
+          {inline ? referenceAction : null}
           {inline ? (
-            <p className="knowledge-preview-meta knowledge-reader-meta">{[document.kind === 'faq' ? 'FAQ' : null, ...document.tags, new Date(document.updatedAt).toLocaleDateString(zh ? 'zh-CN' : 'en-US')].filter(Boolean).join(' · ')}</p>
-          ) : libraryName || document.sourceName || document.tags.length ? (
-            <p className="knowledge-preview-meta">{[libraryName, document.sourceName, ...document.tags].filter(Boolean).join(' · ')}</p>
-          ) : null}
-          <div className="knowledge-reader-body">
-            <PreviewText
-              inputRef={findInput}
-              showFind={!inline || finding}
-              text={document.content}
-              excerpt={excerpt}
-              zh={zh}
-              markdownId={inline && (!document.sourceName || /\.(md|markdown)$/iu.test(document.sourceName)) ? document.id : undefined}
-            />
-          </div>
-          {document.directoryFile ? (
+            <Button size="compact" aria-label={zh ? '在资料中查找' : 'Find in document'} aria-pressed={finding} disabled={!document} onClick={() => setFinding(!finding)}>
+              <MagnifyingGlassIcon size={15} aria-hidden="true" />
+            </Button>
+          ) : (
+            <Button className="astra-form-dialog-close" aria-label={zh ? '关闭' : 'Close'} onClick={onClose}>
+              <XIcon size={16} aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </header>
+      {inline ? documentBody : <div className="astra-form-fields knowledge-document-preview-body">{documentBody}</div>}
+      {document ? (
+        document.directoryFile ? (
+          inline ? (
             <p className="knowledge-hint">{zh ? '编辑源文件后刷新目录即可更新这份资料。' : 'Edit the original file, then refresh the folder to update this document.'}</p>
           ) : (
             <footer>
-              <Button variant="danger" onClick={onRemove}>
-                {zh ? '删除资料' : 'Delete document'}
-              </Button>
-              <Button onClick={onEdit}>{zh ? '编辑' : 'Edit'}</Button>
+              <p className="knowledge-hint">{zh ? '编辑源文件后刷新目录即可更新这份资料。' : 'Edit the original file, then refresh the folder to update this document.'}</p>
             </footer>
-          )}
-        </>
-      ) : (
-        message
-      )}
+          )
+        ) : (
+          <footer>
+            <Button variant="danger" onClick={onRemove}>
+              {zh ? '删除资料' : 'Delete document'}
+            </Button>
+            <Button onClick={onEdit}>{zh ? '编辑' : 'Edit'}</Button>
+          </footer>
+        )
+      ) : !inline ? (
+        <footer>
+          <Button onClick={onClose}>{zh ? '关闭' : 'Close'}</Button>
+        </footer>
+      ) : null}
     </section>
   );
   return inline ? (

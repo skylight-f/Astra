@@ -1,12 +1,15 @@
 import { WorkspaceHeaderTabs, useWorkspaceTab } from '../toolPageHost.js';
 import { ExtensionSidebar, useExtensionGroups, type ExtensionItem } from './ExtensionSidebar.js';
-import { OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
+import { OfficialGitSettings, OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
+import { officialNetworkEntry, OfficialNetworkExtension, OfficialNetworkSettings, useOfficialNetworkExtension, type OfficialNetworkStatus } from './OfficialNetworkExtension.js';
+import { PluginSettingsWorkspace, usePluginSettingsRoute, type PluginSettingsItem } from './PluginSettingsWorkspace.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';
 import { MotionPresence } from '../toolPageHost.js';
 import { Collapsible } from '../toolPageHost.js';
 import { FormDialog } from '../toolPageHost.js';
 import { formatVisibleApplicationError } from '../toolPageHost.js';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { GearIcon } from '@phosphor-icons/react/dist/csr/Gear';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
@@ -63,12 +66,28 @@ export function ExtensionsWorkspace(props: {
   const [tab, changeTab] = useWorkspaceTab<Tab>('skills', 'plugins');
   const [mcpRefreshRevision, setMcpRefreshRevision] = useState(0);
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
+  const [catalogLoadFailed, setCatalogLoadFailed] = useState(false);
   const [dangerousHookTrustBypass, setDangerousHookTrustBypass] = useState(false);
   const [marketplaces, setMarketplaces] = useState<PluginMarketplaceCatalog[]>([]);
-  const officialMarket = useWorkbenchCatalog(tab === 'plugins');
-  const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog);
+  const pluginSettings = usePluginSettingsRoute();
+  const settingsOpen = pluginSettings.view !== null;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const catalogScroll = useRef(0);
+  const installed = useOfficialWorkbench();
+  const network = useOfficialNetworkExtension();
+  const officialMarket = useWorkbenchCatalog(!settingsOpen && tab === 'plugins');
+  const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog, network.state);
   const active = tab === 'plugins' && selected ? groups[selected.group].find((item) => item.id === selected.id) : undefined;
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body) body.scrollTop = settingsOpen ? 0 : catalogScroll.current;
+  }, [settingsOpen]);
+  function showSettings(pluginId?: string) {
+    if (!settingsOpen) catalogScroll.current = bodyRef.current?.scrollTop ?? 0;
+    pluginSettings.navigate({ pluginId });
+  }
   function setTab(next: Tab) {
+    if (settingsOpen) pluginSettings.navigate(null);
     setSelected(undefined);
     changeTab(next);
   }
@@ -94,7 +113,9 @@ export function ExtensionsWorkspace(props: {
       setPlugins(nextPlugins);
       setMarketplaces(nextMarketplaces);
       setDangerousHookTrustBypass(runtimeStatus.dangerouslyBypassHookTrust);
+      setCatalogLoadFailed(false);
     } catch (reason) {
+      setCatalogLoadFailed(true);
       setError(message(reason, zh ? 'zh-CN' : 'en'));
     } finally {
       setBusyKey(null);
@@ -107,8 +128,10 @@ export function ExtensionsWorkspace(props: {
     if (!props.client || busyKey) return false;
     setBusyKey(key);
     setError(null);
+    let applied = false;
     try {
       await operation();
+      applied = true;
       const [nextPlugins, nextMarketplaces, runtimeStatus] = await Promise.all([
         props.client.loadPlugins(props.projectId ?? undefined),
         props.client.loadPluginMarketplaces(props.projectId ?? undefined),
@@ -117,12 +140,18 @@ export function ExtensionsWorkspace(props: {
       setPlugins(nextPlugins);
       setMarketplaces(nextMarketplaces);
       setDangerousHookTrustBypass(runtimeStatus.dangerouslyBypassHookTrust);
+      setCatalogLoadFailed(false);
       setMcpRefreshRevision((value) => value + 1);
       window.dispatchEvent(new Event(skillCatalogChangedEvent));
       return true;
     } catch (reason) {
       setError(message(reason, zh ? 'zh-CN' : 'en'));
-      return false;
+      // 已写入但回读失败时，不能把可重试读回误报为操作失败或继续使用旧权限状态。
+      if (applied) {
+        setCatalogLoadFailed(true);
+        window.dispatchEvent(new Event(skillCatalogChangedEvent));
+      }
+      return applied;
     } finally {
       setBusyKey(null);
     }
@@ -186,8 +215,91 @@ export function ExtensionsWorkspace(props: {
     }
   }
 
+  const projectPlugins = plugins.filter(({ plugin }) => plugin.scope === 'personal' || plugin.projectId === props.projectId);
+  const settingsItems: PluginSettingsItem[] = [];
+  const enabled = zh ? '已启用' : 'Enabled';
+  const disabled = zh ? '已停用' : 'Disabled';
+  const invalid = zh ? '校验失败' : 'Verification failed';
+  const netState = network.state;
+  if (netState?.supported && (netState.version || netState.broken)) {
+    settingsItems.push({
+      id: 'official:network',
+      label: zh ? 'Astra 网络管理' : 'Astra Network Management',
+      description: zh ? '管理本机代理、订阅和分流；企业 VPN 由系统管理。' : 'Manage local proxies, subscriptions, and routing. Enterprise VPN remains system-managed.',
+      metadata: netState.version ?? '',
+      status: netState.broken ? invalid : officialNetworkEntry(netState) ? enabled : disabled,
+      tone: netState.broken ? 'warning' : officialNetworkEntry(netState) ? 'enabled' : 'disabled',
+      configurable: true,
+    });
+  }
+  for (const id of ['git', 'source'] as const) {
+    const state = id === 'git' ? installed : installed.source;
+    if (!state || (!state.version && !state.broken)) continue;
+    settingsItems.push({
+      id: `official:${id}`,
+      label: id === 'git' ? 'Astra Git' : zh ? 'Astra 源码' : 'Astra Source',
+      description: id === 'git' ? (zh ? 'Git 工作台的本机偏好。' : 'Local Git workbench preferences.') : '',
+      metadata: state.version ?? '',
+      status: state.broken ? invalid : state.entry ? enabled : disabled,
+      tone: state.broken ? 'warning' : state.entry ? 'enabled' : 'disabled',
+      configurable: id === 'git',
+    });
+  }
+  for (const item of projectPlugins) {
+    const { plugin, revision } = item;
+    const needsTrust = item.hooks.filter((hook) => hook.enabled && hook.trustedDefinitionSha256 !== hook.definitionSha256).length;
+    const status = item.providerLegacyConflict
+      ? zh
+        ? '旧版配置冲突'
+        : 'Legacy configuration conflict'
+      : !plugin.enabled
+        ? disabled
+        : needsTrust
+          ? zh
+            ? '已启用 · 有脚本待审查'
+            : 'Enabled · scripts need review'
+          : plugin.connectionState !== 'ready'
+            ? connectionLabel(plugin.connectionState, zh)
+            : enabled;
+    settingsItems.push({
+      id: `plugin:${plugin.id}`,
+      label: plugin.displayName,
+      description: plugin.description,
+      metadata: [revision.version, plugin.scope === 'personal' ? (zh ? '个人' : 'Personal') : zh ? '项目' : 'Project'].filter(Boolean).join(' · '),
+      status,
+      tone: item.providerLegacyConflict || (plugin.enabled && (needsTrust > 0 || plugin.connectionState !== 'ready')) ? 'warning' : plugin.enabled ? 'enabled' : 'disabled',
+      configurable: Boolean(item.hooks.length || revision.components.mcpServers.length || revision.components.apps.length),
+    });
+  }
+
+  function renderPluginSettings(item: PluginSettingsItem) {
+    if (item.id === 'official:network') {
+      if (netState?.broken) return <p className="plugin-settings-notice">{zh ? '安装记录未通过校验。请在插件目录卸载并重新安装。' : 'The installation could not be verified. Uninstall and reinstall it from the catalog.'}</p>;
+      return <OfficialNetworkSettings zh={zh} state={netState} />;
+    }
+    if (item.id === 'official:git') {
+      return installed.entry && !installed.broken ? <OfficialGitSettings zh={zh} /> : <p className="plugin-settings-notice">{zh ? '启用并验证 Astra Git 后才能修改设置。' : 'Enable and verify Astra Git before changing its settings.'}</p>;
+    }
+    const descriptor = projectPlugins.find(({ plugin }) => `plugin:${plugin.id}` === item.id);
+    if (!descriptor) return null;
+    const canGrant = Boolean(props.client && !catalogLoadFailed && descriptor.plugin.enabled && !descriptor.providerLegacyConflict && descriptor.plugin.connectionState !== 'incompatible');
+    const controls = { descriptor, client: props.client, zh, busyKey: props.client && !catalogLoadFailed ? busyKey : 'unavailable', onMutate: mutate, canGrant };
+    return (
+      <div className="plugin-settings-components">
+        {!canGrant ? (
+          <p className="plugin-settings-notice">
+            {zh ? '插件不可用或未启用。不能启用组件或授予新权限；已授予的权限仍可撤销。' : 'The plugin is disabled or unavailable. New permissions cannot be granted, but existing grants can be revoked.'}
+          </p>
+        ) : null}
+        <HookReview {...controls} />
+        <McpPolicyPanel {...controls} />
+        <ConnectorPanel {...controls} />
+      </div>
+    );
+  }
+
   return (
-    <section className={`workspace-view skills-workspace extensions-workspace${tab === 'mcp' || tab === 'skills' ? ' is-catalog' : ''}`} aria-label={zh ? '扩展管理' : 'Extension management'}>
+    <section className={`workspace-view skills-workspace extensions-workspace${settingsOpen || tab !== 'plugins' ? ' is-catalog' : ''}${settingsOpen ? ' is-plugin-settings' : ''}`} aria-label={zh ? '扩展管理' : 'Extension management'}>
       <ExtensionSidebar
         zh={zh}
         groups={groups}
@@ -205,31 +317,46 @@ export function ExtensionsWorkspace(props: {
       />
       <div className="extensions-workspace-header-area">
         <header className="skills-workspace-header">
-          <div className="skills-workspace-title-row">
-            <div>
-              <h1>{zh ? '扩展管理' : 'Extension management'}</h1>
-              <p>{zh ? '管理插件、MCP 服务、技能和来源。更改对新对话生效。' : 'Manage plugins, MCP servers, skills and sources. Changes apply to new conversations.'}</p>
+          {!settingsOpen ? (
+            <div className="skills-workspace-title-row">
+              <div>
+                <h1>{zh ? '扩展管理' : 'Extension management'}</h1>
+                <p>{zh ? '管理插件、MCP 服务、技能和来源。更改对新对话生效。' : 'Manage plugins, MCP servers, skills and sources. Changes apply to new conversations.'}</p>
+              </div>
+              {tab !== 'skills' ? (
+                <Button
+                  variant="secondary"
+                  size="regular"
+                  busy={busyKey === 'load'}
+                  onClick={() => {
+                    officialMarket.refresh();
+                    setMcpRefreshRevision((value) => value + 1);
+                    void load();
+                  }}
+                  disabled={!props.client || Boolean(busyKey)}
+                >
+                  <ArrowClockwise aria-hidden="true" /> {zh ? '刷新' : 'Refresh'}
+                </Button>
+              ) : null}
             </div>
-            {tab !== 'skills' ? (
-              <Button
-                variant="secondary"
-                size="regular"
-                busy={busyKey === 'load'}
-                onClick={() => {
-                  officialMarket.refresh();
-                  setMcpRefreshRevision((value) => value + 1);
-                  void load();
-                }}
-                disabled={!props.client || Boolean(busyKey)}
-              >
-                <ArrowClockwise aria-hidden="true" /> {zh ? '刷新' : 'Refresh'}
+          ) : null}
+          <WorkspaceHeaderTabs<Tab | 'plugin-settings'>
+            menu="skills"
+            label={zh ? '扩展类型' : 'Extension type'}
+            value={settingsOpen ? 'plugin-settings' : tab}
+            options={(['plugins', 'mcp', 'skills'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))}
+            onChange={(next) => {
+              if (next !== 'plugin-settings') setTab(next);
+            }}
+            actions={
+              <Button className="plugin-settings-header-action" size="compact" aria-pressed={settingsOpen} onClick={() => showSettings()}>
+                <GearIcon aria-hidden="true" /> {zh ? '插件设置' : 'Plugin settings'}
               </Button>
-            ) : null}
-          </div>
-          <WorkspaceHeaderTabs<Tab> menu="skills" label={zh ? '扩展类型' : 'Extension type'} value={tab} options={(['plugins', 'mcp', 'skills'] as const).map((value) => ({ value, label: tabLabel(value, zh) }))} onChange={setTab} />
+            }
+          />
         </header>
 
-        {error && !installOpen && !marketplaceOpen ? (
+        {error && !installOpen && !marketplaceOpen && !(settingsOpen && catalogLoadFailed) ? (
           <p className="skills-inline-error" role="alert">
             {error}
           </p>
@@ -243,11 +370,28 @@ export function ExtensionsWorkspace(props: {
           </p>
         ) : null}
       </div>
-      <div className={`extensions-workspace-body${tab === 'mcp' ? ' is-fill' : ''}`}>
-        {tab === 'skills' ? (
+      <div ref={bodyRef} className={`extensions-workspace-body${!settingsOpen && tab === 'mcp' ? ' is-fill' : ''}`}>
+        {settingsOpen ? (
+          <PluginSettingsWorkspace
+            zh={zh}
+            items={settingsItems}
+            selectedId={pluginSettings.view?.pluginId}
+            loading={busyKey === 'load' || network.loading || installed.ready === false}
+            error={Boolean(network.error) || catalogLoadFailed || (!props.client && !settingsItems.length)}
+            refresh={() => {
+              network.refresh();
+              if (officialWorkbench) void officialWorkbench.request('state').catch(() => undefined);
+              void load();
+            }}
+            onSelect={showSettings}
+            onBack={() => pluginSettings.navigate(null)}
+            renderSettings={renderPluginSettings}
+          />
+        ) : null}
+        {!settingsOpen && tab === 'skills' ? (
           <SkillsWorkspace client={props.client} language={props.language} projectId={props.projectId} onChooseDirectory={props.onChooseDirectory} onOpenDirectory={props.onOpenDirectory ? openDirectory : undefined} embedded />
         ) : null}
-        {tab === 'mcp' ? (
+        {!settingsOpen && tab === 'mcp' ? (
           <McpCatalog
             client={props.client}
             plugins={plugins}
@@ -255,17 +399,14 @@ export function ExtensionsWorkspace(props: {
             refreshRevision={mcpRefreshRevision}
             pluginsLoading={busyKey === 'load'}
             pluginsFailed={Boolean(error)}
-            onManagePlugin={(id) => {
-              setTab('plugins');
-              setExpanded(id);
-              window.requestAnimationFrame(() => document.getElementById(`extension-plugin-${id}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-            }}
+            onManagePlugin={(id) => showSettings(`plugin:${id}`)}
             onOpenDirectory={props.onOpenDirectory}
           />
         ) : null}
-        {tab === 'plugins' && (!active || selected?.group === 'plugins') ? (
+        {!settingsOpen && tab === 'plugins' && (!active || selected?.group === 'plugins') ? (
           <PluginCatalog
             active={active}
+            network={network}
             plugins={active ? plugins.filter(({ plugin }) => plugin.id === active.pluginId) : plugins}
             zh={zh}
             busyKey={busyKey}
@@ -277,9 +418,10 @@ export function ExtensionsWorkspace(props: {
             onOpenDirectory={props.onOpenDirectory ? openDirectory : undefined}
           />
         ) : null}
-        {tab === 'plugins' && (!active || selected?.group === 'marketplaces') ? (
+        {!settingsOpen && tab === 'plugins' && (!active || selected?.group === 'marketplaces') ? (
           <MarketplaceCatalog
             official={officialMarket.catalog}
+            network={network}
             active={active}
             marketplaces={active ? marketplaces.filter((catalog) => catalog.marketplace.id === active.catalogId).map((catalog) => ({ ...catalog, entries: catalog.entries.filter((entry) => entry.name === active.entryName) })) : marketplaces}
             plugins={plugins}
@@ -322,6 +464,7 @@ export function ExtensionsWorkspace(props: {
 /** 插件列表展开权限与单个卸载操作，来源细节按需查看。 */
 function PluginCatalog(props: {
   active?: ExtensionItem;
+  network: OfficialNetworkStatus;
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
   zh: boolean;
@@ -340,14 +483,24 @@ function PluginCatalog(props: {
       <div className="skills-section-heading">
         <div>
           <h2>{props.active?.name ?? (props.zh ? '已安装插件' : 'Installed plugins')}</h2>
-          <p>{props.active?.description ?? (props.zh ? '展开插件查看组件、权限和卸载操作。' : 'Expand a plugin to manage components, permissions, or uninstall it.')}</p>
+          <p>{props.active?.description ?? (props.zh ? '查看安装信息、组件和版本。配置请使用右上角的「插件设置」。' : 'Manage installed versions and view components. Use Plugin settings in the upper-right to configure them.')}</p>
         </div>
         <Button variant="primary" size="regular" onClick={props.onInstall} disabled={!props.client || Boolean(props.busyKey)}>
           <Plus aria-hidden="true" /> {props.zh ? '安装插件' : 'Install plugin'}
         </Button>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} only={props.active?.workbench} /> : null}
-      {!official.version && !official.broken && !official.source?.version && !official.source?.broken && props.plugins.length === 0 ? (
+      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} /> : null}
+      {!props.active &&
+      !props.network.loading &&
+      official.ready &&
+      !official.version &&
+      !official.broken &&
+      !official.source?.version &&
+      !official.source?.broken &&
+      !props.network.state?.version &&
+      !props.network.state?.broken &&
+      props.plugins.length === 0 ? (
         <div className="skills-empty-state">{props.zh ? '尚未安装插件。可以从本地目录或 Git 仓库安装。' : 'No plugins installed.'}</div>
       ) : null}
       <div className="extension-plugin-list">
@@ -429,9 +582,9 @@ function PluginCatalog(props: {
                       </dd>
                     </div>
                   </dl>
-                  <HookReview descriptor={descriptor} {...props} />
-                  <McpPolicyPanel descriptor={descriptor} {...props} />
-                  <ConnectorPanel descriptor={descriptor} {...props} />
+                  {descriptor.hooks.length || revision.components.mcpServers.length || revision.components.apps.length ? (
+                    <p>{props.zh ? '在右上角「插件设置」中管理脚本、工具权限和应用连接。' : 'Use Plugin settings in the upper-right to manage scripts, tool permissions, and app connections.'}</p>
+                  ) : null}
                   <footer>
                     <Button
                       variant="secondary"
@@ -482,7 +635,7 @@ function PluginCatalog(props: {
 }
 
 /** 展示脚本定义的信任状态与逐项控制。 */
-function HookReview(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
+function HookReview(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; canGrant: boolean; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
   if (!props.descriptor.hooks.length) return null;
   const definitions = new Map(props.descriptor.revision.components.hooks.map((hook) => [hook.id, hook]));
   return (
@@ -505,7 +658,7 @@ function HookReview(props: { descriptor: PluginDescriptor; client: ExtensionsCli
               <Button
                 variant="secondary"
                 size="compact"
-                disabled={Boolean(props.busyKey)}
+                disabled={Boolean(props.busyKey) || (!props.canGrant && !trust.enabled)}
                 onClick={() => props.onMutate(`hook-enable:${trust.hookId}`, () => props.client!.setPluginHookEnabled(props.descriptor.plugin.id, props.descriptor.revision.id, trust.hookId, !trust.enabled))}
               >
                 {trust.enabled ? (props.zh ? '禁用' : 'Disable') : props.zh ? '启用' : 'Enable'}
@@ -513,7 +666,7 @@ function HookReview(props: { descriptor: PluginDescriptor; client: ExtensionsCli
               <Button
                 variant={trusted ? 'secondary' : 'primary'}
                 size="compact"
-                disabled={Boolean(props.busyKey) || !trust.enabled}
+                disabled={Boolean(props.busyKey) || (!trusted && (!trust.enabled || !props.canGrant))}
                 onClick={() => props.onMutate(`hook-trust:${trust.hookId}`, () => props.client!.trustPluginHook(props.descriptor.plugin.id, props.descriptor.revision.id, trust.hookId, !trusted))}
               >
                 {trusted ? (props.zh ? '撤销信任' : 'Revoke trust') : props.zh ? '信任此定义' : 'Trust definition'}
@@ -527,7 +680,7 @@ function HookReview(props: { descriptor: PluginDescriptor; client: ExtensionsCli
 }
 
 /** 工具权限复用全局选择控件并写回现有策略接口。 */
-function McpPolicyPanel(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
+function McpPolicyPanel(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; canGrant: boolean; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
   if (!props.descriptor.revision.components.mcpServers.length) return null;
   return (
     <section className="extension-component-section">
@@ -546,13 +699,13 @@ function McpPolicyPanel(props: { descriptor: PluginDescriptor; client: Extension
             </span>
             <span>
               <label>
-                <input type="checkbox" checked={enabled} disabled={Boolean(props.busyKey)} onChange={(event) => update(mode, event.currentTarget.checked)} /> {props.zh ? '启用' : 'Enabled'}
+                <input type="checkbox" checked={enabled} disabled={Boolean(props.busyKey) || (!props.canGrant && !enabled)} onChange={(event) => update(mode, event.currentTarget.checked)} /> {props.zh ? '启用' : 'Enabled'}
               </label>
               <AstraSelect
                 ariaLabel={`${server.name} ${props.zh ? '工具权限' : 'tool permissions'}`}
                 size="regular"
                 value={mode}
-                disabled={Boolean(props.busyKey)}
+                disabled={Boolean(props.busyKey) || !props.canGrant}
                 onChange={(value) => update(value)}
                 options={[
                   { value: 'prompt', label: props.zh ? '每次询问' : 'Prompt' },
@@ -569,7 +722,7 @@ function McpPolicyPanel(props: { descriptor: PluginDescriptor; client: Extension
 }
 
 /** 管理插件声明的应用连接，表单保留失败时的输入。 */
-function ConnectorPanel(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
+function ConnectorPanel(props: { descriptor: PluginDescriptor; client: ExtensionsClient | null; zh: boolean; busyKey: string | null; canGrant: boolean; onMutate(key: string, operation: () => Promise<unknown>): Promise<boolean> }) {
   /** 当前编辑的应用，关闭后销毁包含密钥的草稿。 */
   const [editing, setEditing] = useState<PluginDescriptor['revision']['components']['apps'][number] | null>(null);
   if (!props.descriptor.revision.components.apps.length) return null;
@@ -586,7 +739,7 @@ function ConnectorPanel(props: { descriptor: PluginDescriptor; client: Extension
               <small>{binding?.connected ? (props.zh ? '已连接' : 'Connected') : props.zh ? '需要连接' : 'Connection required'}</small>
             </span>
             <span>
-              <Button size="compact" disabled={Boolean(props.busyKey)} onClick={() => setEditing(app)}>
+              <Button size="compact" disabled={Boolean(props.busyKey) || !props.canGrant} onClick={() => setEditing(app)}>
                 {binding?.connected ? (props.zh ? '编辑连接' : 'Edit connection') : props.zh ? '连接' : 'Connect'}
               </Button>
               {binding ? (
@@ -603,7 +756,7 @@ function ConnectorPanel(props: { descriptor: PluginDescriptor; client: Extension
           </div>
         );
       })}
-      <MotionPresence>{editing ? <ConnectorDialog {...props} app={editing} onClose={() => setEditing(null)} /> : null}</MotionPresence>
+      <MotionPresence>{editing && props.canGrant ? <ConnectorDialog {...props} app={editing} onClose={() => setEditing(null)} /> : null}</MotionPresence>
     </section>
   );
 }
@@ -697,6 +850,7 @@ function ConnectorDialog(props: {
 function MarketplaceCatalog(props: {
   official: WorkbenchCatalog;
   active?: ExtensionItem;
+  network: OfficialNetworkStatus;
   marketplaces: PluginMarketplaceCatalog[];
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
@@ -715,7 +869,8 @@ function MarketplaceCatalog(props: {
         </div>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
-      {!officialWorkbench && props.marketplaces.length === 0 ? (
+      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} /> : null}
+      {!officialWorkbench && !props.network.state?.supported && props.marketplaces.length === 0 ? (
         <div className="skills-empty-state">{props.zh ? '尚未添加来源。添加一个插件市场后，即可选择插件安装。' : 'No sources yet. Add a marketplace to browse its plugins.'}</div>
       ) : null}
       {props.marketplaces.map((catalog) => (

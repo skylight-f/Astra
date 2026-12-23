@@ -2520,13 +2520,19 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
   }
 
-  const prepareNewConversationDraft = (temporary = false): void => {
-    void runAfterWorkspaceLeave(async () => {
-      if (temporary || !activeProjectIdRef.current || activeProjectIdRef.current === automationWorkspaceId) {
+  const prepareNewConversationDraft = (temporary = false, target?: { projectId: string; onPrepared(): void }): Promise<boolean> => {
+    return runAfterWorkspaceLeave(async () => {
+      if (target?.projectId) {
+        const project = snapshot.projects.find((candidate) => candidate.id === target.projectId);
+        if (!project) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '目标项目已不可用，请重新选择。' : 'The selected project is no longer available.');
+        activeProjectIdRef.current = project.id;
+        setProjectDetail(project);
+      } else if (temporary || !activeProjectIdRef.current || activeProjectIdRef.current === automationWorkspaceId) {
         const workspace = await ensureTemporaryWorkspace();
         activeProjectIdRef.current = workspace.id;
         setProjectDetail(workspace);
       }
+      target?.onPrepared();
       nativeConversationSelectionRevision.current += 1;
       resetProjectCreateDialog();
       // 新对话只是本地会话草稿入口，不能复用任务创建接口，否则会误生成 ZEU 编号的正式任务。
@@ -2549,7 +2555,9 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       }
       workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     }).catch((error: unknown) => {
+      if (target) throw error;
       if (!isLocalNetworkOffline(error)) recordLocalError('temporary-conversation-start', error);
+      return false;
     });
   };
 

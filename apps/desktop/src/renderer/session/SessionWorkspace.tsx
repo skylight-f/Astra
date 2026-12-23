@@ -75,6 +75,7 @@ import { ComposerModelPicker } from './ComposerModelPicker.js';
 import { PlanImplementationRequestSurface } from './PlanImplementationRequestSurface.js';
 import { PlanWorkspace } from './PlanWorkspace.js';
 import { useWorkspaceBrowser } from '../features/workspace/WorkspaceBrowser.js';
+import { appendKnowledgeReferenceText } from '../features/knowledge/knowledgeReferenceLink.js';
 import { BrowserWorkspace } from './BrowserWorkspace.js';
 import { defaultSourceWorkspaceViewMode, FilePreviewWorkspace, SourceWorkspace } from './SourceWorkspace.js';
 import { TurnDiffWorkspace } from './TurnChanges.js';
@@ -966,6 +967,8 @@ export interface NewConversationDraftStore {
   active: Map<string, NewConversationDraft>;
   /** 失败草稿只在原项目或任务的空输入入口恢复，按失败顺序保留。 */
   failed: Map<NewConversationDraft, string>;
+  /** 知识库显式插入一次，只由下一个项目会话草稿消费。 */
+  pendingKnowledgeReference?: { text: string };
 }
 
 export interface SessionWorkspaceProps {
@@ -3168,12 +3171,13 @@ export function NewConversationComposer(props: {
   /** 当前未发送的内容优先，空入口可恢复最早的一条失败草稿。 */
   const [restored] = useState(() => {
     const active = props.drafts?.active.get(draftKey);
+    const reference = draftKey === 'project' ? props.drafts?.pendingKnowledgeReference : undefined;
     if (!active?.content && !active?.attachments.length && !active?.browserDraft?.submission && !active?.browserOpen && !active?.goalInputOpen && props.drafts) {
       for (const [draft, ownerKey] of props.drafts.failed) {
-        if (ownerKey === failureKey) return { draft, failed: true };
+        if (ownerKey === failureKey) return { draft, failed: true, reference };
       }
     }
-    return { draft: active };
+    return { draft: active, reference };
   });
   /** 初始化编辑器时使用的草稿快照。 */
   const restoredDraft = restored.draft;
@@ -3182,6 +3186,7 @@ export function NewConversationComposer(props: {
   useLayoutEffect(() => {
     composerMounted.current = true;
     if (restored.failed) props.drafts?.failed.delete(restored.draft);
+    if (restored.reference && props.drafts?.pendingKnowledgeReference === restored.reference) delete props.drafts.pendingKnowledgeReference;
     return () => {
       composerMounted.current = false;
     };
@@ -3227,7 +3232,10 @@ export function NewConversationComposer(props: {
     pluginReferences: [],
     computerUseRequested: false,
   });
-  const [content, setContent] = useState(() => restoredDraft?.content ?? props.initialContent ?? '');
+  const [content, setContent] = useState(() => {
+    const existing = restoredDraft?.content ?? props.initialContent ?? '';
+    return restored.reference ? appendKnowledgeReferenceText(existing, restored.reference.text) : existing;
+  });
   const [attachments, setAttachments] = useState<NativeConversationAttachment[]>(() => [...(restoredDraft?.attachments ?? props.initialAttachments ?? [])]);
   const [permissionMode, setPermissionMode] = useState<NativePermissionMode>(() => restoredDraft?.permissionMode ?? 'auto');
   const [collaborationMode, setCollaborationMode] = useState<NativeCollaborationMode>(() => restoredDraft?.collaborationMode ?? 'default');

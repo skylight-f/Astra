@@ -2590,7 +2590,6 @@ function mapProjectRow(row: DbProjectRow): AstraProjectRecord {
     slug: row.slug,
     localPath: row.local_path,
     description: row.description,
-    ...(row.note === undefined ? {} : { note: row.note }),
     note: row.note,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -2648,6 +2647,8 @@ function mapTaskRow(row: DbTaskRow): AstraTaskRecord {
     title: row.title,
     taskType: isTaskType(row.task_type) ? row.task_type : 'requirement',
     description: row.description,
+    // 仅详情主动查询备注列；列表、运行上下文和命令回执仍不返回正文。
+    ...(row.note === undefined ? {} : { note: row.note }),
     defectCurrentState: row.defect_current_state ?? '',
     defectExpectedOutcome: row.defect_expected_outcome ?? '',
     defectReproductionSteps: row.defect_reproduction_steps ?? '',

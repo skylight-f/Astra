@@ -1,5 +1,8 @@
 import { knowledgeDocumentTextLimit, type KnowledgeTeamConnection, type KnowledgeTeamDocument, type KnowledgeTeamDocumentPreview, type KnowledgeTeamLibrary, type KnowledgeTeamMatch } from '@astra/shared';
 import { useEffect, useState } from 'react';
+import { AstraSelect } from '../../AstraSelect.js';
+import { BookOpenIcon } from '@phosphor-icons/react/dist/csr/BookOpen';
+import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { Button } from '../../ui/Button.js';
 import { ConfirmPopconfirm } from '../../ui/ConfirmPopconfirm.js';
 import { teamRoleLabel, useTeamAction } from './knowledgeTeamUi.js';
@@ -66,14 +69,15 @@ export function KnowledgeTeamMemberPanel({ client, zh }: { client: KnowledgeApiC
         <div className="knowledge-actions knowledge-team-controls">
           <label>
             {zh ? '团队连接' : 'Team connection'}{' '}
-            <select value={selectedId} onChange={(event) => select(event.target.value)} disabled={busy}>
-              <option value="">{zh ? '选择团队主机' : 'Select a team host'}</option>
-              {connections.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.name} · {entry.memberName} · {entry.address}
-                </option>
-              ))}
-            </select>
+            <AstraSelect
+              size="regular"
+              ariaLabel={zh ? '团队连接' : 'Team connection'}
+              value={selectedId}
+              disabled={busy}
+              searchable
+              options={[{ value: '', label: zh ? '选择团队主机' : 'Select a team host' }, ...connections.map((entry) => ({ value: entry.id, label: [entry.name, entry.memberName, entry.address].join(' · ') }))]}
+              onChange={select}
+            />
           </label>
           {selected ? (
             <>
@@ -103,17 +107,26 @@ export function KnowledgeTeamMemberPanel({ client, zh }: { client: KnowledgeApiC
         libraries.length ? (
           <ul className="knowledge-team-list">
             {libraries.map((entry) => (
-              <li key={entry.id}>
-                <Button onClick={() => setOpened(entry)}>{entry.name}</Button>
-                <span>
-                  {teamRoleLabel(entry.role, zh)} · {entry.documentCount}
-                </span>
-                {entry.description ? <small>{entry.description}</small> : null}
+              <li key={entry.id} className="knowledge-team-library-row">
+                <Button unstyled className="knowledge-team-library-open" onClick={() => setOpened(entry)}>
+                  <BookOpenIcon size={18} aria-hidden="true" />
+                  <span>
+                    <strong>{entry.name}</strong>
+                    <small>
+                      {teamRoleLabel(entry.role, zh)} · {zh ? `${entry.documentCount} 份资料` : `${entry.documentCount} documents`}
+                    </small>
+                    {entry.description ? <small>{entry.description}</small> : null}
+                  </span>
+                  <CaretRightIcon size={15} aria-hidden="true" />
+                </Button>
               </li>
             ))}
           </ul>
         ) : (
-          <p role="status">{zh ? '主机尚未给你授权知识库。' : 'The host has not granted you access to a library yet.'}</p>
+          <div className="knowledge-team-empty" role="status">
+            <BookOpenIcon size={24} aria-hidden="true" />
+            <p>{zh ? '主机尚未给你授权知识库。' : 'The host has not granted you access to a library yet.'}</p>
+          </div>
         )
       ) : null}
       {error ? (

@@ -1,11 +1,23 @@
 import { workflowRunnableNodes } from './workflowGraphEngine.js';
 import { createHash } from 'node:crypto';
 import { WorkflowPrimitiveRuntime } from './workflowPrimitiveRuntime.js';
-import { usesWorkflowPrimitives, workflowSubflowNodes, workflowValueIssue, type WorkflowToolReference, type WorkflowValue } from '@astra/shared';
+import {
+  usesWorkflowPrimitives,
+  workflowSubflowNodes,
+  workflowValueIssue,
+  compileDigitalDispatchPlan,
+  parseDigitalDispatchDraft,
+  digitalDispatchTaskFacts,
+  employeeConfigurationKeys,
+  type DigitalDispatchDraft,
+  type WorkflowToolReference,
+  type WorkflowValue,
+} from '@astra/shared';
 import { getGitRepositoryContext, getGitWorktreeClean, getTaskWorkspaceReview, prepareWorkflowCandidate } from '@astra/git-core';
 import {
   digitalTeamExecutionDefinition,
   digitalTeamWorkflowSchemaGeneration,
+  digitalDispatchAcceptanceNodeId,
   missingDigitalTeamVerificationCommands,
   validateDigitalTeamStructuredPlan,
   validateDigitalTeamProjectWorkflowStatuses,
@@ -246,9 +258,203 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     return this.getRunProjection(run.id);
   }
 
+  /** 同项目真实可用的子团队目录，模型和确认都不能读取未授权的其他项目模板。 */
+  dispatchCatalog(projectId: string) {
+    this.requireProject(projectId);
+    return this.options.templates.listDispatchCatalog(projectId);
+  }
+
+  /** 只编译业务草案，绝不接纳模型或客户端提供的可执行图。 */
+  private compileDispatch(projectId: string, value: unknown) {
+    try {
+      const draft = parseDigitalDispatchDraft(value);
+      if (draft.projectId !== projectId) throw new Error('目标草案与当前项目不一致。');
+      return { draft, definition: compileDigitalDispatchPlan(draft, this.dispatchCatalog(projectId)) };
+    } catch (error) {
+      throw routeError('ASTRA_DIGITAL_DISPATCH_PLAN_INVALID', error instanceof Error ? error.message : '老板目标草案无效。', 409);
+    }
+  }
+
+  /** 用户确认后，仅在已有工作管理事务内创建父任务和对应冻结父模板。 */
+  confirmDispatch(projectId: string, value: unknown, context: DigitalTeamCommandContext) {
+    requireHumanActor(context);
+    if (this.options.readOnlyValidation) throw routeError('ASTRA_DIGITAL_DISPATCH_READ_ONLY', '只读环境不能确认老板目标。', 409);
+    const { draft, definition } = this.compileDispatch(projectId, value);
+    const taskId = stableIdentity('task', `${context.operationIdentity}\0digital-dispatch`);
+    const templateId = stableIdentity('digital_team_template', `${context.operationIdentity}\0digital-dispatch`);
+    const title = Array.from(draft.goal.replace(/\s+/gu, ' ')).slice(0, 120).join('').trim();
+    const description = `${draft.goal}\n\n验收标准：\n${draft.acceptance}`;
+    this.options.taskCreation.create(
+      {
+        projectId,
+        title,
+        description,
+        taskType: 'requirement',
+        sourceContext: { type: 'digital_dispatch', digitalDispatch: { draft, templateId, templateRevision: 1 } },
+        allowCodeChanges: false,
+        allowTests: false,
+        allowGitCommit: false,
+      },
+      taskId,
+      { ...context, taskOrigin: 'digital_team_workflow' },
+    );
+    const template = this.options.templates.createDispatchTemplate({ id: templateId, name: `目标 · ${title}`, description: '已确认的老板目标，按子团队冻结修订执行。', definition }, projectId, taskId, draft);
+    const task = this.options.tasks.getById(taskId);
+    if (!task || task.projectId !== projectId || !template.ready) throw routeError('ASTRA_DIGITAL_DISPATCH_CONFIRM_FAILED', '老板目标与父模板未能完整接纳。', 409);
+    return { projectId, taskId, taskUpdatedAt: task.updatedAt, templateId: template.id, templateRevision: template.revision, title: task.title, description: task.description };
+  }
+
+  dispatchTriageCandidates(projectId: string) {
+    this.requireProject(projectId);
+    return this.options.templates.listDispatchTriageCandidates(projectId);
+  }
+
+  appendDispatch(projectId: string, input: { taskId: string; expectedTaskUpdatedAt: string; text: string }, context: DigitalTeamCommandContext) {
+    requireHumanActor(context);
+    this.requireProject(projectId);
+    if (this.options.readOnlyValidation) throw routeError('ASTRA_DIGITAL_DISPATCH_READ_ONLY', '只读环境不能补充老板目标。', 409);
+    if (!context.actor.id) throw routeError('ASTRA_DIGITAL_DISPATCH_ACTOR_INVALID', '补充要求必须保留真实人工身份。', 400);
+    return this.options.templates.appendDispatchSupplement(projectId, input, stableIdentity('dispatch_supplement', context.operationIdentity), context.actor.id);
+  }
+
+  /** 只枚举正式绑定及其真实任务/运行，不从名称或模拟状态推断。 */
+  listDispatches(projectId: string) {
+    this.requireProject(projectId);
+    return {
+      items: this.options.templates.listDispatchBindings(projectId).flatMap((binding) => {
+        const task = this.options.tasks.getById(binding.taskId);
+        if (!task || task.projectId !== projectId) return [];
+        const runs = this.options.runs.listByTask(task.id).filter((run) => run.templateId === binding.templateId);
+        return [
+          {
+            ...binding,
+            title: task.title,
+            description: task.description,
+            taskUpdatedAt: task.updatedAt,
+            taskStatus: task.status,
+            supplements: this.options.templates.listDispatchSupplements(task.id),
+            runs,
+            projection: this.dispatchProgress(binding.draft, runs[0]),
+          },
+        ];
+      }),
+    };
+  }
+
+  /** 只把当前有效人审尝试算作待确认，普通依赖、子流程等待和定时等待都不是人审。 */
+  private dispatchHumanWait(run: DigitalTeamWorkflowRunRecord, attempt: DigitalTeamNodeAttemptRecord): boolean {
+    if (attempt.status === 'awaiting_approval') return true;
+    if (attempt.status !== 'waiting' || !attempt.execution?.wait) return false;
+    if (attempt.execution.wait.kind === 'tool_approval') return true;
+    const node = digitalTeamExecutionDefinition(run).nodes.find((item) => item.id === attempt.nodeId);
+    return node?.type === 'await' && node.data.mode === 'human';
+  }
+
+  private dispatchChild(run: DigitalTeamWorkflowRunRecord, attempt: DigitalTeamNodeAttemptRecord): DigitalTeamWorkflowRunRecord | undefined {
+    if (!attempt.execution?.childRunId) return undefined;
+    const child = this.options.runs.getById(attempt.execution.childRunId);
+    return child?.projectId === run.projectId && child.runtimeState.graph?.parentRunId === run.id && child.runtimeState.graph.parentAttemptId === attempt.id ? child : undefined;
+  }
+
+  /** 子团队状态来自最新实际运行与当前尝试，不把 Provider 消息或已失效的历史尝试算作完成。 */
+  private dispatchRunState(run: DigitalTeamWorkflowRunRecord, depth = 0): 'running' | 'paused' | 'blocked' | 'waiting_confirmation' | 'completed' | 'cancelled' {
+    if (run.status === 'completed' || run.status === 'cancelled') return run.status;
+    if (run.status === 'failed' || run.status === 'outcome_unknown' || run.error) return 'blocked';
+    const attempts = this.currentAttempts(run);
+    const children =
+      depth < 4
+        ? attempts.flatMap((attempt) => {
+            const child = this.dispatchChild(run, attempt);
+            return child ? [this.dispatchRunState(child, depth + 1)] : [];
+          })
+        : [];
+    if (attempts.some((attempt) => ['failed', 'outcome_unknown', 'changes_requested'].includes(attempt.status)) || children.includes('blocked') || children.includes('cancelled')) return 'blocked';
+    if (run.controlState === 'paused') return 'paused';
+    if (attempts.some((attempt) => this.dispatchHumanWait(run, attempt)) || children.includes('waiting_confirmation')) return 'waiting_confirmation';
+    if (children.includes('paused')) return 'paused';
+    return 'running';
+  }
+
+  private dispatchProgress(draft: DigitalDispatchDraft, run: DigitalTeamWorkflowRunRecord | undefined) {
+    const work = draft.work.map((item) => {
+      const attempt = run ? this.options.attempts.getCurrentByNode(run.id, item.id) : undefined;
+      const child = run && attempt ? this.dispatchChild(run, attempt) : undefined;
+      let status: 'not_started' | 'running' | 'paused' | 'blocked' | 'waiting_confirmation' | 'completed' | 'cancelled' | 'skipped' = 'not_started';
+      if (attempt && run) {
+        if (attempt.status === 'succeeded') status = 'completed';
+        else if (attempt.status === 'failed' || attempt.status === 'outcome_unknown' || attempt.status === 'changes_requested') status = 'blocked';
+        else if (attempt.status === 'cancelled' || attempt.status === 'skipped') status = attempt.status;
+        else if (child) {
+          const childState = this.dispatchRunState(child);
+          // 子团队完成后仍需父节点接纳真实产物，不能提前标记分工完成。
+          status = childState === 'completed' ? 'running' : childState === 'cancelled' ? 'blocked' : childState;
+        } else if (attempt.execution?.childRunId) status = 'blocked';
+        else if (this.dispatchHumanWait(run, attempt)) status = 'waiting_confirmation';
+        else if (run.controlState === 'paused') status = 'paused';
+        else status = 'running';
+      }
+      return { id: item.id, status, runId: child?.id ?? null, taskId: child?.taskId ?? null };
+    });
+    const currentAcceptance = run ? this.options.attempts.getCurrentByNode(run.id, digitalDispatchAcceptanceNodeId) : undefined;
+    const approval =
+      run && currentAcceptance && this.dispatchHumanWait(run, currentAcceptance) && run.controlState === 'running'
+        ? {
+            nodeId: currentAcceptance.nodeId,
+            attempt: currentAcceptance.attempt,
+            expectedRevision: run.revision,
+            waitId: currentAcceptance.execution?.wait?.id,
+            inputSha256: currentAcceptance.inputSha256,
+          }
+        : null;
+    return {
+      status: run ? this.dispatchRunState(run) : 'ready',
+      runId: run?.id ?? null,
+      work,
+      approval,
+      counts: {
+        completed: work.filter((item) => item.status === 'completed').length,
+        blocked: work.filter((item) => item.status === 'blocked').length,
+        waitingConfirmation: work.filter((item) => item.status === 'waiting_confirmation').length,
+        total: work.length,
+      },
+    };
+  }
+
+  /** 目标模板只能从绑定的未开始父任务由人工明确开启，冻结后不允许范围扩大或混用身份。 */
+  private checkDispatchStart(projectId: string, input: DigitalTeamRunCreateInput) {
+    const binding = this.options.templates.getDispatchBinding(input.templateId);
+    const taskTemplateId = input.taskId ? this.options.templates.getDispatchForTask(input.taskId) : undefined;
+    if (!binding && !taskTemplateId) return undefined;
+    if (
+      !binding ||
+      taskTemplateId !== input.templateId ||
+      binding.projectId !== projectId ||
+      !binding.taskId ||
+      binding.taskId !== input.taskId ||
+      input.permissionMode !== 'read-only' ||
+      input.grantTaskCodeAuthority === true ||
+      input.entryNodeId ||
+      input.inputDeliverableIds?.length
+    )
+      throw routeError('ASTRA_DIGITAL_DISPATCH_SCOPE', '老板目标必须从绑定的父任务按已确认的只读流程启动。', 409);
+    // prepare 与 Core create 都走这里，连异步预检期间被归档的项目/父任务也不能新启动。
+    this.options.templates.assertDispatchProjectAvailable(projectId);
+    const task = this.options.tasks.getById(binding.taskId, { includeArchived: false });
+    if (!task) throw routeError('ASTRA_DIGITAL_DISPATCH_TASK_NOT_FOUND', '目标已归档或已删除，请先恢复目标后再启动。', 404);
+    if (task.projectId !== projectId || input.expectedTaskUpdatedAt !== task.updatedAt || task.allowCodeChanges || task.allowTests || task.allowGitCommit)
+      throw routeError('ASTRA_DIGITAL_DISPATCH_SCOPE', '目标已变化或权限超出一期范围，请重新读取并核对。', 409);
+    if (this.options.runs.listByTask(task.id).length) throw routeError('ASTRA_DIGITAL_DISPATCH_ALREADY_STARTED', '该目标已有正式运行，请查看原运行及返工入口。', 409);
+    const verified = this.compileDispatch(projectId, binding.draft);
+    const template = this.options.templates.getById(input.templateId);
+    if (!template || template.revision !== input.templateRevision || stableJson(template.definition) !== stableJson(verified.definition))
+      throw routeError('ASTRA_DIGITAL_DISPATCH_PLAN_CHANGED', '已确认的目标或子团队修订发生变化，请重新确认目标。', 409);
+    return verified.draft;
+  }
+
   /** 全部任务指派先经过同一只读入口解析，配置错误不会静默降级。 */
   async prepareEmployeeAssignment(projectId: string, input: DigitalTeamEmployeeAssignmentInput): Promise<PreparedDigitalTeamRun | null> {
     this.requireProject(projectId);
+    if (this.options.templates.getDispatchForTask(input.taskId)) throw routeError('ASTRA_DIGITAL_DISPATCH_SCOPE', '请在老板目标入口启动或查看已绑定的团队流程。', 409);
     const task = this.options.tasks.getById(input.taskId);
     if (!task || task.projectId !== projectId || this.options.isTaskTerminal(task)) throw routeError('ASTRA_DIGITAL_TEAM_TASK_NOT_AVAILABLE', '任务不存在、已结束或不属于当前项目。');
     if (input.expectedTaskUpdatedAt && task.updatedAt !== input.expectedTaskUpdatedAt) throw routeError('ASTRA_DIGITAL_TEAM_TASK_CONFLICT', '任务已变化，请重新读取后指派。');
@@ -360,6 +566,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
   saveTemplate(input: DigitalTeamTemplateSaveInput, operationIdentity: string): unknown {
     const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : stableIdentity('digital_team_template', operationIdentity);
     const existing = this.options.templates.getById(id);
+    if (existing && this.options.templates.getDispatchBinding(id)) throw routeError('ASTRA_DIGITAL_DISPATCH_FROZEN', '老板目标的已确认流程不可直接编辑。', 409);
     if (existing && input.expectedRevision !== existing.revision) throw routeError('ASTRA_DIGITAL_TEAM_TEMPLATE_CONFLICT', '模板作用域或修订已变化，请重新读取。');
     if (!existing && (typeof input.name !== 'string' || typeof input.description !== 'string' || !isRecord(input.definition))) throw routeError('ASTRA_DIGITAL_TEAM_TEMPLATE_INVALID', '模板名称、说明和画布定义不能为空。', 400);
     /** 团队保存使用全局任务状态目录，不在配置阶段建立项目员工实例。 */
@@ -416,6 +623,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
 
   /** 删除统一团队模板，历史运行继续读取自己的快照。 */
   deleteTemplate(templateId: string, expectedRevision: number): unknown {
+    if (this.options.templates.getDispatchBinding(templateId)) throw routeError('ASTRA_DIGITAL_DISPATCH_FROZEN', '老板目标的已确认流程不可直接删除。', 409);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw routeError('ASTRA_DIGITAL_TEAM_REVISION_INVALID', '模板修订无效。', 400);
     const template = this.options.templates.getById(templateId);
     if (!template) throw routeError('ASTRA_DIGITAL_TEAM_TEMPLATE_NOT_FOUND', '数字团队流程模板不存在。', 404);
@@ -471,6 +679,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
 
   /** 创建运行前只读核对模板修订和每个登记仓库 HEAD。 */
   async prepareRun(projectId: string, input: DigitalTeamRunCreateInput): Promise<PreparedDigitalTeamRun> {
+    this.checkDispatchStart(projectId, input);
     return this.prepareRunSnapshot(projectId, input, [], { nodes: 0 });
   }
 
@@ -480,6 +689,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     const project = this.requireProject(projectId);
     if (!Number.isSafeInteger(input.templateRevision) || input.templateRevision < 1) throw routeError('ASTRA_DIGITAL_TEAM_REVISION_INVALID', '模板修订无效。', 400);
     const template = this.options.templates.getById(requiredText(input.templateId, '请选择流程模板。', 512));
+    if (ancestors.length && this.options.templates.getDispatchBinding(input.templateId)) throw routeError('ASTRA_DIGITAL_DISPATCH_SCOPE', '老板目标父模板不能被其他流程调用。', 409);
     if (!template || (template.projectId !== null && template.projectId !== project.id) || template.revision !== input.templateRevision || !template.ready) {
       throw routeError('ASTRA_DIGITAL_TEAM_TEMPLATE_CONFLICT', '流程模板不存在、尚未通过校验或已被修改。');
     }
@@ -526,8 +736,14 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     );
     const nestedNodes = workflowSubflowNodes(subflows);
     /** 异步预检后再核对员工，避免预检期间修改默认值产生混合快照。 */
+    const dispatchGraph = Boolean(this.options.templates.getDispatchBinding(ancestors[0] ?? template.id));
     const employeeConfigurations = Object.fromEntries(
-      execution.nodes.filter((node) => node.type === 'employee').map((node) => [node.data.employeeId, stableJson(this.options.employees.previewProjectEmployee(projectId, node.data.employeeId))]),
+      execution.nodes
+        .filter((node) => node.type === 'employee')
+        .map((node) => {
+          const employee = this.options.employees.previewProjectEmployee(projectId, node.data.employeeId);
+          return [node.data.employeeId, dispatchGraph ? dispatchEmployeeFingerprint(employee) : stableJson(employee)];
+        }),
     );
     const executionSettings = Object.fromEntries(
       await Promise.all(
@@ -592,6 +808,8 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
 
   /** 在统一 Core 事务中创建任务并冻结运行；当前员工根节点由依赖调度直接启动。 */
   createRun(projectId: string, input: DigitalTeamRunCreateInput, context: DigitalTeamCommandContext, preparedValue: unknown): unknown {
+    const dispatch = this.checkDispatchStart(projectId, input);
+    if (dispatch) requireHumanActor(context);
     const prepared = preparedValue as PreparedDigitalTeamRun;
     const template = this.options.templates.getById(prepared.templateId);
     if (!template || (template.projectId !== null && template.projectId !== projectId) || template.revision !== prepared.templateRevision || template.revision !== input.templateRevision) {
@@ -627,6 +845,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
       taskFacts.allowGitCommit = true;
     }
     /** 自动缺陷登记继续引用原接纳命令，不伪造新的用户批准。 */
+    if (dispatch) Object.assign(taskFacts, digitalDispatchTaskFacts(dispatch));
     taskFacts.digitalTeamSourceCommandId = context.commandId;
     if (!existingTask)
       this.options.taskCreation.create(
@@ -644,7 +863,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
         { ...context, taskOrigin: 'digital_team_workflow' },
       );
     for (const [employeeId, configuration] of Object.entries(prepared.employeeConfigurations ?? {})) {
-      if (stableJson(this.options.employees.previewProjectEmployee(projectId, employeeId)) !== configuration) throw routeError('ASTRA_DIGITAL_TEAM_EMPLOYEE_CHANGED', '员工配置已变化，请重新预览后启动。');
+      if (employeeConfigurationChanged(this.options.employees.previewProjectEmployee(projectId, employeeId), configuration)) throw routeError('ASTRA_DIGITAL_TEAM_EMPLOYEE_CHANGED', '员工配置已变化，请重新预览后启动。');
     }
     const run = this.options.runs.create({
       id: runId,
@@ -708,6 +927,9 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     }
     const run = this.requireRun(runId, input.expectedRevision);
     const target = requireNode(run, input.nodeId);
+    if (this.options.templates.getDispatchForTask(run.taskId) && target.id === digitalDispatchAcceptanceNodeId) {
+      if (input.approved !== true || !isRecord(input.response) || input.response.approved !== true) throw routeError('ASTRA_DIGITAL_DISPATCH_ACCEPTANCE_REQUIRED', '老板目标总体验收需要明确一致的批准决定；不通过时保留待审或返工。', 409);
+    }
     if (target.type === 'await' || target.type === 'invoke') {
       this.primitiveRuntime.respond(runId, input, context);
       return this.getRunProjection(runId);
@@ -1141,6 +1363,20 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     this.options.runs.update(latestRun.id, { expectedRevision: latestRun.revision, status: 'completed', completedAt: this.options.now().toISOString(), error: null });
   }
 
+  /** 仅沿已登记的同项目父运行关系识别老板目标后代，避免普通流程被错误限制。 */
+  private isDispatchLineage(run: DigitalTeamWorkflowRunRecord): boolean {
+    let current: DigitalTeamWorkflowRunRecord | undefined = run;
+    const visited = new Set<string>();
+    while (current && !visited.has(current.id) && visited.size <= 4) {
+      if (this.options.templates.getDispatchForTask(current.taskId)) return true;
+      visited.add(current.id);
+      const parentId: string | undefined = current.runtimeState.graph?.parentRunId;
+      const parent: DigitalTeamWorkflowRunRecord | undefined = parentId ? this.options.runs.getById(parentId) : undefined;
+      current = parent?.projectId === run.projectId ? parent : undefined;
+    }
+    return false;
+  }
+
   /** 固定子流程引用，父子运行保留关联，并继承父任务的权限上限。 */
   private async startChildWorkflow(parent: DigitalTeamWorkflowRunRecord, node: Extract<DigitalTeamNode, { type: 'invoke' }>, attempt: DigitalTeamNodeAttemptRecord): Promise<string> {
     if (node.data.capability.kind !== 'workflow') throw new Error('节点未引用子流程。');
@@ -1150,6 +1386,9 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     const depth = (parent.runtimeState.graph?.depth ?? 0) + 1;
     if (depth > 4) throw new Error('子流程嵌套不能超过四层。');
     const task = this.options.tasks.getById(parent.taskId)!;
+    const dispatch = this.isDispatchLineage(parent);
+    if (dispatch && (parent.runtimeState.permissionMode !== 'read-only' || task.allowCodeChanges || task.allowTests || task.allowGitCommit))
+      throw routeError('ASTRA_DIGITAL_DISPATCH_SCOPE', '老板目标的父任务权限已发生变化，禁止扩大子团队授权。', 409);
     const input: DigitalTeamRunCreateInput = {
       templateId: node.data.capability.templateId,
       templateRevision: node.data.capability.templateRevision,
@@ -1161,7 +1400,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     const frozen = parent.runtimeState.graph?.subflows?.[node.id];
     if (!frozen) throw routeError('ASTRA_WORKFLOW_FROZEN_CAPABILITY_MISSING', '父运行没有冻结此子流程，请重新创建运行。');
     for (const [employeeId, configuration] of Object.entries(frozen.employeeConfigurations ?? {}))
-      if (stableJson(this.options.employees.previewProjectEmployee(parent.projectId, employeeId)) !== configuration) throw routeError('ASTRA_DIGITAL_TEAM_EMPLOYEE_CHANGED', '子流程员工配置已变化，请核对后创建新运行。');
+      if (employeeConfigurationChanged(this.options.employees.previewProjectEmployee(parent.projectId, employeeId), configuration)) throw routeError('ASTRA_DIGITAL_TEAM_EMPLOYEE_CHANGED', '子流程员工配置已变化，请核对后创建新运行。');
     const context: DigitalTeamCommandContext = { commandId: operationIdentity, operationIdentity, actor: { kind: 'system', id: operationIdentity } };
     const taskId = stableIdentity('task', `${operationIdentity}\0digital-team`);
     const accept = (): void => {
@@ -1170,7 +1409,8 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
           projectId: parent.projectId,
           title: input.title,
           taskType: 'requirement',
-          description: input.description,
+          ...(dispatch ? { parentTaskId: parent.taskId } : {}),
+          description: dispatch && typeof attempt.execution!.input.description === 'string' ? attempt.execution!.input.description : input.description,
           sourceContext: { type: 'digital_team_workflow', digitalTeamRunId: runId, parentRunId: parent.id, parentAttemptId: attempt.id },
           allowCodeChanges: task.allowCodeChanges,
           allowTests: task.allowTests,
@@ -2442,6 +2682,27 @@ function stableIdentity(prefix: string, seed: string): string {
 }
 
 /** 稳定 JSON 用于幂等比较和摘要。 */
+/** 已冻结的老板子团队可能由前一子团队首次建立项目员工绑定；相同全局身份和真实配置不是变更。 */
+function dispatchEmployeeFingerprint(employee: DigitalEmployeeRecord | undefined): string {
+  return (
+    'dispatch-config-v1:' +
+    stableJson(
+      employee
+        ? {
+            globalEmployeeId: employee.globalEmployeeId ?? employee.id,
+            projectId: employee.projectId,
+            enabled: employee.enabled,
+            entrypointMigrationState: employee.entrypointMigrationState,
+            configuration: Object.fromEntries(employeeConfigurationKeys.map((key) => [key, employee[key] ?? null])),
+          }
+        : null,
+    )
+  );
+}
+function employeeConfigurationChanged(employee: DigitalEmployeeRecord | undefined, frozen: string): boolean {
+  return (frozen.startsWith('dispatch-config-v1:') ? dispatchEmployeeFingerprint(employee) : stableJson(employee)) !== frozen;
+}
+
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (isRecord(value))

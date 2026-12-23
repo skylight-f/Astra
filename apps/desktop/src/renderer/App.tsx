@@ -124,7 +124,8 @@ function routeFromHash(hash: string | undefined): MainNavTarget {
   if (!target) return 'conversations';
   if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations') return 'conversations';
   if (target === 'git-diff' || target === 'projects' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
-  if (target === 'skills') return 'skills';
+  if (target === 'skills' || target.split('?', 1)[0] === 'skills/plugin-settings') return 'skills';
+  if (target === 'digital-collaboration') return 'digital-collaboration';
   if (target === 'digital-employees') return 'digital-employees';
   if (target === 'digital-teams') return 'digital-teams';
   if (target === 'automations') return 'automations';

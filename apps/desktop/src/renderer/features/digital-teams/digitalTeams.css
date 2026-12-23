@@ -21,7 +21,7 @@
   overflow-wrap: anywhere;
 }
 
-.macos-ai-app.digital-teams-dedicated-shell .workspace.ai-workspace {
+.macos-ai-app.digital-teams-dedicated-shell .workspace.ai-workspace:not(:has(.collaboration-shell)) {
   min-inline-size: 0;
   overflow: hidden;
   padding: 8px;
@@ -845,7 +845,7 @@
 
 /* 更窄窗口允许纵向重排，所有操作仍可到达。 */
 @media (max-width: 840px) {
-  .macos-ai-app.digital-teams-dedicated-shell .workspace.ai-workspace {
+  .macos-ai-app.digital-teams-dedicated-shell .workspace.ai-workspace:not(:has(.collaboration-shell)) {
     overflow: auto;
   }
 
@@ -1104,4 +1104,309 @@
 .digital-team-node.is-selected .react-flow__handle,
 .digital-team-node .react-flow__handle.connecting {
   opacity: 1;
+}
+
+/* 协作入口使用与计划、消息同一个工作区表面；旧独立入口保留自己的外侧间距。 */
+.collaboration-body > .digital-team-workspace {
+  --team-surface: var(--astra-product-canvas);
+  --team-line: var(--astra-product-line-soft);
+  --team-hover: var(--astra-interaction-hover);
+  --team-selected: var(--astra-source-list-selected, var(--astra-product-accent-soft));
+  container: collaboration-team / inline-size;
+  inline-size: 100%;
+  min-block-size: 0;
+  padding: 24px clamp(20px, 2.4vw, 32px) 20px;
+  background: var(--team-surface);
+}
+
+.collaboration-body .digital-team-header {
+  align-items: center;
+  gap: 8px 16px;
+  min-block-size: 0;
+  padding: 0 0 10px;
+  border-color: var(--team-line);
+  background: var(--team-surface);
+}
+
+.collaboration-body .digital-team-header h1 {
+  margin: 0;
+  font-size: var(--astra-text-title-1);
+  font-weight: 680;
+  line-height: 1.35;
+}
+
+.collaboration-body .digital-team-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--astra-space-8) var(--astra-space-16);
+}
+
+.collaboration-body .digital-team-header-actions {
+  flex: 1 1 min(420px, 100%);
+  gap: 6px;
+}
+
+.collaboration-body :is(.digital-team-template-browser, .digital-team-template-toolbar, .digital-team-run-toolbar, .digital-team-validation, .digital-team-message) {
+  padding-inline: 12px;
+  border-color: var(--team-line);
+  background: var(--team-surface);
+}
+
+.collaboration-body :is(.digital-team-template-browser, .digital-team-template-toolbar) {
+  padding-block: 8px;
+  gap: 8px;
+}
+
+.collaboration-body :is(.digital-team-run-list, .digital-team-inspector) {
+  border-color: var(--team-line);
+  background: var(--team-surface);
+}
+
+.collaboration-body :is(.digital-team-run-list, .digital-team-inspector-content, .digital-team-inspector-empty) {
+  padding: 12px;
+}
+
+.collaboration-body .digital-team-section-heading {
+  margin-block-end: 8px;
+}
+
+.collaboration-body .digital-team-run-list > button {
+  min-block-size: 44px;
+  margin-block-end: 3px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.collaboration-body .digital-team-run-list > button:hover {
+  background: var(--team-hover);
+}
+
+.collaboration-body .digital-team-run-list > button.is-active {
+  background: var(--team-selected);
+}
+
+.collaboration-body :is(.digital-team-run-toolbar, .digital-team-run-list > button) strong {
+  font-weight: 620;
+}
+
+.collaboration-body .digital-team-run-toolbar {
+  gap: 8px;
+  min-block-size: 44px;
+  padding-block: 8px;
+}
+
+.digital-team-run-toolbar > .digital-team-run-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-inline-start: auto;
+  min-inline-size: 0;
+}
+
+.digital-team-run-view-switch {
+  display: inline-flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--astra-product-panel-muted);
+}
+
+.digital-team-run-view-switch > button {
+  padding: 4px 8px;
+  min-block-size: 27px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--astra-product-muted);
+  font: inherit;
+  font-size: var(--astra-text-small);
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.digital-team-run-view-switch > button[aria-pressed='true'] {
+  color: var(--astra-product-text);
+  background: var(--astra-source-list-selected, var(--astra-product-accent-soft));
+}
+
+/* 真实运行默认按可核查步骤呈现，依赖、摘要和交付物保留在同一连续列表中。 */
+.digital-team-step-list {
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: auto;
+  padding: 6px 12px 12px;
+}
+
+.digital-team-step {
+  appearance: none;
+  box-sizing: border-box;
+  display: grid;
+  inline-size: 100%;
+  min-inline-size: 0;
+  gap: 5px;
+  padding: 10px 12px;
+  margin-block-end: 3px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--astra-product-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.digital-team-step:not(:last-child) {
+  border-block-end-color: var(--astra-product-line-soft);
+}
+
+.digital-team-step-heading,
+.digital-team-step-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-inline-size: 0;
+}
+
+.digital-team-step-heading strong {
+  min-inline-size: 0;
+  font-weight: 620;
+}
+
+.digital-team-step-meta {
+  justify-content: flex-start;
+}
+
+.digital-team-step small {
+  color: var(--astra-product-muted);
+  line-height: 1.5;
+  font-size: var(--astra-text-small);
+}
+
+.digital-team-step-summary {
+  color: var(--astra-product-text);
+  line-height: 1.5;
+  font-size: var(--astra-text-small);
+  white-space: pre-wrap;
+}
+
+.digital-team-step-status {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: var(--astra-product-muted);
+  background: var(--astra-product-panel-muted);
+  font-size: var(--astra-text-micro);
+  font-weight: 600;
+}
+
+.digital-team-step-status[data-status='succeeded'] {
+  color: var(--astra-status-success-text);
+  background: color-mix(in srgb, var(--astra-status-success-text) 10%, transparent);
+}
+
+.digital-team-step-status:is([data-status='failed'], [data-status='outcome_unknown']) {
+  color: var(--astra-status-danger-text);
+  background: color-mix(in srgb, var(--astra-status-danger-text) 10%, transparent);
+}
+
+.digital-team-step-status:is([data-status='waiting'], [data-status='awaiting_approval'], [data-status='changes_requested']) {
+  color: var(--astra-status-warning-text);
+  background: color-mix(in srgb, var(--astra-status-warning-text) 10%, transparent);
+}
+
+.digital-team-step-status:is([data-status='active'], [data-status='dispatching']) {
+  color: var(--astra-product-accent);
+  background: var(--astra-product-accent-soft);
+}
+
+.digital-team-step:hover {
+  background: var(--astra-interaction-hover);
+}
+
+.digital-team-step[aria-pressed='true'] {
+  border-color: var(--astra-product-line-soft);
+  background: var(--astra-source-list-selected, var(--astra-product-accent-soft));
+}
+
+.digital-team-step:focus-visible,
+.digital-team-run-view-switch > button:focus-visible {
+  outline: 2px solid var(--astra-accent);
+  outline-offset: -2px;
+}
+
+/* 检查器按内容段落展开，保留长证据、原会话和交付物入口，不再层层嵌套大卡片。 */
+.collaboration-body .digital-team-inspector-content {
+  gap: 10px;
+}
+
+.collaboration-body .digital-team-inspector-content > .digital-team-workflow-fields {
+  padding-block: 10px;
+  border-block-start: 1px solid var(--team-line);
+}
+
+.collaboration-body .digital-team-workflow-fields :is(h3, p, ul, pre) {
+  margin: 0;
+}
+
+.collaboration-body .digital-team-workflow-fields h3 {
+  font-size: var(--astra-text-body);
+  font-weight: 620;
+}
+
+.collaboration-body .digital-team-workflow-fields ul {
+  padding-inline-start: 18px;
+}
+
+.collaboration-body .digital-team-inspector-content dl {
+  border-radius: 7px;
+  border-color: var(--team-line);
+}
+
+.collaboration-body .digital-team-inspector-content dl > div {
+  background: var(--team-surface);
+  border-block-end: 1px solid var(--team-line);
+}
+
+.collaboration-body .digital-team-inspector-content dl > div:last-child {
+  border-block-end: 0;
+}
+
+/* 窄内容区按自己的真实可用宽度换行，而不依赖桌面整个窗口的宽度。 */
+@container collaboration-team (max-width: 840px) {
+  .collaboration-body .digital-team-header-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+
+  .collaboration-body .digital-team-template-browser {
+    flex-wrap: wrap;
+  }
+
+  .collaboration-body .digital-team-template-browser > .astra-select {
+    inline-size: min(100%, 360px);
+    flex: 1 1 220px;
+  }
+
+  .collaboration-body .digital-team-run-toolbar > .digital-team-run-toolbar-actions {
+    margin-inline-start: 0;
+  }
+}
+
+@media (max-width: 840px) {
+  .collaboration-body > .digital-team-workspace > .digital-team-editor-layout {
+    grid-template-rows: minmax(440px, 1fr);
+  }
+
+  .collaboration-body .digital-team-canvas-column {
+    min-block-size: 440px;
+  }
 }

@@ -1,5 +1,6 @@
+import '../digital-teams/digitalCollaboration.css';
 import { WorkspaceBrowserProvider, WorkspaceBrowserPanel } from './WorkspaceBrowser.js';
-import { WorkspaceHeaderProvider } from './WorkspaceHeaderTabs.js';
+import { WorkspaceHeaderProvider, WorkspaceHeaderTabs } from './WorkspaceHeaderTabs.js';
 import { SettingsTransferDialog } from '../../settings/SettingsTransferDialog.js';
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
 import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } from './ProjectLocationNotice.js';
@@ -95,6 +96,9 @@ import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 import type { WorkspaceOperations } from './useWorkspaceOperations.js';
 import type { TaskRecord } from '../tasks/taskContracts.js';
+import type { KnowledgeCitation, KnowledgeCitationRef } from '@astra/shared';
+import type { KnowledgeReferenceDestination } from '../knowledge/KnowledgeReferenceDialog.js';
+import { appendKnowledgeReferenceText, openKnowledgeReferenceEvent } from '../knowledge/knowledgeReferenceLink.js';
 
 /** 设置由独立窗口打开时，返回按钮关闭该窗口并回焦主窗口，而非在工作区内跳转。 */
 function isStandaloneSettingsWindow(): boolean {
@@ -106,6 +110,8 @@ const TaskPlanWorkspace = lazy(() => import('../../task/TaskPlanWorkspace.js').t
 const MessageAssistantWorkspace = lazy(() => import('../message-assistant/MessageAssistantWorkspace.js').then((module) => ({ default: module.MessageAssistantWorkspace })));
 const PersonalScheduleWorkspace = lazy(() => import('../schedule/PersonalScheduleWorkspace.js').then((module) => ({ default: module.PersonalScheduleWorkspace })));
 const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace.js').then((module) => ({ default: module.KnowledgeWorkspace })));
+const KnowledgeReferenceDialog = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceDialog })));
+const KnowledgeReferenceViewer = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceViewer })));
 const PlanTaskCreateModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanTaskCreateModal })));
 const PlanZentaoImportModal = lazy(() => import('../../task/PlanDialogs.js').then((module) => ({ default: module.PlanZentaoImportModal })));
 const LazyZentaoImportModal = lazy(() => import('../../task/ZentaoSyncModal.js').then((module) => ({ default: module.ZentaoImportModal })));
@@ -152,6 +158,7 @@ const CommandCenterPanel = lazy(() => import('../../CommandCenterPanel.js').then
 /** 通知、项目入口和交付记录共用同一项目命令弹窗。 */
 const ProjectCommandDialog = lazy(() => import('../../CommandCenterPanel.js').then((module) => ({ default: module.ProjectCommandDialog })));
 /** DigitalEmployeeTemplatesSettings 仅在对应页面打开时加载。 */
+const DigitalCollaborationWorkspace = lazy(() => import('../digital-teams/DigitalCollaborationWorkspace.js').then((module) => ({ default: module.DigitalCollaborationWorkspace })));
 const DigitalEmployeeTemplatesSettings = lazy(() => import('../digital-employees/DigitalEmployeeTemplatesSettings.js').then((module) => ({ default: module.DigitalEmployeeTemplatesSettings })));
 /** CodexConfigImportSettings 仅在对应页面打开时加载。 */
 const CodexConfigImportSettings = lazy(() => import('../../settings/CodexConfigImportSettings.js').then((module) => ({ default: module.CodexConfigImportSettings })));
@@ -174,6 +181,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [zentaoImportOpen, setZentaoImportOpen] = useState(false);
   const [planImport, setPlanImport] = useState<{ kind: 'items' | 'story'; projectId: string; tasks: TaskRecord[] } | null>(null);
   const { state, domainActions, operations } = input;
+  const [knowledgeSource, setKnowledgeSource] = useState<KnowledgeCitation>();
+  const [knowledgeReference, setKnowledgeReference] = useState<{ kind: 'open'; reference: KnowledgeCitationRef } | { kind: 'insert'; citation: KnowledgeCitation; destination: KnowledgeReferenceDestination }>();
+  useEffect(() => {
+    const open = (event: Event) => {
+      const reference = (event as CustomEvent<KnowledgeCitationRef | undefined>).detail;
+      if (reference) setKnowledgeReference({ kind: 'open', reference });
+    };
+    window.addEventListener(openKnowledgeReferenceEvent, open);
+    return () => window.removeEventListener(openKnowledgeReferenceEvent, open);
+  }, []);
   /** 设置分段之间切换时保留来源。直接启动设置时仍回到项目。 */
   const [settingsOrigin, setSettingsOrigin] = useState<typeof state.activeNavTarget>('projects');
   const pendingImport = useRef<typeof planImport>(null);
@@ -529,10 +546,12 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     refreshCodexConfigImport,
     refreshRuntimeSessions,
     rejectGenericRuntimeConfirmation,
+    openKnowledgeConversationDraft,
     renderNativeConversationWorkspace,
     renderTaskDetailPaneContent,
     digitalTeamEntrySelection,
     digitalTeamTask,
+    openDigitalCollaborationEntry,
     returnFromDigitalTeam,
     resetProjectSidebarWidth,
     resizeRuntimeSession,
@@ -1088,6 +1107,24 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   }, [nativeConversationGroups]);
 
   /** 搜索结果与计划页统一打开需求/任务详情抽屉，不再跳转项目任务列表。 */
+  async function appendKnowledgeReferenceToTask(projectId: string, taskId: string, markdown: string): Promise<void> {
+    const client = props.commandClient;
+    if (!client) throw new Error('任务服务尚未连接。');
+    const latest = await client.loadTask(taskId);
+    if (latest.id !== taskId || latest.projectId !== projectId || !latest.updatedAt || Reflect.get(latest, 'archived')) {
+      throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '目标任务已移动、归档或不可用，请重新选择。' : 'The task was moved, archived or is no longer available.');
+    }
+    if (typeof latest.note !== 'string') {
+      throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '没有读到完整的任务备注，未保存引用，请重试。' : 'The full task note could not be read. The reference was not saved; try again.');
+    }
+    const note = appendKnowledgeReferenceText(latest.note, markdown);
+    if (note !== latest.note) {
+      const updated = await client.updateTask(taskId, { note, expectedUpdatedAt: latest.updatedAt });
+      mergeTaskRecord({ ...updated, note });
+    }
+    void openTaskDetailPane(taskId);
+  }
+
   function openSearchedTask(taskId: string, projectId: string): void {
     /** 项目以现有排序目录为准，已删除的结果不再打开。 */
     const project = orderedProjects.find((candidate) => candidate.id === projectId);
@@ -1152,7 +1189,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 会话与停靠侧栏中的命令详情共用工作台弹窗。 */
   const workspace = (
     <main
-      className={`astra-shell ai-native-shell macos-ai-app${isMacOSPlatform() ? '' : ' astra-platform-windows'}${customWindowsTitleBar ? ' astra-windows-custom-titlebar' : ''} codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'settings' && isStandaloneSettingsWindow() ? ' settings-standalone-window' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${activeNavTarget === 'digital-teams' ? ' digital-teams-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''} project-navigation-rail-shell`}
+      className={`astra-shell ai-native-shell macos-ai-app${isMacOSPlatform() ? '' : ' astra-platform-windows'}${customWindowsTitleBar ? ' astra-windows-custom-titlebar' : ''} codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'settings' && isStandaloneSettingsWindow() ? ' settings-standalone-window' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${['digital-collaboration', 'digital-teams'].includes(activeNavTarget) ? ' digital-teams-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''} project-navigation-rail-shell`}
       data-theme={appShellSettings.appearance}
       data-language={appShellSettings.appLanguage}
       data-project-tools-visible="true"
@@ -1162,6 +1199,43 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       aria-label={uiCopy.shellAriaLabel}
       onPointerDown={handleWindowDragPointerDown}
     >
+      <MotionPresence>
+        {knowledgeReference ? (
+          <Suspense fallback={null}>
+            {knowledgeReference.kind === 'open' ? (
+              <KnowledgeReferenceViewer
+                key={JSON.stringify(knowledgeReference.reference)}
+                reference={knowledgeReference.reference}
+                client={props.commandClient?.knowledge}
+                zh={appShellSettings.appLanguage === 'zh-CN'}
+                onClose={() => setKnowledgeReference(undefined)}
+                onBrowse={(citation) => {
+                  setKnowledgeReference(undefined);
+                  setKnowledgeSource(citation);
+                  handleMainNavigate('knowledge');
+                }}
+              />
+            ) : props.commandClient?.knowledge ? (
+              <KnowledgeReferenceDialog
+                citation={knowledgeReference.citation}
+                destination={knowledgeReference.destination}
+                client={props.commandClient.knowledge}
+                zh={appShellSettings.appLanguage === 'zh-CN'}
+                projects={snapshot.projects.filter((project) => !isManagedWorkspaceId(project.id))}
+                initialProjectId={activeProjectId}
+                loadTasks={props.commandClient.loadTasks}
+                onConversation={openKnowledgeConversationDraft}
+                onNewTask={(projectId, markdown) => {
+                  openTaskCreateModal(null, { projectId, taskType: 'task', chooseProject: true });
+                  setTaskCreateForm((current) => ({ ...current, note: markdown, knowledgeReferenceTitle: knowledgeReference.citation.title }));
+                }}
+                onTask={appendKnowledgeReferenceToTask}
+                onClose={() => setKnowledgeReference(undefined)}
+              />
+            ) : null}
+          </Suspense>
+        ) : null}
+      </MotionPresence>
       {workspaceSearchMounted ? (
         <Suspense fallback={null}>
           <LazyWorkspaceSearch
@@ -1663,32 +1737,83 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   onOpenDirectory={props.onOpenLocalDirectory}
                 />
               ) : null}
-              {/* 全局员工管理直接复用原页面，项目员工绑定仍由项目设置承载。 */}
-              {activeNavTarget === 'digital-employees' ? <DigitalEmployeeTemplatesSettings client={props.commandClient ?? null} skillClient={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} /> : null}
-              {activeNavTarget === 'digital-teams' ? (
-                <Suspense fallback={null}>
-                  <toolPages.digitalTeams
-                    renderEmployeeCreator={(onFinish) => (
-                      <Suspense fallback={null}>
-                        <DigitalEmployeeTemplatesSettings client={props.commandClient ?? null} skillClient={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onFinishCreation={onFinish} />
-                      </Suspense>
-                    )}
-                    key={`${digitalTeamTask?.id ?? 'team'}:${digitalTeamEntrySelection?.kind ?? 'manage'}:${digitalTeamEntrySelection?.kind === 'template' ? digitalTeamEntrySelection.templateId : digitalTeamEntrySelection?.kind === 'run' ? digitalTeamEntrySelection.runId : ''}`}
-                    task={currentDigitalTeamTask}
-                    onCreateTask={openTaskCreateForTeam}
-                    initialSelection={digitalTeamEntrySelection}
-                    onBackToTask={currentDigitalTeamTask ? returnFromDigitalTeam : undefined}
-                    client={props.commandClient ?? null}
-                    projects={snapshot.projects}
-                    initialProjectId={activeProjectId}
-                    language={appShellSettings.appLanguage}
-                    onOpenConversation={async (projectId, conversationId) => {
-                      if (!props.nativeConversationClient) return;
-                      const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
-                      await selectNativeConversation(choice);
-                    }}
+              {activeNavTarget === 'digital-collaboration' || activeNavTarget === 'digital-employees' || activeNavTarget === 'digital-teams' ? (
+                <div className="collaboration-shell">
+                  <WorkspaceHeaderTabs
+                    menu={activeNavTarget}
+                    label={appShellSettings.appLanguage === 'zh-CN' ? '数字协作导航' : 'Collaboration navigation'}
+                    value={activeNavTarget}
+                    options={[
+                      { value: 'digital-collaboration', label: appShellSettings.appLanguage === 'zh-CN' ? '工作台' : 'Desk', icon: <WorkspaceIcon name="tasks" /> },
+                      { value: 'digital-employees', label: appShellSettings.appLanguage === 'zh-CN' ? '数字员工' : 'Employees', icon: <WorkspaceIcon name="employee" /> },
+                      { value: 'digital-teams', label: appShellSettings.appLanguage === 'zh-CN' ? '团队模板' : 'Team templates', icon: <WorkspaceIcon name="users" /> },
+                    ]}
+                    onChange={handleMainNavigate}
                   />
-                </Suspense>
+                  <div className="collaboration-body">
+                    {activeNavTarget === 'digital-collaboration' ? (
+                      <DigitalCollaborationWorkspace
+                        client={props.commandClient ?? null}
+                        projects={snapshot.projects.filter((project) => !isManagedWorkspaceId(project.id))}
+                        language={appShellSettings.appLanguage}
+                        onNavigate={handleMainNavigate}
+                        onOpenRun={(run, nodeId) => openDigitalCollaborationEntry({ kind: 'run', runId: run.id, projectId: run.projectId, nodeId })}
+                        onOpenTemplate={(templateId, projectId, task) => openDigitalCollaborationEntry({ kind: 'template', templateId, projectId }, task)}
+                      />
+                    ) : null}
+                    {/* 全局员工管理直接复用原页面，项目员工绑定仍由项目设置承载。 */}
+                    {activeNavTarget === 'digital-employees' ? (
+                      <DigitalEmployeeTemplatesSettings
+                        client={props.commandClient ?? null}
+                        skillClient={props.nativeConversationClient ?? null}
+                        language={appShellSettings.appLanguage}
+                        assignment={
+                          props.commandClient
+                            ? {
+                                client: props.commandClient,
+                                projects: snapshot.projects.filter((project) => !isManagedWorkspaceId(project.id)),
+                                initialProjectId: activeProjectId,
+                                onOpenTask: async (task) => {
+                                  const project = snapshot.projects.find((candidate) => candidate.id === task.projectId);
+                                  if (!project || isManagedWorkspaceId(project.id)) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '项目已不可用，请重新选择。' : 'The project is unavailable.');
+                                  const returnToProjectId = state.activeProjectIdRef.current ?? activeProjectId;
+                                  state.activeProjectIdRef.current = project.id;
+                                  state.setProjectDetail(project);
+                                  mergeTaskRecord(task);
+                                  await openTaskDetailPane(task.id, 'side_peek', { returnToProjectId });
+                                },
+                              }
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                    {activeNavTarget === 'digital-teams' ? (
+                      <Suspense fallback={null}>
+                        <toolPages.digitalTeams
+                          renderEmployeeCreator={(onFinish) => (
+                            <Suspense fallback={null}>
+                              <DigitalEmployeeTemplatesSettings client={props.commandClient ?? null} skillClient={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} onFinishCreation={onFinish} />
+                            </Suspense>
+                          )}
+                          key={`${digitalTeamTask?.id ?? 'team'}:${digitalTeamEntrySelection?.kind ?? 'manage'}:${digitalTeamEntrySelection?.kind === 'template' ? digitalTeamEntrySelection.templateId : digitalTeamEntrySelection?.kind === 'run' ? digitalTeamEntrySelection.runId : ''}`}
+                          task={currentDigitalTeamTask}
+                          onCreateTask={openTaskCreateForTeam}
+                          initialSelection={digitalTeamEntrySelection}
+                          onBackToTask={currentDigitalTeamTask ? returnFromDigitalTeam : undefined}
+                          client={props.commandClient ?? null}
+                          projects={snapshot.projects}
+                          initialProjectId={digitalTeamEntrySelection && 'projectId' in digitalTeamEntrySelection ? (digitalTeamEntrySelection.projectId ?? activeProjectId) : activeProjectId}
+                          language={appShellSettings.appLanguage}
+                          onOpenConversation={async (projectId, conversationId) => {
+                            if (!props.nativeConversationClient) return;
+                            const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
+                            await selectNativeConversation(choice);
+                          }}
+                        />
+                      </Suspense>
+                    ) : null}
+                  </div>
+                </div>
               ) : null}
               {/* 任务、会话和全局团队共用同一个任务创建入口。 */}
               <MotionPresence>
@@ -1723,6 +1848,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onLoadAttachmentPreview={props.onLoadTaskAttachmentPreview}
                       onOpenAttachment={props.onOpenTaskAttachment}
                       onRemoveAttachment={removeTaskCreateAttachment}
+                      onRemoveKnowledgeReference={() => setTaskCreateForm((current) => ({ ...current, note: undefined, knowledgeReferenceTitle: undefined }))}
+                      language={appShellSettings.appLanguage}
                       onClose={closeTaskCreateModal}
                       onSubmit={(event, pushAfterCreate) => submitTaskCreateModal(event, pushAfterCreate)}
                     />
@@ -1743,7 +1870,13 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               ) : null}
               {activeNavTarget === 'knowledge' ? (
                 <Suspense fallback={null}>
-                  <KnowledgeWorkspace client={props.commandClient?.knowledge} language={appShellSettings.appLanguage} />
+                  <KnowledgeWorkspace
+                    client={props.commandClient?.knowledge}
+                    language={appShellSettings.appLanguage}
+                    onReference={(citation, destination) => setKnowledgeReference({ kind: 'insert', citation, destination })}
+                    openReference={knowledgeSource}
+                    onOpenedReference={() => setKnowledgeSource(undefined)}
+                  />
                 </Suspense>
               ) : null}
               {activeNavTarget === 'messages' ? (
@@ -1827,7 +1960,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onOpenSource={async (url) => (await openThirdPartyTaskExternalInMain({ astra: globalThis.window.astra, url })).opened}
                       onOpen={openPlannedTask}
                       onContinue={continuePlannedTask}
-                      onDeleteTask={(taskId) => void deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
+                      onDeleteTask={(taskId) => deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
                       onUpdateContent={updateTaskContent}
                       onUpdateRelationship={domainActions.updateTaskRelationships}
                       conversationsByTask={planConversationsByTask}

@@ -1179,6 +1179,7 @@ export * from './employeeWorkPlanning.js';
 export * from './employeeIdentity.js';
 export * from './automationActions.js';
 export * from './digitalTeamWorkflow.js';
+export * from './digitalCollaborationPlan.js';
 export * from './conversationWorkspace.js';
 export { gitConflictPreservationInstructions } from './gitConflictGuidance.js';
 export type { GitEnvironmentScope, GitEnvironmentWorkspace, GitEnvironmentSummary, GitEnvironmentStatus } from './gitEnvironmentSummary.js';

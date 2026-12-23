@@ -16,6 +16,7 @@ import { MessageCheckIcon } from './SessionMessageIcons.js';
 import { MarkdownDocumentOutline } from './MarkdownDocumentOutline.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { Button } from '../ui/Button.js';
+import { openKnowledgeReferenceEvent, parseKnowledgeReferenceLink } from '../features/knowledge/knowledgeReferenceLink.js';
 
 export type ConversationMarkdownPhase = 'streaming' | 'final';
 
@@ -368,6 +369,20 @@ function SecureLinkNode(props: NodeComponentProps<MarkstreamNode>) {
   const label = typeof props.node.text === 'string' && props.node.text ? props.node.text : href;
   if (!runtime || !href) {
     return <span className="session-markdown-unavailable-resource">{label}</span>;
+  }
+  const citation = parseKnowledgeReferenceLink(href);
+  if (citation) {
+    return (
+      <a
+        href={href}
+        onClick={(event) => {
+          event.preventDefault();
+          event.currentTarget.ownerDocument.defaultView?.dispatchEvent(new CustomEvent(openKnowledgeReferenceEvent, { detail: citation }));
+        }}
+      >
+        {label}
+      </a>
+    );
   }
   const resource = matchingInlineResource(runtime.resources, label, href, 'link');
   if (resource) {

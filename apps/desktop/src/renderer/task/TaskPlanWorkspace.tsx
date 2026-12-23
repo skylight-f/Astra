@@ -98,7 +98,7 @@ interface TaskPlanWorkspaceProps {
   onOpen(task: TaskRecord): void;
   onContinue(task: TaskRecord): Promise<void>;
   /** 操作列的快捷删除；由工作台决定子任务处理策略并弹出确认。 */
-  onDeleteTask?(taskId: string): void | Promise<void>;
+  onDeleteTask?(taskId: string): Promise<boolean>;
   onUpdateContent(id: string, input: UpdateTaskRequest): Promise<TaskEditResult>;
   onUpdateRelationship(id: string, input: UpdateTaskRelationshipsRequest): Promise<TaskEditResult>;
   /** 每个需求/事项关联的会话，用于需求详情与作为执行片段继续。 */
@@ -169,7 +169,10 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     .map((project) => project.id)
     .sort()
     .join('\n');
-  const { tasks, loading, failed, reload } = usePlanTasks(projectIds, props.loadProjectTasks, props.knownTasks);
+  const { tasks, loading, failed, reload, removeConfirmedTask } = usePlanTasks(projectIds, props.loadProjectTasks, props.knownTasks);
+  async function deletePlanTask(task: TaskRecord): Promise<void> {
+    if (await props.onDeleteTask?.(task.id)) removeConfirmedTask(task);
+  }
   const items = useMemo(() => buildPlanItems(tasks), [tasks]);
   const byId = useMemo(() => new Map(items.map((item) => [item.task.id, item])), [items]);
   const showZentao = (personal || (sourceFilter !== 'local' && sourceFilter !== 'imported')) && Boolean(props.zentaoClient);
@@ -290,7 +293,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         busy: busyIds.has(task.id),
         onOpen: (trigger) => selectItem(item, trigger),
         onEdit: () => props.onOpen(task),
-        onDelete: props.onDeleteTask ? () => props.onDeleteTask?.(task.id) : undefined,
+        onDelete: props.onDeleteTask ? () => void deletePlanTask(task) : undefined,
         onSave: task.schedule ? (dates) => saveSchedule(item, dates) : undefined,
       });
     }
@@ -583,7 +586,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         dates: dateCell(item, item.schedule ? formatPlanRange(item.schedule, lang) : undefined),
         startDate: dateCell(item, item.schedule?.startDate),
         endDate: item.schedule ? dateCell(item, item.schedule.endDate) : '—',
-        actions: <TaskPlanRowActions title={item.task.title} language={lang} onEdit={() => props.onOpen(item.task)} onDelete={props.onDeleteTask ? () => props.onDeleteTask?.(item.task.id) : undefined} />,
+        actions: <TaskPlanRowActions title={item.task.title} language={lang} onEdit={() => props.onOpen(item.task)} onDelete={props.onDeleteTask ? () => void deletePlanTask(item.task) : undefined} />,
       });
     }
     for (const item of remoteRows.slice(0, remoteLimit)) {

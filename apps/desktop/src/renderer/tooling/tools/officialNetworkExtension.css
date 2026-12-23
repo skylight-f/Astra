@@ -1,0 +1,8 @@
+.official-network-settings-frame {
+  display: block;
+  inline-size: 100%;
+  block-size: clamp(430px, calc(100dvh - 245px), 820px);
+  min-inline-size: 0;
+  border: 0;
+  background: var(--astra-product-canvas);
+}

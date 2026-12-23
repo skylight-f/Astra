@@ -1,3 +1,4 @@
+import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
 import { gitToolDisabled, sourceToolDisabled } from '../git/officialWorkbench.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
@@ -222,6 +223,14 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   } = state;
   /** 工作区保留未提交的输入，以及切走后需要恢复的首发草稿。 */
   const [newConversationDrafts] = useState<NewConversationDraftStore>(() => ({ active: new Map(), failed: new Map() }));
+  function openKnowledgeConversationDraft(projectId: string, text: string): Promise<boolean> {
+    return domainActions.prepareNewConversationDraft(!projectId, {
+      projectId,
+      onPrepared: () => {
+        newConversationDrafts.pendingKnowledgeReference = { text };
+      },
+    });
+  }
   /** 新建会话与项目预读共用目录请求，回调保持稳定以免输入时反复触发加载。 */
   const loadNewConversationCapabilities = useCallback(
     (projectId: string, force = false) => {
@@ -360,8 +369,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     }
   }
 
-  async function deleteTaskWithRelationshipStrategy(taskId: string, input: DeleteTaskRequest): Promise<void> {
-    if (!props.onDeleteTask) return;
+  async function deleteTaskWithRelationshipStrategy(taskId: string, input: DeleteTaskRequest): Promise<boolean> {
+    if (!props.onDeleteTask) return false;
     setActionState('updating-task');
     try {
       const nextSnapshot = await props.onDeleteTask(taskId, input);
@@ -371,9 +380,11 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       setTaskDetailPaneTaskId(undefined);
       setTaskDetail(undefined);
       setActionState('idle');
+      return true;
     } catch (error) {
       recordLocalError('task-delete', error);
       setActionState('idle');
+      return false;
     }
   }
 
@@ -1497,7 +1508,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   } as CSSProperties;
   const workspaceDrawerPortalStyle = {
     // 会话抽屉避开活动栏与来源列表；其他模式只避开固定活动栏。
-    '--astra-drawer-sidebar-inline-size': `${activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'digital-employees' && activeNavTarget !== 'digital-teams' && activeNavTarget !== 'automations' && activeProjectSection === 'sessions' ? projectSidebarWidth + 49 : 49}px`,
+    '--astra-drawer-sidebar-inline-size': `${activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'digital-collaboration' && activeNavTarget !== 'digital-employees' && activeNavTarget !== 'digital-teams' && activeNavTarget !== 'automations' && activeProjectSection === 'sessions' ? projectSidebarWidth + 49 : 49}px`,
   } as CSSProperties;
   const projectDrawerVisualProps = projectPanel === 'config' ? ({ presentation: 'floating', backdrop: 'dimmed', size: 'wide' } as const) : ({ presentation: 'sheet', backdrop: 'dimmed', size: 'wide' } as const);
 
@@ -1953,9 +1964,25 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   return {
     digitalTeamEntrySelection,
     digitalTeamTask,
+    openDigitalCollaborationEntry: (selection: DigitalTeamEntrySelection, task?: TaskRecord) => {
+      requestWorkspaceLeave(() => {
+        setDigitalTeamTask(task);
+        setDigitalTeamEntrySelection(selection);
+        setActiveNavTarget('digital-teams');
+        window.history.replaceState(null, '', '#digital-teams');
+        workspaceScrollRef.current?.scrollTo({ top: 0 });
+      });
+    },
     returnFromDigitalTeam: () => {
       if (!digitalTeamTask) return;
+      const project = snapshot.projects.find((item) => item.id === digitalTeamTask.projectId);
+      if (project) {
+        activeProjectIdRef.current = project.id;
+        setProjectDetail(project);
+      }
       setActiveNavTarget('projects');
+      setActiveProjectSection('tasks');
+      window.history.replaceState(null, '', '#projects');
       setTaskDetail(digitalTeamTask);
       setDigitalTeamTask(undefined);
       setDigitalTeamEntrySelection(undefined);
@@ -2014,6 +2041,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     rejectGenericRuntimeConfirmation,
     rejectGitOperation,
     renderNativeConversationWorkspace,
+    openKnowledgeConversationDraft,
     renderTaskDetailPaneContent,
     repositoryPickerLabel,
     requestWorkspaceLeave,

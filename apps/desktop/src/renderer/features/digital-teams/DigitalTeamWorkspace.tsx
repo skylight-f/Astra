@@ -49,12 +49,15 @@ import { EmployeeExecutionSettings } from '../digital-employees/EmployeeExecutio
 import { TeamNodeExecutionPreview } from './TeamNodeExecutionPreview.js';
 import { templateDraft as employeeTemplateDraft } from '../digital-employees/digitalEmployeeUiSupport.js';
 import './digitalTeams.css';
+import './digitalCollaboration.css';
+import { TaskDeliverableReader } from '../digital-employees/TaskDeliverableReader.js';
+import type { TaskWorkDeliverableRecord } from '../digital-employees/digitalEmployeeContracts.js';
 
 /** 数字团队页面支持的两个真实数据视图。 */
 type DigitalTeamView = 'editor' | 'runs';
 
 /** 任务详情下拉进入数字团队时携带的明确目标。 */
-export type DigitalTeamEntrySelection = { kind: 'template'; templateId: string } | { kind: 'run'; runId: string } | { kind: 'manage' };
+export type DigitalTeamEntrySelection = { kind: 'template'; templateId: string; projectId?: string } | { kind: 'run'; runId: string; projectId?: string; nodeId?: string } | { kind: 'manage' };
 
 /** 页面编辑与本地恢复共用准确的草稿协议。 */
 type TemplateDraft = DigitalTeamTemplateDraft;
@@ -155,6 +158,7 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
   draftStateRef.current = { draft, dirty };
   /** 检查器选中的节点。 */
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [showRunCanvas, setShowRunCanvas] = useState(false);
   /** 已保存模板、项目或重开变化时重建画布以恢复持久视口。 */
   const [canvasGeneration, setCanvasGeneration] = useState(0);
   /** 当前运行图。 */
@@ -293,9 +297,13 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
         setRuns(visibleRuns);
         /** 明确入口优先；普通返回恢复最近编辑的团队。 */
         const desiredTemplateId = preferredTemplateId ?? currentDraft.draft.id ?? readDigitalTeamDraftSelection();
-        const nextTemplate = nextTemplates.find((template) => template.id === desiredTemplateId) ?? nextTemplates[0];
+        const nextTemplate = nextTemplates.find((template) => template.id === desiredTemplateId) ?? (preferredTemplateId ? undefined : nextTemplates[0]);
+        if (preferredTemplateId && !nextTemplate) {
+          setError(zh ? '选中的团队模板已不可用，请返回工作台重新选择。' : 'The selected team template is unavailable. Return to the desk and select another.');
+        }
         /** 保留开始编辑时的修订，服务端有并发修改时仍由保存门禁核对。 */
-        const restoredDraft = currentDraft.dirty && (!preferredTemplateId || preferredTemplateId === currentDraft.draft.id) ? currentDraft.draft : readDigitalTeamDraft(nextTemplate?.id ?? null);
+        const restoredDraft =
+          currentDraft.dirty && (!preferredTemplateId || preferredTemplateId === currentDraft.draft.id) && (!preferredTemplateId || Boolean(nextTemplate)) ? currentDraft.draft : readDigitalTeamDraft(nextTemplate?.id ?? null);
         /** 旧默认三人研发图直接补齐草稿职责，避免要求用户手动修正系统生成的只读配置。 */
         const loadedDraft = restoredDraft ?? (nextTemplate ? templateDraft(nextTemplate) : emptyTemplateDraft());
         /** 员工与完成角色都来自本次实际读取，不能沿用上一次刷新目录。 */
@@ -323,7 +331,17 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
         setSelectedRun((current) => (nextProjection && current?.run.id === nextProjection.run.id && current.run.revision > nextProjection.run.revision ? current : nextProjection));
         openingRunIdRef.current = null;
         setOpeningRunId(null);
-        setSelectedNodeId(null);
+        setSelectedNodeId(
+          entrySelection?.kind === 'run' && nextProjection?.run.id === entrySelection.runId
+            ? (entrySelection.nodeId ??
+                (nextProjection.run.status === 'awaiting_final_approval'
+                  ? digitalTeamExecutionDefinition(nextProjection.run).nodes.find((node) => node.type === 'human_confirmation' && node.data.purpose === 'final_acceptance')?.id
+                  : undefined) ??
+                getDigitalTeamRunBlocker(nextProjection)?.nodeId ??
+                nextProjection.currentAttempts.find((attempt) => ['awaiting_approval', 'waiting', 'active'].includes(attempt.status))?.nodeId ??
+                null)
+            : null,
+        );
       } catch (cause) {
         if (revision === loadRevisionRef.current) setError(userFacingErrorCause(cause));
       } finally {
@@ -829,6 +847,8 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
     ) : (
       <RunInspector
         run={selectedRunRecord}
+        client={props.client}
+        language={props.language}
         node={selectedRunNode}
         attempt={selectedAttempt}
         attempts={selectedRun?.currentAttempts ?? []}
@@ -865,7 +885,20 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
               {props.task.taskCode} · {props.task.title}
             </p>
           ) : null}
-          <h1 id="digital-team-title">{zh ? '数字团队' : 'Digital teams'}</h1>
+          <div className="digital-team-heading-row">
+            <h1 id="digital-team-title">{zh ? '数字团队' : 'Digital teams'}</h1>
+            <WorkspaceHeaderTabs<DigitalTeamView>
+              menu="digital-teams"
+              label={zh ? '数字团队视图' : 'Digital team view'}
+              value={view}
+              options={[
+                { value: 'editor', label: zh ? '团队流程' : 'Workflow' },
+                { value: 'runs', label: zh ? '执行记录' : 'Runs' },
+              ]}
+              onChange={setView}
+              inline
+            />
+          </div>
         </div>
         <div className="digital-team-header-actions">
           {props.onBackToTask ? (
@@ -873,16 +906,6 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
               返回任务
             </Button>
           ) : null}
-          <WorkspaceHeaderTabs<DigitalTeamView>
-            menu="digital-teams"
-            label={zh ? '数字团队视图' : 'Digital team view'}
-            value={view}
-            options={[
-              { value: 'editor', label: zh ? '团队流程' : 'Workflow' },
-              { value: 'runs', label: zh ? '执行记录' : 'Runs' },
-            ]}
-            onChange={setView}
-          />
           <AstraSelect
             ariaLabel={zh ? '任务运行项目' : 'Task project'}
             disabled={Boolean(props.task) || busy || loading}
@@ -1230,26 +1253,42 @@ export function DigitalTeamWorkspace(props: DigitalTeamWorkspaceProps) {
                   </span>
                 ) : null}
               </div>
-              {selectedRunRecord && !terminalRunStatuses.has(selectedRunRecord.status) ? (
-                <Button size="compact" busy={busy} disabled={Boolean(openingRunId)} onClick={() => controlRun()}>
-                  {selectedRunRecord.controlState === 'paused' ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-                  {selectedRunRecord.controlState === 'paused' ? (zh ? '继续' : 'Resume') : zh ? '暂停' : 'Pause'}
-                </Button>
+              {selectedRunRecord ? (
+                <div className="digital-team-run-toolbar-actions">
+                  <div className="digital-team-run-view-switch" role="group" aria-label={zh ? '运行展示方式' : 'Run presentation'}>
+                    <Button unstyled type="button" aria-pressed={!showRunCanvas} onClick={() => setShowRunCanvas(false)}>
+                      {zh ? '步骤列表' : 'Steps'}
+                    </Button>
+                    <Button unstyled type="button" aria-pressed={showRunCanvas} onClick={() => setShowRunCanvas(true)}>
+                      {zh ? '流程图' : 'Workflow map'}
+                    </Button>
+                  </div>
+                  {!terminalRunStatuses.has(selectedRunRecord.status) ? (
+                    <Button size="compact" busy={busy} disabled={Boolean(openingRunId)} onClick={() => controlRun()}>
+                      {selectedRunRecord.controlState === 'paused' ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+                      {selectedRunRecord.controlState === 'paused' ? (zh ? '继续' : 'Resume') : zh ? '暂停' : 'Pause'}
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
             {selectedRunRecord && runDefinition && (!openingRunId || selectedRun?.run.id === openingRunId) ? (
-              <WorkflowCanvas
-                key={selectedRunRecord.id}
-                definition={runDefinition}
-                employeeNames={runEmployeeNames}
-                selectedNodeId={selectedNodeId}
-                issues={[]}
-                runtimeStateByNodeId={runStateByNodeId}
-                readOnly
-                onChange={() => undefined}
-                onSelectNode={setSelectedNodeId}
-                onAdd={() => undefined}
-              />
+              showRunCanvas ? (
+                <WorkflowCanvas
+                  key={selectedRunRecord.id}
+                  definition={runDefinition}
+                  employeeNames={runEmployeeNames}
+                  selectedNodeId={selectedNodeId}
+                  issues={[]}
+                  runtimeStateByNodeId={runStateByNodeId}
+                  readOnly
+                  onChange={() => undefined}
+                  onSelectNode={setSelectedNodeId}
+                  onAdd={() => undefined}
+                />
+              ) : (
+                <DigitalTeamRunSteps definition={runDefinition} attempts={selectedRun?.currentAttempts ?? []} employeeNames={runEmployeeNames} selectedNodeId={selectedNodeId} zh={zh} onSelect={setSelectedNodeId} />
+              )
             ) : (
               <div className="digital-team-run-empty" role="status">
                 {openingRunId ? (
@@ -1738,6 +1777,8 @@ function ValidationPanel(props: { issues: Array<{ code: string; message: string;
 
 /** 运行检查器只显示 Core 投影，并提供当前人工动作。 */
 function RunInspector(props: {
+  client: DashboardClient | null;
+  language: 'zh-CN' | 'en-US';
   run: DigitalTeamWorkflowRunRecord | null;
   node: DigitalTeamNode | null;
   attempt: DigitalTeamNodeAttemptRecord | null;
@@ -1812,6 +1853,56 @@ function RunInspector(props: {
       ) : null}
       {props.node.type === 'human_confirmation' && props.node.data.purpose === 'plan_approval' ? <PlanApprovalEvidence run={props.run} /> : null}
       {props.node.type === 'human_confirmation' && props.node.data.purpose === 'final_acceptance' ? <FinalApprovalEvidence run={props.run} nodeId={props.node.id} attempts={props.attempts} /> : null}
+      {props.node.type === 'employee' ? (
+        <section className="digital-team-workflow-fields">
+          <h3>职责与验收</h3>
+          <p>{props.node.data.instructions}</p>
+          <ul>
+            {(props.node.data.acceptanceCriteria ?? []).map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
+          <p>预期交付：{(props.node.data.expectedDeliverables ?? []).join('、') || '—'}</p>
+        </section>
+      ) : null}
+      {props.attempt?.result || props.attempt?.deliverableId ? (
+        <section className="digital-team-workflow-fields">
+          <h3>实际成果与证据</h3>
+          {props.attempt.result ? (
+            <>
+              <p>{props.attempt.result.summary}</p>
+              <p>验证：{props.attempt.result.verification}</p>
+              {props.attempt.result.evidence.length ? (
+                <details>
+                  <summary>核对证据（{props.attempt.result.evidence.length}）</summary>
+                  <pre>{JSON.stringify(props.attempt.result.evidence, null, 2)}</pre>
+                </details>
+              ) : null}
+              {props.attempt.result.remainingIssues.length ? (
+                <ul>
+                  {props.attempt.result.remainingIssues.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+          {props.attempt.deliverableId ? (
+            <p>
+              交付物 {props.attempt.deliverableId} · v{props.attempt.deliverableVersion ?? '—'}
+            </p>
+          ) : null}
+          {props.client && props.attempt.deliverableId && props.attempt.deliverableVersion !== null ? (
+            <RunDeliverableButton key={props.attempt.id} client={props.client} taskId={props.run.taskId} attempt={props.attempt} language={props.language} />
+          ) : null}
+          {props.attempt.artifactRef ? (
+            <details>
+              <summary>受控产物引用</summary>
+              <pre>{JSON.stringify(props.attempt.artifactRef, null, 2)}</pre>
+            </details>
+          ) : null}
+        </section>
+      ) : null}
       {props.attempt?.execution ? (
         <section className="digital-team-workflow-fields">
           <h3>输入与输出</h3>
@@ -1837,6 +1928,43 @@ function RunInspector(props: {
       ) : null}
       {reworkAvailable ? <Button onClick={props.onRework}>从此节点返工</Button> : null}
     </div>
+  );
+}
+
+/** 仅通过现有成果阅读器读取准确任务与尝试冻结的成果版本。 */
+function RunDeliverableButton({ client, taskId, attempt, language }: { client: DashboardClient; taskId: string; attempt: DigitalTeamNodeAttemptRecord; language: 'zh-CN' | 'en-US' }) {
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [selection, setSelection] = useState<{ deliverable: TaskWorkDeliverableRecord; revisions: TaskWorkDeliverableRecord[] } | null>(null);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const open = async () => {
+    setReading(true);
+    setError(null);
+    try {
+      const projection = await client.loadTaskWorkManagement(taskId);
+      const deliverable = projection.deliverables.find((record) => record.id === attempt.deliverableId && record.version === attempt.deliverableVersion && (!attempt.workItemId || attempt.workItemId === record.workItemId));
+      if (!deliverable) throw new Error(language === 'zh-CN' ? '未找到本次尝试冻结的成果版本。' : 'The frozen deliverable revision was not found.');
+      if (active.current) setSelection({ deliverable, revisions: projection.deliverables });
+    } catch (cause) {
+      if (active.current) setError(cause);
+    } finally {
+      if (active.current) setReading(false);
+    }
+  };
+  return (
+    <>
+      <Button size="compact" busy={reading} onClick={() => void open()}>
+        {language === 'zh-CN' ? '阅读冻结成果' : 'Read frozen deliverable'}
+      </Button>
+      {error ? <VisibleApplicationError error={error} /> : null}
+      {selection ? <TaskDeliverableReader taskId={taskId} deliverable={selection.deliverable} revisions={selection.revisions} client={client} language={language} onClose={() => setSelection(null)} /> : null}
+    </>
   );
 }
 
@@ -2061,7 +2189,7 @@ function attemptErrorMessage(attempt: DigitalTeamNodeAttemptRecord | null): stri
 }
 
 /** 每个节点只展示 attempt 最大的当前结果，旧尝试仍由 Core 保留。 */
-function latestAttempt(attempts: DigitalTeamNodeAttemptRecord[], nodeId: string): DigitalTeamNodeAttemptRecord | null {
+function latestAttempt(attempts: readonly DigitalTeamNodeAttemptRecord[], nodeId: string): DigitalTeamNodeAttemptRecord | null {
   let result: DigitalTeamNodeAttemptRecord | null = null;
   for (const attempt of attempts) if (attempt.nodeId === nodeId && (!result || attempt.attempt > result.attempt)) result = attempt;
   return result;
@@ -2106,6 +2234,53 @@ function decisionDescription(kind: RunDecision['kind'], zh: boolean, node: Digit
     return zh ? '验收绑定当前上游成果，并允许依赖它的工作继续；不会执行推送或发布。' : 'Acceptance completes this workflow run only; it does not push, merge the target branch, or release.';
   }
   return zh ? '决定会绑定当前节点尝试和运行修订，重复或迟到提交不会推进其他尝试。' : 'The decision is bound to the current node attempt and run revision.';
+}
+
+/** 步骤列表展示冻结节点及当前真实尝试，不按显示顺序推断实际调度顺序。 */
+function DigitalTeamRunSteps(props: {
+  definition: DigitalTeamWorkflowDefinition;
+  attempts: readonly DigitalTeamNodeAttemptRecord[];
+  employeeNames: ReadonlyMap<string, string>;
+  selectedNodeId: string | null;
+  zh: boolean;
+  onSelect(nodeId: string): void;
+}) {
+  const { definition, attempts, employeeNames, selectedNodeId, zh, onSelect } = props;
+  return (
+    <div className="digital-team-step-list" role="group" aria-label={zh ? '执行步骤' : 'Execution steps'}>
+      {definition.nodes.map((node) => {
+        const attempt = latestAttempt(attempts, node.id);
+        const predecessors = definition.edges.filter((edge) => edge.target === node.id).map((edge) => definition.nodes.find((item) => item.id === edge.source)?.data.title ?? edge.source);
+        return (
+          <button className="digital-team-step" type="button" key={node.id} aria-pressed={selectedNodeId === node.id} onClick={() => onSelect(node.id)}>
+            <span className="digital-team-step-heading">
+              <strong>{node.data.title}</strong>
+              <span className="digital-team-step-status" data-status={attempt?.status ?? 'not_prepared'}>
+                {attempt ? digitalTeamAttemptStatusLabel(attempt.status) : zh ? '尚未准备' : 'Not prepared'}
+              </span>
+            </span>
+            {node.type === 'employee' || predecessors.length ? (
+              <span className="digital-team-step-meta">
+                {node.type === 'employee' ? <small>{employeeNames.get(node.data.employeeId) ?? node.data.employeeId}</small> : null}
+                {predecessors.length ? (
+                  <small>
+                    {zh ? '依赖：' : 'Depends on: '}
+                    {predecessors.join(' · ')}
+                  </small>
+                ) : null}
+              </span>
+            ) : null}
+            {attempt?.result?.summary ? <span className="digital-team-step-summary">{attempt.result.summary}</span> : null}
+            {attempt?.deliverableId ? (
+              <small className="digital-team-step-deliverable">
+                {zh ? '已记录交付物' : 'Deliverable recorded'} · v{attempt.deliverableVersion ?? '—'}
+              </small>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /** 人工决定提交按钮文案。 */

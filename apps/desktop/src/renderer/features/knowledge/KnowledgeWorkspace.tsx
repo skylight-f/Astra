@@ -1,6 +1,17 @@
 import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
-import type { KnowledgeAnswer, KnowledgeDirectoryProgress, KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, KnowledgeLibrary, KnowledgeMatch, KnowledgeModelOption, KnowledgeSearchMode } from '@astra/shared';
-import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import type {
+  KnowledgeAnswer,
+  KnowledgeCitation,
+  KnowledgeCitationRef,
+  KnowledgeDirectoryProgress,
+  KnowledgeDocument,
+  KnowledgeDocumentInput,
+  KnowledgeDocumentSummary,
+  KnowledgeLibrary,
+  KnowledgeMatch,
+  KnowledgeModelOption,
+  KnowledgeSearchMode,
+} from '@astra/shared';
 import { ChatCircleTextIcon } from '@phosphor-icons/react/dist/csr/ChatCircleText';
 import { GraphIcon } from '@phosphor-icons/react/dist/csr/Graph';
 import { BookOpenIcon } from '@phosphor-icons/react/dist/csr/BookOpen';
@@ -10,20 +21,24 @@ import { FolderOpenIcon } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
 import { UploadSimpleIcon } from '@phosphor-icons/react/dist/csr/UploadSimple';
+import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AstraSelect } from '../../AstraSelect.js';
 import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { KnowledgeDocumentTree } from './KnowledgeDocumentTree.js';
 import { Button } from '../../ui/Button.js';
-import { ConfirmKnowledgeRemoval, DocumentEditor, DocumentPreview, type DocumentTarget, ImportDocuments, LibraryEditor } from './KnowledgeDialogs.js';
+import { ConfirmKnowledgeRemoval, DocumentEditor, DocumentPreview, type DocumentTarget as BaseDocumentTarget, ImportDocuments, LibraryEditor } from './KnowledgeDialogs.js';
 import { KnowledgeGraph, KnowledgeVectorIndex } from './KnowledgeIndexes.js';
 import { KnowledgeTeamsDialog } from './KnowledgeTeamsDialog.js';
 import type { KnowledgeApiClient } from './knowledgeApiClient.js';
 import { knowledgeTextMatches } from './knowledgeFileText.js';
 import './knowledge.css';
 
-type View = 'documents' | 'search' | 'ask' | 'graph';
+type View = 'documents' | 'search' | 'ask' | 'graph' | 'sources';
+type ReferenceHandler = (citation: KnowledgeCitation, destination: 'conversation' | 'task') => void | Promise<void>;
+type DocumentTarget = BaseDocumentTarget & { revision?: number; passage?: number };
+type ReferenceOpening = { openReference?: KnowledgeCitation; onOpenedReference?: () => void };
 type Dialog =
   | { kind: 'library'; library?: KnowledgeLibrary }
   | { kind: 'teams' }
@@ -38,12 +53,17 @@ function message(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function KnowledgeWorkspace({ client, language }: { client?: KnowledgeApiClient; language: 'zh-CN' | 'en-US' }) {
-  if (client) return <KnowledgePanel client={client} language={language} />;
+export function KnowledgeWorkspace({ client, language, onReference, openReference, onOpenedReference }: { client?: KnowledgeApiClient; language: 'zh-CN' | 'en-US'; onReference?: ReferenceHandler } & ReferenceOpening) {
+  if (client) return <KnowledgePanel client={client} language={language} onReference={onReference} openReference={openReference} onOpenedReference={onOpenedReference} />;
   return (
     <section className="knowledge-workspace">
-      <h1>{language === 'zh-CN' ? '知识库' : 'Knowledge base'}</h1>
-      <p role="status">{language === 'zh-CN' ? '正在打开知识库…' : 'Opening the knowledge base…'}</p>
+      <header className="knowledge-heading">
+        <h1>{language === 'zh-CN' ? '知识库' : 'Knowledge base'}</h1>
+      </header>
+      <div className="knowledge-empty knowledge-empty-page" role="status">
+        <BookOpenIcon size={32} aria-hidden="true" />
+        <p>{language === 'zh-CN' ? '正在打开知识库…' : 'Opening the knowledge base…'}</p>
+      </div>
     </section>
   );
 }
@@ -76,7 +96,7 @@ function DirectoryStatus({ progress, zh }: { progress: KnowledgeDirectoryProgres
   );
 }
 
-function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; language: 'zh-CN' | 'en-US' }) {
+function KnowledgePanel({ client, language, onReference, openReference, onOpenedReference }: { client: KnowledgeApiClient; language: 'zh-CN' | 'en-US'; onReference?: ReferenceHandler } & ReferenceOpening) {
   const zh = language === 'zh-CN';
   const title = zh ? '知识库' : 'Knowledge base';
   const [revision, refresh] = useState(0);
@@ -181,6 +201,28 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
     };
   }, [client, directoryId, directoryKey, zh]);
 
+  const handledReference = useRef<KnowledgeCitation | undefined>(undefined);
+  useEffect(() => {
+    if (!openReference) {
+      handledReference.current = undefined;
+      return;
+    }
+    if (!libraries || handledReference.current === openReference) return;
+    handledReference.current = openReference;
+    if (libraries.some(({ id }) => id === openReference.libraryId)) {
+      setLibraryId(openReference.libraryId);
+      setSelectedId(openReference.documentId);
+      setView('documents');
+      setKind('all');
+      setTag('');
+      setDocumentFilter('');
+      setListError('');
+    }
+    // 即使库已被删除也打开错误态，避免静默落到其他资料。
+    setDialog({ kind: 'preview', target: { id: openReference.documentId, libraryId: openReference.libraryId, title: openReference.title, excerpt: openReference.excerpt, revision: openReference.revision, passage: openReference.passage } });
+    onOpenedReference?.();
+  }, [libraries, openReference, onOpenedReference, setView]);
+
   function reload() {
     setListError('');
     refresh((value) => value + 1);
@@ -238,16 +280,35 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
   }
 
   const closeDialog = () => setDialog(null);
-  const viewLabels: Record<View, string> = zh ? { documents: '资料', search: '检索', ask: '问答', graph: '知识图谱' } : { documents: 'Documents', search: 'Search', ask: 'Ask', graph: 'Knowledge graph' };
+  const viewLabels: Record<View, string> = zh
+    ? { documents: '资料', search: '检索', ask: '问答', graph: '知识图谱', sources: '来源与索引' }
+    : { documents: 'Documents', search: 'Search', ask: 'Ask', graph: 'Knowledge graph', sources: 'Sources & indexes' };
   const toolsLabel = zh ? '知识库工具' : 'Library tools';
   const tools = [
     { value: 'search', label: viewLabels.search, icon: <MagnifyingGlassIcon size={16} /> },
     { value: 'ask', label: viewLabels.ask, icon: <ChatCircleTextIcon size={16} /> },
     { value: 'graph', label: viewLabels.graph, icon: <GraphIcon size={16} /> },
+    { value: 'sources', label: viewLabels.sources, icon: <FolderOpenIcon size={16} /> },
   ] as const;
   const documentPath = [library?.name, selected?.sourceName?.split('/').join(' / ') ?? selected?.title].filter(Boolean).join(' / ');
   return (
     <section className="knowledge-workspace" aria-label={title}>
+      <header className="knowledge-heading">
+        <h1>{title}</h1>
+        {library ? (
+          <div className="knowledge-actions">
+            <Button size="regular" onClick={() => setDialog({ kind: 'import', libraryId })}>
+              <UploadSimpleIcon size={16} aria-hidden="true" />
+              {zh ? '导入文件' : 'Import files'}
+            </Button>
+            <Button size="regular" variant="primary" onClick={() => setDialog({ kind: 'document', libraryId })}>
+              <PlusIcon size={16} aria-hidden="true" />
+              {zh ? '新增资料' : 'Add document'}
+            </Button>
+          </div>
+        ) : null}
+      </header>
+      {library ? <WorkspaceHeaderTabs<View> menu="knowledge" label={toolsLabel} value={view} options={[{ value: 'documents', label: viewLabels.documents, icon: <FileTextIcon size={16} /> }, ...tools]} onChange={setView} /> : null}
       {listError ? (
         <div className="knowledge-feedback" role="alert">
           <span>{listError}</span>
@@ -261,69 +322,109 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
           <BookOpenIcon size={35} aria-hidden="true" />
           <h2>{zh ? '还没有知识库' : 'No libraries yet'}</h2>
           <p>{zh ? '新建一个库，然后添加文档或常见问答。' : 'Create a library, then add documents or FAQs.'}</p>
-          <Button variant="primary" size="regular" onClick={() => setDialog({ kind: 'library' })}>
-            {zh ? '新建知识库' : 'New library'}
-          </Button>
+          <div className="knowledge-actions">
+            <Button variant="primary" size="regular" onClick={() => setDialog({ kind: 'library' })}>
+              {zh ? '新建知识库' : 'New library'}
+            </Button>
+            <Button size="regular" onClick={() => setDialog({ kind: 'teams' })}>
+              {zh ? '访问团队共享' : 'Access shared libraries'}
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="knowledge-layout">
           <nav className="knowledge-sidebar" aria-label={zh ? '文档目录' : 'Document explorer'}>
-            <header className="knowledge-heading">
-              <h1>{title}</h1>
-              {library ? (
-                <div className="knowledge-actions">
-                  <Button size="compact" aria-label={zh ? '导入文件' : 'Import files'} title={zh ? '导入文件' : 'Import files'} onClick={() => setDialog({ kind: 'import', libraryId })}>
-                    <UploadSimpleIcon size={16} aria-hidden="true" />
-                  </Button>
-                  <Button size="compact" aria-label={zh ? '新增资料' : 'Add document'} title={zh ? '新增资料' : 'Add document'} onClick={() => setDialog({ kind: 'document', libraryId })}>
-                    <PlusIcon size={16} aria-hidden="true" />
-                  </Button>
-                </div>
-              ) : null}
-            </header>
-            {library ? <WorkspaceHeaderTabs<View> menu="knowledge" label={toolsLabel} value={view} options={[{ value: 'documents', label: viewLabels.documents, icon: <FileTextIcon size={16} /> }, ...tools]} onChange={setView} /> : null}
-            {documents?.length ? (
+            <div className="knowledge-library-section">
+              <div className="knowledge-library-caption">
+                <span>{zh ? '本地知识库' : 'Local libraries'}</span>
+                <span>{libraries?.length ?? 0}</span>
+              </div>
+              <div className="knowledge-library-switch">
+                {library ? (
+                  <>
+                    <AstraSelect
+                      size="regular"
+                      ariaLabel={zh ? '切换知识库' : 'Switch library'}
+                      value={libraryId}
+                      triggerTitle={library.name}
+                      searchable={(libraries?.length ?? 0) > 6}
+                      options={(libraries ?? []).map((entry) => ({
+                        value: entry.id,
+                        label: entry.name,
+                        icon: entry.directoryPath ? <FolderOpenIcon size={16} /> : <BookOpenIcon size={16} />,
+                        showIconInTrigger: true,
+                      }))}
+                      onChange={selectLibrary}
+                    />
+                    <Button size="compact" aria-label={zh ? '知识库信息' : 'Library information'} title={zh ? '知识库信息' : 'Library information'} onClick={() => setDialog({ kind: 'info' })}>
+                      <InfoIcon size={17} aria-hidden="true" />
+                    </Button>
+                  </>
+                ) : null}
+                <Button size="compact" aria-label={zh ? '新建知识库' : 'New library'} title={zh ? '新建知识库' : 'New library'} onClick={() => setDialog({ kind: 'library' })}>
+                  <PlusIcon size={16} aria-hidden="true" />
+                  {!library ? (zh ? '新建知识库' : 'New library') : null}
+                </Button>
+              </div>
+              <Button className="knowledge-shared-access" size="compact" onClick={() => setDialog({ kind: 'teams' })}>
+                {zh ? '团队共享知识库' : 'Shared team libraries'}
+              </Button>
+            </div>
+            {view === 'documents' && library ? (
+              <div className="knowledge-list-heading">
+                <strong>{zh ? '资料目录' : 'Documents'}</strong>
+                <span>{documents?.length ?? library.documentCount}</span>
+              </div>
+            ) : null}
+            {view === 'documents' && documents?.length ? (
               <div className="knowledge-filters">
-                <input
-                  type="search"
-                  aria-label={zh ? '筛选资料列表' : 'Filter document list'}
-                  placeholder={zh ? '筛选标题、路径或标签…' : 'Filter title, path or tag…'}
-                  value={documentFilter}
-                  onChange={(event) => setDocumentFilter(event.target.value)}
-                />
-                <select
-                  aria-label={zh ? '资料类型' : 'Document type'}
-                  value={kind}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setKind(value === 'document' || value === 'faq' ? value : 'all');
-                  }}
-                >
-                  <option value="all">{zh ? '全部类型' : 'All types'}</option>
-                  <option value="document">{zh ? '文档' : 'Document'}</option>
-                  <option value="faq">FAQ</option>
-                </select>
-                {tags.length ? (
-                  <select aria-label={zh ? '标签' : 'Tag'} value={activeTag} onChange={(event) => setTag(event.target.value)}>
-                    <option value="">{zh ? '全部标签' : 'All tags'}</option>
-                    {tags.map((entry) => (
-                      <option key={entry}>{entry}</option>
-                    ))}
-                  </select>
-                ) : null}
-                {hasFilters ? (
-                  <Button size="compact" onClick={clearDocumentFilters}>
-                    {zh ? '清除筛选' : 'Clear filters'}
-                  </Button>
-                ) : null}
-                <span className="knowledge-filter-count" role="status">
-                  {zh ? `匹配 ${visibleDocuments?.length} / ${documents.length} 份资料` : `${visibleDocuments?.length} of ${documents.length} documents`}
-                </span>
+                <label className="knowledge-filter-search">
+                  <MagnifyingGlassIcon size={16} aria-hidden="true" />
+                  <input
+                    type="search"
+                    aria-label={zh ? '筛选资料列表' : 'Filter document list'}
+                    placeholder={zh ? '筛选标题、路径或标签…' : 'Filter title, path or tag…'}
+                    value={documentFilter}
+                    onChange={(event) => setDocumentFilter(event.target.value)}
+                  />
+                </label>
+                <div className="knowledge-filter-options">
+                  <AstraSelect<'all' | KnowledgeDocumentSummary['kind']>
+                    size="compact"
+                    ariaLabel={zh ? '资料类型' : 'Document type'}
+                    value={kind}
+                    onChange={setKind}
+                    options={[
+                      { value: 'all', label: zh ? '全部类型' : 'All types' },
+                      { value: 'document', label: zh ? '文档' : 'Document' },
+                      { value: 'faq', label: 'FAQ' },
+                    ]}
+                  />
+                  {tags.length ? (
+                    <AstraSelect<string>
+                      size="compact"
+                      ariaLabel={zh ? '标签' : 'Tag'}
+                      value={activeTag}
+                      onChange={setTag}
+                      options={[{ value: '', label: zh ? '全部标签' : 'All tags' }, ...tags.map((entry) => ({ value: entry, label: entry }))]}
+                    />
+                  ) : null}
+                </div>
+                <div className="knowledge-filter-summary">
+                  <span className="knowledge-filter-count" role="status">
+                    {zh ? `匹配 ${visibleDocuments?.length} / ${documents.length} 份资料` : `${visibleDocuments?.length} of ${documents.length} documents`}
+                  </span>
+                  {hasFilters ? (
+                    <Button size="compact" onClick={clearDocumentFilters}>
+                      {zh ? '清除筛选' : 'Clear filters'}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 
             <div className="knowledge-tree" key={libraryId}>
-              {selected && visibleDocuments ? (
+              {view === 'documents' && selected && visibleDocuments ? (
                 <KnowledgeDocumentTree
                   key={hasFilters ? 'filtered' : 'all'}
                   documents={visibleDocuments}
@@ -335,44 +436,22 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                     setView('documents');
                   }}
                 />
+              ) : view !== 'documents' && library ? (
+                <div className="knowledge-library-context">
+                  <strong>{library.name}</strong>
+                  <span>{zh ? `${library.documentCount} 份资料` : `${library.documentCount} documents`}</span>
+                  {library.description ? <p>{library.description}</p> : null}
+                  <Button size="compact" onClick={() => setView('documents')}>
+                    {zh ? '浏览资料' : 'Browse documents'}
+                  </Button>
+                </div>
               ) : null}
             </div>
-            <footer className="knowledge-library-switch">
-              {library ? (
-                <>
-                  <AstraSelect
-                    size="regular"
-                    ariaLabel={zh ? '切换知识库' : 'Switch library'}
-                    value={libraryId}
-                    triggerTitle={library.name}
-                    searchable={(libraries?.length ?? 0) > 6}
-                    options={(libraries ?? []).map((entry) => ({
-                      value: entry.id,
-                      label: entry.name,
-                      icon: entry.directoryPath ? <FolderOpenIcon size={16} /> : <BookOpenIcon size={16} />,
-                      showIconInTrigger: true,
-                    }))}
-                    onChange={selectLibrary}
-                  />
-                  <Button size="compact" aria-label={zh ? '知识库信息' : 'Library information'} title={zh ? '知识库信息' : 'Library information'} onClick={() => setDialog({ kind: 'info' })}>
-                    <InfoIcon size={17} aria-hidden="true" />
-                  </Button>
-                </>
-              ) : null}
-              <Button size="compact" aria-label={zh ? '新建知识库' : 'New library'} title={zh ? '新建知识库' : 'New library'} onClick={() => setDialog({ kind: 'library' })}>
-                <PlusIcon size={16} aria-hidden="true" />
-                {!library ? (zh ? '新建知识库' : 'New library') : null}
-              </Button>
-            </footer>
           </nav>
           <div className="knowledge-main">
             <div className="knowledge-toolbar">
               {library && view !== 'documents' ? (
                 <div className="knowledge-actions">
-                  <Button size="compact" onClick={() => setView('documents')}>
-                    <ArrowLeftIcon size={14} aria-hidden="true" />
-                    {zh ? '返回资料' : 'Back to documents'}
-                  </Button>
                   <strong>{viewLabels[view]}</strong>
                 </div>
               ) : (
@@ -386,9 +465,11 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                     {directoryBusy ? (zh ? '正在索引…' : 'Indexing…') : zh ? '刷新目录' : 'Refresh folder'}
                   </Button>
                 ) : null}
-                <Button size="compact" onClick={() => setDialog({ kind: 'teams' })}>
-                  {zh ? '团队共享' : 'Team sharing'}
-                </Button>
+                {library && view === 'documents' ? (
+                  <Button size="compact" onClick={() => setView('sources')}>
+                    {zh ? '来源与索引' : 'Sources & indexes'}
+                  </Button>
+                ) : null}
               </div>
             </div>
             {!library ? (
@@ -420,6 +501,7 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                       target={selected}
                       inline
                       onClose={closeDialog}
+                      onReference={onReference}
                       onEdit={(document) => setDialog({ kind: 'document', libraryId, document })}
                       onRemove={(document) => setDialog({ kind: 'remove-document', document })}
                     />
@@ -452,11 +534,111 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
                     </div>
                   )}
                 </section>
-                {view === 'graph' ? <KnowledgeGraph key={docKey} client={client} libraryId={libraryId} zh={zh} openDocument={openDocument} /> : null}
+                {view === 'sources' ? (
+                  <section className="knowledge-source-workspace" aria-label={viewLabels.sources}>
+                    <div className="knowledge-source-summary">
+                      <header>
+                        <div>
+                          <h2>{library.name}</h2>
+                          <p>{library.description || (zh ? '本地知识库' : 'Local library')}</p>
+                        </div>
+                        <Button size="compact" onClick={() => setDialog({ kind: 'info' })}>
+                          {zh ? '管理知识库' : 'Manage library'}
+                        </Button>
+                      </header>
+                      <div className="knowledge-source-metrics">
+                        <div>
+                          <span>{zh ? '资料数量' : 'Documents'}</span>
+                          <strong>{documents?.length ?? library.documentCount}</strong>
+                        </div>
+                        <div>
+                          <span>{zh ? '最近更新' : 'Last updated'}</span>
+                          <strong>{dateFormat.format(new Date(library.updatedAt))}</strong>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="knowledge-source-list">
+                      <div className="knowledge-source-row">
+                        <header>
+                          <h3>{zh ? '资料来源' : 'Content sources'}</h3>
+                          <span className="knowledge-source-badge">{library.directoryPath ? (zh ? '关联目录' : 'Linked folder') : zh ? '本地资料' : 'Local documents'}</span>
+                        </header>
+                        {library.directoryPath ? (
+                          <>
+                            <p className="knowledge-source-path">{library.directoryPath}</p>
+                            <p>{zh ? '源文件保留在本地；文件发生变化后请刷新目录。' : 'Original files stay local. Refresh the folder after files change.'}</p>
+                            <Button size="compact" disabled={libraryActionsDisabled} onClick={() => refreshDirectory(library)}>
+                              {directoryBusy ? (zh ? '正在索引…' : 'Indexing…') : zh ? '刷新目录' : 'Refresh folder'}
+                            </Button>
+                          </>
+                        ) : (
+                          <p>{zh ? '此库由手动新增和导入的资料组成。' : 'This library contains documents added or imported directly.'}</p>
+                        )}
+                        <div className="knowledge-actions">
+                          <Button size="compact" onClick={() => setDialog({ kind: 'import', libraryId })}>
+                            {zh ? '导入文件' : 'Import files'}
+                          </Button>
+                          <Button size="compact" onClick={() => setDialog({ kind: 'document', libraryId })}>
+                            {zh ? '新增资料' : 'Add document'}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="knowledge-source-row">
+                        <header>
+                          <h3>{zh ? '关键词索引' : 'Keyword index'}</h3>
+                          <span className="knowledge-source-badge">{zh ? '随资料更新' : 'Updates with documents'}</span>
+                        </header>
+                        <p>{zh ? '资料保存时建立全文索引，支持标题、标签及正文检索。' : 'Full-text indexing runs when documents are saved. Search titles, tags and text.'}</p>
+                        <Button size="compact" onClick={() => setView('search')}>
+                          {zh ? '检索资料' : 'Search documents'}
+                        </Button>
+                      </div>
+                      <KnowledgeVectorIndex key={docKey} client={client} libraryId={libraryId} zh={zh} expanded />
+                      <div className="knowledge-source-row">
+                        <header>
+                          <h3>{zh ? '知识图谱' : 'Knowledge graph'}</h3>
+                          <Button size="compact" onClick={() => setView('graph')}>
+                            {zh ? '管理图谱' : 'Manage graph'}
+                          </Button>
+                        </header>
+                        <p>{zh ? '使用选定文本模型提取实体与关系，并保留资料出处。' : 'Extract entities and relationships with a selected text model, with links to sources.'}</p>
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+                {view === 'graph' ? (
+                  <KnowledgeGraph
+                    key={docKey}
+                    client={client}
+                    libraryId={libraryId}
+                    zh={zh}
+                    openDocument={openDocument}
+                    renderReference={
+                      onReference
+                        ? (edge) => <ReferenceActions client={client} zh={zh} reference={{ libraryId: edge.libraryId, documentId: edge.documentId, revision: edge.revision, passage: edge.passage }} onReference={onReference} />
+                        : undefined
+                    }
+                  />
+                ) : null}
                 {/* 同一库内保留两个视图各自的草稿和结果，切库时一并清空。 */}
                 {(['search', 'ask'] as const).map((mode) => (
-                  <KnowledgeQuery key={`${libraryId}:${mode}`} active={view === mode} client={client} libraries={libraries ?? []} libraryId={libraryId} revision={revision} mode={mode} zh={zh} openDocument={openDocument}>
-                    {mode === 'search' ? <KnowledgeVectorIndex key={docKey} client={client} libraryId={libraryId} zh={zh} /> : null}
+                  <KnowledgeQuery
+                    key={`${libraryId}:${mode}`}
+                    active={view === mode}
+                    client={client}
+                    libraries={libraries ?? []}
+                    libraryId={libraryId}
+                    revision={revision}
+                    mode={mode}
+                    zh={zh}
+                    openDocument={openDocument}
+                    onReference={onReference}
+                  >
+                    <div className="knowledge-index-link">
+                      <Button size="compact" onClick={() => setView('sources')}>
+                        {zh ? '查看检索索引状态' : 'View search indexes'}
+                      </Button>
+                    </div>
                   </KnowledgeQuery>
                 ))}
               </>
@@ -466,21 +648,23 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
       )}
       {dialog?.kind === 'info' && library ? (
         <ModalPortal onDismiss={closeDialog} role="dialog" aria-label={zh ? '知识库信息' : 'Library information'}>
-          <section className="knowledge-preview knowledge-info astra-solid-form-surface">
+          <section className="astra-form-dialog knowledge-info astra-solid-form-surface" data-modal-surface="dialog">
             <header>
               <h2>{zh ? '知识库信息' : 'Library information'}</h2>
-              <Button size="compact" onClick={closeDialog}>
-                {zh ? '关闭' : 'Close'}
+              <Button className="astra-form-dialog-close" aria-label={zh ? '关闭' : 'Close'} onClick={closeDialog}>
+                <XIcon size={16} aria-hidden="true" />
               </Button>
             </header>
-            <h3>{library.name}</h3>
-            {library.description ? <p>{library.description}</p> : null}
-            {library.directoryPath ? <p className="knowledge-hint">{library.directoryPath}</p> : null}
-            <p className="knowledge-hint">
-              {zh
-                ? `${documents?.length ?? library.documentCount} 份资料 · 更新于 ${dateFormat.format(new Date(library.updatedAt))}`
-                : `${documents?.length ?? library.documentCount} documents · Updated ${dateFormat.format(new Date(library.updatedAt))}`}
-            </p>
+            <div className="astra-form-fields knowledge-info-body">
+              <h3>{library.name}</h3>
+              {library.description ? <p>{library.description}</p> : null}
+              {library.directoryPath ? <p className="knowledge-hint">{library.directoryPath}</p> : null}
+              <p className="knowledge-hint">
+                {zh
+                  ? `${documents?.length ?? library.documentCount} 份资料 · 更新于 ${dateFormat.format(new Date(library.updatedAt))}`
+                  : `${documents?.length ?? library.documentCount} documents · Updated ${dateFormat.format(new Date(library.updatedAt))}`}
+              </p>
+            </div>
             <footer>
               <Button variant="danger" disabled={libraryActionsDisabled} onClick={() => setDialog({ kind: 'remove-library', library })}>
                 {zh ? '删除知识库' : 'Delete library'}
@@ -510,12 +694,13 @@ function KnowledgePanel({ client, language }: { client: KnowledgeApiClient; lang
       ) : null}
       {dialog?.kind === 'preview' ? (
         <OpenDocument
-          key={`${dialog.target.libraryId}:${dialog.target.id}`}
+          key={`${dialog.target.libraryId}:${dialog.target.id}:${dialog.target.revision ?? 'latest'}:${dialog.target.passage ?? 0}`}
           client={client}
           zh={zh}
           target={dialog.target}
           libraryName={libraries?.find((entry) => entry.id === dialog.target.libraryId)?.name}
           onClose={closeDialog}
+          onReference={onReference}
           onEdit={(document) => setDialog({ kind: 'document', libraryId: document.libraryId, document })}
           onRemove={(document) => setDialog({ kind: 'remove-document', document })}
         />
@@ -566,6 +751,7 @@ function OpenDocument({
   onClose,
   onEdit,
   onRemove,
+  onReference,
 }: {
   client: KnowledgeApiClient;
   zh: boolean;
@@ -575,6 +761,7 @@ function OpenDocument({
   onClose(): void;
   onEdit(document: KnowledgeDocument): void;
   onRemove(document: KnowledgeDocument): void;
+  onReference?: ReferenceHandler;
 }) {
   const [document, setDocument] = useState<KnowledgeDocument>();
   const [error, setError] = useState('');
@@ -583,7 +770,14 @@ function OpenDocument({
     void client
       .getDocument(target.libraryId, target.id)
       .then((record) => {
-        if (active) setDocument(record);
+        if (!active) return;
+        if (record.id !== target.id || record.libraryId !== target.libraryId || (target.revision !== undefined && record.revision !== target.revision)) {
+          setDocument(undefined);
+          setError(zh ? '原文版本已更新或不可用。请重新检索并引用最新资料。' : 'The original revision has changed or is unavailable. Search and reference the latest document again.');
+          return;
+        }
+        setError('');
+        setDocument(record);
       })
       .catch((reason: unknown) => {
         if (active) setError(message(reason, zh ? '无法读取资料。' : 'Could not load document.'));
@@ -591,15 +785,23 @@ function OpenDocument({
     return () => {
       active = false;
     };
-  }, [client, target.id, target.libraryId, zh]);
+  }, [client, target.id, target.libraryId, target.revision, zh]);
   return (
     <DocumentPreview
       inline={inline}
       zh={zh}
       title={document?.title ?? target.title}
       excerpt={target.excerpt}
+      verifiedPassage={
+        document && typeof target.revision === 'number' && document.revision === target.revision && typeof target.passage === 'number' && Number.isSafeInteger(target.passage) && target.passage > 0 ? target.passage : undefined
+      }
       libraryName={libraryName}
       document={document}
+      referenceAction={
+        document && onReference ? (
+          <ReferenceActions client={client} zh={zh} reference={{ libraryId: document.libraryId, documentId: document.id, revision: document.revision, passage: 1 }} onReference={onReference} firstPassage />
+        ) : undefined
+      }
       message={<p role={error ? 'alert' : 'status'}>{error || (zh ? '正在读取资料…' : 'Loading document…')}</p>}
       onClose={onClose}
       onEdit={() => {
@@ -621,6 +823,7 @@ function KnowledgeQuery({
   mode,
   zh,
   openDocument,
+  onReference,
   children,
 }: {
   active: boolean;
@@ -631,6 +834,7 @@ function KnowledgeQuery({
   mode: 'search' | 'ask';
   zh: boolean;
   openDocument(target: DocumentTarget): void;
+  onReference?: ReferenceHandler;
   children?: ReactNode;
 }) {
   const ask = mode === 'ask';
@@ -701,12 +905,13 @@ function KnowledgeQuery({
   }
 
   function openSource(source: KnowledgeMatch) {
-    openDocument({ id: source.documentId, libraryId: source.libraryId, title: source.title, excerpt: source.excerpt });
+    openDocument({ id: source.documentId, libraryId: source.libraryId, title: source.title, excerpt: source.excerpt, revision: source.revision, passage: source.passage });
   }
 
   return (
-    <section className="knowledge-query" aria-label={ask ? (zh ? '问答' : 'Ask') : zh ? '检索' : 'Search'}>
+    <section className={`knowledge-query knowledge-query--${ask ? 'ask' : 'search'}`} aria-label={ask ? (zh ? '问答' : 'Ask') : zh ? '检索' : 'Search'}>
       <form
+        className="knowledge-query-controls"
         onChange={() => {
           setCancelled(false);
           setError('');
@@ -764,11 +969,22 @@ function KnowledgeQuery({
           {busy ? <Button onClick={cancel}>{zh ? '取消' : 'Cancel'}</Button> : null}
         </div>
         <div className="knowledge-actions knowledge-search-options">
-          <select aria-label={zh ? '检索方式' : 'Retrieval method'} value={searchMode} disabled={busy} onChange={(event) => setSearchMode(event.target.value as KnowledgeSearchMode)}>
-            <option value="hybrid">{zh ? '混合检索' : 'Hybrid search'}</option>
-            <option value="semantic">{zh ? '向量检索' : 'Vector search'}</option>
-            <option value="keyword">{zh ? '关键词检索' : 'Keyword search'}</option>
-          </select>
+          <AstraSelect<KnowledgeSearchMode>
+            size="regular"
+            ariaLabel={zh ? '检索方式' : 'Retrieval method'}
+            value={searchMode}
+            disabled={busy}
+            options={[
+              { value: 'hybrid', label: zh ? '混合检索' : 'Hybrid search' },
+              { value: 'semantic', label: zh ? '向量检索' : 'Vector search' },
+              { value: 'keyword', label: zh ? '关键词检索' : 'Keyword search' },
+            ]}
+            onChange={(value) => {
+              setSearchMode(value);
+              setCancelled(false);
+              setError('');
+            }}
+          />
           <label className="knowledge-scope">
             <input type="checkbox" checked={all} disabled={busy} onChange={(event) => setAll(event.target.checked)} />
             {zh ? '检索全部知识库' : 'Search all libraries'}
@@ -819,9 +1035,18 @@ function KnowledgeQuery({
                 {ask ? `[${index + 1}] ` : ''}
                 {source.title}
               </Button>
+              {onReference ? (
+                <ReferenceActions
+                  key={`${source.documentId}:${source.revision}:${source.passage}`}
+                  client={client}
+                  zh={zh}
+                  reference={{ libraryId: source.libraryId, documentId: source.documentId, revision: source.revision, passage: source.passage }}
+                  onReference={onReference}
+                />
+              ) : null}
               <div className="knowledge-result-meta">
                 {result.all && <span>{libraries.find((entry) => entry.id === source.libraryId)?.name ?? (zh ? '未知知识库' : 'Unknown library')}</span>}
-                <span>{zh ? `片段 ${source.passage + 1}` : `Passage ${source.passage + 1}`}</span>
+                <span>{zh ? `片段 ${source.passage}` : `Passage ${source.passage}`}</span>
               </div>
               <p className="knowledge-text">
                 <ResultExcerpt text={source.excerpt} query={result.query} />
@@ -831,6 +1056,59 @@ function KnowledgeQuery({
         </section>
       ) : null}
     </section>
+  );
+}
+
+/** 引用仅传递服务端按版本重新读取的资料片段，不把缓存内容当作权威原文。 */
+function ReferenceActions({ client, zh, reference, firstPassage = false, onReference }: { client: KnowledgeApiClient; zh: boolean; reference: KnowledgeCitationRef; firstPassage?: boolean; onReference: ReferenceHandler }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  async function choose(destination: 'conversation' | 'task') {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const citation = await client.createCitation(reference);
+      if (!mounted.current) return;
+      await onReference(citation, destination);
+      if (menu.current) menu.current.open = false;
+    } catch (failure) {
+      if (mounted.current) setError(message(failure, zh ? '引用失败，请重新读取资料后再试。' : 'Reference failed. Refresh the document and try again.'));
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  return (
+    <div className="knowledge-reference">
+      <details ref={menu}>
+        <summary>{firstPassage ? (zh ? '引用首段' : 'Reference first passage') : zh ? '引用片段' : 'Reference passage'}</summary>
+        <div className="knowledge-reference-options">
+          <Button size="compact" disabled={busy} onClick={() => void choose('conversation')}>
+            {zh ? '引用到会话' : 'Reference in conversation'}
+          </Button>
+          <Button size="compact" disabled={busy} onClick={() => void choose('task')}>
+            {zh ? '引用到任务' : 'Reference in task'}
+          </Button>
+        </div>
+      </details>
+      {busy ? <small role="status">{zh ? '正在校验来源…' : 'Validating source…'}</small> : null}
+      {error ? (
+        <small role="alert" className="knowledge-error">
+          {error}
+        </small>
+      ) : null}
+    </div>
   );
 }
 

@@ -96,7 +96,7 @@ import { Form } from '../../ui/Form.js';
 import { ResourceLoading } from '../../ui/ResourceLoading.js';
 
 /** 全局数字员工与数字团队均从首页独立进入。 */
-export type MainNavTarget = 'projects' | 'conversations' | 'plan' | 'messages' | 'schedule' | 'knowledge' | 'automations' | 'skills' | 'digital-employees' | 'digital-teams' | 'settings';
+export type MainNavTarget = 'projects' | 'conversations' | 'plan' | 'messages' | 'schedule' | 'knowledge' | 'automations' | 'skills' | 'digital-collaboration' | 'digital-employees' | 'digital-teams' | 'settings';
 export type LegacyMainNavTarget = MainNavTarget | 'dashboard' | 'tasks' | 'runtime' | 'git-diff' | 'telegram' | 'settings-data';
 /** 项目工作区仅保留任务、源码和会话，Git 归属源码内部。 */
 export type ProjectWorkspaceSection = 'tasks' | 'code' | 'sessions';
@@ -180,6 +180,8 @@ export type TaskCreateAttachmentCandidate = TaskAttachmentCandidate;
 export type TaskCreateFormState = {
   /** 复制任务时保留原备注，编辑入口在新任务的详情。 */
   note?: string;
+  /** 仅供创建页展示知识引用，不进入任务存储。 */
+  knowledgeReferenceTitle?: string;
   /** 仅当前创建表单的可选同步意图，不进入本地任务创建请求。 */
   zentao?: ZentaoTaskDestination;
   /** 日历转任务入口允许直接创建禅道任务而不产生本地任务。 */
@@ -1401,7 +1403,8 @@ export function normalizeMainNavTarget(hash: string | undefined): MainNavTarget 
   if (!target) return 'conversations';
   if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations') return 'conversations';
   if (target === 'git-diff' || target === 'projects' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
-  if (target === 'skills') return 'skills';
+  if (target === 'skills' || target.split('?', 1)[0] === 'skills/plugin-settings') return 'skills';
+  if (target === 'digital-collaboration') return 'digital-collaboration';
   if (target === 'digital-employees') return 'digital-employees';
   if (target === 'digital-teams') return 'digital-teams';
   if (target === 'automations') return 'automations';
@@ -1660,6 +1663,8 @@ export function TaskCreateFieldAttachments(props: {
 /** 创建和复制共用内容表单，第三方读取完成后回到草稿确认。 */
 export function TaskCreateModal(props: {
   controls?: PlanDialogControls;
+  language?: 'zh-CN' | 'en-US';
+  onRemoveKnowledgeReference?: () => void;
   /** 禅道控件与其他任务入口共用已验证实例。 */
   zentaoInstances?: ZentaoInstanceRecord[];
   /** 沿用现有集成客户端。 */
@@ -2198,6 +2203,17 @@ export function TaskCreateModal(props: {
                   />
                 </div>
               </div>
+              {props.form.knowledgeReferenceTitle ? (
+                <div className="task-create-field" aria-label={props.language === 'zh-CN' ? '知识引用' : 'Knowledge reference'}>
+                  <span>{props.language === 'zh-CN' ? '保存到任务备注' : 'Saved to the task note'}</span>
+                  <div>
+                    <strong>{props.form.knowledgeReferenceTitle}</strong>{' '}
+                    <Button type="button" size="compact" disabled={interactionBusy} onClick={props.onRemoveKnowledgeReference}>
+                      {props.language === 'zh-CN' ? '移除引用' : 'Remove reference'}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
               {props.form.taskType === 'task' || props.form.taskType === 'requirement' ? (
                 <div className="task-create-field task-create-description-field">
                   <span id="task-create-description-label">{props.form.taskType === 'task' ? props.copy.taskCreateTaskDescriptionLabel : props.copy.taskCreateDescriptionLabel}</span>

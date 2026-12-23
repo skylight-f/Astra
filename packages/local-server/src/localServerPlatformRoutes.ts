@@ -137,6 +137,7 @@ import { registerAutomationRoutes } from './automationRoutes.js';
 import { registerDigitalEmployeeRoutes } from './digitalEmployeeRoutes.js';
 import { DigitalTeamWorkflowCoordinator } from './digitalTeamWorkflowCoordinator.js';
 import { registerDigitalTeamWorkflowRoutes } from './digitalTeamWorkflowRoutes.js';
+import { registerDigitalDispatchRoutes } from './digitalDispatchRoutes.js';
 import { registerConversationCapabilityQueryRoutes } from './conversationCapabilityQueryRoutes.js';
 import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApplication.js';
 import { registerConversationChoiceQueryRoutes } from './conversationChoiceQueryRoutes.js';
@@ -4641,6 +4642,48 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     await digitalTeamWorkflowCoordinator?.processRuns();
   });
   registerDigitalTeamWorkflowRoutes({ server, application: workManagementCommands, coordinator: digitalTeamWorkflowCoordinator, save: () => db.save() });
+  const dispatchDraftPool = createCodexTextPool();
+  server.addHook('onClose', () => dispatchDraftPool.close());
+  registerDigitalDispatchRoutes({
+    server,
+    application: workManagementCommands,
+    coordinator: digitalTeamWorkflowCoordinator,
+    save: () => db.save(),
+    publish: publishRealtimeEvent,
+    readOnly: Boolean(readOnlyValidation),
+    generate: async ({ modelId, system, prompt, signal }) => {
+      const unavailable = () => Object.assign(new Error('所选文字模型不可用，请配置模型或手动填写分工。'), { statusCode: 409, code: 'ASTRA_DIGITAL_DISPATCH_MODEL_UNAVAILABLE' });
+      const selected = (await loadTextGenerationModels(modelId, 'text')).items.find((item) => item.id === modelId);
+      if (!selected) throw unavailable();
+      signal.throwIfAborted();
+      try {
+        if (modelId.startsWith('codex:')) {
+          if (!codexNativeEnabled) throw unavailable();
+          return (
+            await dispatchDraftPool.generate(
+              { modelRef: modelId, system, prompt },
+              {
+                commandPath: currentCodexRuntimeCommandPath(),
+                codexHome: options.codexHome ?? dataLayout.codexHome,
+                ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}),
+                timeoutMs: 60_000,
+                stopOnRetry: true,
+                signal,
+              },
+            )
+          ).text;
+        }
+        const connections = await (modelConnections as import('./modelConnectionService.js').ModelConnectionService).loadRuntimeConnections(modelId);
+        const connection = connections.find((entry) => entry.enabled && entry.id === selected.sourceId && entry.apiKey);
+        const model = connection?.models.find((entry) => entry.enabled && entry.protocolFamily !== 'openai_images' && modelRef(connection.id, entry.id) === modelId);
+        if (!connection?.apiKey || !model) throw unavailable();
+        return await generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system, text: prompt, maxTokens: Math.min(model.maxTokens, 8192), timeoutMs: 60_000, maxRetries: 0, signal });
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'ASTRA_DIGITAL_DISPATCH_MODEL_UNAVAILABLE') throw error;
+        throw Object.assign(new Error('模型未能生成分工草案，请重试或手动编辑。'), { statusCode: signal.aborted ? 504 : 502, code: 'ASTRA_DIGITAL_DISPATCH_MODEL_FAILED' });
+      }
+    },
+  });
 
   if (!readOnlyValidation) {
     /** 目标冻结和接纳共用原规则的选择策略，兼容未显式保存策略的修订。 */

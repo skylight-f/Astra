@@ -1,0 +1,303 @@
+/* 知识库正文统一使用全局工作区色板及控件规格。仅作用于内联阅读区、检索、问答与图谱，不覆盖目录、来源与弹窗。 */
+.knowledge-workspace .knowledge-main > :is(.knowledge-query--search, .knowledge-query--ask, .knowledge-query--graph) {
+  box-sizing: border-box;
+  display: grid;
+  align-content: start;
+  gap: var(--astra-space-12, 12px);
+  inline-size: min(100%, 1060px);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0 auto;
+  padding: var(--astra-space-12, 12px) 0 var(--astra-space-24, 24px);
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-ui);
+  line-height: 1.5;
+}
+
+.knowledge-main .knowledge-query > :is(p, .knowledge-index-status, .knowledge-graph-canvas, .knowledge-relations, .knowledge-answer) {
+  min-inline-size: 0;
+  margin-block: 0;
+}
+.knowledge-main .knowledge-query > p {
+  color: var(--astra-product-muted);
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query > p.knowledge-error,
+.knowledge-main .knowledge-query p[role='alert'].knowledge-error {
+  color: var(--astra-danger-text);
+}
+
+.knowledge-main .knowledge-query > .knowledge-query-controls,
+.knowledge-main .knowledge-query > .knowledge-graph-controls {
+  display: grid;
+  gap: var(--astra-space-12, 12px);
+  min-inline-size: 0;
+  padding: var(--astra-space-12, 12px);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  background: var(--astra-product-panel);
+}
+.knowledge-main .knowledge-query-controls > .knowledge-hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query .knowledge-query-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--astra-space-8, 8px);
+  min-inline-size: 0;
+}
+.knowledge-main .knowledge-query .knowledge-query-row > input {
+  box-sizing: border-box;
+  flex: 1 1 200px;
+  min-inline-size: min(140px, 100%);
+  inline-size: auto;
+  max-inline-size: 100%;
+}
+.knowledge-main .knowledge-query :is(.knowledge-query-row, .knowledge-graph-controls) > .astra-button {
+  flex: 0 0 auto;
+  inline-size: auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.knowledge-main .knowledge-query .knowledge-model {
+  flex: 1 1 220px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--astra-space-8, 8px);
+  min-inline-size: 0;
+}
+.knowledge-main .knowledge-query .knowledge-model > span {
+  flex: 0 0 auto;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.knowledge-main .knowledge-query .knowledge-model > .astra-select {
+  flex: 1 1 200px;
+  min-inline-size: min(120px, 100%);
+  max-inline-size: min(100%, 400px);
+  inline-size: auto;
+}
+.knowledge-main .knowledge-query-controls > .knowledge-search-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--astra-space-8, 8px) var(--astra-space-12, 12px);
+  min-inline-size: 0;
+  margin: 0;
+}
+.knowledge-main .knowledge-query-controls .knowledge-search-options > .astra-select {
+  flex: 0 1 164px;
+  inline-size: auto;
+  min-inline-size: min(130px, 100%);
+}
+.knowledge-main .knowledge-query-controls .knowledge-scope {
+  margin: 0;
+  white-space: normal;
+  color: var(--astra-product-muted);
+}
+.knowledge-main .knowledge-query-controls .knowledge-scope > input {
+  accent-color: var(--astra-product-accent);
+  flex: none;
+}
+
+/* 结果是工作区列表而非逐条孤立的小卡片。答案在一层明确的正文面板内，引用操作继续使用原生组件。 */
+.knowledge-main .knowledge-query .knowledge-results {
+  display: grid;
+  min-inline-size: 0;
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  background: var(--astra-product-panel);
+}
+.knowledge-main .knowledge-query .knowledge-results > h3 {
+  margin: 0;
+  padding: 11px 14px;
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-ui);
+  font-weight: 620;
+}
+.knowledge-main .knowledge-query .knowledge-results > article {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-inline-size: 0;
+  padding: 12px 14px;
+  margin: 0;
+  border: 0;
+  border-block-start: 1px solid var(--astra-product-line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+.knowledge-main .knowledge-query button.knowledge-result-title {
+  justify-self: start;
+  max-inline-size: 100%;
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-body);
+  font-weight: 620;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query :is(button.knowledge-result-title, button.knowledge-citation):hover {
+  color: var(--astra-product-accent);
+  text-decoration: underline;
+}
+.knowledge-main .knowledge-query button.knowledge-result-title:focus-visible {
+  outline: 2px solid var(--astra-accent-line);
+  outline-offset: 3px;
+}
+.knowledge-main .knowledge-query .knowledge-result-meta {
+  margin: 0;
+  font-size: var(--astra-text-small);
+}
+.knowledge-main .knowledge-query .knowledge-results article > p {
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-ui);
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query .knowledge-answer {
+  box-sizing: border-box;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  background: var(--astra-product-panel);
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-body);
+  line-height: 1.7;
+}
+
+/* 图谱工具与其它工作区一致，并覆盖 React Flow 自带浅色控件变量。主题跟随 Astra 自身设置，不跟随操作系统的暗色猜测。 */
+.knowledge-main .knowledge-query--graph > .knowledge-graph-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.knowledge-main .knowledge-query--graph > .knowledge-index-status {
+  display: grid;
+  gap: 4px;
+}
+.knowledge-main .knowledge-query--graph .knowledge-index-status:empty {
+  display: none;
+}
+.knowledge-main .knowledge-query--graph .knowledge-index-status > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query--graph > .knowledge-graph-canvas {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-height: 250px;
+  height: clamp(250px, 42vh, 460px);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  background: var(--astra-product-panel-muted);
+}
+.knowledge-main .knowledge-query--graph .knowledge-graph-canvas .react-flow {
+  --xy-node-background-color: var(--astra-product-panel);
+  --xy-node-color: var(--astra-product-text);
+  --xy-node-border: 1px solid var(--astra-product-line);
+  --xy-node-border-radius: 8px;
+  --xy-node-boxshadow-hover: none;
+  --xy-node-boxshadow-selected: 0 0 0 2px var(--astra-accent-line);
+  --xy-edge-stroke: var(--astra-product-muted);
+  --xy-edge-stroke-selected: var(--astra-product-accent);
+  --xy-edge-label-color: var(--astra-product-text);
+  --xy-edge-label-background-color: var(--astra-product-panel);
+  --xy-background-pattern-dots-color: var(--astra-product-line);
+  --xy-controls-button-background-color: var(--astra-product-panel);
+  --xy-controls-button-background-color-hover: var(--astra-product-selected);
+  --xy-controls-button-color: var(--astra-product-text);
+  --xy-controls-button-color-hover: var(--astra-product-text);
+  --xy-controls-button-border-color: var(--astra-product-line);
+}
+.knowledge-main .knowledge-query--graph .react-flow__controls {
+  border: 1px solid var(--astra-product-line);
+  border-radius: 8px;
+  box-shadow: none;
+  overflow: hidden;
+}
+.knowledge-main .knowledge-query--graph .react-flow__node-default {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--astra-text-small);
+}
+.knowledge-main .knowledge-query--graph .knowledge-relations {
+  min-inline-size: 0;
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  background: var(--astra-product-panel);
+}
+.knowledge-main .knowledge-query--graph .knowledge-relations > li {
+  display: grid;
+  gap: 5px;
+  min-inline-size: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.knowledge-main .knowledge-query--graph .knowledge-relations > li + li {
+  border-block-start: 1px solid var(--astra-product-line-soft);
+}
+.knowledge-main .knowledge-query--graph .knowledge-relations > li > p {
+  margin: 0;
+}
+.knowledge-main .knowledge-query--graph .knowledge-relations > li > button {
+  justify-self: start;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+/* 文档正文的最大阅读宽度、属性与分隔线与工作区一致；不触及引用和预览弹窗。 */
+.knowledge-main .knowledge-documents .knowledge-reader {
+  min-inline-size: 0;
+  color: var(--astra-product-text);
+}
+.knowledge-main .knowledge-documents .knowledge-reader :is(.knowledge-reader-title, .knowledge-reader-body, .knowledge-reader-meta) {
+  box-sizing: border-box;
+  inline-size: min(100%, 860px);
+}
+.knowledge-main .knowledge-documents .knowledge-reader > .knowledge-reader-title {
+  flex-wrap: wrap;
+  gap: var(--astra-space-8, 8px);
+  padding: 16px 0 8px;
+  max-height: none;
+  overflow: visible;
+}
+.knowledge-main .knowledge-documents .knowledge-reader-title > h2 {
+  flex: 1 1 200px;
+  font-size: var(--astra-text-title-2);
+  line-height: 1.35;
+  min-inline-size: 0;
+}
+.knowledge-main .knowledge-documents .knowledge-reader-meta {
+  margin-block: 0 8px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.knowledge-main .knowledge-documents .knowledge-reader-body .knowledge-preview-content {
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-body);
+  line-height: 1.68;
+  margin-block: 8px 12px;
+  min-inline-size: 0;
+}
+.knowledge-main .knowledge-documents .knowledge-note-properties {
+  background: var(--astra-product-panel-muted);
+  border: 1px solid var(--astra-product-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.knowledge-main .knowledge-documents .knowledge-note-properties dl > div {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+.knowledge-main .knowledge-documents .knowledge-reader > footer {
+  box-sizing: border-box;
+  inline-size: min(100%, 860px);
+  margin-inline: auto;
+  gap: var(--astra-space-8, 8px);
+  flex-wrap: wrap;
+}

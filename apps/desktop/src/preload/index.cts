@@ -18,6 +18,13 @@ const transport: DesktopTransport = {
 const desktopApi = createDesktopApi(transport);
 contextBridge.exposeInMainWorld('astra', desktopApi);
 
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('officialNetworkExtension', {
+    request: (action: string, input?: unknown) => ipcRenderer.invoke('astra:official-network', action, input),
+    observe: (callback: (value: unknown) => void) => transport.subscribe('astra:official-network-changed', callback),
+  });
+}
+
 // 只对顶层桌面页面提供官方工作台的固定操作。
 if (process.isMainFrame)
   contextBridge.exposeInMainWorld('officialWorkbench', {

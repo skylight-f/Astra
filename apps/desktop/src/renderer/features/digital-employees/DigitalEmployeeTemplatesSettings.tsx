@@ -7,6 +7,7 @@ import type { NativeConversationAppClient } from '../workspace/workspaceSupport.
 import type { DigitalEmployeeApiClient } from './digitalEmployeeApiClient.js';
 import type { DigitalEmployeeTemplateRecord } from './digitalEmployeeContracts.js';
 import { emptyTemplateDraft, errorMessage, templateDraft, templateInput, type DigitalEmployeeLanguage, type DigitalEmployeeTemplateDraft } from './digitalEmployeeUiSupport.js';
+import { EmployeeAssignmentDialog, type EmployeeAssignmentEntry } from './EmployeeAssignmentDialog.js';
 import { EmployeeMemoryPanel } from './EmployeeMemoryPanel.js';
 import { EmployeeExecutionSettings } from './EmployeeExecutionSettings.js';
 import './digitalEmployees.css';
@@ -14,6 +15,8 @@ import './digitalEmployees.css';
 export interface DigitalEmployeeTemplatesSettingsProps {
   /** 团队编辑器内只显示创建流程，取消时不返回员工。 */
   onFinishCreation?: (employee?: DigitalEmployeeTemplateRecord) => void;
+  /** 全局员工页可跳转已有任务，不承担执行授权。 */
+  assignment?: EmployeeAssignmentEntry;
   client: DigitalEmployeeApiClient | null;
   skillClient: Pick<NativeConversationAppClient, 'loadSkills'> | null;
   language: DigitalEmployeeLanguage;
@@ -49,6 +52,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
   const [draft, setDraft] = useState<DigitalEmployeeTemplateDraft>({ ...emptyTemplateDraft });
   /** 仅筛选当前列表，不改变员工身份或正在编辑的草稿。 */
   const [employeeSearch, setEmployeeSearch] = useState('');
+  const [assignmentEmployee, setAssignmentEmployee] = useState<DigitalEmployeeTemplateRecord | null>(null);
   /** 工作配置与记忆管理分别显示，避免历史记录挤占配置表单。 */
   const [editorSection, setEditorSection] = useState<'work' | 'memory' | 'history'>('work');
 
@@ -378,6 +382,7 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
         />
       ) : null}
 
+      {assignmentEmployee && props.assignment ? <EmployeeAssignmentDialog key={assignmentEmployee.id} {...props.assignment} employee={assignmentEmployee} zh={zh} onClose={() => setAssignmentEmployee(null)} /> : null}
       {picker}
       {feedback}
       {loadState === 'ready' && employees.length === 0 && editorTarget?.kind !== 'new' ? (
@@ -484,9 +489,16 @@ export function DigitalEmployeeTemplatesSettings(props: DigitalEmployeeTemplates
                     </details>
                   </div>
                   {editorTarget.kind === 'employee' ? (
-                    <Button variant="danger" size="compact" busy={busy} disabled={loadState === 'loading'} style={{ marginLeft: 'auto' }} onClick={() => setPendingDelete(editorTarget.record)}>
-                      {zh ? '删除员工' : 'Delete employee'}
-                    </Button>
+                    <span className="digital-employee-actions" style={{ marginInlineStart: 'auto', flexWrap: 'wrap' }}>
+                      {props.assignment ? (
+                        <Button variant="primary" size="compact" disabled={busy || loadState !== 'ready'} onClick={() => setAssignmentEmployee(editorTarget.record)}>
+                          {zh ? '去指派工作' : 'Assign work'}
+                        </Button>
+                      ) : null}
+                      <Button variant="danger" size="compact" busy={busy} disabled={loadState === 'loading'} onClick={() => setPendingDelete(editorTarget.record)}>
+                        {zh ? '删除员工' : 'Delete employee'}
+                      </Button>
+                    </span>
                   ) : null}
                 </div>
                 <nav className="employee-settings-navigation" aria-label={zh ? '员工设置内容' : 'Employee settings sections'}>

@@ -21730,130 +21730,127 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   }
 }
 
-/* 首次工作入口以紧凑的居中构图聚焦选目录，短窗口由工作区滚动承接。 */
+/* 初始欢迎页保留完整产品介绍，统一通用工作区色彩、控件和文字层级。 */
 .macos-ai-app .project-start-guide {
   box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 8px;
   flex: none;
-  inline-size: min(560px, 100%);
+  inline-size: min(740px, 100%);
+  min-inline-size: 0;
   margin: auto;
+  padding: clamp(16px, 3vw, 28px);
   color: var(--astra-product-text);
   text-align: center;
-  animation: astra-popover-enter 180ms var(--astra-motion-ease-out);
+  overflow-wrap: anywhere;
 }
-/* 复用文件夹图标，以少量品牌色和细边框建立欢迎入口的视觉标记。 */
 .macos-ai-app .project-start-symbol {
   display: grid;
   place-items: center;
-  inline-size: 64px;
-  block-size: 64px;
-  margin: 0 auto 24px;
-  border: 1px solid color-mix(in srgb, var(--astra-product-accent) 18%, transparent);
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--astra-product-accent) 8%, transparent);
+  inline-size: 44px;
+  block-size: 44px;
   color: var(--astra-product-accent);
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-card, 10px);
+  background: var(--astra-product-panel-muted);
+  margin-block-end: 2px;
+}
+.macos-ai-app .project-start-symbol svg {
+  inline-size: 25px;
+  block-size: 25px;
 }
 .macos-ai-app .project-start-guide h1 {
   margin: 0;
-  font-size: var(--astra-text-display-lg);
-  line-height: 1.35;
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  font-size: var(--astra-text-title-1);
+  line-height: 1.4;
+  font-weight: 680;
   text-wrap: balance;
 }
-/* 理念段落说明定位与数据边界，沿用弱化的说明文字配色；限宽并用 balance 避免短尾行。 */
 .macos-ai-app .project-start-description {
-  margin: 14px auto 0;
-  max-inline-size: 42em;
-  font-size: var(--astra-text-body);
-  line-height: 1.7;
+  margin: 0;
+  max-inline-size: 40em;
+  font-size: var(--astra-text-ui);
+  line-height: 1.65;
   color: var(--astra-product-muted);
 }
 .macos-ai-app .project-start-description > span {
   display: block;
+  text-wrap: pretty;
 }
 .macos-ai-app .project-start-action {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
   justify-content: center;
-  margin-block-start: 24px;
+  margin-block-start: 8px;
+  max-inline-size: 100%;
 }
-/* 能力清单放在主入口之后，采用无卡片的两列轻量行，避免抢占首屏焦点。 */
+.macos-ai-app .project-start-note {
+  margin: 2px 0 0;
+  font-size: var(--astra-text-small);
+  line-height: 1.6;
+  color: var(--astra-product-muted);
+}
 .macos-ai-app .project-start-vision {
-  margin-block-start: 36px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin-block-start: 12px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--astra-product-line-soft);
+  text-align: start;
 }
 .macos-ai-app .project-start-vision-title {
-  margin: 0 0 12px;
-  font-size: var(--astra-text-small);
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  margin: 0 0 8px;
   color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  font-weight: 650;
+  line-height: 1.45;
 }
 .macos-ai-app .project-start-vision-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 8px 16px;
   margin: 0;
   padding: 0;
   list-style: none;
-  text-align: start;
+  min-inline-size: 0;
 }
 .macos-ai-app .project-start-vision-card {
-  box-sizing: border-box;
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  column-gap: 10px;
+  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  align-content: start;
   align-items: start;
+  column-gap: 8px;
+  row-gap: 3px;
+  min-inline-size: 0;
+  padding: 10px 4px 8px;
+  border-block-start: 1px solid var(--astra-product-line-soft);
 }
 .macos-ai-app .project-start-vision-icon {
   display: inline-grid;
   grid-row: span 2;
   place-items: center;
-  margin-block-start: 1px;
   color: var(--astra-product-accent);
+  margin-block-start: 1px;
+}
+.macos-ai-app .project-start-vision-icon svg {
+  inline-size: 18px;
+  block-size: 18px;
 }
 .macos-ai-app .project-start-vision-card strong {
-  display: block;
   font-size: var(--astra-text-ui);
   line-height: 1.45;
-  font-weight: 600;
+  font-weight: 640;
+  overflow-wrap: anywhere;
 }
 .macos-ai-app .project-start-vision-card small {
-  display: block;
-  margin-block-start: 2px;
   font-size: var(--astra-text-small);
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--astra-product-muted);
-}
-/* 底部注释补充本机存储与高风险确认，保持轻量不抢主入口。 */
-.macos-ai-app .project-start-note {
-  margin: 12px 0 0;
-  font-size: var(--astra-text-small);
-  line-height: 1.6;
-  color: var(--astra-product-muted);
-}
-@media (max-width: 600px) {
-  .macos-ai-app .project-start-vision-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-/* 步骤仅作流程提示；每段与前导箭头一起换行，避免窄窗口出现孤立箭头。 */
-.macos-ai-app .project-start-steps {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px 12px;
-  list-style: none;
-  margin: 28px 0 0;
-  padding: 0;
-  font-size: var(--astra-text-small);
-  line-height: 1.6;
-  color: var(--astra-product-muted);
-}
-.macos-ai-app .project-start-steps li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .macos-ai-app .task-flow-context {
   margin: 0;
@@ -21945,7 +21942,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .macos-ai-app .project-start-guide,
   .macos-ai-app .model-setup-dialog {
     animation: none;
   }
@@ -25834,12 +25830,9 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 
   /* 大面积工作面只显示页面底色；导航侧栏是独立的白色浮层。 */
 
-  /* 欢迎入口单独采用纯净表面；浅色为白色，深色跟随主题，退出引导即恢复工作区底色。 */
+  /* 短窗口仍可滚动到完整空态；其余视觉沿用通用工作区外壳。 */
   .macos-ai-app.astra-shell .ai-workspace:has(.project-start-guide) {
-    box-sizing: border-box;
-    padding: 48px var(--astra-space-24) clamp(48px, 12vh, 120px);
-    overflow-y: auto;
-    background: var(--astra-product-panel) !important;
+    overflow-y: auto !important;
   }
 
   /* 侧栏主题底色优先于旧深色玻璃规则，确保与会话使用同一不透明表面。 */
@@ -27053,12 +27046,12 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     padding: 0 !important;
   }
 
-  /* 计划、日程、消息、知识库、数字员工与数字团队共用同一张工作区卡片，避免各页外壳形态不一致。 */
+  /* 计划、日程、消息、知识库和数字协作共用同一张工作区卡片。 */
   .macos-ai-app.astra-shell.project-navigation-rail-shell
     > .ai-workspace
     > .project-tools-layout
     > .project-main-content
-    > :is(.task-plan, .personal-schedule, .ma-workspace, .knowledge-workspace, .digital-employee-settings-pane, .digital-team-workspace) {
+    > :is(.task-plan, .personal-schedule, .ma-workspace, .knowledge-workspace, .collaboration-shell, .digital-employee-settings-pane, .digital-team-workspace) {
     background: var(--astra-card-background) !important;
     block-size: auto !important;
     border: 0 !important;
@@ -27076,7 +27069,17 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 
   /* 二级页面标题统一为同一字号与字重；各页操作区与空态继续使用自己的布局。 */
   .macos-ai-app.astra-shell.project-navigation-rail-shell
-    :is(.task-plan-heading h1, .personal-schedule-heading h1, .ma-header h1, .automations-header h1, .skills-workspace-title-row h1, .digital-employee-page-heading h2, .digital-team-header h1) {
+    :is(
+      .task-plan-heading h1,
+      .personal-schedule-heading h1,
+      .ma-header h1,
+      .knowledge-heading h1,
+      .collaboration-intro h1,
+      .automations-header h1,
+      .skills-workspace-title-row h1,
+      .digital-employee-page-heading h2,
+      .digital-team-header h1
+    ) {
     font-size: var(--astra-text-title-2) !important;
     font-weight: 650;
     line-height: 1.3;

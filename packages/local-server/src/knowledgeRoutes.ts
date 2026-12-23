@@ -156,13 +156,14 @@ export function registerKnowledgeRoutes(options: {
     return { ...repository.indexCounts(id, type), running: Boolean(run?.task), ...(run?.error ? { error: run.error } : {}) };
   }
 
-  async function generate(modelId: string, system: string, text: string, signal: AbortSignal): Promise<string> {
+  async function generate(modelId: string, system: string, text: string, signal: AbortSignal, verifySources?: () => void): Promise<string> {
     const selected = (await options.loadModels(modelId)).find(({ id }) => id === modelId);
     const unavailable = () => Object.assign(new Error('所选模型不可用，请重新选择。'), { statusCode: 409, code: 'ASTRA_KNOWLEDGE_MODEL_UNAVAILABLE' });
     if (!selected) throw unavailable();
     signal.throwIfAborted();
     const effort = ['none', 'off', 'minimal', 'low', 'medium', 'high'].find((level) => selected.supportedReasoningEfforts?.includes(level));
     if (modelId.startsWith('codex:')) {
+      verifySources?.();
       return (await codexPool.generate({ modelRef: modelId, system, prompt: text, effort }, { ...options.codexOptions(), signal, timeoutMs: 80_000, stopOnRetry: true })).text;
     }
     const connections = await models.loadRuntimeConnections(modelId);
@@ -170,6 +171,7 @@ export function registerKnowledgeRoutes(options: {
       if (!connection.enabled || !connection.apiKey) continue;
       const model = connection.models.find((entry) => entry.enabled && entry.protocolFamily !== 'openai_images' && modelRef(connection.id, entry.id) === modelId);
       if (!model) continue;
+      verifySources?.();
       const answer = await generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system, text, effort, maxTokens: Math.min(model.maxTokens, 8192), timeoutMs: 60_000, maxRetries: 0, signal });
       return answer;
     }
@@ -285,6 +287,14 @@ export function registerKnowledgeRoutes(options: {
   });
   server.get<{ Params: LibraryParams }>(`${base}/libraries/:libraryId/documents`, (request) => repository.listDocuments(request.params.libraryId));
   server.get<{ Params: DocumentParams }>(`${base}/libraries/:libraryId/documents/:documentId`, (request) => repository.getDocument(request.params.libraryId, request.params.documentId));
+  /** 仅复核本机已保存资料，不调用模型、远程团队或修改索引。 */
+  server.get<{ Params: DocumentParams; Querystring: { revision?: string; passage?: string } }>(`${base}/libraries/:libraryId/documents/:documentId/citation`, (request, reply) => {
+    const libraryId = field(request.params.libraryId, '知识库编号', 64);
+    const documentId = field(request.params.documentId, '资料编号', 64);
+    const passage = revision(request.query.passage);
+    reply.header('Cache-Control', 'no-store');
+    return repository.getCitation({ libraryId, documentId, revision: revision(request.query.revision), passage });
+  });
   server.post<{ Params: LibraryParams; Body: unknown }>(`${base}/libraries/:libraryId/documents`, { bodyLimit: maxBodyBytes }, async (request, reply) => {
     requireWritable();
     const documents = record(request.body).documents;
@@ -356,7 +366,14 @@ export function registerKnowledgeRoutes(options: {
         question: options.redact(question),
         sources: sources.map(({ title, excerpt }, index) => ({ number: index + 1, title: options.redact(title), excerpt: options.redact(excerpt) })),
       });
-      return { answer: await generate(selectedModelId, knowledgeInstructions, text, signal), sources };
+      const verifySources = () => {
+        if (repository.revalidateMatches(sources).length !== sources.length) {
+          throw Object.assign(new Error('引用资料在答复生成期间已改变，请重新提问。'), { statusCode: 409, code: 'ASTRA_KNOWLEDGE_REVISION_CHANGED' });
+        }
+      };
+      const answer = await generate(selectedModelId, knowledgeInstructions, text, signal, verifySources);
+      verifySources();
+      return { answer, sources };
     } catch (error) {
       if (error instanceof Error && 'statusCode' in error) throw error;
       return reply.code(signal.aborted ? 504 : 502).send({ message: signal.aborted ? '问答已取消或超时。' : '模型未能生成答案，请重试。', code: 'ASTRA_KNOWLEDGE_MODEL_FAILED' });

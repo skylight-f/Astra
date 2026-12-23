@@ -1,0 +1,60 @@
+.macos-ai-app .astra-form-dialog.knowledge-reference-dialog {
+  inline-size: min(560px, calc(100vw - 48px));
+}
+
+.macos-ai-app .astra-form-dialog.knowledge-reference-viewer {
+  block-size: auto;
+  max-block-size: var(--astra-dialog-block-size);
+}
+
+.knowledge-reference-source {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 8px;
+  background: var(--astra-product-panel-muted);
+  overflow-wrap: anywhere;
+}
+
+.knowledge-reference-source strong {
+  font-size: var(--astra-text-callout);
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+.knowledge-reference-source small {
+  color: var(--astra-product-muted);
+  line-height: 1.6;
+}
+
+.knowledge-reference-source blockquote {
+  max-height: 170px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--astra-product-line);
+  white-space: pre-wrap;
+  font-size: var(--astra-text-ui);
+  line-height: 1.65;
+}
+
+.macos-ai-app .knowledge-reference-dialog .knowledge-reference-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.knowledge-reference-dialog .astra-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.knowledge-reference-dialog .astra-select-trigger {
+  width: 100%;
+}
+
+.knowledge-reference-dialog .astra-form-fields > p {
+  margin: 0;
+}

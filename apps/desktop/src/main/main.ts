@@ -2,6 +2,7 @@ import { distributionAppName, distributionVersion, isAstraReleaseUrl } from './d
 import { applyMenuBarTray, hideMenuBarPopover, resizeMenuBarPopover, showMenuBarPopover, updateMenuBarPopoverAppearance } from './menuBarAppearance.js';
 import { findMissingSourceRoots, listProjectSourceWorktrees } from './projectSourceWorktrees.js';
 import { registerOfficialWorkbench } from './officialWorkbench.js';
+import { registerOfficialNetworkExtension } from './officialNetworkExtension.js';
 import { registerFilePreview } from './filePreview.js';
 import { startInputSuggestionNetworkBridge } from './inputSuggestionNetworkBridge.js';
 import { getApplicationIcon } from './applicationIcon.js';
@@ -149,6 +150,7 @@ let mainWindow: BrowserWindow | undefined;
 let settingsWindow: BrowserWindow | undefined;
 let settingsWindowLoad: Promise<void> | undefined;
 const windows = new Set<BrowserWindow>();
+let officialNetworkExtension: ReturnType<typeof registerOfficialNetworkExtension> | undefined;
 /** 独立故障监控不依赖任何业务窗口的 Renderer。 */
 let desktopFaultMonitor: ReturnType<typeof startFaultMonitor> | undefined;
 let tray: Tray | undefined;
@@ -4377,6 +4379,11 @@ async function initializeApplication(): Promise<void> {
     () => localServerRuntime!.refreshConfig(),
     () => ![...unsavedChangeKeysByWindow.values()].some((keys) => keys.has('project-source')),
   );
+  officialNetworkExtension = registerOfficialNetworkExtension({
+    isTrusted: (window) => windows.has(window),
+    readOnly: () => Boolean(readOnlyValidationDescriptor),
+    keychain: () => createPlatformSecretStore({ service: activeDesktopKeychainService(), dataRootPath: activeAstraDataLayout().root }),
+  });
   registerFilePreview({
     commandLedger: activeMainCommandLedger,
     openSource: openFileSourceWorkspace,
@@ -5090,6 +5097,7 @@ app.on(
         await inputSuggestionUiDiagnostics?.flush();
       });
       await attemptCleanup('外部浏览器初始化', () => externalBrowserReady.catch(() => undefined));
+      await attemptCleanup('网络管理插件进程', () => officialNetworkExtension?.close(), 12_000);
       await attemptCleanup('自动更新调度器', () => {
         automaticUpdateScheduler?.stop();
         automaticUpdateScheduler = undefined;

@@ -53,8 +53,8 @@ export function useWorkbenchCatalog(open: boolean) {
 export function OfficialWorkbenches({ zh, only, catalog }: { zh: boolean; only?: Workbench; catalog?: WorkbenchCatalog }) {
   return (
     <>
-      {only !== 'source' && <WorkbenchCard zh={zh} market={!!catalog} source={false} listing={catalog?.git} />}
-      {only !== 'git' && <WorkbenchCard zh={zh} market={!!catalog} source listing={catalog?.source} />}
+      {(!only || only === 'git') && <WorkbenchCard zh={zh} market={!!catalog} source={false} listing={catalog?.git} />}
+      {(!only || only === 'source') && <WorkbenchCard zh={zh} market={!!catalog} source listing={catalog?.source} />}
     </>
   );
 }
@@ -64,8 +64,6 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
   const state = source ? (installed.source ?? {}) : installed;
   const name = source ? (zh ? 'Astra 源码' : 'Astra Source') : 'Astra Git';
   const summary = source ? (zh ? '项目文件读写 · 文件树、搜索和编辑器' : 'Project file access, tree, search and editor') : zh ? '分支、提交、暂存、贮藏、冲突处理和代码评审' : 'Branches, commits, staging, stash, conflicts and review';
-  const autoFetchKey = 'astra.git.auto-fetch';
-  const [autoFetch, setAutoFetch] = useState(() => localStorage.getItem(autoFetchKey) !== 'false');
   const release = listing?.release;
   const channel = market ? release?.channel : state.channel;
   const version = market ? release?.version : state.version;
@@ -141,19 +139,6 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
               {source ? summary : installed.apiVersion === 2 ? (zh ? '读写与远端操作' : 'Read, write and remotes') : 'git.read'} · {zh ? '官方' : 'Official'}
             </small>
           </span>
-          {!source && installed.navigation?.some((item) => item.surface === 'project.git') ? (
-            <label>
-              <input
-                type="checkbox"
-                checked={autoFetch}
-                onChange={(event) => {
-                  setAutoFetch(event.currentTarget.checked);
-                  localStorage.setItem(autoFetchKey, String(event.currentTarget.checked));
-                }}
-              />{' '}
-              {zh ? '自动抓取远程更新（下次打开生效）' : 'Auto-fetch on next open'}
-            </label>
-          ) : null}
           {!source && installed.previousVersion ? (
             <Button size="compact" variant="secondary" disabled={busy} onClick={() => setRollback(true)}>
               {zh ? '回退到 ' : 'Roll back to '}
@@ -222,5 +207,39 @@ function WorkbenchCard({ zh, market, source, listing }: { zh: boolean; market: b
         />
       ) : null}
     </article>
+  );
+}
+
+/** 沿用 Git 工作台在下次挂载时读取的原偏好键，不启动或重新加载 Git 服务。 */
+export function OfficialGitSettings({ zh }: { zh: boolean }) {
+  const key = 'astra.git.auto-fetch';
+  const [autoFetch, setAutoFetch] = useState(() => localStorage.getItem(key) !== 'false');
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === key || event.key === null) setAutoFetch(localStorage.getItem(key) !== 'false');
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+  return (
+    <div className="extension-component-row official-git-setting">
+      <span>
+        <strong>{zh ? '自动抓取远程更新' : 'Automatically fetch remote changes'}</strong>
+        <small>{zh ? '下次打开 Git 工作台生效。' : 'Applies the next time the Git workbench opens.'}</small>
+      </span>
+      <label>
+        <input
+          type="checkbox"
+          aria-label={zh ? '自动抓取远程更新' : 'Automatically fetch remote changes'}
+          checked={autoFetch}
+          onChange={(event) => {
+            const enabled = event.currentTarget.checked;
+            localStorage.setItem(key, String(enabled));
+            setAutoFetch(enabled);
+          }}
+        />
+        {autoFetch ? (zh ? '已开启' : 'On') : zh ? '已关闭' : 'Off'}
+      </label>
+    </div>
   );
 }

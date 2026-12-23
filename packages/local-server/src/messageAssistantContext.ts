@@ -74,7 +74,7 @@ export function createMessageContext(db: AstraDatabase, store: MessageAssistantS
         const library = libraries().find((l) => l.id === item.libraryId);
         if (!library) throw new Error();
         const hits = knowledge.search(library.id, words.join(' '), 3);
-        for (const hit of hits) evidence.push({ label: safe(`${library.name} · ${hit.title} §${hit.passage + 1}`), excerpt: safe(hit.excerpt).slice(0, 650) });
+        for (const hit of hits) evidence.push({ label: safe(`${library.name} · ${hit.title} §${hit.passage}`), excerpt: safe(hit.excerpt).slice(0, 650) });
         if (!hits.length) notices.push('所选知识库没有匹配的段落');
       } catch {
         notices.push('知识库不可用，请重新选择');

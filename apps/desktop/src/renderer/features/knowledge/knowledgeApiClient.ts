@@ -1,5 +1,7 @@
 import type {
   KnowledgeAnswer,
+  KnowledgeCitation,
+  KnowledgeCitationRef,
   KnowledgeDirectoryCreateResult,
   KnowledgeDirectoryProgress,
   KnowledgeDocument,
@@ -41,6 +43,7 @@ export function createKnowledgeApiClient(transport: LocalApiTransport) {
     deleteLibrary: (id: string, revision: number) => transport.request<void>(`${library(id)}?revision=${revision}`, { method: 'DELETE' }),
     listDocuments: (id: string) => transport.request<KnowledgeDocumentSummary[]>(documents(id)),
     getDocument: (libraryId: string, id: string) => transport.request<KnowledgeDocument>(document(libraryId, id)),
+    createCitation: (ref: KnowledgeCitationRef) => transport.request<KnowledgeCitation>(`${document(ref.libraryId, ref.documentId)}/citation?${new URLSearchParams({ revision: String(ref.revision), passage: String(ref.passage) })}`),
     addDocuments: (id: string, values: KnowledgeDocumentInput[]) => transport.request<void>(documents(id), jsonRequest('POST', { documents: values })),
     updateDocument: (libraryId: string, id: string, revision: number, input: KnowledgeDocumentInput) => transport.request<void>(document(libraryId, id), jsonRequest('PUT', { ...input, revision })),
     deleteDocument: (libraryId: string, id: string, revision: number) => transport.request<void>(`${document(libraryId, id)}?revision=${revision}`, { method: 'DELETE' }),

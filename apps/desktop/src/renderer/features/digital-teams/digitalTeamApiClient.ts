@@ -1,4 +1,14 @@
-import type { DigitalTeamNodeAttemptRecord, DigitalTeamRunControlState, DigitalTeamWorkflowDefinition, DigitalTeamWorkflowRunRecord, DigitalTeamWorkflowTemplateRecord } from '@astra/shared';
+import type {
+  DigitalDispatchDraft,
+  DigitalDispatchTriageDecision,
+  DigitalDispatchSupplement,
+  DigitalDispatchAppendInput,
+  DigitalTeamNodeAttemptRecord,
+  DigitalTeamRunControlState,
+  DigitalTeamWorkflowDefinition,
+  DigitalTeamWorkflowRunRecord,
+  DigitalTeamWorkflowTemplateRecord,
+} from '@astra/shared';
 import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
 import { buildWorkManagementCommandRequest, workManagementClientCommandTypes } from '../work-management/workManagementCommandClient.js';
 
@@ -48,8 +58,35 @@ export interface DigitalTeamRunCreateInput {
   taskFacts: Record<string, unknown>;
 }
 
+export interface DigitalDispatchConfirmation {
+  projectId: string;
+  taskId: string;
+  taskUpdatedAt: string;
+  templateId: string;
+  templateRevision: number;
+  title: string;
+  description: string;
+}
+export interface DigitalDispatchItem extends DigitalDispatchConfirmation {
+  draft: DigitalDispatchDraft;
+  supplements?: DigitalDispatchSupplement[];
+  runs: DigitalTeamWorkflowRunRecord[];
+  projection?: {
+    status: 'ready' | 'running' | 'paused' | 'blocked' | 'waiting_confirmation' | 'completed' | 'cancelled';
+    runId: string | null;
+    work: Array<{ id: string; status: 'not_started' | 'running' | 'paused' | 'blocked' | 'waiting_confirmation' | 'completed' | 'cancelled' | 'skipped'; runId: string | null; taskId: string | null }>;
+    approval: { nodeId: string; attempt: number; expectedRevision: number; waitId?: string; inputSha256: string } | null;
+    counts: { completed: number; blocked: number; waitingConfirmation: number; total: number };
+  };
+}
+
 /** 数字团队页面使用的真实本地 API。 */
 export interface DigitalTeamApiClient {
+  triageDigitalDispatch(projectId: string, input: { text: string; modelId: string }): Promise<DigitalDispatchTriageDecision>;
+  appendDigitalDispatch(projectId: string, input: DigitalDispatchAppendInput, operationSeed: string): Promise<DigitalDispatchSupplement>;
+  analyzeDigitalDispatch(input: { projectId: string; goal: string; acceptance: string; modelId: string }): Promise<DigitalDispatchDraft>;
+  confirmDigitalDispatch(draft: DigitalDispatchDraft, operationSeed: string): Promise<DigitalDispatchConfirmation>;
+  loadDigitalDispatch(projectId: string): Promise<DigitalDispatchItem[]>;
   /** 当前项目会话已激活的工具目录。 */
   loadDigitalTeamTools?(projectId: string, conversationId: string): Promise<import('@astra/shared').WorkflowToolReference['tool'][]>;
   /** 读取全局团队模板。 */
@@ -107,6 +144,33 @@ export function createDigitalTeamApiClient(transport: LocalApiTransport): Digita
   };
 
   return {
+    triageDigitalDispatch: (projectId, input) => transport.request(`${digitalDispatchPath(projectId)}/triage`, jsonRequest('POST', input)),
+    appendDigitalDispatch: async (projectId, input, operationSeed) => {
+      const body = await buildWorkManagementCommandRequest({
+        commandType: workManagementClientCommandTypes.digitalDispatchAppend,
+        scopeKind: 'project',
+        scopeId: () => projectId,
+        operationPrefix: 'digital_dispatch_append_',
+        operationSeed,
+        expectedRevision: null,
+        value: input,
+      });
+      return transport.request(`${digitalDispatchPath(projectId)}/append`, jsonRequest('POST', body));
+    },
+    analyzeDigitalDispatch: async ({ projectId, ...input }) => (await transport.request<{ draft: DigitalDispatchDraft }>(`${digitalDispatchPath(projectId)}/analyze`, jsonRequest('POST', input))).draft,
+    confirmDigitalDispatch: async (draft, operationSeed) => {
+      const body = await buildWorkManagementCommandRequest({
+        commandType: workManagementClientCommandTypes.digitalDispatchConfirm,
+        scopeKind: 'project',
+        scopeId: () => draft.projectId,
+        operationPrefix: 'digital_dispatch_',
+        operationSeed,
+        expectedRevision: null,
+        value: { draft },
+      });
+      return transport.request(`${digitalDispatchPath(draft.projectId)}/confirm`, jsonRequest('POST', body));
+    },
+    loadDigitalDispatch: async (projectId) => (await transport.request<{ items: DigitalDispatchItem[] }>(digitalDispatchPath(projectId))).items,
     loadDigitalTeamTools: (projectId, conversationId) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/digital-team-tools?conversationId=${encodeURIComponent(conversationId)}`),
     loadDigitalTeamTemplates: () => transport.request('/api/digital-team-templates'),
     saveDigitalTeamTemplate: async (input) => {
@@ -196,4 +260,8 @@ function digitalTeamRunsPath(projectId: string): string {
 /** 单个运行路径。 */
 function digitalTeamRunPath(runId: string): string {
   return `/api/digital-team-runs/${encodeURIComponent(runId)}`;
+}
+
+function digitalDispatchPath(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/digital-dispatch`;
 }

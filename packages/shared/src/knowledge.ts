@@ -11,6 +11,34 @@ export const knowledgeImportBatchLimit = 10;
 export const knowledgeFileByteLimit = 2 * 1024 * 1024;
 export const knowledgeScanByteLimit = 20 * 1024 * 1024;
 
+/** 按既有 FTS 片段规则切分原文，并记录 UTF-16 偏移供阅读器精确定位。
+ * 840 个 Unicode code point 步进、1000 个窗口、trim 和跳过空片段，均与历史索引一致；编号仍从 1 开始。
+ */
+export function knowledgePassagesWithOffsets(content: string): { text: string; start: number; end: number }[] {
+  const characters = Array.from(content);
+  const passages: { text: string; start: number; end: number }[] = [];
+  let offset = 0;
+  for (let i = 0; i < characters.length; i += 840) {
+    const raw = characters.slice(i, i + 1000).join('');
+    const text = raw.trim();
+    if (text) {
+      const start = offset + raw.length - raw.trimStart().length;
+      passages.push({ text, start, end: start + text.length });
+    }
+    if (i + 1000 >= characters.length) break;
+    offset += characters.slice(i, i + 840).join('').length;
+  }
+  return passages;
+}
+
+/** 只有当前版本的指定片段与真实摘录逐字一致时才可标记为精确位置。 */
+export function locateKnowledgePassage(content: string, passage: number, excerpt: string): { start: number; end: number } | undefined {
+  if (!Number.isSafeInteger(passage) || passage < 1 || !excerpt) return undefined;
+  const match = knowledgePassagesWithOffsets(content)[passage - 1];
+  if (!match || match.text !== excerpt || content.slice(match.start, match.end) !== excerpt) return undefined;
+  return { start: match.start, end: match.end };
+}
+
 export interface KnowledgeLibraryInput {
   name: string;
   description: string;
@@ -44,12 +72,24 @@ export interface KnowledgeDocument extends KnowledgeDocumentSummary {
   content: string;
 }
 
-export interface KnowledgeMatch {
-  documentId: string;
+/** 本机资料的稳定引用：片段编号从 1 开始，且只在对应文档修订中有效。 */
+export interface KnowledgeCitationRef {
   libraryId: string;
+  documentId: string;
+  revision: number;
+  passage: number;
+}
+
+/** 经过服务端复核的本机资料片段；添加引用不等于授权发送摘录。 */
+export interface KnowledgeCitation extends KnowledgeCitationRef {
+  title: string;
+  libraryName: string;
+  excerpt: string;
+}
+
+export interface KnowledgeMatch extends KnowledgeCitationRef {
   title: string;
   kind: KnowledgeDocumentKind;
-  passage: number;
   excerpt: string;
 }
 
@@ -74,11 +114,8 @@ export interface KnowledgeRelation {
   evidence: string;
 }
 
-export interface KnowledgeGraphEdge extends KnowledgeRelation {
-  documentId: string;
-  libraryId: string;
+export interface KnowledgeGraphEdge extends KnowledgeRelation, KnowledgeCitationRef {
   title: string;
-  passage: number;
 }
 
 export interface KnowledgeGraphStatus extends KnowledgeIndexProgress {

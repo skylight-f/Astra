@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { KnowledgeDocument, KnowledgeDocumentInput, KnowledgeDocumentSummary, KnowledgeGraphEdge, KnowledgeLibrary, KnowledgeLibraryInput, KnowledgeMatch, KnowledgeRelation } from '@astra/shared';
+import { knowledgePassagesWithOffsets } from '@astra/shared';
+import type {
+  KnowledgeCitation,
+  KnowledgeCitationRef,
+  KnowledgeDocument,
+  KnowledgeDocumentInput,
+  KnowledgeDocumentSummary,
+  KnowledgeGraphEdge,
+  KnowledgeLibrary,
+  KnowledgeLibraryInput,
+  KnowledgeMatch,
+  KnowledgeRelation,
+} from '@astra/shared';
 import type { AstraDatabasePort } from './databasePort.js';
 
 const migrationId = '20261211_local_knowledge';
@@ -118,8 +130,8 @@ export class KnowledgeStoreError extends Error {
 
 type DocumentRow = Omit<KnowledgeDocumentSummary, 'tags'> & { tagsJson: string };
 const documentColumns = 'id, library_id AS libraryId, title, kind, tags_json AS tagsJson, source_name AS sourceName, directory_file AS directoryFile, revision, updated_at AS updatedAt';
-const passageFields = 'p.document_id AS documentId, p.library_id AS libraryId, p.title, d.kind, p.ordinal AS passage, p.body AS excerpt';
-const passageFrom = 'FROM knowledge_passages p JOIN knowledge_documents d ON d.id = p.document_id';
+const passageFields = 'p.document_id AS documentId, p.library_id AS libraryId, d.title, d.kind, d.revision, p.ordinal AS passage, p.body AS excerpt';
+const passageFrom = 'FROM knowledge_passages p JOIN knowledge_documents d ON d.id = p.document_id AND d.library_id = p.library_id';
 
 export interface KnowledgeVectorModel {
   model: string;
@@ -128,7 +140,7 @@ export interface KnowledgeVectorModel {
 
 type IndexType = 'vector' | 'graph';
 const indexTables = { vector: 'knowledge_vectors', graph: 'knowledge_graph_passages' } as const;
-type IndexPassage = KnowledgeMatch & { revision: number };
+type IndexPassage = KnowledgeMatch;
 type IndexValue<T> = Pick<IndexPassage, 'documentId' | 'passage' | 'revision'> & { value: T };
 
 function readDocument<Row extends DocumentRow>({ tagsJson, ...row }: Row) {
@@ -144,17 +156,7 @@ function queryTerms(text: string): string[] {
 }
 
 function makePassages(content: string): string[] {
-  const characters = Array.from(content);
-  const passages: string[] = [];
-  for (let i = 0; i < characters.length; i += 840) {
-    const passage = characters
-      .slice(i, i + 1000)
-      .join('')
-      .trim();
-    if (passage) passages.push(passage);
-    if (i + 1000 >= characters.length) break;
-  }
-  return passages;
+  return knowledgePassagesWithOffsets(content).map(({ text }) => text);
 }
 
 export class KnowledgeRepository {
@@ -272,6 +274,35 @@ export class KnowledgeRepository {
     return readDocument(row);
   }
 
+  /** 精确复核当前文档修订与真实片段，不接受调用方提供的正文。 */
+  getCitation(ref: KnowledgeCitationRef): KnowledgeCitation {
+    const { libraryId, documentId, revision, passage } = ref;
+    const document = this.db.get<{ revision: number }>('SELECT revision FROM knowledge_documents WHERE library_id = ? AND id = ?', [libraryId, documentId]);
+    if (!document) throw new KnowledgeStoreError(404, 'ASTRA_KNOWLEDGE_DOCUMENT_NOT_FOUND', '引用资料不存在或不属于所选知识库。');
+    if (document.revision !== revision) throw new KnowledgeStoreError(409, 'ASTRA_KNOWLEDGE_REVISION_CHANGED', '引用资料已修改，请重新选择当前片段。');
+    const citation = this.db.get<KnowledgeCitation>(
+      `SELECT p.library_id AS libraryId, d.id AS documentId, d.revision, p.ordinal AS passage, d.title, l.name AS libraryName, p.body AS excerpt
+       ${passageFrom} JOIN knowledge_libraries l ON l.id = d.library_id
+       WHERE d.library_id = ? AND d.id = ? AND d.revision = ? AND p.ordinal = ?`,
+      [libraryId, documentId, revision, passage],
+    );
+    if (!citation) throw new KnowledgeStoreError(404, 'ASTRA_KNOWLEDGE_PASSAGE_NOT_FOUND', '引用片段已不存在，请重新检索。');
+    return citation;
+  }
+
+  /** 向量检索 await 后仅保留仍属于当前版本且原文一致的命中。 */
+  revalidateMatches(matches: readonly KnowledgeMatch[]): KnowledgeMatch[] {
+    return matches.filter((match) => {
+      try {
+        const citation = this.getCitation(match);
+        return citation.title === match.title && citation.excerpt === match.excerpt;
+      } catch (error) {
+        if (error instanceof KnowledgeStoreError) return false;
+        throw error;
+      }
+    });
+  }
+
   private insertPassages(libraryId: string, id: string, input: KnowledgeDocumentInput): void {
     const tags = input.tags.join(' ');
     makePassages(input.content).forEach((passage, ordinal) => {
@@ -362,7 +393,7 @@ export class KnowledgeRepository {
 
   unindexedPassages(libraryId: string, type: IndexType, limit: number): IndexPassage[] {
     return this.db.select<IndexPassage>(
-      `SELECT ${passageFields}, d.revision ${passageFrom} LEFT JOIN ${indexTables[type]} i
+      `SELECT ${passageFields} ${passageFrom} LEFT JOIN ${indexTables[type]} i
        ON i.document_id = d.id AND i.ordinal = p.ordinal AND i.revision = d.revision
        WHERE p.library_id = ? AND i.document_id IS NULL ORDER BY d.updated_at DESC, d.id, p.ordinal LIMIT ?`,
       [libraryId, limit],
@@ -397,29 +428,29 @@ export class KnowledgeRepository {
 
   vectorMatches(libraryIds: readonly string[], vector: Float32Array, limit: number): KnowledgeMatch[] {
     if (!libraryIds.length) return [];
-    type VectorRow = { rowId: number; documentId: string; passage: number; embedding: Uint8Array };
+    type VectorRow = KnowledgeCitationRef & { rowId: number; embedding: Uint8Array };
     let cursor = 0;
-    let best: Array<{ documentId: string; passage: number; score: number }> = [];
+    let best: Array<KnowledgeCitationRef & { score: number }> = [];
     for (;;) {
       const rows = this.db.select<VectorRow>(
-        `SELECT v.rowid AS rowId, v.document_id AS documentId, v.ordinal AS passage, v.embedding
+        `SELECT v.rowid AS rowId, v.document_id AS documentId, d.library_id AS libraryId, v.revision, v.ordinal AS passage, v.embedding
         FROM knowledge_vectors v JOIN knowledge_documents d ON d.id = v.document_id AND d.revision = v.revision
         WHERE v.rowid > ? AND d.library_id IN (${libraryIds.map(() => '?').join(',')}) ORDER BY v.rowid LIMIT 500`,
         [cursor, ...libraryIds],
       );
       if (!rows.length) break;
       cursor = rows[rows.length - 1].rowId;
-      for (const { documentId, passage, embedding } of rows) {
+      for (const { documentId, libraryId, revision, passage, embedding } of rows) {
         if (embedding.byteLength !== vector.byteLength) continue;
         const stored = new DataView(embedding.buffer, embedding.byteOffset, embedding.byteLength);
         let score = 0;
         for (let index = 0; index < vector.length; index++) score += vector[index] * stored.getFloat32(index * 4, true);
-        if (score > 0.35) best.push({ documentId, passage, score });
+        if (score > 0.35) best.push({ documentId, libraryId, revision, passage, score });
       }
       best = best.sort((left, right) => right.score - left.score || left.documentId.localeCompare(right.documentId) || left.passage - right.passage).slice(0, limit);
     }
-    return best.flatMap(({ documentId, passage }) => {
-      const match = this.db.get<KnowledgeMatch>(`SELECT ${passageFields} ${passageFrom} WHERE p.document_id = ? AND p.ordinal = ?`, [documentId, passage]);
+    return best.flatMap(({ documentId, libraryId, revision, passage }) => {
+      const match = this.db.get<KnowledgeMatch>(`SELECT ${passageFields} ${passageFrom} WHERE d.id = ? AND d.library_id = ? AND d.revision = ? AND p.ordinal = ?`, [documentId, libraryId, revision, passage]);
       return match ? [match] : [];
     });
   }
@@ -427,7 +458,7 @@ export class KnowledgeRepository {
   graphEdges(libraryId: string, query: string, limit: number): KnowledgeGraphEdge[] {
     this.requireLibrary(libraryId);
     return this.db.select<KnowledgeGraphEdge>(
-      `SELECT d.id AS documentId, d.library_id AS libraryId, d.title, g.ordinal AS passage,
+      `SELECT d.id AS documentId, d.library_id AS libraryId, d.title, d.revision, g.ordinal AS passage,
       value ->> '$.subject' AS subject, value ->> '$.relation' AS relation, value ->> '$.object' AS object, value ->> '$.evidence' AS evidence
       FROM knowledge_graph_passages g JOIN knowledge_documents d ON g.document_id = d.id AND g.revision = d.revision, json_each(g.relations)
       WHERE d.library_id = ? AND instr(lower((value ->> '$.subject') || ' ' || (value ->> '$.relation') || ' ' || (value ->> '$.object')), lower(?)) > 0
@@ -460,7 +491,7 @@ export class KnowledgeRepository {
       const score = short.map(() => '(3 * (instr(lower(p.title), ?) > 0) + (instr(lower(p.body), ?) > 0) + 2 * (instr(lower(p.tags), ?) > 0))').join(' + ');
       append(
         this.db.select<KnowledgeMatch>(
-          `SELECT documentId, libraryId, title, kind, passage, excerpt FROM
+          `SELECT documentId, libraryId, title, kind, revision, passage, excerpt FROM
         (SELECT ${passageFields}, ${score} AS score ${passageFrom} WHERE 1 = 1${scope})
         WHERE score > 0 ORDER BY score DESC, documentId, passage LIMIT ?`,
           [...short.flatMap((term) => [term, term, term]), ...scopeArgs, limit],

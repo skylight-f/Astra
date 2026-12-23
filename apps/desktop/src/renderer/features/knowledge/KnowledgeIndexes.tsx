@@ -1,7 +1,8 @@
 import type { KnowledgeGraphEdge, KnowledgeGraphStatus, KnowledgeIndexProgress, KnowledgeModelOption, KnowledgeVectorStatus } from '@astra/shared';
 import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import './knowledge-content.css';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/Button.js';
 import { AstraSelect } from '../../AstraSelect.js';
 import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
@@ -21,6 +22,7 @@ function useIndex<T extends KnowledgeIndexProgress>(read: () => Promise<T>, star
         const result = await read();
         if (!active) return;
         setSnapshot(result);
+        setError('');
         if (result.running) timer = setTimeout(() => void load(), 1600);
       } catch (failure) {
         if (active) setError(failure instanceof Error ? failure.message : fallback);
@@ -45,7 +47,7 @@ function useIndex<T extends KnowledgeIndexProgress>(read: () => Promise<T>, star
       setBusy(false);
     }
   }
-  return { snapshot, busy: busy || snapshot?.running, error: error || snapshot?.error, run };
+  return { snapshot, busy: busy || snapshot?.running, error: error || snapshot?.error, run, retry: () => refresh((value) => value + 1), readFailed: Boolean(error) };
 }
 
 function IndexStatus({ zh, progress, busy, error }: { zh: boolean; progress?: KnowledgeIndexProgress; busy?: boolean; error?: string }) {
@@ -85,15 +87,15 @@ function useModels<T>(load: () => Promise<T[]>) {
   return { models, failed };
 }
 
-export function KnowledgeVectorIndex({ client, libraryId, zh }: { client: KnowledgeApiClient; libraryId: string; zh: boolean }) {
+export function KnowledgeVectorIndex({ client, libraryId, zh, expanded = false }: { client: KnowledgeApiClient; libraryId: string; zh: boolean; expanded?: boolean }) {
   const load = useCallback(() => client.getVectorStatus(libraryId), [client, libraryId]);
   const start = useCallback((model: string) => client.startVectorIndex(libraryId, model), [client, libraryId]);
-  const { snapshot, busy, error, run } = useIndex<KnowledgeVectorStatus>(load, start, zh ? '无法读取向量索引。' : 'Could not load vector index.');
+  const { snapshot, busy, error, run, retry, readFailed } = useIndex<KnowledgeVectorStatus>(load, start, zh ? '无法读取向量索引。' : 'Could not load vector index.');
   const { models, failed } = useModels(client.listEmbeddingModels);
   const [selected, setSelected] = useState('');
   const model = selected || (snapshot?.model && models?.includes(snapshot.model) ? snapshot.model : models?.[0]) || '';
   return (
-    <details className="knowledge-index">
+    <details className="knowledge-index" open={expanded}>
       <summary>
         {zh ? '向量索引' : 'Vector index'}
         {snapshot?.indexed ? ` · ${snapshot.indexed}/${snapshot.total}` : null}
@@ -123,6 +125,11 @@ export function KnowledgeVectorIndex({ client, libraryId, zh }: { client: Knowle
       </form>
       {models?.length === 0 || failed ? <p className="knowledge-hint">{zh ? '请启动本机 Ollama 并安装向量模型。' : 'Start local Ollama with an embedding model installed.'}</p> : null}
       <IndexStatus zh={zh} progress={snapshot} busy={busy} error={error} />
+      {readFailed ? (
+        <Button size="compact" onClick={retry}>
+          {zh ? '重试读取索引状态' : 'Retry reading index status'}
+        </Button>
+      ) : null}
     </details>
   );
 }
@@ -147,20 +154,32 @@ function projectGraph(relations: KnowledgeGraphEdge[]): { nodes: Node[]; edges: 
   return { nodes, edges };
 }
 
-export function KnowledgeGraph({ client, libraryId, zh, openDocument }: { client: KnowledgeApiClient; libraryId: string; zh: boolean; openDocument(target: DocumentTarget): void }) {
+export function KnowledgeGraph({
+  client,
+  libraryId,
+  zh,
+  openDocument,
+  renderReference,
+}: {
+  client: KnowledgeApiClient;
+  libraryId: string;
+  zh: boolean;
+  openDocument(target: DocumentTarget): void;
+  renderReference?(edge: KnowledgeGraphEdge): ReactNode;
+}) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [model, setModel] = useState('');
   const load = useCallback(() => client.getGraph(libraryId, filter), [client, filter, libraryId]);
   const start = useCallback((id: string) => client.startGraphIndex(libraryId, id), [client, libraryId]);
-  const { snapshot, busy, error, run } = useIndex<KnowledgeGraphStatus>(load, start, zh ? '无法读取知识图谱。' : 'Could not load knowledge graph.');
+  const { snapshot, busy, error, run, retry, readFailed } = useIndex<KnowledgeGraphStatus>(load, start, zh ? '无法读取知识图谱。' : 'Could not load knowledge graph.');
   const { models, failed } = useModels<KnowledgeModelOption>(client.listModels);
   const relations = snapshot?.edges;
   const diagram = useMemo(() => projectGraph(relations ?? []), [relations]);
   return (
-    <section className="knowledge-query" aria-label={zh ? '知识图谱' : 'Knowledge graph'}>
+    <section className="knowledge-query knowledge-query--graph" aria-label={zh ? '知识图谱' : 'Knowledge graph'}>
       <form
-        className="knowledge-query-row"
+        className="knowledge-query-row knowledge-graph-controls"
         onSubmit={(event) => {
           event.preventDefault();
           if (model) void run(model);
@@ -193,6 +212,11 @@ export function KnowledgeGraph({ client, libraryId, zh, openDocument }: { client
             : 'Excerpts are sent to the selected model. Each relationship links to its source.'}
       </p>
       <IndexStatus zh={zh} progress={snapshot} busy={busy} error={error} />
+      {readFailed ? (
+        <Button size="compact" onClick={retry}>
+          {zh ? '重试读取索引状态' : 'Retry reading index status'}
+        </Button>
+      ) : null}
       {snapshot?.indexed ? (
         <form
           className="knowledge-query-row"
@@ -243,6 +267,7 @@ export function KnowledgeGraph({ client, libraryId, zh, openDocument }: { client
               <Button size="compact" onClick={() => openDocument({ id: edge.documentId, libraryId: edge.libraryId, title: edge.title, excerpt: edge.evidence })}>
                 {edge.title}
               </Button>
+              {renderReference?.(edge)}
             </li>
           ))}
         </ul>

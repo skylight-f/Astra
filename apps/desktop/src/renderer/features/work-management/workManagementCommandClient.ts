@@ -76,6 +76,8 @@ export const workManagementClientCommandTypes = {
   digitalTeamTemplateDelete: 'work_management.digital_team_template.delete',
   /** 原子创建任务并冻结数字团队运行快照。 */
   digitalTeamRunCreate: 'work_management.digital_team_run.create',
+  digitalDispatchConfirm: 'work_management.digital_dispatch.confirm',
+  digitalDispatchAppend: 'work_management.digital_dispatch.append',
   /** 记录数字团队人工审批决定。 */
   digitalTeamApprovalDecide: 'work_management.digital_team_approval.decide',
   /** 暂停或继续数字团队后续派发。 */

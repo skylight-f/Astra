@@ -81,6 +81,7 @@ async function loadPdfDocument(contents: Electron.WebContents, url: string): Pro
 protocol.registerSchemesAsPrivileged([
   { scheme: 'astra-source-module', privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true } },
   { scheme: 'astra-workbench', privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true } },
+  { scheme: 'astra-network-extension', privileges: { standard: true, secure: true } },
   { scheme: 'astra-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   // 源码效果预览使用独立页面源，不向 HTML 暴露主窗口或桌面桥接。
   { scheme: 'astra-source-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },

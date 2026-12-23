@@ -6,6 +6,8 @@ export function usePlanTasks(projectIds: string, loadTasks: ((projectId: string)
   const [revision, setRevision] = useState(0);
   const key = projectIds + ':' + revision;
   const [loaded, setLoaded] = useState<{ key: string; loader: NonNullable<typeof loadTasks>; byProject: Map<string, TaskRecord[]>; failed: number } | null>(null);
+  // 仅登记本次工作台收到明确成功回执的本地任务删除；缺少任务不等于已删除。
+  const [confirmedDeletions, setConfirmedDeletions] = useState<ReadonlyMap<string, string>>(() => new Map());
   useEffect(() => {
     if (!projectIds || !loadTasks) return;
     let current = true;
@@ -44,8 +46,24 @@ export function usePlanTasks(projectIds: string, loadTasks: ((projectId: string)
       const previous = rows.get(task.id);
       if (!previous || (task.updatedAt ?? '') >= (previous.updatedAt ?? '')) rows.set(task.id, { ...previous, ...task });
     }
-    return [...rows.values()];
-  }, [active, knownTasks, projectIds]);
+    // 已确认删除的准确身份不得被旧工作台快照或尚未完成的项目读取重新带回。
+    return [...rows.values()].filter((task) => confirmedDeletions.get(task.id) !== task.projectId);
+  }, [active, knownTasks, projectIds, confirmedDeletions]);
 
-  return { tasks, loading: Boolean(loadTasks && projectIds && active?.key !== key), failed: active?.key === key ? active.failed : 0, reload: () => setRevision((value) => value + 1) };
+  function removeConfirmedTask(task: Pick<TaskRecord, 'id' | 'projectId'>): void {
+    if (!projectIds.split('\n').includes(task.projectId)) return;
+    setConfirmedDeletions((previous) => new Map(previous).set(task.id, task.projectId));
+    setLoaded((previous) => {
+      const group = previous?.byProject.get(task.projectId);
+      if (!previous || !group) return previous;
+      const byProject = new Map(previous.byProject);
+      byProject.set(
+        task.projectId,
+        group.filter((entry) => entry.id !== task.id),
+      );
+      return { ...previous, byProject };
+    });
+  }
+
+  return { tasks, loading: Boolean(loadTasks && projectIds && active?.key !== key), failed: active?.key === key ? active.failed : 0, reload: () => setRevision((value) => value + 1), removeConfirmedTask };
 }

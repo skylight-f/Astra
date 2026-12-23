@@ -1,5 +1,6 @@
 import { ChannelTag, channelLabel, type WorkbenchCatalog, type WorkbenchChannel } from './OfficialWorkbenches.js';
 import { useState } from 'react';
+import { type OfficialNetworkState } from './OfficialNetworkExtension.js';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { FileCodeIcon } from '@phosphor-icons/react/dist/csr/FileCode';
@@ -15,13 +16,14 @@ export type ExtensionItem = {
   description: string;
   info: string;
   workbench?: 'git' | 'source';
+  officialNetwork?: true;
   channel?: WorkbenchChannel;
   pluginId?: string;
   catalogId?: string;
   entryName?: string;
 };
 
-export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[], official: WorkbenchCatalog) {
+export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[], official: WorkbenchCatalog, network?: OfficialNetworkState) {
   const installed = useOfficialWorkbench();
   const groups: Record<Group, ExtensionItem[]> = { plugins: [], marketplaces: [] };
   if (officialWorkbench) {
@@ -38,6 +40,17 @@ export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], mar
       if (present) groups.plugins.push({ ...item, channel: state?.channel, info: state.broken ? (zh ? '校验失败' : 'Invalid package') : [state.version, state.entry ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].join(' · ') });
       groups.marketplaces.push({ ...item, channel: official[workbench]?.release?.channel, info: [zh ? '官方' : 'Official', official[workbench]?.release?.version].filter(Boolean).join(' · ') });
     }
+  }
+  if (network?.supported) {
+    const item = {
+      id: 'official:network',
+      officialNetwork: true as const,
+      name: zh ? 'Astra 网络管理' : 'Astra Network Management',
+      description: zh ? '本机代理、订阅和企业 VPN 状态' : 'Local proxy, subscriptions, and VPN status',
+    };
+    groups.marketplaces.push({ ...item, info: zh ? '官方' : 'Official' });
+    if (network.version || network.broken)
+      groups.plugins.push({ ...item, info: network.broken ? (zh ? '校验失败' : 'Invalid package') : [network.version, network.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · ') });
   }
   for (const { plugin, revision } of plugins)
     groups.plugins.push({

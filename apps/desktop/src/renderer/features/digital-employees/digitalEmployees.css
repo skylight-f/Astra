@@ -1,5 +1,5 @@
 /* 首页员工管理独立滚动，沿用原页面的内容宽度与间距。 */
-.macos-ai-app .workspace.ai-workspace:has(.digital-employee-settings-pane) {
+.macos-ai-app .workspace.ai-workspace:has(.digital-employee-settings-pane):not(:has(.collaboration-shell)) {
   overflow: auto;
 }
 
@@ -3261,4 +3261,119 @@
 .employee-execution-preview small {
   color: var(--astra-control-muted);
   overflow-wrap: anywhere;
+}
+
+/* 只统一协作工作区中的员工管理：原设置中心、项目绑定和新建弹窗仍沿用各自布局。 */
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 100%;
+  gap: 0;
+  box-sizing: border-box;
+  padding: 24px clamp(20px, 2.4vw, 32px) 20px;
+  color: var(--astra-product-text);
+  container: collaboration-employees / inline-size;
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane > .digital-employee-page-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  flex: 0 0 auto;
+  padding: 0 0 10px;
+  border-block-end: 1px solid var(--astra-product-line-soft);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-page-heading h2 {
+  margin: 0;
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-title-1);
+  font-weight: 680;
+  letter-spacing: normal;
+  line-height: 1.35;
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane > .digital-employee-master-detail {
+  flex: 1 1 0;
+  min-block-size: 0;
+  grid-template-columns: clamp(220px, 25cqw, 286px) minmax(0, 1fr);
+  margin: 0;
+  border-radius: 0;
+  background: var(--astra-product-canvas);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-pane {
+  padding: 6px;
+  border-inline-end: 1px solid var(--astra-product-line-soft);
+  background: var(--astra-product-canvas);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-search {
+  width: calc(100% - 12px);
+  margin: 4px 6px 8px;
+  min-height: var(--astra-control-height);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-row {
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 9px;
+  margin-block-end: 3px;
+  border-radius: 7px;
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-row.is-selected {
+  background: var(--astra-source-list-selected, var(--astra-product-accent-soft));
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-editor-pane {
+  overflow: auto;
+  background: var(--astra-product-canvas);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .employee-identity-heading {
+  flex-wrap: wrap;
+  padding: 14px 16px 12px;
+  border-block-end: 1px solid var(--astra-product-line-soft);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-editor-pane > .digital-employee-form {
+  overflow: visible;
+  padding: 14px 16px;
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane > .digital-employee-empty-page {
+  flex: 1 1 0;
+  min-block-size: 0;
+  margin: 0;
+  border-radius: 0;
+  background: var(--astra-product-canvas);
+}
+
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-row:focus-visible,
+.macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-search:focus-visible {
+  outline: 2px solid var(--astra-accent);
+  outline-offset: -2px;
+}
+
+@container collaboration-employees (max-width: 650px) {
+  .macos-ai-app .collaboration-body > .digital-employee-settings-pane > .digital-employee-master-detail {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+
+  .macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-list-pane {
+    flex: 0 0 auto;
+    max-block-size: 220px;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--astra-product-line-soft);
+  }
+
+  .macos-ai-app .collaboration-body > .digital-employee-settings-pane .digital-employee-editor-pane {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
 }

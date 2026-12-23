@@ -1,0 +1,201 @@
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { isBuiltin, createRequire } from 'node:module';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { build, version as esbuildVersion } from 'esbuild';
+
+const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const repoRoot = resolve(packageRoot, '../..');
+const require = createRequire(import.meta.url);
+const coreVersion = 'v1.19.35';
+const maxArtifactBytes = 8 * 1024 * 1024;
+const maxCoreBytes = 64 * 1024 * 1024;
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function inside(root, path) {
+  const rel = relative(root, path);
+  return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
+}
+
+async function readBoundedFile(path, maxBytes) {
+  const canonical = await realpath(path);
+  const info = await stat(canonical);
+  if (!info.isFile() || info.size < 1 || info.size > maxBytes) fail('输入必须为指定容量内的普通文件。');
+  const data = await readFile(canonical);
+  if (data.byteLength !== info.size) fail('读取输入时文件大小发生变化。');
+  return { canonical, data };
+}
+
+function text(data) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(data);
+}
+
+function checkMachO(data, arch) {
+  // 官方发布仅接受与 manifest 一致的单架构 64 位 Darwin 原始执行文件。
+  if (data.length < 32 || data.readUInt32LE(0) !== 0xfeedfacf || data.readUInt32LE(4) !== (arch === 'arm64' ? 0x0100000c : 0x01000007) || data.readUInt32LE(12) !== 2)
+    fail('core 必须是与目标架构相同的 64 位 Mach-O 可执行文件。离线演示仅接受隔离编译的 synthetic Mach-O。');
+}
+
+function describe(data, url) {
+  return { url, sha256: createHash('sha256').update(data).digest('hex'), bytes: data.byteLength };
+}
+
+async function assembleArtifact(arch) {
+  if (esbuildVersion !== '0.28.1') fail('插件构建须使用锁定的 esbuild 0.28.1。');
+  const base = JSON.parse(await readFile(join(packageRoot, 'manifest.json'), 'utf8'));
+  if (
+    base.id !== 'astra-network' ||
+    base.version !== '0.1.1' ||
+    base.apiVersion !== 2 ||
+    base.minHostVersion !== '0.1.143' ||
+    base.platform !== 'darwin' ||
+    base.entry !== 'index.html' ||
+    base.worker !== 'worker.cjs' ||
+    JSON.stringify(base.capabilities) !== JSON.stringify(['proxy.local', 'vpn.status'])
+  )
+    fail('manifest 与官方插件宿主协议不一致。');
+  // 将 YAML 依赖的 ISC 许可原文随单文件 worker 保留，而不是额外加入插件入口。
+  const yamlEntry = require.resolve('yaml');
+  const yamlLicense = text((await readBoundedFile(resolve(dirname(yamlEntry), '../LICENSE'), 64 * 1024)).data);
+  const built = await build({
+    absWorkingDir: packageRoot,
+    entryPoints: ['src/runtime/worker.ts'],
+    outfile: 'worker.cjs',
+    platform: 'node',
+    format: 'cjs',
+    target: 'es2022',
+    bundle: true,
+    write: false,
+    metafile: true,
+    legalComments: 'inline',
+    banner: { js: '/* YAML 依赖许可：\n' + yamlLicense.replaceAll('*/', '* /') + '\n*/' },
+    logLevel: 'silent',
+  });
+  // 只允许 Node 内置模块留在运行时的外部依赖中；Electron utility process 不安装任何 npm 包。
+  const outputs = Object.values(built.metafile.outputs);
+  if (built.outputFiles.length !== 1 || outputs.length !== 1 || outputs[0].imports.some((item) => item.external && !isBuiltin(item.path))) fail('worker 构建必须是只依赖 Node builtins 的单一 CJS 文件。');
+  const manifest = {
+    id: base.id,
+    version: base.version,
+    apiVersion: base.apiVersion,
+    minHostVersion: base.minHostVersion,
+    platform: base.platform,
+    arch,
+    entry: base.entry,
+    worker: base.worker,
+    capabilities: base.capabilities,
+  };
+  const files = {};
+  for (const file of ['index.html', 'plugin.js', 'plugin.css']) {
+    files[file] = text((await readBoundedFile(join(packageRoot, 'src/ui', file), maxArtifactBytes)).data);
+  }
+  files['worker.cjs'] = text(built.outputFiles[0].contents);
+  const artifact = Buffer.from(JSON.stringify({ manifest, files }), 'utf8');
+  if (artifact.byteLength > maxArtifactBytes) fail('插件已超过产物容量上限。');
+  return { manifest, artifact };
+}
+
+async function parseReleaseKey(path) {
+  if (!path) fail('正式签名需明确指定仓库外的 --signing-key。');
+  const canonical = await realpath(path);
+  if (inside(await realpath(repoRoot), canonical)) fail('签名私钥不能位于 Astra 源码仓库内。');
+  const { data } = await readBoundedFile(canonical, 64 * 1024);
+  try {
+    const key = createPrivateKey(data);
+    if (key.asymmetricKeyType !== 'ed25519') fail('索引必须使用 Ed25519 私钥签名。');
+    // 正式索引只接受宿主已经固定信任的发布者公钥；不允许意外使用另一个签名身份。
+    const { publisher } = JSON.parse(await readFile(join(repoRoot, 'apps/desktop/src/main/workbenchRelease.json'), 'utf8'));
+    const actual = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64');
+    if (actual !== publisher) fail('正式签名密钥与 Astra 内置发布者公钥不匹配。');
+    return key;
+  } finally {
+    data.fill(0);
+  }
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    args: process.argv.slice(2).filter((arg, index) => index !== 0 || arg !== '--'),
+    options: {
+      arch: { type: 'string' },
+      core: { type: 'string' },
+      'core-sha256': { type: 'string' },
+      'out-dir': { type: 'string' },
+      sequence: { type: 'string' },
+      'expires-at': { type: 'string' },
+      'signing-key': { type: 'string' },
+      demo: { type: 'boolean' },
+    },
+    allowPositionals: false,
+    strict: true,
+  });
+  if (positionals.length || !['arm64', 'x64'].includes(values.arch) || !values.core || !values['out-dir'] || !values.sequence || !values['expires-at']) {
+    fail('参数：--arch arm64|x64 --core <文件> --out-dir <新目录> --sequence <正整数> --expires-at <ISO UTC> [--core-sha256 <已审核原始核心SHA256> --signing-key <仓库外PEM> | --demo]');
+  }
+  if (!/^\d+$/u.test(values.sequence)) fail('sequence 必须是十进制正整数。');
+  const sequence = Number(values.sequence);
+  if (!Number.isSafeInteger(sequence) || sequence < 1) fail('sequence 必须是安全正整数。');
+  const expiration = new Date(values['expires-at']);
+  if (!Number.isFinite(expiration.valueOf()) || expiration.toISOString() !== values['expires-at'] || expiration.valueOf() <= Date.now()) fail('expiresAt 必须使用未来 ISO UTC 时间（含毫秒和 Z）。');
+  const output = resolve(values['out-dir']);
+  const parent = await realpath(dirname(output));
+  const outputPath = join(parent, output.split(sep).at(-1));
+  if (inside(await realpath(repoRoot), outputPath)) fail('发行产物和示例签名只能写入 Astra 仓库外的新目录。');
+  if (values.demo && values['signing-key']) fail('离线演示禁止读取正式签名私钥。');
+  const core = await readBoundedFile(values.core, maxCoreBytes);
+  if (inside(await realpath(repoRoot), core.canonical)) fail('core 输入不得位于 Astra 源码仓库内。');
+  checkMachO(core.data, values.arch);
+  if (!values.demo && !values['core-sha256']) fail('正式发行需明确提供独立审核后的原始 core SHA-256。');
+  if (values['core-sha256'] && (!/^[a-f0-9]{64}$/u.test(values['core-sha256']) || values['core-sha256'] !== createHash('sha256').update(core.data).digest('hex'))) fail('核心与已审核的 SHA-256 不一致。');
+  const privateKey = values.demo ? generateKeyPairSync('ed25519').privateKey : await parseReleaseKey(values['signing-key']);
+  const { manifest, artifact } = await assembleArtifact(values.arch);
+  const { id, version, apiVersion, minHostVersion, platform, arch } = manifest;
+  const releaseBase = `https://github.com/skylight-f/AstraPlugins/releases/download/${id}-v${version}`;
+  const artifactName = `${id}-${version}-${platform}-${arch}.astraplugin`;
+  const coreName = `mihomo-${coreVersion}-${platform}-${arch}`;
+  const indexName = `${id}-${platform}-${arch}.index.json`;
+  const payload = Buffer.from(
+    JSON.stringify({
+      id,
+      version,
+      apiVersion,
+      minHostVersion,
+      platform,
+      arch,
+      sequence,
+      expiresAt: expiration.toISOString(),
+      artifact: describe(artifact, `${releaseBase}/${artifactName}`),
+      core: { ...describe(core.data, `${releaseBase}/${coreName}`), version: coreVersion, license: 'GPL-3.0-only' },
+    }),
+    'utf8',
+  );
+  const envelope = JSON.stringify({ payload: payload.toString('base64'), signature: sign(null, payload, privateKey).toString('base64') });
+  // 先全部校验与签名，再创建独占产物目录；从不覆盖既有发行文件。
+  await mkdir(outputPath, { mode: 0o700 });
+  try {
+    await writeFile(join(outputPath, artifactName), artifact, { flag: 'wx', mode: 0o600 });
+    await writeFile(join(outputPath, coreName), core.data, { flag: 'wx', mode: 0o700 });
+    await writeFile(join(outputPath, indexName), envelope + '\n', { flag: 'wx', mode: 0o600 });
+    if (values.demo) {
+      const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+      await writeFile(join(outputPath, 'DEMO-public-key.pem'), publicKey, { flag: 'wx', mode: 0o600 });
+      await writeFile(join(outputPath, 'DEMO-NOT-FOR-RELEASE.txt'), '离线演示签名，不是官方发布密钥，禁止上传或发布。\n', { flag: 'wx', mode: 0o600 });
+    }
+  } catch (error) {
+    await rm(outputPath, { recursive: true, force: true });
+    throw error;
+  }
+  process.stdout.write((values.demo ? '离线演示产物（不得发布）：' : '本地待审核产物（未发布）：') + outputPath + '\n');
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : '插件打包失败。');
+  process.exitCode = 1;
+}

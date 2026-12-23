@@ -896,6 +896,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     knowledge: zh ? '知识库' : 'Knowledge base',
     automations: zh ? '自动化' : 'Automations',
     skills: zh ? '扩展管理' : 'Extensions',
+    'digital-collaboration': zh ? '数字协作' : 'Digital collaboration',
     'digital-employees': zh ? '数字员工' : 'Digital employees',
     'digital-teams': zh ? '数字团队' : 'Digital teams',
     settings: zh ? '设置' : 'Settings',
@@ -993,34 +994,19 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
           </span>
           <span className="project-workspace-mode-label">{zh ? '扩展管理' : 'Extensions'}</span>
         </Button>
-        {/* 数字员工使用人物头像线框，并在全局导航中紧邻数字团队上方。 */}
         <Button
           unstyled
-          data-icon-tooltip={zh ? '数字员工' : 'Digital employees'}
+          data-icon-tooltip={zh ? '数字协作' : 'Digital collaboration'}
           type="button"
-          className={props.activeNavTarget === 'digital-employees' ? 'is-active' : ''}
-          aria-label={zh ? '数字员工' : 'Digital employees'}
-          aria-current={props.activeNavTarget === 'digital-employees' ? 'page' : undefined}
-          onClick={() => props.onNavigate('digital-employees')}
-        >
-          <span className="project-workspace-mode-icon" aria-hidden="true">
-            <WorkspaceIcon name="employee" size={20} weight="duotone" />
-          </span>
-          <span className="project-workspace-mode-label">{zh ? '数字员工' : 'Digital employees'}</span>
-        </Button>
-        <Button
-          unstyled
-          data-icon-tooltip={zh ? '数字团队' : 'Digital teams'}
-          type="button"
-          className={props.activeNavTarget === 'digital-teams' ? 'is-active' : ''}
-          aria-label={zh ? '数字团队' : 'Digital teams'}
-          aria-current={props.activeNavTarget === 'digital-teams' ? 'page' : undefined}
-          onClick={() => props.onNavigate('digital-teams')}
+          className={['digital-collaboration', 'digital-employees', 'digital-teams'].includes(props.activeNavTarget) ? 'is-active' : ''}
+          aria-label={zh ? '数字协作' : 'Digital collaboration'}
+          aria-current={['digital-collaboration', 'digital-employees', 'digital-teams'].includes(props.activeNavTarget) ? 'page' : undefined}
+          onClick={() => props.onNavigate('digital-collaboration')}
         >
           <span className="project-workspace-mode-icon" aria-hidden="true">
             <WorkspaceIcon name="users" size={20} weight="duotone" />
           </span>
-          <span className="project-workspace-mode-label">{zh ? '数字团队' : 'Digital teams'}</span>
+          <span className="project-workspace-mode-label">{zh ? '数字协作' : 'Digital collaboration'}</span>
         </Button>
         <Button
           unstyled
@@ -1205,27 +1191,31 @@ export function SidebarNav(props: {
               : 'Automations'
             : props.activeNavTarget === 'skills'
               ? copy.skills
-              : props.activeNavTarget === 'digital-employees'
+              : props.activeNavTarget === 'digital-collaboration'
                 ? zh
-                  ? '数字员工'
-                  : 'Digital employees'
-                : props.activeNavTarget === 'digital-teams'
+                  ? '数字协作'
+                  : 'Digital collaboration'
+                : props.activeNavTarget === 'digital-employees'
                   ? zh
-                    ? '数字团队'
-                    : 'Digital teams'
-                  : props.activeProjectSection === 'tasks'
+                    ? '数字员工'
+                    : 'Digital employees'
+                  : props.activeNavTarget === 'digital-teams'
                     ? zh
-                      ? '任务'
-                      : 'Tasks'
-                    : props.activeProjectSection === 'code'
-                      ? props.activeProjectCodeMode === 'git'
-                        ? 'Git'
+                      ? '数字团队'
+                      : 'Digital teams'
+                    : props.activeProjectSection === 'tasks'
+                      ? zh
+                        ? '任务'
+                        : 'Tasks'
+                      : props.activeProjectSection === 'code'
+                        ? props.activeProjectCodeMode === 'git'
+                          ? 'Git'
+                          : zh
+                            ? '源码'
+                            : 'Source'
                         : zh
-                          ? '源码'
-                          : 'Source'
-                      : zh
-                        ? '会话'
-                        : 'Conversations';
+                          ? '会话'
+                          : 'Conversations';
   const openProjectRenameDialog = (project: ProjectRecord) => {
     closeProjectContextMenu();
     setProjectRenameTarget(project);
@@ -1555,6 +1545,7 @@ export function SidebarNav(props: {
                   project.id === props.activeProjectId &&
                   props.activeNavTarget !== 'settings' &&
                   props.activeNavTarget !== 'skills' &&
+                  props.activeNavTarget !== 'digital-collaboration' &&
                   props.activeNavTarget !== 'digital-employees' &&
                   props.activeNavTarget !== 'digital-teams' &&
                   props.activeNavTarget !== 'plan' &&

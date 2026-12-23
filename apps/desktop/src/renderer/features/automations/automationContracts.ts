@@ -1,4 +1,6 @@
-import type { AutomationDispatchTarget, AutomationActionConfig, AutomationExecutionReference, AutomationSourceEvent } from '@astra/shared';
+import type { AutomationDispatchTarget, AutomationActionConfig, AutomationExecutionReference, AutomationSourceEvent, AutomationDraftGenerationInput, AutomationDraftGenerationResult, AutomationDraftSuggestion } from '@astra/shared';
+
+export type { AutomationDraftGenerationInput, AutomationDraftGenerationResult, AutomationDraftSuggestion };
 
 export type AutomationStatus = 'active' | 'paused' | 'deleted';
 export type AutomationTriggerKind = 'manual' | 'once' | 'interval' | 'daily' | 'weekly' | 'rrule' | 'event';

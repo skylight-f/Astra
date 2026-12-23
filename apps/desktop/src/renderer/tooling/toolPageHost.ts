@@ -33,6 +33,8 @@ export { SkillSelector, skillCatalogChangedEvent } from '../features/skills/Skil
 export {
   type AutomationBlockStrategy,
   type AutomationConversationMode,
+  type AutomationDraftGenerationInput,
+  type AutomationDraftGenerationResult,
   type AutomationPermissionMode,
   type AutomationRunRecord,
   type AutomationTaskInput,

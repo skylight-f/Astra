@@ -1971,7 +1971,7 @@ export function normalizeRuntimeSettings(settings?: Partial<RuntimeSettings>): R
     terminalEnv: {},
     /** 未设置时不向新终端发送命令。 */
     terminalStartupCommand: '',
-    shell: { path: null, login: false },
+    shell: { path: null, login: false, windowsShell: 'powershell' },
     executionTimeoutSeconds: 3600,
     logRetentionDays: 30,
     autoConfirmationPolicy: 'never',

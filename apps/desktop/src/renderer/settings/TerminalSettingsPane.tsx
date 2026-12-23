@@ -8,6 +8,27 @@ import { TLDesignScope } from '../ui/TLDesignScope.js';
 import { SettingsSaveStatus, useSettingsAutosave } from './useSettingsAutosave.js';
 import type { CommandShell } from '@astra/shared';
 import { AstraSelect } from '../AstraSelect.js';
+import { isWindowsPlatform } from '../platform.js';
+
+type WindowsTerminalShell = 'powershell' | 'cmd';
+
+/** 自定义路径仍按实际解释器显示；未知路径保留给未改动的保存。 */
+function windowsTerminalShellFromPath(path: string | null): WindowsTerminalShell | null {
+  const name = path
+    ?.trim()
+    .split(/[\\/]/u)
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/\.exe$/u, '');
+  if (name === 'cmd') return 'cmd';
+  if (name === 'powershell' || name === 'pwsh') return 'powershell';
+  return null;
+}
+
+/** 读取当前生效的 Windows 终端解释器。 */
+function readWindowsTerminalShell(shell: { path: string | null; windowsShell?: WindowsTerminalShell }): WindowsTerminalShell {
+  return windowsTerminalShellFromPath(shell.path) ?? shell.windowsShell ?? 'powershell';
+}
 
 /** 启动命令需显式保存，避免编辑到一半的文本被新终端执行。 */
 export function TerminalSettingsPane(props: { client: Pick<SettingsApiClient, 'loadRuntimeSettings' | 'saveRuntimeSettings'> | null; language: AppShellSettings['appLanguage']; appearance: AppShellSettings['appearance'] }) {
@@ -17,6 +38,9 @@ export function TerminalSettingsPane(props: { client: Pick<SettingsApiClient, 'l
   const [command, setCommand] = useState<string | null>(null);
   /** 脚本解释器与正文一起保存，不因切换系统而自动修改。 */
   const [scriptShell, setScriptShell] = useState<CommandShell>('sh');
+  /** Windows 终端解释器选择；只有用户改动才覆盖旧的自定义路径。 */
+  const [terminalShell, setTerminalShell] = useState<WindowsTerminalShell | null>(null);
+  const [terminalShellChanged, setTerminalShellChanged] = useState(false);
   const [error, setError] = useState<unknown>(null);
   /** 读取失败可在原页面重试。 */
   const [revision, setRevision] = useState(0);
@@ -32,6 +56,8 @@ export function TerminalSettingsPane(props: { client: Pick<SettingsApiClient, 'l
         if (!disposed) {
           setCommand(settings.terminalStartupCommand);
           setScriptShell(settings.terminalStartupShell ?? 'sh');
+          setTerminalShell(readWindowsTerminalShell(settings.shell));
+          setTerminalShellChanged(false);
         }
       })
       .catch((failure: unknown) => {
@@ -49,7 +75,15 @@ export function TerminalSettingsPane(props: { client: Pick<SettingsApiClient, 'l
     const terminalStartupCommand = command;
     await saving.save(async () => {
       const current = await client.loadRuntimeSettings();
-      await client.saveRuntimeSettings({ ...current, terminalStartupCommand, terminalStartupShell: scriptShell });
+      const shell =
+        terminalShellChanged && terminalShell
+          ? {
+              ...current.shell,
+              windowsShell: terminalShell,
+              path: windowsTerminalShellFromPath(current.shell.path) === terminalShell ? current.shell.path : null,
+            }
+          : current.shell;
+      await client.saveRuntimeSettings({ ...current, terminalStartupCommand, terminalStartupShell: scriptShell, shell });
     });
   }
 
@@ -61,6 +95,30 @@ export function TerminalSettingsPane(props: { client: Pick<SettingsApiClient, 'l
         <SettingsSaveStatus status={saving.status} language={props.language} />
       </header>
       <NativeSettingsPane label={zh ? '启动' : 'Startup'}>
+        {isWindowsPlatform() ? (
+          <NativeControlRow
+            title={zh ? '终端 Shell' : 'Terminal shell'}
+            description={
+              zh ? '新建终端使用的命令解释器；已有终端不受影响。PowerShell 执行策略阻止脚本时可改用 cmd。' : 'Shell used by new terminals; existing terminals are not affected. Use cmd if PowerShell execution policy blocks scripts.'
+            }
+          >
+            <AstraSelect<WindowsTerminalShell>
+              ariaLabel={zh ? '终端 Shell' : 'Terminal shell'}
+              size="regular"
+              value={terminalShell ?? 'powershell'}
+              options={[
+                { value: 'powershell', label: 'PowerShell' },
+                { value: 'cmd', label: zh ? '命令提示符 (cmd)' : 'Command Prompt (cmd)' },
+              ]}
+              onChange={(value) => {
+                setTerminalShell(value);
+                setTerminalShellChanged(true);
+                saving.reset();
+              }}
+              disabled={command === null || terminalShell === null || isSaving}
+            />
+          </NativeControlRow>
+        ) : null}
         <NativeControlRow title={zh ? '启动命令解释器' : 'Startup command shell'} description={zh ? '必须与实际终端一致；切换不会自动转换已有脚本。' : 'Must match the terminal. Changing this does not convert the script.'}>
           <AstraSelect<CommandShell>
             ariaLabel={zh ? '启动命令解释器' : 'Startup command shell'}

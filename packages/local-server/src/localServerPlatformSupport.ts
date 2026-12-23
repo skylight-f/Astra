@@ -62,7 +62,7 @@ export function normalizeHeaderValue(value: string | string[] | undefined): stri
 }
 
 /** 读取用户配置或系统登记的 shell；前端展示与启动校验使用同一来源。 */
-export function resolveInteractiveRuntimeShell(shell: { path: string | null; login: boolean }): { command: string; args: string[] } {
+export function resolveInteractiveRuntimeShell(shell: { path: string | null; login: boolean; windowsShell?: 'powershell' | 'cmd' }): { command: string; args: string[] } {
   return resolveInteractiveShell(shell);
 }
 

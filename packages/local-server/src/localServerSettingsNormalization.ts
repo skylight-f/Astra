@@ -463,7 +463,7 @@ export const defaultRuntimeSettings: RuntimeSettingsSnapshot = {
   adapterDefaultArgs: {},
   adapterCliPaths: {},
   terminalEnv: {},
-  shell: { path: null, login: false },
+  shell: { path: null, login: false, windowsShell: 'powershell' },
   terminalStartupCommand: '',
   terminalStartupShell: process.platform === 'win32' ? 'powershell' : 'sh',
   executionTimeoutSeconds: 3600,
@@ -800,12 +800,15 @@ export function normalizeTerminalStartupCommand(value: unknown): string | null {
 export function normalizeRuntimeShellSettings(value: unknown): RuntimeSettingsSnapshot['shell'] | null {
   if (value === undefined) return defaultRuntimeSettings.shell;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as { path?: unknown; login?: unknown };
+  const raw = value as { path?: unknown; login?: unknown; windowsShell?: unknown };
   const path = typeof raw.path === 'string' ? raw.path.trim() : '';
   if (path && (!isAbsolute(path) || path.length > 32767 || hasControlCharacter(path))) return null;
+  const windowsShell = raw.windowsShell === undefined ? 'powershell' : raw.windowsShell;
+  if (windowsShell !== 'powershell' && windowsShell !== 'cmd') return null;
   return {
     path: path || null,
     login: raw.login === true,
+    windowsShell,
   };
 }
 

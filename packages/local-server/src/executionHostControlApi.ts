@@ -9,9 +9,11 @@ import {
   ConversationTurnRepository,
   ExecutionHostWorkRepository,
   type AstraConversationRecord,
+  type SettingRepository,
 } from '@astra/storage';
 import type { CommandCenterController } from './commandCenter.js';
 import { providerStopPendingError, type CodexProviderStopRequestResult } from './codexProviderStopRecoveryApplication.js';
+import { recordConversationQuitResumeIntent, type ConversationQuitResumeEntry } from './conversationQuitResumeApplication.js';
 import { ExecutionHostStopCommandApplication, executionHostStopCommandHttpError, executionHostStopCommandPolicy, type ParsedExecutionHostStopActiveCommand } from './executionHostStopCommandApplication.js';
 
 export interface ExecutionHostWorkStatusSnapshot {
@@ -70,6 +72,7 @@ interface ExecutionHostControlApiOptions {
   commandCenter: Pick<CommandCenterController, 'stopActiveRuns'>;
   runtimeManager: Pick<AiRuntimeSessionManager, 'listSessions' | 'stopSession' | 'killSession'>;
   stopCommands: ExecutionHostStopCommandApplication;
+  settings?: Pick<SettingRepository, 'getJson' | 'setJson'>;
   redactSensitiveText(value: string): { text: string };
   publish(type: string, payload: Record<string, unknown>): void;
   save(): Promise<void>;
@@ -285,6 +288,13 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   };
   const interruptedConversationIds = new Set<string>();
   const providerStopPendingConversationIds = new Set<string>();
+  const quitResumeEntries = new Map<string, ConversationQuitResumeEntry>();
+  const recordQuitResumeEntry = (conversationId: string, update: { interruptedTurnProviderTurnId?: string | null; pausedSubmissionId?: string }) => {
+    const entry = quitResumeEntries.get(conversationId) ?? { conversationId, interruptedTurnProviderTurnId: null, pausedSubmissionIds: [] };
+    if (update.interruptedTurnProviderTurnId && !entry.interruptedTurnProviderTurnId) entry.interruptedTurnProviderTurnId = update.interruptedTurnProviderTurnId;
+    if (update.pausedSubmissionId && !entry.pausedSubmissionIds.includes(update.pausedSubmissionId)) entry.pausedSubmissionIds.push(update.pausedSubmissionId);
+    if (entry.interruptedTurnProviderTurnId || entry.pausedSubmissionIds.length > 0) quitResumeEntries.set(conversationId, entry);
+  };
   for (const turn of plan.inProgressTurns) {
     const stopPending = Boolean(turn.providerTurnId && providerStopPendingTurns.has(`${turn.providerThreadId}\0${turn.providerTurnId}`));
     const error =
@@ -299,6 +309,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     options.turns.upsert({ ...turn, status: 'interrupted', error, completedAt: requestedAt, updatedAt: requestedAt });
     if (stopPending) providerStopPendingConversationIds.add(turn.conversationId);
     interruptedConversationIds.add(turn.conversationId);
+    recordQuitResumeEntry(turn.conversationId, { interruptedTurnProviderTurnId: turn.providerTurnId });
   }
   for (const interrupt of plan.providerInterrupts) {
     if (!providerStopPendingTurns.has(`${interrupt.providerThreadId}\0${interrupt.providerTurnId}`)) continue;
@@ -318,6 +329,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
       completedAt: existingTurn.completedAt ?? requestedAt,
       updatedAt: requestedAt,
     });
+    recordQuitResumeEntry(interrupt.conversationId, { interruptedTurnProviderTurnId: interrupt.providerTurnId });
   }
   let closedSubmissionCount = 0;
   for (const submission of plan.recoverableSubmissions) {
@@ -325,6 +337,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     if (!submission.providerTurnId && (submission.status === 'queued' || submission.status === 'paused')) {
       if (submission.status === 'queued') {
         options.submissions.updateStatus(submission.id, 'paused', { pausedReason: 'interrupted', updatedAt: requestedAt });
+        recordQuitResumeEntry(submission.conversationId, { pausedSubmissionId: submission.id });
       }
       interruptedConversationIds.add(submission.conversationId);
       continue;
@@ -347,6 +360,9 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   for (const session of plan.activeRuntimeSessions) {
     options.runtimeManager.stopSession(session.id);
     options.runtimeManager.killSession(session.id, 'SIGKILL');
+  }
+  if (!options.readOnlyValidation && options.settings && quitResumeEntries.size > 0) {
+    recordConversationQuitResumeIntent(options.settings, [...quitResumeEntries.values()], requestedAt);
   }
   await options.save();
   return {

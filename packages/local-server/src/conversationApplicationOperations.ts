@@ -98,6 +98,7 @@ import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApp
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import type { NativeConversationSkillInput } from './codexNativeConversationContracts.js';
 import { appendConversationResourceContext, failedTurnRetryPrompt, conversationTurnHasCompletedOutput, readNativeConversationSkills, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
+import type { ConversationQuitResumeEntry } from './conversationQuitResumeApplication.js';
 import type { CreateConversationMessageBody, NativeConversationAttachment, ProjectConversationAcceptanceReservation, StartProjectConversationBody, StartTaskConversationBody, TaskConversationAcceptanceReservation } from './index.js';
 import { createModelConnectionService } from './modelConnectionService.js';
 import { resolveWritableNonCodexLegacyConversation, type WritableNonCodexLegacyConversationContext } from './nonCodexLegacyRuntime.js';
@@ -2554,6 +2555,58 @@ export function createConversationApplicationOperations(dependencies: Conversati
     );
   }
 
+  /** 重启后恢复关闭 Astra 时暂停的会话：先恢复退出时暂停的队列，没有待发消息时再续接被中断的末轮。 */
+  async function resumeConversationPausedByQuit(entry: ConversationQuitResumeEntry): Promise<'resumed' | 'skipped'> {
+    const conversation = conversations.getById(entry.conversationId);
+    if (!conversation || conversation.archived || conversation.transportKind !== 'codex_native' || conversation.originKind !== 'ordinary') return 'skipped';
+    if (['archived', 'closed', 'failed', 'paused', 'waiting', 'binding'].includes(conversation.providerState)) return 'skipped';
+    if (conversationRequests.listPendingByConversation(conversation.id).length > 0) return 'skipped';
+    if (conversationPlanActions.listByConversation(conversation.id).some((request) => request.status === 'pending')) return 'skipped';
+    const submissions = conversationSubmissions.listByConversation(conversation.id);
+    if (submissions.some((submission) => submission.submissionOutcome === 'outcome_unknown' || submission.pausedReason === 'outcome_unknown')) return 'skipped';
+    const turns = conversationTurns.listByConversation(conversation.id);
+    if (turns.some((turn) => turn.status === 'dispatching' || turn.status === 'running' || turn.status === 'waiting' || isProviderStopPendingTurn(turn))) return 'skipped';
+    const updatedAt = now().toISOString();
+    const pausedIds = new Set(entry.pausedSubmissionIds);
+    const requeueable = submissions.filter((submission) => pausedIds.has(submission.id) && submission.status === 'paused' && !submission.providerTurnId && submission.pausedReason === 'interrupted');
+    if (requeueable.length > 0) {
+      if (requeueable.some((submission) => !hasUnwrittenSubmissionEvidence(commandDeliveries, submission))) return 'skipped';
+      for (const submission of requeueable) conversationSubmissions.updateStatus(submission.id, 'queued', { pausedReason: null, updatedAt });
+      await db.save();
+      publishNativeConversationEvent('conversation.queue.changed', { conversationId: conversation.id });
+      return 'resumed';
+    }
+    const remainingSubmissions = conversationSubmissions.listByConversation(conversation.id);
+    if (remainingSubmissions.some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status))) return 'skipped';
+    if (!entry.interruptedTurnProviderTurnId || conversationTurns.getLatestActiveByConversation(conversation.id)) return 'skipped';
+    const latestTurn = [...turns].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).at(-1);
+    if (!latestTurn?.providerTurnId || latestTurn.providerTurnId !== entry.interruptedTurnProviderTurnId || latestTurn.status !== 'interrupted') return 'skipped';
+    const turnError = parseJsonObject(latestTurn.errorJson ?? '{}');
+    if ((typeof turnError.code === 'string' ? turnError.code : typeof turnError.error === 'string' ? turnError.error : null) !== 'ASTRA_FORCED_QUIT_INTERRUPTED') return 'skipped';
+    const idempotencyKey = `connection-retry:${latestTurn.providerTurnId}`;
+    const existingContinuation = remainingSubmissions.find((submission) => submission.idempotencyKey === idempotencyKey);
+    if (existingContinuation) return existingContinuation.status === 'queued' ? 'resumed' : 'skipped';
+    const continuation = readCurrentRetryContinuation(conversation.id, latestTurn.clientSubmissionId);
+    const body: CreateConversationMessageBody = {
+      clientUserMessageId: idempotencyKey,
+      displayText: '已请求继续上次中断的操作',
+      delivery: 'queue',
+      ...continuation.settings,
+    };
+    const executed = await executeIdempotentJson(
+      `conversation-quit-resume:${conversation.id}`,
+      idempotencyKey,
+      { conversationId: conversation.id, retryOfTurnId: latestTurn.providerTurnId },
+      202,
+      (stableOperationId, providerWriteLifecycle) =>
+        acceptNativeConversationMessage(conversation, '请从上次中断处继续完成原请求。先检查已完成的操作，避免重复执行。', body, idempotencyKey, stableOperationId, providerWriteLifecycle, undefined, true, continuation.source),
+    );
+    if (executed.statusCode >= 400) return 'skipped';
+    await db.save();
+    publishNativeConversationEvent('conversation.queue.changed', { conversationId: conversation.id });
+    return 'resumed';
+  }
+
   /** 验证附件来源，并将服务端确认的单个真实路径授权传给运行时。 */
   function normalizeNativeConversationAttachments(value: unknown, projectLocalPath: string, existingAttachments: readonly NativeConversationAttachment[] = []): NativeConversationAttachment[] {
     if (value === undefined) return [];
@@ -4903,6 +4956,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     requireNativeQueueConversation,
     executeConversationDispatchMessage,
     submitPluginHookContinuation,
+    resumeConversationPausedByQuit,
     prepareConversationQueueReroute,
     applyConversationQueueReroute,
     executeConversationDispatchRequestResponse,

@@ -148,6 +148,7 @@ import { createCodexUsageService } from './codexUsageService.js';
 import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
 import { createConversationApplicationOperations, isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
+import { clearConversationQuitResumeIntent, readConversationQuitResumeIntent } from './conversationQuitResumeApplication.js';
 import { createConversationTitleGeneration } from './conversationTitleGeneration.js';
 import { routeConversationExpertEvent } from './conversationExpertEventRouting.js';
 import { ConversationCapabilityQueryApplication, resolveModelCapability } from './conversationCapabilityQueryApplication.js';
@@ -4367,6 +4368,35 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     platformRoutes.recover();
     taskEventFileProjection.recover();
   }
+  /** 关闭 Astra 时暂停的会话按退出意图自动恢复；失败保留暂停状态和手动入口，不反复重试。 */
+  async function resumeConversationsPausedByQuitAfterRestart(): Promise<void> {
+    if (startupRecoveryStopping || readOnlyValidation || !executionHostDispatchMayResume) return;
+    const entries = readConversationQuitResumeIntent(settings);
+    if (entries.length === 0) return;
+    const resumedConversationIds: string[] = [];
+    for (const entry of entries) {
+      if (startupRecoveryStopping) return;
+      try {
+        const outcome = await conversationOperations.resumeConversationPausedByQuit(entry);
+        if (outcome === 'resumed') resumedConversationIds.push(entry.conversationId);
+      } catch (error) {
+        auditLogs.append({
+          actorType: 'system',
+          action: 'conversation.quit_resume.failed',
+          resourceType: 'conversation',
+          resourceId: entry.conversationId,
+          payload: { error: userFacingErrorCause(error) },
+          createdAt: now().toISOString(),
+        });
+        await db.save();
+      }
+    }
+    clearConversationQuitResumeIntent(settings, now().toISOString());
+    await db.save();
+    for (const conversationId of resumedConversationIds) {
+      queueMicrotask(() => void dispatchUnifiedConversationQueueHead?.(conversationId).catch(() => undefined));
+    }
+  }
   /** 旧会话在后台核对 Provider，新会话只等待自己的运行环境。 */
   async function recoverStartupProviders(): Promise<void> {
     if (executionHostDispatchMayResume && codexNativeEnabled && codexRemoteControlEnabled) {
@@ -4469,6 +4499,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         if (conversationOperations.readAutomationAgentContext(conversation.id)) await deliverAutomationResult(conversation.id);
       }
     }
+    if (startupRecoveryStopping) return;
+    await resumeConversationsPausedByQuitAfterRestart();
   }
 
   if (!readOnlyValidation && executionHostDispatchMayResume) {

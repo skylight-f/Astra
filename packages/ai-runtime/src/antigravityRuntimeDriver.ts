@@ -85,6 +85,8 @@ export interface AntigravityAccountCatalog {
   /** 下次自动登录优先采用的登录方式。 */
   loginMethod?: string;
   message?: string;
+  /** 当前故障对应的可执行处理建议，仅在存在明确修复步骤时提供。 */
+  solution?: string;
 }
 
 /** CodeBuddy 当前账号身份，仅包含界面需要的非敏感字段。 */
@@ -948,10 +950,17 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     const login: { child: ChildProcess; qrPath: string | null; cancelled: boolean } = { child, qrPath: null, cancelled: false };
     this.doubaoLogin = login;
     child.stdout?.setEncoding('utf8');
-    child.stderr?.resume();
+    child.stderr?.setEncoding('utf8');
+    let diagnostics = '';
+    const collectDiagnostics = (value: string): void => {
+      if (value && diagnostics.length < 8192) diagnostics += value.slice(0, 8192 - diagnostics.length);
+    };
+    child.stderr?.on('data', (chunk: string | Buffer) => collectDiagnostics(String(chunk)));
     let buffer = '';
     let outputText = '';
     let exitCode: number | null = null;
+    let timedOut = false;
+    let spawnError: Error | undefined;
     const readQr = async (path: string) => {
       try {
         const png = await readFile(path);
@@ -973,10 +982,16 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     });
     const completed = new Promise<number>((resolve) => {
       const timer = setTimeout(() => {
-        if (exitCode === null && this.doubaoLogin === login) child.kill();
+        if (exitCode === null && this.doubaoLogin === login) {
+          timedOut = true;
+          child.kill();
+        }
       }, 10 * 60_000);
       timer.unref?.();
-      child.once('error', () => resolve(1));
+      child.once('error', (error) => {
+        spawnError = error;
+        resolve(1);
+      });
       child.once('close', (code) => {
         clearTimeout(timer);
         exitCode = code ?? 1;
@@ -986,7 +1001,10 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     const code = await completed;
     if (this.doubaoLogin === login) this.doubaoLogin = null;
     if (login.cancelled || revision !== this.accountRevision) return;
-    if (code !== 0) throw agyError('ASTRA_AGY_AUTH_REQUIRED', '豆包扫码登录未完成，请重试。');
+    if (code !== 0) {
+      const failure = describeDoubaoLoginFailure({ exitCode: code, timedOut, spawnError, stderr: diagnostics, stdout: `${outputText}\n${buffer}` });
+      throw Object.assign(agyError('ASTRA_AGY_AUTH_REQUIRED', failure.message), { solution: failure.solution });
+    }
     let info = parseDoubaoAuthStatusOutput(outputText);
     if (!info.userId) {
       const status = await this.readDoubaoAuthStatus(executable, env);
@@ -1143,6 +1161,9 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
         }
       } catch (error) {
         const verification = login || this.googleAccountSelected ? await connection?.readVerification() : null;
+        const failure = record(error);
+        const code = failure.code;
+        const solution = this.kind === 'doubao' && typeof failure.solution === 'string' ? failure.solution : undefined;
         if (revision === this.accountRevision) {
           if (this.kind === 'codebuddy' && (this.codeBuddyLogin?.newAccount || this.codeBuddyLogin?.preserveActive)) {
             /** 添加新账号或重新授权非当前账号失败时保留原账号，不改变当前可用状态。 */
@@ -1157,7 +1178,11 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
             this.doubaoPendingLogin = null;
             if (pending?.newAccount) cleanupDoubaoAccountHome(this.probeDirectory, pending.accountId);
             if (pending?.newAccount && pending.previousCatalog.status === 'ready') {
-              this.setAccountCatalog({ ...pending.previousCatalog, message: error instanceof Error ? error.message : pending.previousCatalog.message });
+              this.setAccountCatalog({
+                ...pending.previousCatalog,
+                message: error instanceof Error ? error.message : pending.previousCatalog.message,
+                ...(solution ? { solution } : {}),
+              });
               return this.readAccount();
             }
           }
@@ -1167,13 +1192,13 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
             return this.catalog;
           }
           this.verificationUrl = null;
-          const code = record(error).code;
           if (background && this.catalog.status === 'ready' && code !== 'ASTRA_AGY_AUTH_REQUIRED') return this.catalog;
           const managedExecutable = this.kind === 'antigravity' && code === 'ASTRA_AGY_AUTH_REQUIRED' ? this.managedExecutableHint() : undefined;
           this.setAccountCatalog({
             status: code === 'ASTRA_AGY_MISSING' ? 'missing_cli' : code === 'ASTRA_AGY_AUTH_REQUIRED' ? 'sign_in_required' : 'unavailable',
             models: [],
             ...(managedExecutable ? { managedExecutable } : {}),
+            ...(solution ? { solution } : {}),
             message:
               this.kind === 'codebuddy' && code === 'ASTRA_AGY_AUTH_REQUIRED'
                 ? error instanceof Error && error.message && !error.message.includes('终端')
@@ -1248,7 +1273,9 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       JSON.stringify(next.accounts) !== JSON.stringify(previous.accounts) ||
       JSON.stringify(next.loginMethods) !== JSON.stringify(previous.loginMethods) ||
       next.loginMethod !== previous.loginMethod ||
-      next.qrImageDataUrl !== previous.qrImageDataUrl
+      next.qrImageDataUrl !== previous.qrImageDataUrl ||
+      next.message !== previous.message ||
+      next.solution !== previous.solution
     )
       this.options.onAccountCatalogChanged();
   }
@@ -2291,6 +2318,61 @@ function reasoningPreview(text: string): string {
     .toString('utf8')
     .replace(/^\uFFFD+/u, '');
   return `${marker}${tail}`;
+}
+
+interface DoubaoLoginFailure {
+  message: string;
+  solution: string;
+}
+
+/** 过滤二维码路径与等待提示，只保留可定位失败原因的 CLI 输出。 */
+function doubaoLoginDiagnostic(stderr: string, stdout: string): string {
+  const lines = `${stderr}\n${stdout}`
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('QR_IMAGE=') && !line.startsWith('请使用豆包移动端扫码并在手机上确认') && !/^按\s*Ctrl\+C\s*可取消$/iu.test(line));
+  return sanitizeAgyRpcDetail([...new Set(lines)].join(' / '));
+}
+
+/** 将豆包登录子进程的退出状态归类为具体原因和处理建议。 */
+function describeDoubaoLoginFailure(input: { exitCode: number | null; timedOut: boolean; spawnError?: Error; stderr: string; stdout: string }): DoubaoLoginFailure {
+  if (input.timedOut) {
+    return {
+      message: '豆包扫码登录等待超过 10 分钟，已自动取消。',
+      solution: '请点击“重新扫码登录”，在二维码出现后尽快使用豆包移动端扫码并在手机上确认。',
+    };
+  }
+  if (input.spawnError) {
+    return {
+      message: `无法启动豆包 CLI：${sanitizeAgyRpcDetail(input.spawnError.message)}`,
+      solution: '请在设置中重新准备豆包 CLI，并确认安全软件没有拦截后再试。',
+    };
+  }
+  const detail = doubaoLoginDiagnostic(input.stderr, input.stdout);
+  if (/auth_unavailable|共享服务连接已断开|与共享服务断开连接/i.test(detail)) {
+    return {
+      message: `豆包登录共享服务连接中断${detail ? `：${detail}` : '。'}`,
+      solution: '请检查网络或代理能否访问豆包服务，然后点击“重新扫码登录”再试；若仍失败，请退出并重新打开 Astra。',
+    };
+  }
+  if (/过期|expired|超时|timed?\s*out/i.test(detail)) {
+    return {
+      message: `豆包登录二维码已过期或等待超时${detail ? `：${detail}` : '。'}`,
+      solution: '请点击“重新扫码登录”，在二维码出现后尽快使用豆包移动端扫码并确认。',
+    };
+  }
+  if (/network|econn\w*|enotfound|etimedout|fetch failed|socket|网络|无法连接/i.test(detail)) {
+    return {
+      message: `豆包登录网络请求失败${detail ? `：${detail}` : '。'}`,
+      solution: '请检查本机网络、代理或防火墙设置，确认可以访问豆包服务后点击“重新扫码登录”。',
+    };
+  }
+  const exitSuffix = input.exitCode !== null ? `（退出码 ${input.exitCode}）` : '';
+  return {
+    message: detail ? `豆包扫码登录未完成${exitSuffix}：${detail}` : `豆包扫码登录未完成${exitSuffix}，豆包 CLI 未返回具体原因。`,
+    solution: '请点击“重新扫码登录”，使用豆包移动端扫码并在手机上确认；若反复失败，请检查网络或重新准备豆包 CLI。',
+  };
 }
 
 /** 未知 RPC 故障需要保留 CLI 的原始说明才能定位，转述前压平为单行并遮蔽疑似凭据。 */

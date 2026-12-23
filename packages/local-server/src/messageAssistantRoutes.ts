@@ -14,7 +14,6 @@ import {
   isPlaceholderGroupName,
   normalizeMessageAutoReplySettings,
   validMessageAutoReplySettings,
-  type MessageAnalysis,
   type MessageAiSettings,
   type MessageAutoReplySettings,
   type MessageAutomationAction,
@@ -638,12 +637,11 @@ export function registerMessageAssistantRoutes(
     changed();
     return habits(req.body.profile);
   });
-  server.post<{ Params: { id: string }; Body: { profile: string; sequence: number; priority?: unknown } }>(api + '/threads/:id/priority', async (req, reply) => {
+  server.post<{ Params: { id: string }; Body: { profile: string; sequence: number; todo?: unknown } }>(api + '/threads/:id/todo', async (req, reply) => {
     const body = req.body;
-    if (!active() || !validId(req.params.id) || body?.profile !== config.settings.profile || !Number.isSafeInteger(body.sequence) || body.sequence < 1 || !['important', 'normal', 'ignore'].includes(String(body.priority)))
-      return invalid(reply);
+    if (!active() || !validId(req.params.id) || body?.profile !== config.settings.profile || !Number.isSafeInteger(body.sequence) || body.sequence < 1 || typeof body.todo !== 'boolean') return invalid(reply);
     const target = store.analysisTarget(body.profile, req.params.id);
-    const updated = db.durableTransactionSync(() => store.setAnalysisPriority(body.profile, req.params.id, body.sequence, body.priority as MessageAnalysis['priority']));
+    const updated = db.durableTransactionSync(() => store.setAnalysisTodo(body.profile, req.params.id, body.sequence, body.todo as boolean));
     if (!updated) return unavailable(reply);
     if (target === body.sequence) analysis.cancel(req.params.id);
     changed();

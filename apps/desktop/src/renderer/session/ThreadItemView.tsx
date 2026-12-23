@@ -165,8 +165,6 @@ export interface ThreadItemViewProps {
   onCallMcpAppTool?: (input: McpAppToolCall) => Promise<McpAppToolResult>;
   onVisibleContentChange?: () => void;
   responseAnnotations?: ConversationResponseAnnotation[];
-  /** 选区暂存或直接发送到右侧会话，不写入主会话草稿。 */
-  onAskInSidebar?: (anchor: ConversationResponseTextAnchor, sendImmediately?: boolean) => void;
   onAddResponseAnnotation?: (anchor: ConversationResponseTextAnchor) => string;
   onUpdateResponseAnnotation?: (id: string, note: string) => void;
   onRemoveResponseAnnotation?: (id: string) => void;
@@ -989,10 +987,9 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
       <ResponseSelectionActions
         articleRef={articleRef}
         itemId={props.item.itemId}
-        enabled={role === 'assistant' && props.item.status === 'completed' && markdownSettled && Boolean(visibleText) && Boolean(props.onAddResponseAnnotation || props.onAskInSidebar)}
+        enabled={role === 'assistant' && props.item.status === 'completed' && markdownSettled && Boolean(visibleText)}
         language={props.language}
         annotations={props.responseAnnotations ?? []}
-        onAskInSidebar={props.onAskInSidebar}
         onAddAnnotation={props.onAddResponseAnnotation}
         onUpdateAnnotation={props.onUpdateResponseAnnotation}
         onRemoveAnnotation={props.onRemoveResponseAnnotation}

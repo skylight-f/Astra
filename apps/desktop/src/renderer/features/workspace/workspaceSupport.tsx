@@ -132,7 +132,7 @@ export type SessionDrawerTarget =
   | undefined;
 export type TaskConversationReopenState = Readonly<{ conversationId: string; status: 'busy' | 'error'; error?: string }> | undefined;
 /** 系统设置仅列出当前设置分区，数字员工由首页管理。 */
-export type SettingsCategory = 'general' | 'projects' | 'usage' | 'memory' | 'agents' | 'tasks' | 'runtime' | 'network' | 'models' | 'browser' | 'terminal' | 'im' | 'zentao' | 'commands' | 'release' | 'data';
+export type SettingsCategory = 'general' | 'projects' | 'usage' | 'memory' | 'agents' | 'tasks' | 'runtime' | 'network' | 'models' | 'browser' | 'terminal' | 'im' | 'zentao' | 'commands' | 'release' | 'evolution' | 'data';
 /** 设置哈希只接受真实存在的稳定分区。 */
 export const SETTINGS_CATEGORIES = [
   'general',
@@ -150,6 +150,7 @@ export const SETTINGS_CATEGORIES = [
   'zentao',
   'commands',
   'release',
+  'evolution',
   'data',
 ] as const satisfies readonly SettingsCategory[];
 export type DataPortabilityStatusState = { kind: 'idle' } | { kind: 'exported'; target: string; encrypted?: boolean } | { kind: 'imported'; target: string; changedSettings: string[] };

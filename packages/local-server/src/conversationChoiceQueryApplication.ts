@@ -42,7 +42,6 @@ interface ConversationActivity {
 /** 项目目录一次读取的逐会话元数据；非项目入口不带此对象，继续走原有单条查询。 */
 interface ChoiceBatchMetadata {
   earliestSubmissions: ReadonlyMap<string, AstraConversationSubmissionRecord>;
-  sourceConversationIds: ReadonlyMap<string, string>;
   activityAt: ReadonlyMap<string, string>;
   workStartedAt: ReadonlyMap<string, string | null>;
   conversationsWithMessages: ReadonlySet<string>;
@@ -79,7 +78,7 @@ interface ConversationChoiceQueryPorts {
   >;
   plans: Pick<ConversationPlanActionRepository, 'pendingConversationIds'>;
   requests: Pick<ConversationServerRequestRepository, 'listPendingForDisplay'>;
-  submissions: Pick<ConversationSubmissionRepository, 'getEarliestCreatedByConversation' | 'getSourceConversationId' | 'listEarliestByProject' | 'listQueueActivity' | 'listSourceConversationIdsByProject'>;
+  submissions: Pick<ConversationSubmissionRepository, 'getEarliestCreatedByConversation' | 'listEarliestByProject' | 'listQueueActivity'>;
   turns: Pick<ConversationTurnRepository, 'listCurrentActivity' | 'listLatestInterruptedTurns'>;
   subagents?: Pick<ConversationRuntimeRepository, 'getSubagent'>;
   workspaces: Pick<TaskWorkspaceRepository, 'listByProject' | 'getById'>;
@@ -118,7 +117,6 @@ export class ConversationChoiceQueryApplication {
       ...this.buildContext(projectId, true),
       choiceBatch: {
         earliestSubmissions: this.ports.submissions.listEarliestByProject(projectId),
-        sourceConversationIds: this.ports.submissions.listSourceConversationIdsByProject(projectId),
         activityAt: this.ports.conversations.listMeaningfulActivityByProject(projectId),
         workStartedAt: this.ports.conversations.listWorkStartedAtByProject(projectId),
         conversationsWithMessages: this.ports.conversations.listConversationIdsWithMessagesByProject(projectId),
@@ -392,7 +390,6 @@ export class ConversationChoiceQueryApplication {
     const deliveryOrigin = context.deliveryConflictOrigins ? context.deliveryConflictOrigins.get(conversation.id) : this.ports.conversations.getDeliveryConflictOrigin(conversation.id);
     return {
       id: conversation.id,
-      sourceConversationId: batch ? (batch.sourceConversationIds.get(conversation.id) ?? null) : this.ports.submissions.getSourceConversationId(conversation.id),
       workspaceMode,
       executionPath,
       /** 列表与创建回执共用持久创建身份，使提前到达的真实会话归入同一次推送。 */

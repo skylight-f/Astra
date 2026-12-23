@@ -2,6 +2,7 @@ import { type ComponentProps, startTransition, useCallback, useEffect, useRef, u
 import { RendererErrorBoundary } from './ErrorBoundary.js';
 import { reportApplicationError } from './ui/ApplicationErrorDialog.js';
 import { type MainNavTarget, type SettingsCategory, SETTINGS_CATEGORIES, WorkspacePage } from './WorkspacePage.js';
+import { trackEvolutionEvent } from './features/evolution/evolutionTelemetry.js';
 
 export { buildProjectDirectoryResolution, buildTemplateTaskDraft } from './WorkspacePage.js';
 
@@ -42,11 +43,13 @@ export function App(props: AppProps) {
   }, []);
 
   const navigate = useCallback((target: MainNavTarget): void => {
+    trackEvolutionEvent('navigation.switch', { target });
     setActiveNavTarget(target);
     if (typeof window !== 'undefined' && routeFromHash(window.location.hash) !== target) window.history.replaceState(null, '', `#${target}`);
   }, []);
 
   const selectSettingsCategory = useCallback((category: SettingsCategory): void => {
+    trackEvolutionEvent('settings.open', { category });
     setSettingsCategory(category);
     setActiveNavTarget('settings');
     if (typeof window !== 'undefined') window.history.replaceState(null, '', `#settings-${category}`);

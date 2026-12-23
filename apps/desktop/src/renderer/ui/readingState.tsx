@@ -2,12 +2,12 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useSt
 
 /** 阅读状态只在当前窗口保存，不持有正文、编辑器或 DOM。 */
 const readingStates = new Map<string, Map<string, { current: unknown }>>();
-/** 嵌套文件和侧栏会话分别拥有阅读状态，避免同一路径串用位置。 */
+/** 嵌套预览和文件版本分别拥有阅读状态，避免同一路径串用位置。 */
 const ReadingScope = createContext<string | null>(null);
 
 /** 切换内容时重建视图，重新打开时复用该内容的小型阅读记录。 */
 export function ReadingStateScope(props: { id: string; children: ReactNode }) {
-  /** 父级身份隔离主会话、侧栏会话和文件版本。 */
+  /** 父级身份隔离嵌套面板和文件版本。 */
   const parent = useContext(ReadingScope);
   /** 结构化身份避免路径分隔符造成碰撞。 */
   const scope = JSON.stringify([parent, props.id]);

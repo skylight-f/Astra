@@ -1,3 +1,4 @@
+import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 import { useState, useRef, type RefObject } from 'react';
 import type { MessageThread, ReplyTarget } from '@astra/shared';
 import { Button } from '../../ui/Button.js';
@@ -41,7 +42,9 @@ export function MessageReplyActions({
     lock.current = true;
     setBusy(true);
     setFeedback('');
+    const startedAt = Date.now();
     let completed = false;
+    let succeeded = false;
     // 发送前先由服务端 dry-run 核对收件人并换取一次性 token，随后立即发送，不再二次弹窗确认。
     let stage: 'prepare' | 'send' = 'prepare';
     try {
@@ -49,14 +52,17 @@ export function MessageReplyActions({
       if (action === 'local' && local) {
         await client.recordLocalReply(item.id, profile, item.lastSequence, item.draft);
         completed = true;
+        succeeded = true;
       } else if (action === 'learn') {
         const habits = await client.learnReply(item.id, profile, item.lastSequence, item.draft);
         setFeedback(zh ? '已学习 · ' + habits.summary : 'Style updated · ' + habits.count);
+        succeeded = true;
       } else if (action === 'send' && eligible) {
         const preview = await client.previewReply(item.id, profile, item.lastSequence, item.draft, replyTarget?.sequence ?? null);
         stage = 'send';
         const response = await client.sendReply(item.id, preview.token);
         completed = response.delivery === 'sent';
+        succeeded = completed;
       }
     } catch {
       setFeedback(
@@ -77,6 +83,7 @@ export function MessageReplyActions({
                 : 'Could not verify the account or original message. Refresh and try again.',
       );
     } finally {
+      trackEvolutionEvent('message_assistant.reply', { action, stage }, { category: 'message_assistant', outcome: succeeded ? 'success' : 'failed', durationMs: Date.now() - startedAt });
       if (completed) onComplete();
       await inbox.refresh();
       setBusy(false);

@@ -1,6 +1,6 @@
 import { transitionConversation } from '../../session/conversationTransition.js';
+import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 import { beginConversationNavigationTrace } from '../../performanceTraceContext.js';
-import { markSideQuestionConversationArchived, restoreSideQuestionWorkspace } from '../../session/useSessionContextWorkspace.js';
 import { useBackgroundInputSuggestions } from '../../session/useBackgroundInputSuggestions.js';
 import { isLocalNetworkOffline } from '../../session/conversationSystemMessages.js';
 import { notifyProjectGitChanged } from '../../git/projectGitWorkbenchState.js';
@@ -1380,12 +1380,14 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
     setActionState('creating-project');
     setProjectCreateError(undefined);
+    const startedAt = Date.now();
     try {
       const nextSnapshot = await props.onCreateCurrentProject({
         name,
         localPath,
         description: uiCopy.sidebar.selectedRepositoryDescription,
       });
+      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'success', durationMs: Date.now() - startedAt });
       const selectedCreatedProject = nextSnapshot.projects.find((project) => normalizeProjectLocalPath(project.localPath) === localPath);
       setSnapshot(nextSnapshot);
       setActionState('idle');
@@ -1398,6 +1400,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         setActiveProjectSection('sessions');
       }
     } catch (error) {
+      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'failed', durationMs: Date.now() - startedAt });
       setProjectCreateError(errorToLocalUiMessage(error, appShellSettings.appLanguage));
       setActionState('failed');
     }
@@ -1842,7 +1845,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
 
   /** HTTP 回执与实时通知共用已确认归档的移除逻辑，不依赖下一次列表读取成功。 */
   function removeConfirmedArchivedConversation(conversationId: string, projectId: string | null, taskId: string | null, navigationId = conversationId): void {
-    markSideQuestionConversationArchived(conversationId);
     if (taskId) nativeConversationChoiceLoadCoordinator.forget(taskId, conversationId);
     else if (projectId) nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
     setNativeConversationChoicesByProject((current) =>
@@ -2077,21 +2079,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   async function applyNativeConversationSelection(conversation: NativeConversationChoice, navigation: 'page' | 'preserve', presentation?: 'history' | 'interactive'): Promise<void> {
     /** 此次导航在开始读取前冻结其先后顺序。 */
     const selectionRevision = ++nativeConversationSelectionRevision.current;
-    /** 子会话入口恢复所属主页面，不能把右侧会话误当成新的主页面。 */
-    let sideQuestion: NativeConversationChoice | undefined;
-    if (conversation.sourceConversationId && !conversation.archived) {
-      /** 父会话即使未进入当前筛选结果，也按稳定身份读取，不能用标题猜测。 */
-      const source =
-        state.nativeConversationChoices.find((choice) => choice.id === conversation.sourceConversationId && choice.projectId === conversation.projectId) ??
-        (await props.nativeConversationClient?.loadNativeConversationChoice(conversation.projectId, conversation.sourceConversationId));
-      if (selectionRevision !== nativeConversationSelectionRevision.current) return;
-      if (!source || source.id === conversation.id || source.projectId !== conversation.projectId || source.workItemId !== conversation.workItemId) throw new Error('侧边栏会话的来源无法读取。');
-      /** 只有可进入普通会话页的未归档来源才恢复交互侧栏。 */
-      if (!source.archived && !isInternalConversationChoice(source)) {
-        sideQuestion = conversation;
-        conversation = source;
-      }
-    }
     /** 自动化会话可能早于项目和任务目录到达，先并行补读其真实归属。 */
     const [targetProject, task] = await Promise.all([
       conversation.projectId === automationWorkspaceId
@@ -2109,11 +2096,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     /** 原生快照回调可能晚于下一次点击，必须再次核对选择代次。 */
     const applySelection = (): boolean => {
       if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
-      /** 两种入口都沿用本地展开状态；点击子会话只更新其所属侧边会话。 */
-      const child = sideQuestion ?? state.nativeConversationChoices.find((choice) => choice.sourceConversationId === conversation.id && !choice.archived);
-      if (child) restoreSideQuestionWorkspace({ ...conversation, navigationId }, child, Boolean(sideQuestion));
-      /** 抽屉等待的身份与实际展示的主会话一致，避免子会话入口一直停留在加载态。 */
-      if (sideQuestion && navigation === 'preserve') setSessionDrawerTarget((current) => (current?.conversationId === sideQuestion.id ? { ...current, conversationId: conversation.id, navigationId } : current));
       /** 查看无项目会话也只读取已存在的托管工作区，不创建替代项目。 */
       if (targetProject.id !== automationWorkspaceId) setSnapshot((current) => (current.projects.some((project) => project.id === targetProject.id) ? current : { ...current, projects: [...current.projects, targetProject] }));
       activeProjectIdRef.current = targetProject.id;

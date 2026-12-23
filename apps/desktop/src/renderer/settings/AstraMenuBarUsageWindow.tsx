@@ -1,5 +1,5 @@
 import { distributionAppName } from '../tooling/distribution.js';
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
 import type { CodexOfficialRateWindow, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewSnapshot, UsageProviderSummary, UsageOverviewRange, CodexLocalUsageTotals } from '@astra/shared';
@@ -23,8 +23,6 @@ const applicationName = parameters.get('applicationName')?.trim() || distributio
 const overviewRangeOrder: UsageOverviewRange[] = ['today', '7d', '30d', 'all'];
 const snapshotStorageKey = 'astra.menu-bar-usage.snapshot';
 const selectionStorageKey = 'astra.menu-bar-usage.selection';
-/** 菜单栏独立保存供应商顺序，不改变供应商配置或后台统计顺序。 */
-const providerOrderStorageKey = 'astra.menu-bar-usage.provider-order';
 
 const copy = {
   'zh-CN': {
@@ -39,8 +37,6 @@ const copy = {
     balance: '余额',
     allProviders: '全部供应商',
     providers: '供应商',
-    reorderHelp: '拖动排序，或按 ↑ ↓ 调整顺序',
-    reorder: '排序',
     loading: '正在读取用量',
     noProviders: '还没有可统计的用量',
     noProvidersDetail: '使用 AI 后，这里会显示各个服务的用量。',
@@ -97,8 +93,6 @@ const copy = {
     balance: 'Balance',
     allProviders: 'All providers',
     providers: 'Provider',
-    reorderHelp: 'Drag to reorder, or press ↑ ↓ to move',
-    reorder: 'Reorder',
     loading: 'Loading usage',
     noProviders: 'No usage recorded yet',
     noProvidersDetail: 'Usage for each AI service appears here after you use it.',
@@ -150,8 +144,6 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const text = copy[surfaceSettings.language];
   const [snapshot, setSnapshot] = useState<UsageOverviewSnapshot | null>(() => readStoredSnapshot());
   const [selection, setSelection] = useState(() => readStoredSelection());
-  /** 首次读取排序偏好，实时快照刷新不覆盖用户选择。 */
-  const [providerOrder, setProviderOrder] = useState(readStoredProviderOrder);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const requestRef = useRef<Promise<void> | null>(null);
@@ -162,6 +154,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const [workBuddyCheckingInId, setWorkBuddyCheckingInId] = useState<string | null>(null);
   const [workBuddySwitching, setWorkBuddySwitching] = useState(false);
   const workBuddyRevision = useRef(0);
+  const rootRef = useRef<HTMLElement>(null);
+  const reportedWindowHeight = useRef(0);
 
   useEffect(() => window.astra?.onMenuBarUsageSettingsChanged?.(setSurfaceSettings), []);
   useEffect(() => {
@@ -314,27 +308,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       setWorkBuddySwitching(false);
     }
   }
-  /** 已保存供应商按偏好排列，新出现的供应商沿用后台顺序追加。 */
-  const providerRanks = new Map(providerOrder.map((id, index) => [id, index]));
-  /** 列表与标签始终使用同一份排序结果，不修改原始快照。 */
-  const providers = (snapshot?.providers ?? []).filter((provider) => !provider.deleted).sort((left, right) => (providerRanks.get(left.providerId) ?? providerOrder.length) - (providerRanks.get(right.providerId) ?? providerOrder.length));
-  /** 拖拽与键盘共用移动入口，忽略已失效的供应商或越界目标。 */
-  const moveProvider = (providerId: string, targetId: string) => {
-    /** 当前可见顺序也是保存后的顺序，失效供应商不重新插入。 */
-    const next = providers.map((provider) => provider.providerId);
-    /** 起点和终点都必须仍在当前快照中。 */
-    const sourceIndex = next.indexOf(providerId);
-    const targetIndex = next.indexOf(targetId);
-    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return;
-    next.splice(sourceIndex, 1);
-    next.splice(targetIndex, 0, providerId);
-    setProviderOrder(next);
-    try {
-      localStorage.setItem(providerOrderStorageKey, JSON.stringify(next));
-    } catch {
-      // 存储不可写时仍允许本次窗口内排序，与现有选择偏好保持一致。
-    }
-  };
+  /** 列表与标签共用后台返回的供应商顺序。 */
+  const providers = (snapshot?.providers ?? []).filter((provider) => !provider.deleted);
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
   const trayProvider = selectedProvider ?? snapshot?.providers.find((provider) => provider.providerId === 'codex') ?? snapshot?.providers[0] ?? null;
   useEffect(() => {
@@ -366,8 +341,42 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     />
   );
 
+  /** 浮窗按卡片和明细内容自适应高度，超出屏幕可用区域时由内容区滚动。 */
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || !window.astra?.setMenuBarUsageHeight) return;
+    let frame: number | undefined;
+    const scheduleMeasurement = () => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const height = measureMenuBarUsageHeight(root);
+        if (!height || height === reportedWindowHeight.current) return;
+        reportedWindowHeight.current = height;
+        void window.astra?.setMenuBarUsageHeight(height).catch((cause: unknown) => {
+          if (reportedWindowHeight.current === height) reportedWindowHeight.current = 0;
+          console.warn('状态栏浮窗高度更新失败', cause);
+        });
+      });
+    };
+    // 观察实际内容和固定区域，而不是只观察受窗口尺寸限制的滚动容器。
+    const observer = new ResizeObserver(scheduleMeasurement);
+    const surface = root.querySelector('.menu-bar-usage-surface');
+    const content = root.querySelector('.menu-bar-usage-content');
+    for (const child of Array.from(surface?.children ?? [])) {
+      if (child !== content) observer.observe(child);
+    }
+    for (const child of Array.from(content?.children ?? [])) observer.observe(child);
+    scheduleMeasurement();
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  });
+
   return (
     <main
+      ref={rootRef}
       className="menu-bar-usage-root"
       data-appearance={surfaceSettings.appearance}
       data-native-popover={nativePopover}
@@ -418,7 +427,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
           ) : selectedProvider ? (
             <ProviderDetail provider={selectedProvider} language={surfaceSettings.language} workBuddy={isCodeBuddyProvider(selectedProvider) ? workBuddyCard : null} />
           ) : (
-            <AllProviders providers={providers} workBuddy={workBuddy} language={surfaceSettings.language} onSelect={select} onMove={moveProvider} />
+            <AllProviders providers={providers} workBuddy={workBuddy} language={surfaceSettings.language} onSelect={select} />
           )}
         </div>
 
@@ -448,15 +457,9 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
   );
 }
 
-/** 全部供应商列表：独立手柄排序，点击内容仍打开供应商详情。 */
-function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: WorkBuddyAccountSnapshot | null; language: Language; onSelect: (providerId: string) => void; onMove: (providerId: string, targetId: string) => void }) {
+/** 全部供应商列表：每张卡片展示供应商、余额与今日用量，点击打开供应商详情。 */
+function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: WorkBuddyAccountSnapshot | null; language: Language; onSelect: (providerId: string) => void }) {
   const text = copy[props.language];
-  /** 只接收从本列表手柄发起的拖拽，外部文本和文件不会修改顺序。 */
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  /** 落点仅用于提示，松手后才提交排序，避免悬停时列表来回跳动。 */
-  const [dropId, setDropId] = useState<string | null>(null);
-  /** 键盘移动后向读屏播报当前位置。 */
-  const [announcement, setAnnouncement] = useState('');
   if (props.providers.length === 0) {
     return (
       <div className="menu-bar-usage-empty">
@@ -467,15 +470,7 @@ function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: Wor
   }
   return (
     <section className="menu-bar-usage-provider-list" aria-label={text.allProviders}>
-      {props.providers.length > 1 ? (
-        <span className="menu-bar-usage-sr-only" id="menu-bar-usage-reorder-hint">
-          {text.reorderHelp}
-        </span>
-      ) : null}
-      <span className="menu-bar-usage-sr-only" role="status">
-        {announcement}
-      </span>
-      {props.providers.map((provider, index) => {
+      {props.providers.map((provider) => {
         const fullName = providerDisplayName(provider);
         const quotaCount = menuBarRateLimitWindows(provider).length;
         const providerDetail = provider.deleted
@@ -489,93 +484,35 @@ function AllProviders(props: { providers: UsageProviderSummary[]; workBuddy: Wor
         const weekly = codexWeeklyQuota(provider);
         const weeklyPercent = weekly && Number.isFinite(weekly.remainingPercent) ? Math.round(Math.max(0, Math.min(100, weekly.remainingPercent))) : null;
         return (
-          <div
-            className="menu-bar-usage-provider-row"
-            key={provider.providerId}
-            data-dragging={draggedId === provider.providerId}
-            data-drop={dropId === provider.providerId && draggedId !== provider.providerId ? (props.providers.findIndex((entry) => entry.providerId === draggedId) < index ? 'after' : 'before') : undefined}
-            onDragOver={(event) => {
-              if (!draggedId) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = 'move';
-              setDropId(provider.providerId);
-            }}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropId(null);
-            }}
-            onDrop={(event) => {
-              if (!draggedId) return;
-              event.preventDefault();
-              props.onMove(draggedId, provider.providerId);
-              setDraggedId(null);
-              setDropId(null);
-            }}
-          >
-            {props.providers.length > 1 ? (
-              <button
-                className="menu-bar-usage-drag-handle"
-                type="button"
-                draggable
-                aria-label={`${text.reorder} ${fullName}`}
-                aria-describedby="menu-bar-usage-reorder-hint"
-                title={text.reorderHelp}
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = 'move';
-                  event.dataTransfer.setData('text/plain', provider.providerId);
-                  setDraggedId(provider.providerId);
-                }}
-                onDragEnd={() => {
-                  setDraggedId(null);
-                  setDropId(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                  event.preventDefault();
-                  /** 边界按键保持位置和焦点，不循环跳到另一端。 */
-                  const targetIndex = index + (event.key === 'ArrowUp' ? -1 : 1);
-                  const target = props.providers[targetIndex];
-                  if (!target) return;
-                  props.onMove(provider.providerId, target.providerId);
-                  setAnnouncement(`${fullName} · ${targetIndex + 1} / ${props.providers.length}`);
-                }}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M5 3h.01M11 3h.01M5 8h.01M11 8h.01M5 13h.01M11 13h.01" />
-                </svg>
-              </button>
-            ) : null}
-            <button className="menu-bar-usage-provider-open" type="button" title={provider.deleted ? fullName : undefined} onClick={() => props.onSelect(provider.providerId)}>
-              <span className="menu-bar-usage-provider-copy">
-                <strong className="model-provider-labelled" title={provider.deleted ? fullName : undefined}>
-                  <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
-                  <span>{fullName}</span>
-                  {providerDetail ? <small className="menu-bar-usage-provider-plan">{providerDetail}</small> : null}
-                </strong>
-                {balanceText || weeklyPercent !== null ? (
-                  <small className="menu-bar-usage-provider-balance">
-                    {weeklyPercent !== null ? (
-                      <span
-                        className="menu-bar-usage-provider-weekly"
-                        role="progressbar"
-                        aria-label={props.language === 'zh-CN' ? `周额度剩余 ${weeklyPercent}%` : `Weekly quota remaining ${weeklyPercent}%`}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={weeklyPercent}
-                      >
-                        <WeeklyQuotaRing percent={weeklyPercent} secondary={weekly?.kind === 'secondary'} />
-                      </span>
-                    ) : null}
-                    {balanceText ? <span className="menu-bar-usage-provider-balance-text">{balanceText}</span> : null}
-                  </small>
+          <button className="menu-bar-usage-provider-open" key={provider.providerId} type="button" title={provider.deleted ? fullName : undefined} onClick={() => props.onSelect(provider.providerId)}>
+            <strong className="menu-bar-usage-provider-title model-provider-labelled" title={provider.deleted ? fullName : undefined}>
+              <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
+              <span className="menu-bar-usage-provider-name">{fullName}</span>
+              {providerDetail ? <small className="menu-bar-usage-provider-plan">{providerDetail}</small> : null}
+            </strong>
+            {balanceText || weeklyPercent !== null ? (
+              <span className="menu-bar-usage-provider-balance">
+                {weeklyPercent !== null ? (
+                  <span
+                    className="menu-bar-usage-provider-weekly"
+                    role="progressbar"
+                    aria-label={props.language === 'zh-CN' ? `周额度剩余 ${weeklyPercent}%` : `Weekly quota remaining ${weeklyPercent}%`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={weeklyPercent}
+                  >
+                    <WeeklyQuotaRing percent={weeklyPercent} secondary={weekly?.kind === 'secondary'} />
+                  </span>
                 ) : null}
+                {balanceText ? <span className="menu-bar-usage-provider-balance-text">{balanceText}</span> : null}
               </span>
-              <span className="menu-bar-usage-provider-value">
-                <strong>{formatIncompleteTokens(provider.overviewRanges.today.local.totalTokens, provider.overviewRanges.today.complete, props.language)}</strong>
-                <small>{text.todayShort}</small>
-              </span>
-              <Chevron />
-            </button>
-          </div>
+            ) : null}
+            <span className="menu-bar-usage-provider-value">
+              <small>{text.todayShort}</small>
+              <strong>{formatIncompleteTokens(provider.overviewRanges.today.local.totalTokens, provider.overviewRanges.today.complete, props.language)}</strong>
+            </span>
+            <Chevron />
+          </button>
         );
       })}
     </section>
@@ -1169,6 +1106,35 @@ function formatShortDate(value: string, language: Language): string {
   return new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(new Date(`${value}T12:00:00`));
 }
 
+/** 按实际内容高度计算浮窗尺寸；窗口变高后内容区仍可滚动兜底。 */
+function measureMenuBarUsageHeight(root: HTMLElement): number {
+  const surface = root.querySelector<HTMLElement>('.menu-bar-usage-surface');
+  const content = root.querySelector<HTMLElement>('.menu-bar-usage-content');
+  if (!surface || !content) return 0;
+  const rootStyle = getComputedStyle(root);
+  const paddingBlock = (parseFloat(rootStyle.paddingTop) || 0) + (parseFloat(rootStyle.paddingBottom) || 0);
+  let chromeHeight = 0;
+  for (const child of Array.from(surface.children)) {
+    if (!(child instanceof HTMLElement) || child === content) continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    const style = getComputedStyle(child);
+    chromeHeight += rect.height + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+  }
+  const contentStyle = getComputedStyle(content);
+  const contentTop = content.getBoundingClientRect().top;
+  let contentBottom = contentTop;
+  for (const child of Array.from(content.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    const style = getComputedStyle(child);
+    contentBottom = Math.max(contentBottom, rect.bottom + content.scrollTop + (parseFloat(style.marginBottom) || 0));
+  }
+  const contentHeight = Math.max(0, contentBottom - contentTop) + (parseFloat(contentStyle.paddingTop) || 0) + (parseFloat(contentStyle.paddingBottom) || 0);
+  return Math.max(1, Math.ceil(paddingBlock + chromeHeight + contentHeight));
+}
+
 function readStoredSnapshot(): UsageOverviewSnapshot | null {
   try {
     const value = JSON.parse(localStorage.getItem(snapshotStorageKey) ?? 'null') as UsageOverviewSnapshot | null;
@@ -1203,17 +1169,6 @@ function readStoredSelection(): string {
     return localStorage.getItem(selectionStorageKey)?.trim() || 'all';
   } catch {
     return 'all';
-  }
-}
-
-/** 本地存储属于不可信输入：仅接受非空字符串标识，并去除重复项。 */
-function readStoredProviderOrder(): string[] {
-  try {
-    /** 旧偏好或手工修改的内容不得影响窗口启动。 */
-    const value: unknown = JSON.parse(localStorage.getItem(providerOrderStorageKey) ?? '[]');
-    return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))] : [];
-  } catch {
-    return [];
   }
 }
 

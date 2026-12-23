@@ -6,7 +6,7 @@ import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/W
 import { MessageSources } from './MessageSources.js';
 import { MessageReplyComposer } from './MessageReplyComposer.js';
 import { useMessageModels, type MessageModels } from './useMessageModels.js';
-import { resolveMessageReplySettings, type DingTalkContact, type MessageInput, type MessageEdits, type MessageThread, type ReplyTarget } from '@astra/shared';
+import { resolveMessageReplySettings, type DingTalkContact, type MessageInput, type MessageEdits, type ReplyTarget } from '@astra/shared';
 import { MessageTimeline } from './MessageTimeline.js';
 import { MessageAvatar } from './MessageAvatar.js';
 import type { InboxController } from './useMessageInbox.js';
@@ -393,7 +393,7 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
             modelCatalog={modelCatalog}
             prefs={effectivePrefs}
             onAnalyze={(quotedSequence) => inbox.analyze(current, false, quotedSequence)}
-            onSetPriority={(sequences, priority) => inbox.setPriority(current, sequences, priority)}
+            onSetTodo={(sequences, todo) => inbox.setTodo(current, sequences, todo)}
             onSettings={setSettings}
             onBack={() => setShowDetail(false)}
             onUpdate={(patch) => inbox.save(current, patch)}
@@ -565,7 +565,7 @@ function MessageDetail({
   onBack,
   onSettings,
   onAnalyze,
-  onSetPriority,
+  onSetTodo,
   onPrivateReply,
 }: Pick<Props, 'zh' | 'projects' | 'onCreateTask' | 'saveImages'> & {
   assistant: boolean | null;
@@ -582,7 +582,7 @@ function MessageDetail({
   onBack(): void;
   onSettings(section: SettingsSection): void;
   onAnalyze(quotedSequence?: number | null): Promise<void>;
-  onSetPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']): Promise<Set<number>>;
+  onSetTodo(sequences: number[], todo: boolean): Promise<Set<number>>;
   onPrivateReply(source: { threadId: string; sequence: number; sender: string; draft: string }): void;
 }) {
   const result = item.analysis;
@@ -627,7 +627,7 @@ function MessageDetail({
             setFeedback('');
             setDialog('delete');
           }}
-          onSetPriority={onSetPriority}
+          onSetTodo={onSetTodo}
         />
         <div className="ma-reply-area">
           <MessageReplyComposer

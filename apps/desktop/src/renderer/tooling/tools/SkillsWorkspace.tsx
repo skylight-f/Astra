@@ -9,6 +9,7 @@ import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { Button } from '../toolPageHost.js';
 import { ExtensionSourceFields, emptyExtensionSource } from './ExtensionSourceFields.js';
 import type { SkillCatalog, SkillDescriptor, SkillInstallSource } from '../toolPageHost.js';
+import { trackEvolutionEvent } from '../toolPageHost.js';
 import type { NativeConversationAppClient } from '../toolPageHost.js';
 import { SkillSelector, skillCatalogChangedEvent } from '../toolPageHost.js';
 import { readSkillWorkflowPreferences, skillWorkflowDefinitions, writeSkillWorkflowDefault, type SkillWorkflowId } from '../toolPageHost.js';
@@ -101,13 +102,16 @@ export function SkillsWorkspace(props: {
           };
     setInstalling(true);
     setInstallError(null);
+    const startedAt = Date.now();
     try {
-      await props.client.installSkill(installSource);
+      const installed = await props.client.installSkill(installSource);
+      trackEvolutionEvent('skill.install', { skillName: installed.skill.name }, { category: 'skills', outcome: 'success', durationMs: Date.now() - startedAt });
       setInstallOpen(false);
       setSource(emptyExtensionSource());
       await load(true);
       window.dispatchEvent(new Event(skillCatalogChangedEvent));
     } catch (reason) {
+      trackEvolutionEvent('skill.install', {}, { category: 'skills', outcome: 'failed', durationMs: Date.now() - startedAt });
       setInstallError(formatVisibleApplicationError(reason, zh ? 'zh-CN' : 'en'));
     } finally {
       setInstalling(false);
@@ -119,8 +123,10 @@ export function SkillsWorkspace(props: {
     if (!props.client || removingId) return;
     setRemovingId(skill.id);
     setError(null);
+    const startedAt = Date.now();
     try {
       await props.client.removeSkill(skill.id, props.projectId ?? undefined);
+      trackEvolutionEvent('skill.remove', { skillId: skill.id, skillName: skill.name }, { category: 'skills', outcome: 'success', durationMs: Date.now() - startedAt });
       setPendingRemoval(null);
       for (const workflow of skillWorkflowDefinitions) {
         if (preferences[workflow.id] === skill.id) writeSkillWorkflowDefault(workflow.id, '');
@@ -129,6 +135,7 @@ export function SkillsWorkspace(props: {
       await load(true);
       window.dispatchEvent(new Event(skillCatalogChangedEvent));
     } catch (reason) {
+      trackEvolutionEvent('skill.remove', { skillId: skill.id, skillName: skill.name }, { category: 'skills', outcome: 'failed', durationMs: Date.now() - startedAt });
       setError(formatVisibleApplicationError(reason, zh ? 'zh-CN' : 'en'));
     } finally {
       setRemovingId(null);

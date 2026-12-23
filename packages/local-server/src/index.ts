@@ -92,6 +92,7 @@ import {
   type CreateTaskEventInput,
   createAstraDatabase,
   DigitalEmployeeRepository,
+  EvolutionRepository,
   ExecutionHostHandoffRepository,
   ExecutionHostWorkRepository,
   GitSnapshotRepository,
@@ -158,7 +159,7 @@ import { createConversationExecutionContextOperations } from './conversationExec
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import { ManagedConversationToolResultStore } from './conversationPortableContext.js';
 import { clearMcpStartupHistory, compactStoredCommandOutputs } from './conversationStorageCompaction.js';
-import { ConversationSourceContextReader } from './conversationSourceContext.js';
+import { ConversationNativeTools } from './conversationNativeTools.js';
 import { ConversationQueueCoreMutationApplication, selectAutomaticQueueDispatchCandidate } from './conversationQueueCoreMutationApplication.js';
 import { ConversationQueueDispatchScheduler, mustWaitForInProcessRuntimeTurn, shouldRequestConversationQueueDispatch } from './conversationQueueDispatchScheduler.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
@@ -182,6 +183,7 @@ import { registerDwsCliRoutes } from './dwsCliRoutes.js';
 import { registerLocalServerPlatformRoutes } from './localServerPlatformRoutes.js';
 import { registerMessageAssistantRoutes } from './messageAssistantRoutes.js';
 import { registerPersonalScheduleRoutes } from './personalScheduleRoutes.js';
+import { registerEvolutionRoutes, type EvolutionRouteControls } from './evolutionRoutes.js';
 import {
   type AppShellSettingsSnapshot,
   codexRemoteControlEnabledSettingKey,
@@ -721,6 +723,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const terminalEvents = new TerminalEventRepository(db);
   const settings = new SettingRepository(db);
   const auditLogs = new AuditLogRepository(db);
+  const evolution = new EvolutionRepository(db);
   const conversations = new ConversationRepository(db);
   const conversationExperts = new ConversationExpertRepository(db);
   const digitalEmployees = new DigitalEmployeeRepository(db);
@@ -824,8 +827,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   /** 独立工作服务就绪后，显式续跑在再次写入 Provider 前恢复工作账本。 */
   let resumeFailedAgentWork: ((submission: AstraConversationSubmissionRecord) => Promise<void>) | null = null;
   const conversationToolResults = new ManagedConversationToolResultStore(dataLayout.conversationToolResults, conversationExecution, artifactStore);
-  /** 来源身份与原文读取共用产品持久记录，模型不接触本机日志路径。 */
-  const conversationSources = new ConversationSourceContextReader(conversations, conversationSubmissions, conversationProviderItems, conversationSnapshotV2);
+  /** 会话原生工具与自动化规则共用执行入口。 */
+  const conversationNativeTools = new ConversationNativeTools();
   if (!readOnlyValidation) conversationExecution.setDispatchEnabled(false);
   if (!readOnlyValidation) await db.save();
   const executionHostAppVersion = (typeof options.currentAppVersion === 'function' ? options.currentAppVersion() : options.currentAppVersion)?.trim() || '0.0.0';
@@ -851,6 +854,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     : undefined;
   const apiPerformance = new LocalApiPerformanceCollector();
   const executionHostMutationFence = new ExecutionHostMutationAdmissionFence(readOnlyValidation || executionHostDispatchMayResume ? 'open' : 'recovery_required');
+  let evolutionRouteControls: EvolutionRouteControls | null = null;
   server.addHook('onRequest', async (request, reply) => {
     if (request.url.startsWith('/api/')) apiPerformance.begin(request, reply);
   });
@@ -861,6 +865,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   });
   server.addHook('onResponse', async (request, reply) => {
     if (request.url.startsWith('/api/')) apiPerformance.finish(request, reply);
+    /** 只有真正的服务端异常进入自进化错误聚类，普通 4xx 业务拒绝不当成系统故障。 */
+    if (reply.statusCode >= 500 && request.url.startsWith('/api/') && !request.url.startsWith('/api/evolution')) {
+      const route = (request as { routeOptions?: { url?: string } }).routeOptions?.url ?? request.url.split('?')[0] ?? '';
+      evolutionRouteControls?.recordServerError({ method: request.method, route, statusCode: reply.statusCode, at: new Date().toISOString() });
+    }
   });
   let closeLocalServerResources: (() => Promise<void>) | null = null;
   let removeStorageWriteFaultListener: (() => void) | null = null;
@@ -1626,7 +1635,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       redactSensitiveText,
       execution: conversationExecution,
       toolResults: conversationToolResults,
-      sourceContexts: conversationSources,
+      conversationTools: conversationNativeTools,
       plugins: astraConversationPluginRuntime,
       browserAutomation: options.browserAutomation
         ? {
@@ -2321,7 +2330,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       execution: conversationExecution,
       commandDeliveries,
       toolResults: conversationToolResults,
-      sourceContexts: conversationSources,
+      conversationTools: conversationNativeTools,
       // 只读检查与后台同步都必须核对真正收到本次发送的候选线程。
       reconcileOutcomeUnknownSwitches: (conversationId) => recoverUnifiedOutcomeUnknownSwitches(conversationId),
       eventFlow: conversationEventFlow,
@@ -3618,7 +3627,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   server.addHook('onClose', () => conversationTitles?.close());
 
   conversationOperations = createConversationApplicationOperations({
-    conversationSources,
     htmlArtifactsDirectory,
     settings,
     conversationGoals,
@@ -4303,6 +4311,36 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     canSync: () => executionHostMutationFence.state() === 'open' && db.storageHealthSnapshot().writesAllowed,
     save: () => db.save(),
   });
+  evolutionRouteControls = registerEvolutionRoutes({
+    server,
+    repository: evolution,
+    settings,
+    enabled: !readOnlyValidation && executionHostDispatchMayResume,
+    canWrite: () => executionHostMutationFence.state() === 'open' && db.storageHealthSnapshot().writesAllowed,
+    commit: (operation) => db.durableTransactionSync(operation),
+    notify: () => publishRealtimeEvent('evolution.updated', {}),
+    createTask: platformRoutes.createEvolutionTask,
+    generateAiAnalysis: platformRoutes.generateEvolutionAnalysis,
+    applyMemory: (input) => {
+      if (input.scope.kind === 'project' && !projects.getById(input.scope.id)) throw new Error('目标项目不存在。');
+      const recordedAt = new Date().toISOString();
+      const result = longTermMemories.recordCandidate({
+        id: `evo_memory_${input.proposalId}`,
+        memoryKey: `evolution:${input.proposalId}`,
+        scope: input.scope,
+        candidateKind: 'stable_workflow',
+        content: input.content,
+        effect: 'advisory',
+        source: { kind: 'repeated_confirmation', reference: input.reference, observedAt: input.observedAt },
+        confirmationLevel: 'explicit',
+        confidence: 0.85,
+        reviewAfter: new Date(Date.parse(recordedAt) + 90 * 86_400_000).toISOString(),
+        recordedAt,
+      });
+      if (!result.accepted) throw new Error('已验证经验未通过长期记忆候选校验。');
+      return { id: result.record.id, memoryKey: result.record.memoryKey, scope: { kind: result.record.scope.kind === 'project' ? 'project' : 'global', id: result.record.scope.id }, content: result.record.content };
+    },
+  });
   registerDwsCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume });
   const unsubscribeCodexRpcRetries = codexAppServerManager.subscribeRpcRetries((progress) => {
     publishRealtimeEvent('codex.rpc.retrying', { ...progress });
@@ -4331,7 +4369,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       }
     }
   };
-  conversationSources.automations = platformRoutes.automationSessions;
+  conversationNativeTools.automations = platformRoutes.automationSessions;
   taskWorkTools = platformRoutes.workTools;
   resumeFailedAgentWork = platformRoutes.resumeFailedAgentWork;
   projectGitQueries = platformRoutes.projectGitQueries;

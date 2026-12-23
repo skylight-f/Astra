@@ -528,7 +528,9 @@ const imageMarker = /\[图片消息\]\(mediaId=([^()\s]{1,2048})\)/gu;
 function parseAnalysis(value: string | null | undefined): MessageAnalysis | null {
   if (!value) return null;
   try {
-    return JSON.parse(value) as MessageAnalysis;
+    const parsed = JSON.parse(value) as MessageAnalysis & { todo?: unknown };
+    // 旧分析没有 todo 字段时沿用原优先级口径；新分析以模型给出的 todo 为准。
+    return { ...parsed, todo: typeof parsed.todo === 'boolean' ? parsed.todo : parsed.priority !== 'ignore' };
   } catch {
     return null;
   }
@@ -622,7 +624,7 @@ export class MessageAssistantStore {
     let latestTodoIntent: string | null = null;
     for (const row of rows) {
       const analysis = parseAnalysis(row.analysisJson);
-      if (!analysis || analysis.priority === 'ignore') continue;
+      if (!analysis || !analysis.todo) continue;
       todoCount += 1;
       if (latestTodoIntent === null && analysis.intent) latestTodoIntent = analysis.intent;
     }
@@ -700,8 +702,8 @@ export class MessageAssistantStore {
     return this.db.get<{ sequence: number }>('SELECT latest AS sequence FROM message_assistant_threads WHERE profile=? AND id=?', [profile, id])?.sequence ?? null;
   }
 
-  /** 人工覆盖单条消息的分析优先级；保留原文和建议正文，新分析仍可再次更新。 */
-  setAnalysisPriority(profile: string, id: string, sequence: number, priority: MessageAnalysis['priority']): MessageAnalysis | null {
+  /** 人工切换单条消息是否记为待办；保留原文、优先级和建议正文，新分析仍可再次更新。 */
+  setAnalysisTodo(profile: string, id: string, sequence: number, todo: boolean): MessageAnalysis | null {
     return this.db.transaction(() => {
       const row = this.db.get<{ analysisJson: string | null }>(
         `SELECT e.analysis_json AS analysisJson FROM message_assistant_entries e JOIN message_assistant_threads t ON t.id=e.thread_id
@@ -710,7 +712,7 @@ export class MessageAssistantStore {
       );
       const analysis = parseAnalysis(row?.analysisJson);
       if (!analysis || typeof analysis.intent !== 'string' || typeof analysis.reply !== 'string' || !['important', 'normal', 'ignore'].includes(analysis.priority)) return null;
-      const next = { ...analysis, priority };
+      const next = { ...analysis, todo };
       this.db.execute('UPDATE message_assistant_entries SET analysis_json=? WHERE sequence=?', [JSON.stringify(next), sequence]);
       return next;
     });

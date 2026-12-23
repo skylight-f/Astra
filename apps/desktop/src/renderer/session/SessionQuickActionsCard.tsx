@@ -50,10 +50,6 @@ interface SessionQuickActionsCardProps {
   browserOpen: boolean;
   /** 入口只切换显示，浏览器标签与关闭流程仍由会话管理。 */
   onToggleBrowser: (trigger: HTMLButtonElement) => void;
-  /** 当前主会话的侧栏是否正在显示。 */
-  sideQuestionOpen?: boolean;
-  /** 可提问的主会话提供同一打开、恢复和收起入口。 */
-  onToggleSideQuestion?: (trigger: HTMLButtonElement) => void;
   /** 项目终端在同一项目内所有会话间共用同一显示状态。 */
   terminalOpen: boolean;
   /** 缺少终端能力时不显示入口。 */
@@ -576,22 +572,6 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                         <small>{zh ? `${subagentCount} 个线程` : `${subagentCount} ${subagentCount === 1 ? 'thread' : 'threads'}`}</small>
                       </span>
                       <WorkspaceIcon name="external" />
-                    </Button>
-                  ) : null}
-
-                  {props.onToggleSideQuestion ? (
-                    <Button
-                      unstyled
-                      type="button"
-                      className="session-quick-actions-row"
-                      aria-label={zh ? '侧边栏会话' : 'Sidebar conversation'}
-                      aria-pressed={props.sideQuestionOpen ?? false}
-                      onClick={(event) => toggleTool(event.currentTarget, props.onToggleSideQuestion)}
-                    >
-                      <WorkspaceIcon name="chat" />
-                      <span className="session-quick-actions-copy">
-                        <strong>{zh ? '侧边栏会话' : 'Sidebar conversation'}</strong>
-                      </span>
                     </Button>
                   ) : null}
 

@@ -89,7 +89,7 @@ import { appendConversationResourceContext, conversationRetryOfTurnId, conversat
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import type { ConversationSegmentLifecycle } from './conversationExecutionCoordinator.js';
 import type { ManagedConversationToolResultStore } from './conversationPortableContext.js';
-import type { ConversationSourceContextReader } from './conversationSourceContext.js';
+import type { ConversationNativeTools } from './conversationNativeTools.js';
 import { TurnProcessProjector } from './turnProcessProjector.js';
 import { isDurableConversationEventTooLarge } from './conversationSyncProtocol.js';
 import { boundLiveProcessPayload, maximumLivePayloadBytes } from './livePayloadBudget.js';
@@ -233,7 +233,7 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   /** 机器人 Webhook 发送工具，凭据只由本地服务读取。 */
   robotTools?: RobotWebhookToolPort;
   /** 与 Codex 共用产品来源及历史读取，不依赖 Pi JSONL 路径。 */
-  sourceContexts?: ConversationSourceContextReader;
+  conversationTools?: ConversationNativeTools;
   auditNativeTool?: (event: AstraToolAuditEvent) => void | Promise<void>;
   compileDispatchContext?: ProviderDispatchContextCompiler;
 }
@@ -424,8 +424,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   const pendingApprovals = new Map<string, { resolve: (response: unknown) => void; session: AgentSessionIdentity; conversationId: string; delivered?: Promise<boolean>; responding?: boolean }>();
   let eventSequence = 0;
   const astraToolBroker =
-    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents || options.robotTools
-      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents, robotTools: options.robotTools })
+    options.browserAutomation || options.workTools || options.conversationTools || options.automationAgents || options.robotTools
+      ? createAstraToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, conversationTools: options.conversationTools, automationAgents: options.automationAgents, robotTools: options.robotTools })
       : undefined;
   /** ACP 原生供应商通过会话专属 MCP 端点拿到同一套 Astra 原生工具 工具。 */
   const acpNativeToolProvider =

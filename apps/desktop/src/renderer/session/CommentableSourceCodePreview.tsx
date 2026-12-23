@@ -1,6 +1,5 @@
-import { FileSelectionQuestionContext } from './sideQuestionContext.js';
-import { SelectionQuestionActions } from './SelectionQuestionActions.js';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SelectionCopyAction } from './SelectionCopyAction.js';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChatTeardropDotsIcon as ChatTeardropDots } from '@phosphor-icons/react/dist/csr/ChatTeardropDots';
 import type { EditorView } from '@codemirror/view';
@@ -78,10 +77,8 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
   const zh = props.locale === 'zh-CN';
   /** 单文件预览缺省属于变更后的右侧。 */
   const side = props.side ?? 'right';
-  /** 从当前会话取得侧栏入口，独立窗口不猜测目标会话。 */
-  const onAskInSidebar = useContext(FileSelectionQuestionContext);
-  /** 评论权限与侧栏提问相互独立，只读文件也可以引用原文。 */
-  const selectionEnabled = Boolean(props.onCommentsChange || onAskInSidebar);
+  /** 文件预览或会话审阅提供评论信息时展示选区入口。 */
+  const selectionEnabled = Boolean(props.onCommentsChange || props.comments !== undefined);
   /** 当前只读编辑器提供文档偏移和视口坐标。 */
   const [view, setView] = useState<EditorView | null>(null);
   /** 拖选后尚未确认创建的评论锚点。 */
@@ -350,18 +347,7 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
                     <ChatTeardropDots aria-hidden="true" weight="regular" />
                   </Button>
                 ) : null}
-                <SelectionQuestionActions
-                  language={props.locale}
-                  selectedText={candidate.position.selectedText}
-                  onAsk={
-                    onAskInSidebar
-                      ? (sendImmediately) => {
-                          setCandidate(null);
-                          onAskInSidebar(candidate.position, sendImmediately);
-                        }
-                      : undefined
-                  }
-                />
+                <SelectionCopyAction language={props.locale} selectedText={candidate.position.selectedText} />
               </PopoverSurface>
             ) : null}
           </MotionPresence>

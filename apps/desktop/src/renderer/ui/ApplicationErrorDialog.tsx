@@ -16,6 +16,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { Button } from './Button.js';
+import { trackEvolutionUiError } from '../features/evolution/evolutionTelemetry.js';
 import { ModalPortal } from './ModalPortal.js';
 
 /** 全局错误出口请求原地打开模型接入，不切换工作面或销毁草稿。 */
@@ -260,6 +261,7 @@ export function reportApplicationError(error: unknown, options: ApplicationError
   const explanation = describeUserFacingError(error, language);
   /** 网络异常直接使用非模态提示；原有结果未知状态优先于离线文案。 */
   const networkIssue = userFacingNetworkIssue(error, globalThis.navigator?.onLine === false);
+  trackEvolutionUiError({ code, operation, title: options.title ?? null, category: networkIssue ? 'network' : 'ui' });
   /** 同一说明用于原处反馈和调用方返回值。 */
   const summary = networkIssue === 'offline' && !explanation.outcomeUnconfirmed ? offlineNetworkNotice(language) : (options.summary ?? explanation.message);
   const message = errorMessage(error, language).replace(/\s+/gu, ' ').trim() || copy.unknown;

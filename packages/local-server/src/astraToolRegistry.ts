@@ -4,7 +4,7 @@ import { isBrowserCuaPointerMethod, type BrowserAutomationPort, type BrowserAuto
 import { browserFrozenContractEntry, browserFrozenContractVersion, browserFrozenMethodSupportsSurface, validateBrowserFrozenArguments } from './browserFrozenContract.js';
 import { astraBrowserDynamicTools } from './browserDynamicTools.js';
 import { astraComputerDynamicTools } from './computerDynamicTools.js';
-import { conversationSourceDynamicTools, type ConversationSourceContextReader } from './conversationSourceContext.js';
+import { conversationNativeDynamicTools, type ConversationNativeTools } from './conversationNativeTools.js';
 import { browserAutomationDeadline, remainingBrowserAutomationTime } from './browserAutomationFlow.js';
 import { automationAgentDynamicTools } from './automationAgentDynamicTools.js';
 import { astraRobotDynamicTools, type RobotWebhookToolPort } from './robotWebhookDynamicTools.js';
@@ -44,8 +44,8 @@ export interface AstraToolAuditEvent {
 export interface CreateAstraToolBrokerOptions {
   /** 操作模型委派在 Core 复用普通子代理。 */
   automationAgents?: Pick<BrowserAutomationPort, 'invoke'>;
-  /** 来源历史由产品查询执行，不转交桌面自动化宿主。 */
-  sources?: Pick<ConversationSourceContextReader, 'invoke'>;
+  /** 会话工具由产品自动化服务执行，不转交桌面自动化宿主。 */
+  conversationTools?: Pick<ConversationNativeTools, 'invoke'>;
   /** 工作工具由本地业务服务执行，不转交浏览器宿主。 */
   work?: TaskWorkToolPort;
   /** 机器人 Webhook 发送工具由本地凭据服务执行。 */
@@ -54,12 +54,12 @@ export interface CreateAstraToolBrokerOptions {
   audit?: (event: AstraToolAuditEvent) => void | Promise<void>;
 }
 
-export function createAstraToolRegistry(options: { automation?: boolean; automationAgents?: boolean; work?: boolean; sources?: boolean; robots?: boolean } = {}): AstraToolRegistry {
+export function createAstraToolRegistry(options: { automation?: boolean; automationAgents?: boolean; work?: boolean; conversationTools?: boolean; robots?: boolean } = {}): AstraToolRegistry {
   const codexTools = [
     ...(options.automation !== false ? [...astraBrowserDynamicTools(), ...astraComputerDynamicTools()] : []),
     ...(options.automationAgents ? automationAgentDynamicTools() : []),
     ...(options.work ? astraWorkDynamicTools() : []),
-    ...(options.sources ? conversationSourceDynamicTools() : []),
+    ...(options.conversationTools ? conversationNativeDynamicTools() : []),
     ...(options.robots ? astraRobotDynamicTools() : []),
   ];
   const mapping = new Map<string, { namespace: AstraNativeToolNamespace; tool: string }>();
@@ -88,7 +88,13 @@ export function createAstraToolRegistry(options: { automation?: boolean; automat
 }
 
 export function createAstraToolBroker(automation: BrowserAutomationPort | undefined, options: CreateAstraToolBrokerOptions = {}): AstraToolBroker {
-  const registry = createAstraToolRegistry({ automation: Boolean(automation), automationAgents: Boolean(options.automationAgents), work: Boolean(options.work), sources: Boolean(options.sources), robots: Boolean(options.robotTools) });
+  const registry = createAstraToolRegistry({
+    automation: Boolean(automation),
+    automationAgents: Boolean(options.automationAgents),
+    work: Boolean(options.work),
+    conversationTools: Boolean(options.conversationTools),
+    robots: Boolean(options.robotTools),
+  });
   const timeoutMs = options.timeoutMs ?? 120_000;
   const invoke = async (input: BrowserAutomationToolCall & { namespace: AstraNativeToolNamespace }): Promise<BrowserAutomationToolResult> => {
     validateToolIdentity(input);
@@ -133,7 +139,7 @@ export function createAstraToolBroker(automation: BrowserAutomationPort | undefi
           : input.namespace === 'astra_robot'
             ? options.robotTools!.invoke(boundedInput)
             : input.namespace === 'astra_conversation'
-              ? options.sources!.invoke(boundedInput)
+              ? options.conversationTools!.invoke(boundedInput)
               : input.namespace === 'astra_work'
                 ? options.work!.invoke(boundedInput)
                 : automation!.invoke(boundedInput);
@@ -261,18 +267,6 @@ function isSequentialTool(namespace: AstraNativeToolNamespace, tool: string): bo
 
 function piToolLabel(namespace: AstraNativeToolNamespace, tool: string): string {
   const prefix =
-    namespace === 'astra_automation'
-      ? '操作智能体'
-      : namespace === 'astra_robot'
-        ? '机器人'
-        : namespace === 'astra_conversation'
-          ? tool.startsWith('automation_')
-            ? '自动化规则'
-            : '会话来源'
-          : namespace === 'astra_work'
-            ? '任务工作'
-            : namespace === 'astra_browser'
-              ? '浏览器'
-              : '电脑';
+    namespace === 'astra_automation' ? '操作智能体' : namespace === 'astra_robot' ? '机器人' : namespace === 'astra_conversation' ? '自动化规则' : namespace === 'astra_work' ? '任务工作' : namespace === 'astra_browser' ? '浏览器' : '电脑';
   return `${prefix} · ${tool}`;
 }

@@ -148,6 +148,8 @@ export interface MessageAnalysis {
   verify: string;
   reply: string;
   priority: 'important' | 'normal' | 'ignore';
+  /** 对方是否明确安排我后续处理的具体事项；仅需回复不记为待办。 */
+  todo: boolean;
   /** 建议生成时间；用于区分已发送回复之前生成的旧建议。 */
   updatedAt?: number;
   /** 按引用消息生成建议时记录被引用的消息序号。 */

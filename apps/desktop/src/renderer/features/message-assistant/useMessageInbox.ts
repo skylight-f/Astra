@@ -150,14 +150,14 @@ export function useMessageInbox(client: MessageAssistantApiClient | null, subscr
     }
     await refresh();
   }
-  async function setPriority(item: MessageThread, sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']) {
+  async function setTodo(item: MessageThread, sequences: number[], todo: boolean) {
     const saved = new Set<number>();
     if (!client || !data) return saved;
     await pending.current;
     for (const sequence of sequences) {
       try {
-        const { analysis } = await client.setMessagePriority(item.id, data.settings.profile, sequence, priority);
-        if (analysis?.priority === priority) saved.add(sequence);
+        const { analysis } = await client.setMessageTodo(item.id, data.settings.profile, sequence, todo);
+        if (analysis?.todo === todo) saved.add(sequence);
       } catch {
         // 中断后保留未保存的勾选，避免重复提交已成功的消息。
         break;
@@ -223,5 +223,5 @@ export function useMessageInbox(client: MessageAssistantApiClient | null, subscr
     await refresh();
     return result.images;
   }
-  return { flush, clearSentDraft, data, error, analyze, save, remove, refresh, add, startChat, configure, recover, addImages, removeImage, setPriority };
+  return { flush, clearSentDraft, data, error, analyze, save, remove, refresh, add, startChat, configure, recover, addImages, removeImage, setTodo };
 }

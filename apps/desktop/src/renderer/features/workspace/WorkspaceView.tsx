@@ -16,6 +16,7 @@ import { astraDistribution, astraReleaseBaseUrl, toolPages } from '../../tooling
 import { compareConversationWorkStartedDesc, describeUserFacingError, faultReportContext, isManagedWorkspaceId, temporaryWorkspaceId, type CommandRun } from '@astra/shared';
 import { MotionPresence } from '../../ui/MotionPresence.js';
 import { SettingsSaveStatus, useSettingsAutosave, type SettingsSaveState } from '../../settings/useSettingsAutosave.js';
+import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
 import type { UpdateAppShellSettingsRequest } from '../settings/settingsContracts.js';
 import type { ProjectSourceContentMatch, SidebarConversationFilters } from '@astra/shared';
@@ -42,6 +43,7 @@ import { TerminalIcon } from '@phosphor-icons/react/dist/csr/Terminal';
 import { CommandIcon } from '@phosphor-icons/react/dist/csr/Command';
 import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
+import { SparkleIcon } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { useMessageInbox } from '../message-assistant/useMessageInbox.js';
 import { Activity, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProjectBottomPanel } from './ProjectBottomPanel.js';
@@ -160,6 +162,8 @@ const CodexRemoteControlSettings = lazy(() => import('../../settings/CodexRemote
 const TaskManagementStatusEditor = lazy(() => import('../../settings/TaskManagementStatusEditor.js').then((module) => ({ default: module.TaskManagementStatusEditor })));
 /** StorageAnalysisPane 只在缓存与数据页打开时加载，避免启动时扫描数据根。 */
 const StorageAnalysisPane = lazy(() => import('../../settings/StorageAnalysisPane.js').then((module) => ({ default: module.StorageAnalysisPane })));
+/** EvolutionInsightsPane 只在打开自进化洞察页时加载。 */
+const EvolutionInsightsPane = lazy(() => import('../../settings/EvolutionInsightsPane.js').then((module) => ({ default: module.EvolutionInsightsPane })));
 
 /** 工作区统一保留按需加载边界，模块就绪前不显示瞬时文字占位。 */
 export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions: WorkspaceDomainActions; operations: WorkspaceOperations }) {
@@ -840,6 +844,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       group: settingsWorkspaceCopy.sectionGroups.maintenance,
       items: [
         ['release', settingsWorkspaceCopy.categories.release, ArrowCircleUpIcon],
+        ['evolution', settingsWorkspaceCopy.categories.evolution, SparkleIcon],
         ['data', settingsWorkspaceCopy.categories.data, DatabaseIcon],
       ],
     },
@@ -2530,7 +2535,10 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                               aria-selected={settingsCategory === id}
                               tabIndex={settingsNavigationTabStop === id ? 0 : -1}
                               data-inline-rail-item="true"
-                              onClick={() => setSettingsCategory(id)}
+                              onClick={() => {
+                                trackEvolutionEvent('settings.open', { category: id });
+                                setSettingsCategory(id);
+                              }}
                             >
                               <SectionIcon className="settings-section-icon" weight="regular" aria-hidden="true" />
                               <span className="settings-section-label">{label}</span>
@@ -2884,6 +2892,15 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                             </section>
                           </div>
                         </section>
+                      ) : null}
+                      {settingsCategory === 'evolution' ? (
+                        <Suspense fallback={null}>
+                          <EvolutionInsightsPane
+                            language={appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en-US'}
+                            client={props.commandClient?.evolution ?? null}
+                            projects={orderedProjects.filter((project) => !isManagedWorkspaceId(project.id)).map((project) => ({ id: project.id, name: project.name }))}
+                          />
+                        </Suspense>
                       ) : null}
                       {settingsCategory === 'data' ? (
                         <section className="settings-product-pane" aria-label={settingsWorkspaceCopy.categories.data}>

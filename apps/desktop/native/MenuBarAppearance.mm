@@ -14,6 +14,7 @@ static NSStatusBarButton *FindStatusButton(NSView *view, NSString *tooltip);
 @property(nonatomic, strong) id closeObserver;
 - (instancetype)initWithWindow:(NSWindow *)window;
 - (void)showFromButton:(NSStatusBarButton *)button;
+- (void)resizeToHostContentSize;
 - (void)close;
 @end
 
@@ -57,6 +58,20 @@ static NSStatusBarButton *FindStatusButton(NSView *view, NSString *tooltip);
     [host makeKeyAndOrderFront:nil];
     [button highlight:YES];
 }
+- (void)resizeToHostContentSize {
+    NSWindow *host = self.host;
+    if (!host) return;
+    self.popover.contentSize = host.contentView.bounds.size;
+    if (!self.popover.shown) return;
+    NSView *content = self.popover.contentViewController.view;
+    NSWindow *background = content.window;
+    if (!background) return;
+    NSRect frame = [background convertRectToScreen:[content convertRect:content.bounds toView:nil]];
+    host.hasShadow = NO;
+    [host setFrame:frame display:YES];
+    if (host.parentWindow != background) [background addChildWindow:host ordered:NSWindowAbove];
+}
+
 - (void)close {
     if (self.popover.shown) [self.popover close];
 }
@@ -134,6 +149,21 @@ static napi_value SetPopoverAppearance(napi_env env, napi_callback_info info) {
     controller.popover.appearance = appearance;
     controller.popover.contentViewController.view.appearance = appearance;
     controller.popover.contentViewController.view.window.appearance = appearance;
+    napi_get_undefined(env, &result);
+    return result;
+}
+
+static napi_value ResizePopover(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1], result;
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    NSView *view = argc == 1 ? ViewFromHandle(env, args[0]) : nil;
+    if (!view) {
+        napi_throw_type_error(env, nullptr, "菜单栏窗口参数无效");
+        return nullptr;
+    }
+    AstraMenuPopover *controller = objc_getAssociatedObject(view, &popoverKey);
+    if (controller) [controller resizeToHostContentSize];
     napi_get_undefined(env, &result);
     return result;
 }
@@ -246,6 +276,7 @@ static napi_value ApplyTray(napi_env env, napi_callback_info info) {
 static napi_value Initialize(napi_env env, napi_value exports) {
     napi_property_descriptor properties[] = {
         {"showPopover", nullptr, ShowPopover, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resizePopover", nullptr, ResizePopover, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hidePopover", nullptr, HidePopover, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setPopoverAppearance", nullptr, SetPopoverAppearance, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"applyTray", nullptr, ApplyTray, nullptr, nullptr, nullptr, napi_default, nullptr},

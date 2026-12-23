@@ -380,6 +380,8 @@ export function createDesktopApi(transport: DesktopTransport) {
       const handler = (foreground: boolean) => listener(foreground);
       return transport.subscribe('astra:requesting-window-foreground-changed', handler);
     },
+    /** 按内容高度调整菜单栏用量窗口。 */
+    setMenuBarUsageHeight: (height: number) => transport.invoke('astra:menu-bar-usage:resize', height),
     /** 收起菜单栏用量窗口。 */
     hideMenuBarUsage: () => transport.invoke('astra:menu-bar-usage:hide'),
     updateMenuBarUsageTray: (image: unknown) => transport.invoke('astra:menu-bar-usage:tray', image),

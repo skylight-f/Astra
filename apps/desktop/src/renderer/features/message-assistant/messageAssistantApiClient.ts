@@ -40,7 +40,7 @@ export interface MessageAssistantApiClient {
   recoverMessages(profile: string): Promise<MessageSourceSnapshot>;
   loadMessageSource(): Promise<MessageSourceSnapshot>;
   analyzeMessageThread(id: string, profile: string, lastSequence: number, quotedSequence?: number | null): Promise<{ accepted: true }>;
-  setMessagePriority(id: string, profile: string, sequence: number, priority: MessageAnalysis['priority']): Promise<{ analysis: MessageAnalysis | null }>;
+  setMessageTodo(id: string, profile: string, sequence: number, todo: boolean): Promise<{ analysis: MessageAnalysis | null }>;
   configureMessageSource(input: MessageSourceSettings & { ai: MessageAiSettings }): Promise<MessageSourceSnapshot>;
   previewExtraction(input: ExtractionTrial, signal: AbortSignal): Promise<{ values: ExtractedValues; baseDate: string } | { error: string }>;
   loadMessageAutoReply(): Promise<MessageAutoReplySettings>;
@@ -77,7 +77,7 @@ export function createMessageAssistantApiClient(transport: LocalApiTransport): M
     clearReplyHabits: (profile) => transport.request(base + '/habits/clear', jsonRequest('POST', { profile })),
     loadMessageModels: (refresh, signal) => transport.request(base + '/models' + (refresh ? '?refresh=1' : ''), { signal }),
     analyzeMessageThread: (id, profile, lastSequence, quotedSequence) => transport.request(base + '/threads/' + encodeURIComponent(id) + '/analyze', jsonRequest('POST', { profile, lastSequence, quotedSequence: quotedSequence ?? null })),
-    setMessagePriority: (id, profile, sequence, priority) => transport.request(base + '/threads/' + encodeURIComponent(id) + '/priority', jsonRequest('POST', { profile, sequence, priority })),
+    setMessageTodo: (id, profile, sequence, todo) => transport.request(base + '/threads/' + encodeURIComponent(id) + '/todo', jsonRequest('POST', { profile, sequence, todo })),
     loadMessageInbox: () => transport.request(base),
     recoverMessages: (profile) => transport.request(base + '/recover', jsonRequest('POST', { profile })),
     loadMessageSource: () => transport.request(base + '/status'),

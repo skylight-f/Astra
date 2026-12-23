@@ -1,14 +1,12 @@
-import type { SideQuestionState } from './SideQuestionWorkspace.js';
 import { ProjectToolContext } from '../features/workspace/projectToolContext.js';
 import { useCallback, useContext, useSyncExternalStore, type SetStateAction } from 'react';
 import type { ConversationFileLocation, FilePreviewRequest } from '@astra/shared';
-import type { ConversationResourcePreview, NativeConversationChoice, NativeSessionItemBuffer, NativeSessionState } from './sessionTypes.js';
+import type { ConversationResourcePreview, NativeSessionItemBuffer } from './sessionTypes.js';
 import type { SourceWorkspaceState, SourceWorkspaceViewMode } from './SourceWorkspace.js';
 
 /** 会话右侧工作区保存当前内容和随页面恢复的展示状态。 */
 export type SessionContextWorkspace =
   | { kind: 'none' }
-  | { kind: 'question' }
   | { kind: 'browser' }
   /** 从轮次直接打开时带上本次请求的子线程身份。 */
   | { kind: 'subagents'; threadRequest?: { threadId: string } }
@@ -25,67 +23,14 @@ interface SessionContextState {
   fullWidth: boolean;
   /** 源码标签与当前阅读模式。 */
   sourceState: SourceWorkspaceState | null;
-  /** 右侧会话及未发送评论跨面板关闭和会话切换保留。 */
-  questionState: SideQuestionState | null;
 }
 
 /** 未打开内容的会话共用稳定空快照。 */
-const emptyState: SessionContextState = { workspace: { kind: 'none' }, fullWidth: false, sourceState: null, questionState: null };
+const emptyState: SessionContextState = { workspace: { kind: 'none' }, fullWidth: false, sourceState: null };
 /** 与终端可见性一致，状态跨组件卸载保留到当前窗口结束。 */
 const workspaces = new Map<string, SessionContextState>();
 /** 只有正在展示的工作区订阅变化。 */
 const listeners = new Set<() => void>();
-
-/** 打开空侧栏只建立本地草稿，首次发送才创建产品会话。 */
-export function createSideQuestionState(): SideQuestionState {
-  return { id: crypto.randomUUID(), draft: '', annotations: [], attachments: [], conversation: null };
-}
-
-/** 返回主会话时补回持久子会话；明确选择子会话时更新身份并保留面板开闭状态。 */
-export function restoreSideQuestionWorkspace(source: NativeConversationChoice, conversation: NativeConversationChoice, selectConversation = false): void {
-  if (conversation.sourceConversationId !== source.id || conversation.projectId !== source.projectId || conversation.workItemId !== source.workItemId || source.archived || conversation.archived) return;
-  /** 创建期的导航身份继续承载原主会话的分栏和草稿。 */
-  const key = JSON.stringify([source.projectId, source.navigationId ?? source.id]);
-  /** 已有本地状态优先，目录刷新不能重新展开用户已关闭的侧栏。 */
-  const current = workspaces.get(key) ?? emptyState;
-  if (current.questionState && !selectConversation) return;
-  workspaces.set(key, {
-    ...current,
-    workspace: current.questionState ? current.workspace : { kind: 'question' },
-    fullWidth: current.questionState ? current.fullWidth : false,
-    questionState: { ...(current.questionState ?? createSideQuestionState()), conversation },
-  });
-  for (const listener of listeners) listener();
-}
-
-/** 归档回执同步到所有主会话保存的侧栏引用，未挂载的侧栏也不能继续复用旧会话。 */
-export function markSideQuestionConversationArchived(conversationId: string): void {
-  /** 仅在有引用变化时通知页面，重复回执不触发重绘。 */
-  let changed = false;
-  for (const [key, current] of workspaces) {
-    /** 同一窗口内的会话身份唯一，项目切换不影响归档定位。 */
-    const question = current.questionState;
-    if (question?.conversation?.id !== conversationId || question.conversation.archived) continue;
-    workspaces.set(key, { ...current, questionState: { ...question, conversation: { ...question.conversation, archived: true } } });
-    changed = true;
-  }
-  if (changed) for (const listener of listeners) listener();
-}
-
-/** 已确认归档后转入独立首发草稿，迟到的旧会话通知不能替换新的侧栏。 */
-export function replaceArchivedSideQuestion(current: SideQuestionState | null, conversationId: string, state: Pick<NativeSessionState, 'draft' | 'attachments' | 'contextDraft'>): SideQuestionState | null {
-  if (current?.conversation?.id !== conversationId) return current;
-  return {
-    ...current,
-    id: crypto.randomUUID(),
-    conversation: null,
-    attempt: undefined,
-    draft: state.draft || current.draft,
-    attachments: [...new Map([...state.attachments, ...current.attachments].map((attachment) => [attachment.localPath ?? attachment.uploadRef, attachment])).values()],
-    annotations: [...new Map([...state.contextDraft.responseAnnotations, ...current.annotations].map((annotation) => [annotation.id, annotation])).values()],
-    codeComments: [...new Map([...state.contextDraft.codeComments, ...(current.codeComments ?? [])].map((comment) => [comment.id, comment])).values()],
-  };
-}
 
 /** 离开会话只取消订阅，不关闭已打开内容。 */
 function subscribe(listener: () => void): () => void {
@@ -114,7 +59,7 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
       /** 状态不变时无需通知订阅方。 */
       const next = update(current);
       if (next === current) return;
-      if (next.workspace.kind === 'none' && !next.questionState) workspaces.delete(key);
+      if (next.workspace.kind === 'none') workspaces.delete(key);
       else workspaces.set(key, next);
       for (const listener of listeners) listener();
     },
@@ -144,11 +89,7 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
       }),
     [setState],
   );
-  /** 评论草稿和已创建会话只更新所属主会话。 */
-  const setSideQuestionState = useCallback((update: SetStateAction<SideQuestionState | null>) => setState((current) => ({ ...current, questionState: typeof update === 'function' ? update(current.questionState) : update })), [setState]);
   return {
-    sideQuestionState: state.questionState,
-    setSideQuestionState,
     contextWorkspace: state.workspace,
     setContextWorkspace,
     contextFullWidth: state.fullWidth,

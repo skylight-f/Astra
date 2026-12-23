@@ -1,4 +1,5 @@
 import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationSystemMessagePage } from '@astra/shared';
+import { trackEvolutionEvent } from '../features/evolution/evolutionTelemetry.js';
 import type { ConversationProcessGroup } from '@astra/shared';
 import { restoreSessionViewCache } from './sessionHotCache.js';
 import { attachV2ResourcesToSnapshot } from './conversationResourceProjection.js';
@@ -2786,6 +2787,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
       trackedEnvelope.composerConsumed = true;
       retainRecoverableSend(trackedEnvelope);
       persistDraft();
+      const sendStartedAt = Date.now();
       try {
         const request = options.client
           .sendNativeMessage(options.projectId, options.conversationId, {
@@ -2818,13 +2820,22 @@ export function createSessionController(options: CreateSessionControllerOptions)
             recordSendAcceptance(trackedEnvelope, acceptance);
             return acceptance;
           });
-        return await withSessionTimeout(Promise.race([request, observedAcceptance]), conversationSendAcceptanceTimeoutMs, () => new ConversationSendAcceptanceTimeoutError());
+        const acceptance = await withSessionTimeout(Promise.race([request, observedAcceptance]), conversationSendAcceptanceTimeoutMs, () => new ConversationSendAcceptanceTimeoutError());
+        const sentSkillIds = trackedEnvelope.skillReferences?.map((reference) => reference.id).filter(Boolean) ?? [];
+        trackEvolutionEvent('conversation.send', { delivery: trackedEnvelope.delivery, ...(sentSkillIds.length ? { skillIds: sentSkillIds } : {}) }, { category: 'conversation', outcome: 'success', durationMs: Date.now() - sendStartedAt });
+        return acceptance;
       } catch (error) {
         const current = recoverableSend(trackedEnvelope.clientUserMessageId);
         // 快照或实时事件可能先于 HTTP 失败确认消息，禁止恢复旧的失败副本。
         if (disposed || !current || current.deliveryState === 'accepted') return current?.acceptance;
         /** 统一错误结构只写入当前消息气泡。 */
         const failure = toSessionError(error, true);
+        const failedSkillIds = trackedEnvelope.skillReferences?.map((reference) => reference.id).filter(Boolean) ?? [];
+        trackEvolutionEvent(
+          'conversation.send',
+          { delivery: trackedEnvelope.delivery, code: failure.code ?? null, ...(failedSkillIds.length ? { skillIds: failedSkillIds } : {}) },
+          { category: 'conversation', outcome: 'failed', durationMs: Date.now() - sendStartedAt },
+        );
         /** 明确拒绝可继续接纳后续消息，未知结果必须先核对顺序。 */
         const explicitFailure = sendFailureIsExplicit(failure) || failure.code === 'ASTRA_ASYNC_QUESTION_TURN_ENDED';
         /** 失败副本保留原附件、消息身份和幂等键。 */

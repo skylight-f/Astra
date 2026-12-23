@@ -5,6 +5,7 @@ import { AstraSelect, type AstraSelectOption } from '../../AstraSelect.js';
 import type { SkillCatalog } from '../codex/codexContracts.js';
 import type { NativeConversationAppClient } from '../workspace/workspaceSupport.js';
 import { Button } from '../../ui/Button.js';
+import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 
 export const skillCatalogChangedEvent = 'astra:skill-catalog-changed';
 
@@ -103,7 +104,13 @@ export function SkillSelector(props: {
         ariaLabel={props.ariaLabel ?? (zh ? '选择 Skill' : 'Choose skill')}
         value={props.value}
         options={options}
-        onChange={props.onChange}
+        onChange={(nextValue) => {
+          if (nextValue) {
+            const skill = catalog?.skills.find((item) => item.id === nextValue);
+            trackEvolutionEvent('skill.select', { skillId: nextValue, skillName: skill?.name ?? nextValue });
+          }
+          props.onChange(nextValue);
+        }}
         triggerLabel={selected?.label ?? fallbackLabel}
         disabled={props.disabled}
         searchPlaceholder={zh ? '搜索名称、说明或路径' : 'Search name, description, or path'}

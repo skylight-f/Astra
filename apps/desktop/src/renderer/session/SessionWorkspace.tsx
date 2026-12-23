@@ -1,22 +1,10 @@
 import { ComposerLocationNotice } from '../features/workspace/ProjectLocationNotice.js';
 import { Button } from '../ui/Button.js';
-import { FileSelectionQuestionContext, sideQuestionReferenceContext, type SideQuestionReference } from './sideQuestionContext.js';
-import { SideQuestionWorkspace, type SideQuestionStartInput, type SideQuestionState } from './SideQuestionWorkspace.js';
 import { createInitialSessionState, sessionReducer } from './sessionReducer.js';
-import {
-  createNativeConversationStartEnvelopeManager,
-  createProjectConversationStartEnvelopeManager,
-  isRecord,
-  readCachedCodexConversationCapabilities,
-  refreshCodexConversationCapabilities,
-  startNativeConversationWithDurableAcceptance,
-  startProjectConversationWithDurableAcceptance,
-  stringField,
-  type NativeConversationStartStorage,
-} from './sessionWorkspaceSupport.js';
+import { isRecord, readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities, stringField } from './sessionWorkspaceSupport.js';
 import { ProjectToolContext } from '../features/workspace/projectToolContext.js';
 import { platformShortcutLabel } from '../platform.js';
-import { systemMessageScope, recordSystemMessage, recoverSystemMessageOperation, useConversationSystemMessages, handledMessageDeliveryErrors } from './conversationSystemMessages.js';
+import { systemMessageScope, recordSystemMessage, recoverSystemMessageOperation, useConversationSystemMessages } from './conversationSystemMessages.js';
 import type { ConversationProcessGroup } from '@astra/shared';
 import { FilePreviewDialog, FilePreviewOpenContext } from '../code/FilePreview.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
@@ -39,8 +27,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type Dispatch,
-  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -65,9 +51,6 @@ import {
   type CommandDeliveryDiagnostic,
   type FilePreviewRequest,
   type ConversationContextDraft,
-  type ConversationResponseAnnotation,
-  type ConversationCodeComment,
-  type ConversationCodeCommentPosition,
   type ConversationFileLocation,
   type ConversationOpenTarget,
   type TurnChangeFile,
@@ -153,7 +136,7 @@ import { formatVisibleApplicationError, modelSetupRequestedEvent, reportApplicat
 import type { ConversationModelSetupContext } from '../settings/useModelSetup.js';
 import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
 import { useProjectTerminalVisibility } from '../features/runtime/useProjectTerminalVisibility.js';
-import { createSideQuestionState, replaceArchivedSideQuestion, restoreSideQuestionWorkspace, useSessionContextWorkspace, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
+import { useSessionContextWorkspace, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
 
 export interface SessionWorkspaceTaskManagementStatus {
   id: string;
@@ -361,22 +344,6 @@ export interface ConversationResourceOpenActionResult {
 }
 
 export interface ConnectedSessionWorkspaceProps {
-  /** 嵌入侧栏的会话不再递归创建另一层侧栏。 */
-  sideQuestionDisabled?: boolean;
-  /** 从主会话交付的原文评论，只加入本会话待发送区。 */
-  pendingResponseAnnotations?: ConversationResponseAnnotation[];
-  /** 解释选区直接进入本会话发送队列，不改写输入框。 */
-  pendingExplanations?: SideQuestionReference[];
-  /** 文件选区与回答引用分别加入侧栏草稿。 */
-  pendingCodeComments?: ConversationCodeComment[];
-  /** 交付成功后移除父页面暂存的文件选区。 */
-  onCodeCommentsStaged?: (ids: string[]) => void;
-  /** 发送链路接管选区后释放父页面的交付记录。 */
-  onExplanationsHandled?: (ids: string[]) => void;
-  /** 完成草稿交付后从父页面释放待交付记录。 */
-  onResponseAnnotationsStaged?: (ids: string[]) => void;
-  /** 侧栏收到已确认的归档状态后，将未发送内容交回新会话草稿。 */
-  onArchivedSideQuestion?: (state: NativeSessionState) => void;
   /** 所有 Provider 共用专用建议设置，不继承会话模型。 */
   inputSuggestionSettings?: import('@astra/shared').InputSuggestionSettings;
   followUpBehavior?: ConversationComposerProps['followUpBehavior'];
@@ -474,24 +441,6 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     enabled: controllerEnabled,
     realtimePolicy: historySnapshotOnly ? 'lazy' : 'auto',
   });
-  useEffect(() => {
-    if (!controllerEnabled || !props.pendingResponseAnnotations?.length) return;
-    /** 从当前控制器读取最新草稿，不覆盖右侧已写的问题和评论。 */
-    const current = controller.getState().contextDraft;
-    /** 相同评论身份只暂存一次。 */
-    const incoming = props.pendingResponseAnnotations.filter((entry) => !current.responseAnnotations.some((saved) => saved.id === entry.id));
-    if (incoming.length) controller.setContextDraft({ ...current, responseAnnotations: [...current.responseAnnotations, ...incoming] });
-    props.onResponseAnnotationsStaged?.(props.pendingResponseAnnotations.map((entry) => entry.id));
-  }, [controller, controllerEnabled, props.pendingResponseAnnotations, props.onResponseAnnotationsStaged]);
-  useEffect(() => {
-    if (!controllerEnabled || !props.pendingCodeComments?.length) return;
-    /** 读取实时草稿，保留用户已经输入的问题和其他引用。 */
-    const current = controller.getState().contextDraft;
-    /** 控制器已经保存的文件引用不重复暂存。 */
-    const incoming = props.pendingCodeComments.filter((entry) => !current.codeComments.some((saved) => saved.id === entry.id));
-    if (incoming.length) controller.setContextDraft({ ...current, codeComments: [...current.codeComments, ...incoming] });
-    props.onCodeCommentsStaged?.(props.pendingCodeComments.map((entry) => entry.id));
-  }, [controller, controllerEnabled, props.pendingCodeComments, props.onCodeCommentsStaged]);
   const workspaceStateSelector = useMemo(createSessionWorkspaceStateSelector, [controller]);
   const state = useSessionControllerSelector(controller, workspaceStateSelector);
   /** 空闲历史页可以没有实时订阅，同一未读版本只补读一次。 */
@@ -506,36 +455,6 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     attentionRefresh.current = { controller, revision: attentionRevision };
     controller.refreshAfterReveal(false);
   }, [controller, controllerEnabled, props.contentVisible, hasUnreadAttention, attentionTurnId, attentionTurnStatus, attentionKind, attentionRevision, state.transportState]);
-  /** 同一选区交给控制器后，父页面刷新不能再次派发。 */
-  const handledExplanationId = useRef<string | null>(null);
-  useEffect(() => {
-    /** 正式发送服务继续负责排队、持久化和失败恢复。 */
-    const explanation = props.pendingExplanations?.[0];
-    if (!controllerEnabled || !explanation || handledExplanationId.current === explanation.id || state.busyOperation || props.conversation.archived || state.snapshot?.archived) return;
-    handledExplanationId.current = explanation.id;
-    void controller
-      .send('queue', undefined, undefined, {
-        content: props.language === 'zh-CN' ? '请解释引用的内容。' : 'Please explain the quoted text.',
-        conversationContext: sideQuestionReferenceContext(explanation),
-      })
-      .catch((error) => {
-        // 已进入持久发送链路的失败由原消息展示，只为前置拒绝补充系统消息。
-        if (error && typeof error === 'object' && handledMessageDeliveryErrors.has(error)) return;
-        /** 前置拒绝没有发送记录，选区退回待发送区，保留其他草稿内容。 */
-        const current = controller.getState().contextDraft;
-        /** 按原引用类型退回草稿，文件选区不进入回答引用列表。 */
-        const context = sideQuestionReferenceContext(explanation);
-        controller.setContextDraft({ ...current, responseAnnotations: [...current.responseAnnotations, ...context.responseAnnotations], codeComments: [...current.codeComments, ...context.codeComments] });
-        recordSystemMessage(systemMessageScope(props.conversation.projectId, props.conversation.id), error, 'message_send', props.language === 'zh-CN' ? '解释未能发送。' : 'Could not send the explanation.');
-      });
-    // 控制器接管后立即释放父页面引用，切换会话时不重新派发同一选区。
-    props.onExplanationsHandled?.([explanation.id]);
-  }, [controller, controllerEnabled, props.pendingExplanations, props.onExplanationsHandled, props.conversation.id, props.conversation.projectId, props.conversation.archived, props.language, state.busyOperation, state.snapshot?.archived]);
-  useEffect(() => {
-    /** 归档回执或当前会话快照均可确认归档；读取失败不能触发新建。 */
-    const current = controller.getState();
-    if (props.conversation.archived || (current.snapshot?.id === props.conversation.id && current.snapshot.archived)) props.onArchivedSideQuestion?.(current);
-  }, [controller, props.conversation.id, props.conversation.archived, props.onArchivedSideQuestion, state.snapshot?.archived]);
   const [subagentScope, setSubagentScope] = useState<ScopedSubagentSnapshot>(() => ({ conversationId: props.conversation.id, snapshot: null }));
   const subagentListSnapshot = subagentScope.conversationId === props.conversation.id ? subagentScope.snapshot : null;
   /** 正文与右侧面板复用同一个在途列表请求。 */
@@ -832,126 +751,8 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     props.onStartProjectConversation,
     props.onTaskManagementStatusChange,
   ]);
-  /** 只复用持久首发与回执转换，不执行全局会话导航。 */
-  async function startSideQuestion(input: SideQuestionStartInput, onAccepted: (choice: NativeConversationChoice) => void): Promise<void> {
-    /** 首发回执立即保留主会话归属，正式目录随后从持久来源记录投影同一身份。 */
-    const accept = (choice: NativeConversationChoice): void => onAccepted({ ...choice, sourceConversationId: props.conversation.id });
-    /** 侧栏草稿与主输入框有不同的持久信封空间。 */
-    const prefix = `astra.side-question:${props.conversation.id}:${input.id}:`;
-    /** 已有首发管理器负责冻结请求及清理成功回执。 */
-    const storage: NativeConversationStartStorage = {
-      getItem: (key) => window.localStorage.getItem(prefix + key),
-      setItem: (key, value) => window.localStorage.setItem(prefix + key, value),
-      removeItem: (key) => window.localStorage.removeItem(prefix + key),
-    };
-    /** 模型与权限来自本次显式发送选择，工作目录只传源会话身份。 */
-    const common = {
-      content: input.content,
-      conversationContext: input.conversationContext,
-      attachments: input.attachments,
-      inheritConversationId: props.conversation.id,
-      ...input.settings,
-      serviceTierSelection: input.settings.serviceTier === undefined ? { type: 'follow' as const } : selectionFromEffectiveServiceTier(input.settings.serviceTier),
-    };
-    if (props.conversation.workItemId) {
-      if (!props.task || props.task.id !== props.conversation.workItemId || !props.client.startNativeConversation) throw new Error('源任务会话创建能力不可用。');
-      await startNativeConversationWithDurableAcceptance({
-        input: { ...common, mode: 'create', task: props.task },
-        envelopeManager: createNativeConversationStartEnvelopeManager({ storage, createId: () => crypto.randomUUID() }),
-        dispatch: props.client.startNativeConversation,
-        onAccepted: accept,
-        refresh: async () => undefined,
-      });
-    } else {
-      if (!props.client.startProjectConversation || props.owner.kind !== 'project') throw new Error('源项目会话创建能力不可用。');
-      await startProjectConversationWithDurableAcceptance({
-        input: { ...common, owner: props.owner },
-        envelopeManager: createProjectConversationStartEnvelopeManager({ storage, createId: () => crypto.randomUUID() }),
-        dispatch: props.client.startProjectConversation,
-        onAccepted: accept,
-        refresh: async () => undefined,
-      });
-    }
-    /** 侧栏首发仍继承源会话，但实际发送后更新所属项目的记忆。 */
-    /** 审查和冲突处理保持各自的独立偏好。 */
-    const preferenceKind = conversationRuntimePreferenceKind(props.owner, props.conversation.title);
-    if (input.settings.model && (preferenceKind === 'project' || preferenceKind === 'task_development')) {
-      try {
-        writeProjectConversationPreferences(browserConversationStorage(), props.conversation.projectId, {
-          ...input.settings,
-          contextCapacityTokens: input.settings.contextCapacityTokens ?? props.conversation.contextCapacityTokens ?? null,
-        });
-      } catch (error) {
-        recordSystemMessage(systemMessageScope(props.conversation.projectId, props.conversation.id), error, 'message_send', '消息已提交，但配置记忆保存失败。');
-      }
-    }
-  }
   return (
     <SessionWorkspace
-      renderSideQuestion={
-        !props.sideQuestionDisabled && controllerEnabled && !props.readOnlyGate && (props.conversation.workItemId ? props.task && props.client.startNativeConversation : props.client.startProjectConversation)
-          ? (question, onChange, visible, fullWidth, onFullWidthChange, onClose, toolbarHost) => (
-              <SideQuestionWorkspace
-                key={question.id}
-                toolbarHost={toolbarHost}
-                state={question}
-                onStateChange={onChange}
-                visible={visible}
-                fullWidth={fullWidth}
-                onFullWidthChange={onFullWidthChange}
-                onClose={onClose}
-                language={props.language}
-                projectId={props.conversation.projectId}
-                restoreProjectModelPreferences={['project', 'task_development'].includes(conversationRuntimePreferenceKind(props.owner, props.conversation.title))}
-                taskId={props.conversation.workItemId ?? undefined}
-                capabilities={capabilities}
-                initialSettings={{
-                  contextCapacityTokens: props.conversation.contextCapacityTokens,
-                  serviceTier:
-                    displayedState.snapshot?.nextTurnSettings && Object.prototype.hasOwnProperty.call(displayedState.snapshot.nextTurnSettings, 'serviceTier')
-                      ? displayedState.snapshot.nextTurnSettings.serviceTier
-                      : displayedState.providerSettings?.serviceTier,
-                  model: displayedState.snapshot?.nextTurnSettings?.model ?? displayedState.providerSettings?.model ?? props.conversation.providerModel ?? '',
-                  effort: displayedState.snapshot?.nextTurnSettings?.effort ?? displayedState.providerSettings?.effort ?? undefined,
-                  permissionMode: displayedState.snapshot?.nextTurnSettings?.permissionMode ?? displayedState.snapshot?.permissionMode ?? props.conversation.permissionMode ?? 'read-only',
-                  collaborationMode: displayedState.snapshot?.nextTurnSettings?.collaborationMode ?? displayedState.snapshot?.collaborationMode ?? 'default',
-                }}
-                onStart={startSideQuestion}
-                renderConversation={(conversation, annotations, onStaged) => (
-                  <ConnectedSessionWorkspace
-                    {...props}
-                    conversation={props.choices?.find((choice) => choice.id === conversation.id) ?? conversation}
-                    initialCachedState={undefined}
-                    initialOptimisticState={{
-                      ...createInitialSessionState(),
-                      draft: question.draft,
-                      attachments: question.attachments,
-                      contextDraft: { responseAnnotations: question.annotations, codeComments: question.codeComments ?? [] },
-                    }}
-                    stableConversationId={undefined}
-                    localState={undefined}
-                    localActions={undefined}
-                    creationStatus={undefined}
-                    historyOnly={false}
-                    sideQuestionDisabled
-                    suppressComposer={false}
-                    pendingResponseAnnotations={annotations}
-                    pendingCodeComments={question.codeComments}
-                    onCodeCommentsStaged={(ids) => onChange((current) => current && { ...current, codeComments: current.codeComments?.filter((entry) => !ids.includes(entry.id)) })}
-                    pendingExplanations={question.pendingExplanations}
-                    onExplanationsHandled={(ids) => onChange((current) => current && { ...current, pendingExplanations: current.pendingExplanations?.filter((entry) => !ids.includes(entry.id)) })}
-                    onResponseAnnotationsStaged={onStaged}
-                    onArchivedSideQuestion={(state) => onChange((current) => replaceArchivedSideQuestion(current, conversation.id, state))}
-                    embeddedInTask
-                    quickActionsSuppressed
-                    contentVisible={props.contentVisible !== false && visible}
-                  />
-                )}
-              />
-            )
-          : undefined
-      }
-      focusComposerRequest={props.sideQuestionDisabled ? (props.pendingCodeComments?.at(-1)?.id ?? props.pendingResponseAnnotations?.at(-1)?.id ?? props.conversation.id) : undefined}
       language={props.language}
       followUpBehavior={props.followUpBehavior}
       inputSuggestionSettings={props.inputSuggestionSettings}
@@ -1168,18 +969,6 @@ export interface NewConversationDraftStore {
 }
 
 export interface SessionWorkspaceProps {
-  /** 外部选区进入侧栏后聚焦该会话输入框，不影响主会话。 */
-  focusComposerRequest?: string;
-  /** 右侧会话复用上层客户端与会话创建能力。 */
-  renderSideQuestion?: (
-    state: SideQuestionState,
-    onChange: Dispatch<SetStateAction<SideQuestionState | null>>,
-    visible: boolean,
-    fullWidth: boolean,
-    onFullWidthChange: (value: boolean) => void,
-    onClose: () => void,
-    toolbarHost: HTMLElement | null,
-  ) => ReactNode;
   /** 仅主输入框消费这份独立建议设置。 */
   inputSuggestionSettings?: import('@astra/shared').InputSuggestionSettings;
   followUpBehavior?: ConversationComposerProps['followUpBehavior'];
@@ -1495,9 +1284,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const interruptResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 嵌入的独立会话各自处理键盘，不把 Escape 传给主会话。 */
   const workspaceRootRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    if (props.focusComposerRequest) composerRef.current?.focus();
-  }, [props.focusComposerRequest]);
   const contextReturnFocusRef = useRef<HTMLElement | null>(null);
   const browserSnapshotRef = useRef<AstraBrowserConversationSnapshot | null>(null);
   /** 防止关闭后的空标签通知重复触发同一会话的清理。 */
@@ -1511,22 +1297,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 图片预览是临时弹窗，不随会话持久化；切换或重新挂载后不再自动出现。 */
   const [imagePreviewRequest, setImagePreviewRequest] = useState<FilePreviewRequest | null>(null);
   /** 打开的工作区与源码标签属于会话，切换或卸载不自动关闭。 */
-  const {
-    contextWorkspace,
-    setContextWorkspace,
-    contextFullWidth: requestedContextFullWidth,
-    setContextFullWidth,
-    sourceWorkspaceState,
-    setSourceWorkspaceState,
-    sideQuestionState,
-    setSideQuestionState,
-  } = useSessionContextWorkspace(props.conversation?.projectId, navigationId);
-  useEffect(() => {
-    if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
-    /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
-    const conversation = props.choices?.find((choice) => choice.sourceConversationId === props.conversation?.id && !choice.archived);
-    if (conversation) restoreSideQuestionWorkspace({ ...props.conversation, navigationId }, conversation);
-  }, [props.renderSideQuestion, props.conversation, props.choices, navigationId, sideQuestionState]);
+  const { contextWorkspace, setContextWorkspace, contextFullWidth: requestedContextFullWidth, setContextFullWidth, sourceWorkspaceState, setSourceWorkspaceState } = useSessionContextWorkspace(props.conversation?.projectId, navigationId);
   /** 关闭上下文工作区失败时保留当前工作面，并在本会话内说明原因。 */
   const [contextWorkspaceError, setContextWorkspaceError] = useState<unknown>(null);
   const contextWorkspaceRef = useRef<SessionContextWorkspace>(contextWorkspace);
@@ -2369,32 +2140,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     }
   }
 
-  /** 侧栏聊天暂存原文，解释直接交付选区；两者保留主会话草稿和当前轮次。 */
-  function askInSidebar(anchor: Parameters<NonNullable<ConversationTranscriptProps['onAskInSidebar']>>[0], sendImmediately = false): void {
-    contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    /** 独立评论身份支持重复引用同一位置。 */
-    const annotation = { id: crypto.randomUUID(), anchor: { ...anchor, sourceConversationId: props.conversation?.id } };
-    setSideQuestionState((current) => ({
-      ...(current ?? createSideQuestionState()),
-      ...(sendImmediately ? { pendingExplanations: [...(current?.pendingExplanations ?? []), annotation] } : { annotations: [...(current?.annotations ?? []), annotation] }),
-    }));
-    setContextFullWidth(false);
-    setContextWorkspace({ kind: 'question' });
-  }
-
-  /** 文件引用沿用代码评论结构，保留当前版本的选区快照和准确行号。 */
-  function askAboutFileInSidebar(position: ConversationCodeCommentPosition, sendImmediately: boolean): void {
-    contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    /** 每次引用单独标识，重复选择同一片段也不会覆盖草稿。 */
-    const reference: ConversationCodeComment = { id: crypto.randomUUID(), body: '', position };
-    setSideQuestionState((current) => ({
-      ...(current ?? createSideQuestionState()),
-      ...(sendImmediately ? { pendingExplanations: [...(current?.pendingExplanations ?? []), reference] } : { codeComments: [...(current?.codeComments ?? []), reference] }),
-    }));
-    setContextFullWidth(false);
-    setContextWorkspace({ kind: 'question' });
-  }
-
   function addResponseAnnotation(anchor: Parameters<NonNullable<ConversationTranscriptProps['onAddResponseAnnotation']>>[0]): string {
     const id = crypto.randomUUID();
     const current = props.state?.contextDraft;
@@ -2770,21 +2515,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   onLoadCapabilities={actions.onLoadCapabilities}
                   onLoadSkills={actions.onLoadSkills}
                   onOpenGitDelivery={actions.onOpenTaskGitDelivery}
-                  sideQuestionOpen={contextWorkspace.kind === 'question' && !projectTools.open}
-                  onToggleSideQuestion={
-                    props.renderSideQuestion
-                      ? (trigger) => {
-                          contextReturnFocusRef.current = trigger;
-                          if (contextWorkspace.kind === 'question' && !projectTools.open) {
-                            void closeContextWorkspace();
-                            return;
-                          }
-                          setSideQuestionState((current) => current ?? createSideQuestionState());
-                          setContextFullWidth(false);
-                          setContextWorkspace({ kind: 'question' });
-                        }
-                      : undefined
-                  }
                   browserOpen={workspaceBrowser ? workspaceBrowser.id === browserOwnerId : browserOpen}
                   onToggleBrowser={toggleBrowser}
                   terminalOpen={terminalOpen}
@@ -2998,7 +2728,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                         : undefined
                     }
                     onOperateTurnChangeSet={transcriptInteractionsEnabled && actions.onOperateTurnChangeSet ? operateTurnChangeSet : undefined}
-                    onAskInSidebar={props.renderSideQuestion ? askInSidebar : undefined}
                     onAddResponseAnnotation={contextDraftWritable ? addResponseAnnotation : undefined}
                     onUpdateResponseAnnotation={contextDraftWritable ? updateResponseAnnotation : undefined}
                     onRemoveResponseAnnotation={contextDraftWritable ? removeResponseAnnotation : undefined}
@@ -3086,9 +2815,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       data-environment-stacked={resolvedBrowserTargetWidth < 760 || undefined}
                     >
                       <ReadingStateScope id={JSON.stringify([props.conversation.projectId, navigationId])}>
-                        {sideQuestionState && props.renderSideQuestion
-                          ? props.renderSideQuestion(sideQuestionState, setSideQuestionState, contextWorkspace.kind === 'question', contextFullWidth, setContextFullWidth, closeContextWorkspace, contextToolbarHost)
-                          : null}
                         {/* 浏览页面不依赖批注发送能力；冷历史等工作面也必须挂载浏览器。 */}
                         {contextWorkspace.kind === 'browser' ? (
                           <BrowserWorkspace
@@ -3301,11 +3027,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       </div>
     </section>
   );
-  return (
-    <FilePreviewOpenContext.Provider value={props.conversation ? openFilePreview : null}>
-      <FileSelectionQuestionContext.Provider value={props.renderSideQuestion ? askAboutFileInSidebar : null}>{workspace}</FileSelectionQuestionContext.Provider>
-    </FilePreviewOpenContext.Provider>
-  );
+  return <FilePreviewOpenContext.Provider value={props.conversation ? openFilePreview : null}>{workspace}</FilePreviewOpenContext.Provider>;
 }
 
 export function selectDockedTurnPlan(state: NativeSessionState): NativeSessionState['turnsByProviderId'][string]['plan'] {
@@ -3317,7 +3039,6 @@ export function selectDockedTurnPlan(state: NativeSessionState): NativeSessionSt
 
 function contextWorkspaceLabel(workspace: SessionContextWorkspace, language: SessionUiLanguage): string {
   const zh = language === 'zh-CN';
-  if (workspace.kind === 'question') return zh ? '侧边栏会话' : 'Sidebar conversation';
   if (workspace.kind === 'browser') return zh ? '会话浏览器' : 'Conversation browser';
   if (workspace.kind === 'subagents') return zh ? '智能体' : 'Agents';
   if (workspace.kind === 'plan') return zh ? '计划工作区' : 'Plan workspace';

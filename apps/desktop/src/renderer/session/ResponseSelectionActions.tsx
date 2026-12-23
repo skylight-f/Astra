@@ -1,4 +1,4 @@
-import { SelectionQuestionActions } from './SelectionQuestionActions.js';
+import { SelectionCopyAction } from './SelectionCopyAction.js';
 import { MotionPresence, PopoverSurface } from '../ui/MotionPresence.js';
 import { ChatTeardropDotsIcon as ChatTeardropDots } from '@phosphor-icons/react/dist/csr/ChatTeardropDots';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -30,8 +30,6 @@ export function ResponseSelectionActions(props: {
   enabled: boolean;
   language: SessionUiLanguage;
   annotations: ConversationResponseAnnotation[];
-  /** 在右侧会话中暂存原文；解释操作直接发送同一选区。 */
-  onAskInSidebar?: (anchor: ConversationResponseTextAnchor, sendImmediately?: boolean) => void;
   onAddAnnotation?: (anchor: ConversationResponseTextAnchor) => string;
   onUpdateAnnotation?: (id: string, note: string) => void;
   onRemoveAnnotation?: (id: string) => void;
@@ -227,19 +225,7 @@ export function ResponseSelectionActions(props: {
             >
               <ChatTeardropDots aria-hidden="true" weight="regular" />
             </Button>
-            <SelectionQuestionActions
-              language={props.language}
-              selectedText={candidate.anchor.selectedText}
-              onAsk={
-                props.onAskInSidebar
-                  ? (sendImmediately) => {
-                      props.onAskInSidebar?.(candidate.anchor, sendImmediately);
-                      setCandidate(null);
-                      view?.getSelection()?.removeAllRanges();
-                    }
-                  : undefined
-              }
-            />
+            <SelectionCopyAction language={props.language} selectedText={candidate.anchor.selectedText} />
           </PopoverSurface>
         ) : null}
       </MotionPresence>

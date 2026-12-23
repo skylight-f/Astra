@@ -22,7 +22,6 @@ import { mergeEmployeeWorkSettings, type EmployeeWorkSettings } from '@astra/sha
 import { TaskWorkPlanningRepository } from '@astra/storage';
 import { asyncMessageQuestions, formatAsyncQuestionAnswer, validateCanonicalRequestUserInputAnswers, type AsyncQuestionAnswer } from '@astra/shared';
 import { userFacingErrorCause, type UserFacingErrorCause } from '@astra/shared';
-import type { ConversationSourceContextReader } from './conversationSourceContext.js';
 import {
   type AiRuntimeSession,
   type CopilotRuntimeManager,
@@ -114,8 +113,6 @@ export { inspectReadOnlyValidationManifest, verifyReadOnlyValidationDescriptor, 
 // 拆分期间保留结构化工厂依赖，后续按领域端口继续收窄。
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ConversationApplicationOperationDependencies = Record<string, any> & {
-  /** 来源引用与模型读取共用服务端归属校验。 */
-  conversationSources: ConversationSourceContextReader;
   /** 当前资料布局登记的 HTML 产物目录。 */
   htmlArtifactsDirectory?: string;
   aiRuntimeManager: ReturnType<typeof createAiRuntimeSessionManager>;
@@ -273,8 +270,6 @@ function requestedEffortForModel(model: ConversationCapabilityModel, requested: 
 }
 
 export function createConversationApplicationOperations(dependencies: ConversationApplicationOperationDependencies) {
-  /** 初始来源及后续引用使用同一个核实和原文快照入口。 */
-  const conversationSources = dependencies.conversationSources;
   const {
     aiRuntimeManager,
     copilotRuntimeManager,
@@ -2153,7 +2148,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
               throw nativeApiError('ASTRA_INVALID_CONVERSATION_MESSAGE', 'composerDraft must be a string no longer than 100000 characters.');
             })();
     const browserCommentContent = normalizeNativeBrowserCommentContent(body.browserCommentContent);
-    const conversationContext = conversationSources.enrich(normalizeNativeConversationContext(body.conversationContext) ?? undefined, conversation);
+    const conversationContext = normalizeNativeConversationContext(body.conversationContext) ?? undefined;
     if (body.pluginReferences !== undefined) {
       if (!astraPluginService) throw nativeApiError('ASTRA_PLUGINS_UNAVAILABLE', 'Astra Plugin Host 当前不可用，不能接受结构化 Plugin/Skill 引用。');
       await astraPluginService.validateExplicitReferences({ projectId: conversation.projectId, references: body.pluginReferences });
@@ -2699,7 +2694,6 @@ export function createConversationApplicationOperations(dependencies: Conversati
         typeof anchor.selectedText !== 'string' ||
         !anchor.selectedText.trim() ||
         anchor.selectedText.length > 20_000 ||
-        (anchor.sourceConversationId !== undefined && (typeof anchor.sourceConversationId !== 'string' || !anchor.sourceConversationId.trim() || anchor.sourceConversationId.length > 200)) ||
         (entry.note !== undefined && (typeof entry.note !== 'string' || entry.note.length > 20_000))
       ) {
         throw nativeApiError('ASTRA_INVALID_CONVERSATION_CONTEXT', `Response annotation ${index} is invalid.`);
@@ -2736,7 +2730,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     if (Buffer.byteLength(serialized, 'utf8') > 1_000_000) {
       throw nativeApiError('ASTRA_INVALID_CONVERSATION_CONTEXT', 'conversationContext must be no larger than 1 MB.');
     }
-    /** 来源身份和原文快照由服务端重建，不接受客户端伪造的授权依据。 */
+    /** 旧来源快照只从历史持久提交恢复，新请求不得伪造来源。 */
     const normalized = JSON.parse(serialized) as Record<string, unknown>;
     delete normalized.sourceConversation;
     return normalized;
@@ -2962,10 +2956,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     ) {
       throw nativeApiError('ASTRA_INVALID_CODE_REVIEW', '代码审查必须以只读模式使用原会话工作目录。');
     }
-    /** 普通侧边提问只接受源会话身份，目录由服务端持久记录解析。 */
-    const inheritedWorkspace = !body.source && typeof body.inheritConversationId === 'string' ? await resolveConversationGitWorkspace(project, body.inheritConversationId, conversations, conversationSubmissions) : reviewWorkspace;
-    if (body.inheritConversationId !== undefined && !inheritedWorkspace) throw nativeApiError('ASTRA_CONVERSATION_WORKTREE_UNAVAILABLE', '无法确认源会话工作目录。');
-    if (!reviewWorkspace && inheritedWorkspace && (body.worktree || body.workspaceMode || hasExpertMentions(body))) throw nativeApiError('ASTRA_INVALID_CONVERSATION_START', '继承会话目录时不能另建工作树或切换讨论归属。');
+    if (body.inheritConversationId !== undefined && !reviewWorkspace) throw nativeApiError('ASTRA_CONVERSATION_WORKTREE_UNAVAILABLE', '无法确认源会话工作目录。');
     if (hasExpertMentions(body)) {
       return acceptExpertRound({
         project,
@@ -2987,11 +2978,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     /** 批注提示词经过与后续消息相同的校验。 */
     const browserCommentContent = normalizeNativeBrowserCommentContent(body.browserCommentContent);
     /** 首发评论使用后续消息相同的长度与结构校验。 */
-    const conversationContext = conversationSources.enrich(
-      normalizeNativeConversationContext(body.conversationContext) ?? undefined,
-      { id: reservation.conversationId, projectId: project.id, workItemId: reservation.taskId ?? null },
-      !body.source && typeof body.inheritConversationId === 'string' ? body.inheritConversationId : undefined,
-    );
+    const conversationContext = normalizeNativeConversationContext(body.conversationContext) ?? undefined;
     const content = reviewWorkspace
       ? [
           '请审查当前会话工作树的代码变化。',
@@ -3009,7 +2996,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     }
     const displayText = normalizeComposerDisplayText(body.displayText, content);
     /** 普通项目会话和同时创建的任务共用本地临时标题。 */
-    const temporaryTitle = !body.source && !body.inheritConversationId && !executionProjects ? (localConversationTitle(displayText, attachments) ?? localConversationPlaceholderTitle) : undefined;
+    const temporaryTitle = !body.source && !executionProjects ? (localConversationTitle(displayText, attachments) ?? localConversationPlaceholderTitle) : undefined;
     const skillReferences = normalizeSkillReferences(body.skillReferences);
     if (deliveryWorkspace && (skillReferences.length !== (deliveryWorkspace.skillId ? 1 : 0) || (deliveryWorkspace.skillId && skillReferences[0]?.id !== deliveryWorkspace.skillId)))
       throw nativeApiError('ASTRA_INVALID_DELIVERY_CONFLICT', '冲突 Skill 必须与本次交付授权一致。');
@@ -3053,13 +3040,13 @@ export function createConversationApplicationOperations(dependencies: Conversati
     };
     const executionRoot =
       deliveryWorkspace?.localPath ??
-      inheritedWorkspace?.localPath ??
+      reviewWorkspace?.localPath ??
       (await prepareProjectConversationWorkspace(project, reservation.conversationId, body.workspaceMode, body.worktree, platformMutableState.appShellSettings.taskBranchPrefix, {
         repositories: dependencies.projectRepositories.listByProject(project.id),
         sharedPaths: dependencies.projectSharedPaths.listByProject(project.id),
       }));
     /** 首项目始终使用实际执行目录，普通工作树不能授权回原项目。 */
-    const executionRoots = inheritedWorkspace || deliveryWorkspace ? [executionRoot] : [executionRoot, ...(executionProjects?.slice(1).map((target) => target.localPath) ?? [])];
+    const executionRoots = reviewWorkspace || deliveryWorkspace ? [executionRoot] : [executionRoot, ...(executionProjects?.slice(1).map((target) => target.localPath) ?? [])];
     /** 目录清单保存授权上限；只读和计划模式由运行策略统一禁止写入。 */
     const writableRoots = executionRoots;
     const resolvedRoute = await resolveConversationExecutionRoute({
@@ -3113,7 +3100,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
           ...(reservation.taskId ? { taskId: reservation.taskId } : {}),
           createRecord,
           cwd: executionRoot,
-          executionWorkspaceMode: deliveryWorkspace?.workspaceMode ?? inheritedWorkspace?.workspaceMode ?? (body.workspaceMode === 'worktree' ? 'worktree' : 'direct'),
+          executionWorkspaceMode: deliveryWorkspace?.workspaceMode ?? reviewWorkspace?.workspaceMode ?? (body.workspaceMode === 'worktree' ? 'worktree' : 'direct'),
           ...(goalObjective ? { goalObjective } : {}),
           prompt: providerContent,
           browserComments,
@@ -3147,7 +3134,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
           projectLocalPath: executionRoot,
           ...(reservation.taskId ? { taskId: reservation.taskId } : {}),
           createRecord,
-          executionWorkspaceMode: deliveryWorkspace?.workspaceMode ?? inheritedWorkspace?.workspaceMode ?? (body.workspaceMode === 'worktree' ? 'worktree' : 'direct'),
+          executionWorkspaceMode: deliveryWorkspace?.workspaceMode ?? reviewWorkspace?.workspaceMode ?? (body.workspaceMode === 'worktree' ? 'worktree' : 'direct'),
           prompt: providerContent,
           browserComments,
           browserCommentContent,
@@ -4244,11 +4231,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         /** 校验提示词后再冻结派发计划。 */
         const browserCommentContent = normalizeNativeBrowserCommentContent(body.browserCommentContent);
         /** 首发评论使用后续消息相同的长度与结构校验。 */
-        const conversationContext = conversationSources.enrich(
-          normalizeNativeConversationContext(body.conversationContext) ?? undefined,
-          { id: reservation.conversationId, projectId: project.id, workItemId: task.id },
-          !body.source && typeof body.inheritConversationId === 'string' ? body.inheritConversationId.trim() : undefined,
-        );
+        const conversationContext = normalizeNativeConversationContext(body.conversationContext) ?? undefined;
         const explicitContent = typeof body.content === 'string' ? body.content.trim() : '';
         const canonicalAttachmentInput = body.attachments === undefined && !explicitContent && !browserComments.length ? normalizeTaskPushAttachments(task, project.localPath) : null;
         const attachments = canonicalAttachmentInput?.attachments ?? explicitAttachments;
@@ -4308,7 +4291,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
             /** 可写会话只能继承仍处于开发状态的环境成员。 */
             const members: AstraTaskWorkspaceRecord[] = environment ? taskWorkspaces.listByEnvironment(environment.id) : [workspace];
             if (permissionMode !== 'read-only' && (!members.length || members.some((member) => member.state !== 'ready' || !member.worktreePath)))
-              throw nativeApiError('ASTRA_TASK_WORKSPACE_CLOSED', '原工作区已结束开发，不能以可写模式创建侧栏会话。');
+              throw nativeApiError('ASTRA_TASK_WORKSPACE_CLOSED', '原工作区已结束开发，不能以可写模式创建新会话。');
             inheritedBinding = { ...(environmentId ? { environmentId } : {}), workspaceId: workspace.id, writableRoots: permissionMode === 'read-only' ? [] : resolveTaskEnvironmentWritableRoots(project, members) };
           } else if (inheritedCwd !== realpathSync(project.localPath)) {
             /** 会话自有工作树按原 Git 登记核验，任务关联不改变目录。 */

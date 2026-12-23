@@ -27,17 +27,17 @@ type Props = {
   onPrivateReply(entry: MessageEntry): void;
   onBack(): void;
   onRemove(): void;
-  onSetPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']): Promise<Set<number>>;
+  onSetTodo(sequences: number[], todo: boolean): Promise<Set<number>>;
   saveImages: SaveMessageImages;
   onCreateTask(draft: MessageTaskDraft): void;
   selfName: string;
 };
 
-export function MessageTimeline({ todoHost, assistant, onAssistant, client, item, zh, replyTarget, onPickTarget, onPrivateReply, onBack, onRemove, onSetPriority, saveImages, onCreateTask, selfName }: Props) {
+export function MessageTimeline({ todoHost, assistant, onAssistant, client, item, zh, replyTarget, onPickTarget, onPrivateReply, onBack, onRemove, onSetTodo, saveImages, onCreateTask, selfName }: Props) {
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const [selected, setSelected] = useState<Set<number> | null>(null);
   const [preparing, setPreparing] = useState(false);
-  const [priorityBusy, setPriorityBusy] = useState(false);
+  const [todoBusy, setTodoBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<MessageHistory | null>(null);
   const [error, setError] = useState(false);
@@ -47,7 +47,7 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
   const body = useRef<HTMLDivElement>(null);
   const [locating, setLocating] = useState(false);
   const todoRow = useRef<HTMLDivElement>(null);
-  const todos = history?.entries.filter((entry) => !entry.delivery && entry.analysis && entry.analysis.priority !== 'ignore') ?? [];
+  const todos = history?.entries.filter((entry) => !entry.delivery && entry.analysis?.todo) ?? [];
   const latestTodo = todos.at(-1);
   const [picked, setPicked] = useState<number[]>([]);
   const pickedTodos = todos.filter((entry) => picked.includes(entry.sequence));
@@ -77,17 +77,17 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
     setSelected(null);
   }
   useEffect(() => () => pending.current?.abort(), []);
-  async function setEntryPriority(sequences: number[], priority: NonNullable<MessageThread['analysis']>['priority']) {
-    if (priorityBusy || !sequences.length) return;
-    setPriorityBusy(true);
+  async function setEntryTodo(sequences: number[], todo: boolean) {
+    if (todoBusy || !sequences.length) return;
+    setTodoBusy(true);
     try {
-      const saved = await onSetPriority(sequences, priority);
+      const saved = await onSetTodo(sequences, todo);
       if (!saved.size) return;
       setPicked((prev) => prev.filter((sequence) => !saved.has(sequence)));
       // 刷新只会重取最近一页，更早的待办也要同步到原消息。
-      setHistory((prev) => prev && { ...prev, entries: prev.entries.map((entry) => (saved.has(entry.sequence) && entry.analysis ? { ...entry, analysis: { ...entry.analysis, priority } } : entry)) });
+      setHistory((prev) => prev && { ...prev, entries: prev.entries.map((entry) => (saved.has(entry.sequence) && entry.analysis ? { ...entry, analysis: { ...entry.analysis, todo } } : entry)) });
     } finally {
-      setPriorityBusy(false);
+      setTodoBusy(false);
     }
   }
   async function createTask(messages: MessageEntry[]) {
@@ -203,15 +203,15 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
             {todos.map((entry) => (
               <div className="ma-todo-row" key={entry.sequence}>
                 <label className="ma-todo">
-                  <input type="checkbox" disabled={priorityBusy} checked={picked.includes(entry.sequence)} onChange={(e) => setPicked(e.target.checked ? [...picked, entry.sequence] : picked.filter((n) => n !== entry.sequence))} />
+                  <input type="checkbox" disabled={todoBusy} checked={picked.includes(entry.sequence)} onChange={(e) => setPicked(e.target.checked ? [...picked, entry.sequence] : picked.filter((n) => n !== entry.sequence))} />
                   {entry.analysis?.intent || entry.text}
                 </label>
                 <Button
                   unstyled
                   type="button"
                   className="ma-priority-toggle"
-                  disabled={priorityBusy || preparing}
-                  onClick={() => void setEntryPriority([entry.sequence], 'ignore')}
+                  disabled={todoBusy || preparing}
+                  onClick={() => void setEntryTodo([entry.sequence], false)}
                   aria-label={(zh ? '标为无需处理：' : 'Mark no action: ') + (entry.analysis?.intent || entry.text)}
                 >
                   {zh ? '无需处理' : 'No action'}
@@ -226,11 +226,11 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
             {pickedTodos.length > 0 && (
               <Button
                 size="compact"
-                disabled={priorityBusy || preparing}
+                disabled={todoBusy || preparing}
                 onClick={() =>
-                  void setEntryPriority(
+                  void setEntryTodo(
                     pickedTodos.map((entry) => entry.sequence),
-                    'ignore',
+                    false,
                   )
                 }
               >
@@ -238,7 +238,7 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
               </Button>
             )}
             {todos.length > 0 && (
-              <Button size="compact" disabled={priorityBusy || preparing || !!selected} onClick={() => createTask(pickedTodos.length ? pickedTodos : todos)}>
+              <Button size="compact" disabled={todoBusy || preparing || !!selected} onClick={() => createTask(pickedTodos.length ? pickedTodos : todos)}>
                 {zh ? '＋ 创建任务' : '＋ Create task'} ({pickedTodos.length || todos.length})
               </Button>
             )}
@@ -275,7 +275,7 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
               </Button>
             ) : item.analysis ? (
               <small data-need="none">
-                {zh ? '无需处理' : 'No action'}
+                {item.analysis.priority === 'ignore' ? (zh ? '无需处理' : 'No action') : zh ? '仅需回复' : 'Reply only'}
                 {item.analysis.intent && ' · ' + item.analysis.intent}
               </small>
             ) : null}
@@ -453,20 +453,11 @@ export function MessageTimeline({ todoHost, assistant, onAssistant, client, item
                       </div>
                     ))}
                 {!selected && !entry.delivery && entry.analysis && (
-                  <div className="ma-message-analysis" data-need={entry.analysis.priority !== 'ignore' ? 'todo' : 'none'}>
-                    <span className="ma-analysis-status">{entry.analysis.priority !== 'ignore' ? (zh ? '需处理' : 'To do') : zh ? '无需处理' : 'No action'}</span>
+                  <div className="ma-message-analysis" data-need={entry.analysis.todo ? 'todo' : 'none'}>
+                    <span className="ma-analysis-status">{entry.analysis.todo ? (zh ? '需处理' : 'To do') : entry.analysis.priority === 'ignore' ? (zh ? '无需处理' : 'No action') : zh ? '仅需回复' : 'Reply only'}</span>
                     <span className="ma-analysis-intent">{entry.analysis.intent}</span>
-                    <Button
-                      unstyled
-                      type="button"
-                      className="ma-priority-toggle"
-                      disabled={priorityBusy}
-                      onClick={() => {
-                        const priority = entry.analysis?.priority;
-                        if (priority) void setEntryPriority([entry.sequence], priority === 'ignore' ? 'normal' : 'ignore');
-                      }}
-                    >
-                      {entry.analysis.priority === 'ignore' ? (zh ? '设为需处理' : 'Mark to do') : zh ? '设为无需处理' : 'Mark no action'}
+                    <Button unstyled type="button" className="ma-priority-toggle" disabled={todoBusy} onClick={() => void setEntryTodo([entry.sequence], !entry.analysis?.todo)}>
+                      {entry.analysis.todo ? (zh ? '设为无需处理' : 'Mark no action') : zh ? '设为需处理' : 'Mark to do'}
                     </Button>
                   </div>
                 )}

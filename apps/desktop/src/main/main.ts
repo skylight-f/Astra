@@ -1,5 +1,5 @@
 import { distributionAppName, distributionVersion, isAstraReleaseUrl } from './desktopDistribution.js';
-import { applyMenuBarTray, hideMenuBarPopover, showMenuBarPopover, updateMenuBarPopoverAppearance } from './menuBarAppearance.js';
+import { applyMenuBarTray, hideMenuBarPopover, resizeMenuBarPopover, showMenuBarPopover, updateMenuBarPopoverAppearance } from './menuBarAppearance.js';
 import { findMissingSourceRoots, listProjectSourceWorktrees } from './projectSourceWorktrees.js';
 import { registerOfficialWorkbench } from './officialWorkbench.js';
 import { registerFilePreview } from './filePreview.js';
@@ -175,7 +175,7 @@ const projectGitDiffSnapshots = new Map<number, { filePath: string; diff: GitDif
 /** 窗口归属由 Main 创建时固定，Renderer 不能切换到另一项目。 */
 const taskGitDeliveryTargetByWindowId = new Map<number, GitDeliveryWindowTarget>();
 const mainWindowTaskGitContexts = new Map<number, TaskGitDeliveryCurrentContext>();
-type SessionContextKind = 'browser' | 'subagents' | 'plan' | 'source' | 'turn_diff' | 'question' | 'none';
+type SessionContextKind = 'browser' | 'subagents' | 'plan' | 'source' | 'turn_diff' | 'none';
 /** 终端焦点独立于右侧工作面，离开终端不能清除浏览器或审阅的焦点归属。 */
 const terminalActivityByWindow = new Map<number, boolean>();
 /** 原生关闭操作冻结当前面板的会话身份，嵌套面板不能同时响应。 */
@@ -459,8 +459,10 @@ const execFile = promisify(execFileCallback);
 const savedDisplayAvailabilityTimeoutMs = 2_000;
 const testDistributionName = 'Astra Test';
 const developmentDistributionName = `${distributionAppName} Dev`;
-/** 菜单栏和系统托盘共用浮窗尺寸，工作区过小时由窗口内的内容区滚动。 */
+/** 菜单栏和系统托盘共用浮窗宽度；高度随卡片内容增长，超出屏幕可用区域时由内容区滚动。 */
 const menuBarUsageWindowSize = { width: 360, height: 520 } as const;
+const menuBarUsageWindowMinHeight = 320;
+const menuBarUsageWindowMaxHeight = 4096;
 const menuBarUsageWindowGap = 6;
 const menuBarUsageWindowBlurDelayMs = 150;
 
@@ -468,6 +470,8 @@ type MenuBarUsageClickAnchor = {
   bounds: Electron.Rectangle;
   position: Electron.Point;
 };
+let menuBarUsageWindowHeight: number = menuBarUsageWindowSize.height;
+let menuBarUsageLastAnchor: MenuBarUsageClickAnchor | undefined;
 
 /** 托盘所在屏幕、锚点来源和计算后的原生窗口边界。 */
 type MenuBarUsageWindowPlacement = {
@@ -2455,6 +2459,34 @@ function setupIpc(): void {
     else mainWindow.webContents.send('astra:conversation-notification:open', { projectId: owned.projectId, conversationId: candidate.conversationId });
     return { opened: true };
   });
+  ipcMain.handle('astra:menu-bar-usage:resize', (event, input: unknown) => {
+    const window = requireMenuBarUsageWindow(event);
+    if (typeof input !== 'number' || !Number.isFinite(input) || input < 1 || input > menuBarUsageWindowMaxHeight) throw new TypeError('菜单栏用量浮窗高度无效');
+    const requested = Math.round(Math.max(menuBarUsageWindowMinHeight, input));
+    menuBarUsageWindowHeight = requested;
+    if (!window.isVisible()) {
+      const current = window.getBounds();
+      if (current.width !== menuBarUsageWindowSize.width || current.height !== requested) {
+        window.setBounds({ ...current, width: menuBarUsageWindowSize.width, height: requested }, false);
+      }
+      return { height: requested };
+    }
+    if (process.platform === 'darwin') {
+      const display = screen.getDisplayMatching(window.getBounds());
+      const height = Math.max(1, Math.min(requested, display.workArea.height - menuBarUsageWindowGap * 2));
+      const current = window.getBounds();
+      if (current.width !== menuBarUsageWindowSize.width || current.height !== height) {
+        window.setBounds({ ...current, width: menuBarUsageWindowSize.width, height }, false);
+        resizeMenuBarPopover(window);
+      }
+      return { height };
+    }
+    if (menuBarUsageLastAnchor) {
+      const placement = resolveMenuBarUsageWindowPlacement(menuBarUsageLastAnchor);
+      if (placement) positionMenuBarUsageWindow(window, placement);
+    }
+    return { height: requested };
+  });
   ipcMain.handle('astra:menu-bar-usage:hide', (event) => {
     requireMenuBarUsageWindow(event);
     hideMenuBarUsageWindow();
@@ -2826,7 +2858,7 @@ function setupIpc(): void {
     if (!requestingWindow || requestingWindow.isDestroyed() || !windows.has(requestingWindow) || !payload || typeof payload !== 'object') return;
     const value = payload as { active?: unknown; kind?: unknown; ownerConversationId?: unknown };
     const kind = value.kind;
-    if (kind !== 'browser' && kind !== 'subagents' && kind !== 'plan' && kind !== 'source' && kind !== 'turn_diff' && kind !== 'question' && kind !== 'none') return;
+    if (kind !== 'browser' && kind !== 'subagents' && kind !== 'plan' && kind !== 'source' && kind !== 'turn_diff' && kind !== 'none') return;
     sessionContextActivityByWindow.set(requestingWindow.id, {
       active: value.active === true && kind !== 'none',
       kind,
@@ -3551,7 +3583,7 @@ function resolveMenuBarUsageWindowPlacement(anchor: MenuBarUsageClickAnchor): Me
   const display = screen.getDisplayNearestPoint({ x: Math.round(anchorX), y: Math.round(anchorY) });
   const { workArea } = display;
   const width = Math.max(1, Math.min(menuBarUsageWindowSize.width, workArea.width - menuBarUsageWindowGap * 2));
-  const height = Math.max(1, Math.min(menuBarUsageWindowSize.height, workArea.height - menuBarUsageWindowGap * 2));
+  const height = Math.max(1, Math.min(menuBarUsageWindowHeight, workArea.height - menuBarUsageWindowGap * 2));
   const preferredX = Math.round(anchorX - width / 2);
   const minX = workArea.x + menuBarUsageWindowGap;
   const maxX = workArea.x + workArea.width - width - menuBarUsageWindowGap;
@@ -3586,7 +3618,8 @@ async function createMenuBarUsageWindow(): Promise<BrowserWindow> {
   const macPopover = process.platform === 'darwin';
   const rendererUrl = rendererEntryUrl('menu-bar-usage', { applicationName: desktopDisplayName(), ...(macPopover ? { nativePopover: '1' } : {}) });
   const window = new BrowserWindow({
-    ...menuBarUsageWindowSize,
+    width: menuBarUsageWindowSize.width,
+    height: menuBarUsageWindowHeight,
     ...(macPopover ? { roundedCorners: false } : {}),
     title: appShellSettings.appLanguage === 'zh-CN' ? `${desktopDisplayName()} 用量` : `${desktopDisplayName()} Usage`,
     show: false,
@@ -3652,12 +3685,19 @@ async function toggleMenuBarUsageWindow(anchor?: MenuBarUsageClickAnchor): Promi
     }
     cancelMenuBarUsageWindowBlurHide();
     app.focus({ steal: true });
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const height = Math.max(1, Math.min(menuBarUsageWindowHeight, display.workArea.height - menuBarUsageWindowGap * 2));
+    const current = window.getBounds();
+    if (current.width !== menuBarUsageWindowSize.width || current.height !== height) {
+      window.setBounds({ ...current, width: menuBarUsageWindowSize.width, height }, false);
+    }
     showMenuBarPopover(window, menuBarTrayTooltip());
     window.show();
     window.focus();
     return;
   }
   if (!anchor) return;
+  menuBarUsageLastAnchor = anchor;
   const placement = resolveMenuBarUsageWindowPlacement(anchor);
   if (!placement) {
     console.warn('Astra 菜单栏用量浮窗无法解析本次点击位置。', { bounds: anchor.bounds, position: anchor.position });

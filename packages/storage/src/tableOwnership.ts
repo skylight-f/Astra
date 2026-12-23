@@ -80,6 +80,10 @@ const ownershipGroups = [
       'message_assistant_automations',
       // 自动化唯一键改为动作 ID 时使用的迁移中间表，事务内改回正式表名。
       'message_assistant_automations_next',
+      'evolution_events',
+      'evolution_clusters',
+      'evolution_proposals',
+      'evolution_analysis_runs',
     ],
   },
   {

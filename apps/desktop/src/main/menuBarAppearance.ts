@@ -4,6 +4,7 @@ import { nativeTheme, type BrowserWindow } from 'electron';
 
 interface NativeMenuBarAppearance {
   showPopover: (handle: Buffer, tooltip: string) => boolean;
+  resizePopover: (handle: Buffer) => void;
   hidePopover: (handle: Buffer) => void;
   setPopoverAppearance: (handle: Buffer, dark: boolean) => void;
   applyTray: (light: Buffer, dark: Buffer, tooltip: string) => boolean;
@@ -25,6 +26,11 @@ export function showMenuBarPopover(window: BrowserWindow, tooltip: string): void
 /** 原生玻璃使用应用选择的明暗模式，不继承菜单栏按钮的系统外观。 */
 export function updateMenuBarPopoverAppearance(window: BrowserWindow): void {
   native?.setPopoverAppearance(window.getNativeWindowHandle(), nativeTheme.shouldUseDarkColors);
+}
+
+/** 内容高度变化时同步原生弹窗和承载窗口的尺寸。 */
+export function resizeMenuBarPopover(window: BrowserWindow): void {
+  native?.resizePopover(window.getNativeWindowHandle());
 }
 
 export function hideMenuBarPopover(window: BrowserWindow): void {

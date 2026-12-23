@@ -2,7 +2,7 @@ import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import type { RobotWebhookToolPort } from './robotWebhookDynamicTools.js';
 import type { ConversationDispatchPerformanceSample } from './performanceObservability.js';
 import type { AsyncQuestionAnswer } from '@astra/shared';
-import type { ConversationSourceContextReader } from './conversationSourceContext.js';
+import type { ConversationNativeTools } from './conversationNativeTools.js';
 import type { UserFacingErrorCause } from '@astra/shared';
 import type { CodexAppServerManager, CodexServerRequestResponse } from '@astra/ai-runtime';
 import type { CodexBootstrapAdditionalContext, TaskPushMessageLayout } from '@astra/shared';
@@ -80,8 +80,8 @@ export interface CreateCodexNativeConversationCoordinatorOptions {
   workTools?: TaskWorkToolPort;
   /** 机器人 Webhook 发送工具，凭据只由本地服务读取。 */
   robotTools?: RobotWebhookToolPort;
-  /** 具备产品来源查询时，向模型注册只读历史入口。 */
-  sourceContexts?: ConversationSourceContextReader;
+  /** 会话原生工具与自动化规则共用的执行入口。 */
+  conversationTools?: ConversationNativeTools;
   plugins?: AstraConversationPluginRuntime;
   auditNativeTool?: (event: AstraToolAuditEvent) => void | Promise<void>;
   trustedAttachmentRoots: string[];

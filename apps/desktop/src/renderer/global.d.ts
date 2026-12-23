@@ -248,6 +248,7 @@ declare global {
       /** 已确认退出时为 true；退出中止并保留窗口时为 false。 */
       onQuitStateChanged: (listener: (quitting: boolean) => void) => () => void;
       onRequestingWindowForegroundChanged: (listener: (foreground: boolean) => void) => () => void;
+      setMenuBarUsageHeight: (height: number) => Promise<{ height: number }>;
       hideMenuBarUsage: () => Promise<{ hidden: true }>;
       updateMenuBarUsageTray: (image: { dataUrl: string; darkDataUrl: string; tooltip: string }) => Promise<void>;
       onMenuBarUsageSettingsChanged: (listener: (settings: { language: 'zh-CN' | 'en-US'; appearance: 'light' | 'dark' | 'system' }) => void) => () => void;
@@ -465,7 +466,7 @@ declare global {
       notifySensitiveRequestDraft: (payload: { requestId: string; present: boolean }) => void;
       /** 终端焦点不覆盖右侧工作面的独立归属。 */
       notifyTerminalActivity: (active: boolean) => void;
-      notifySessionContextActivity: (payload: { active: boolean; kind: 'browser' | 'subagents' | 'plan' | 'source' | 'turn_diff' | 'question' | 'none'; ownerConversationId?: string }) => void;
+      notifySessionContextActivity: (payload: { active: boolean; kind: 'browser' | 'subagents' | 'plan' | 'source' | 'turn_diff' | 'none'; ownerConversationId?: string }) => void;
       notifyAppCloseLayerActivity: (active: boolean) => void;
       /** 管理由当前工作区创建的系统窗口。 */
       updateSystemWindow: (name: string, action: 'show' | 'close') => Promise<void>;

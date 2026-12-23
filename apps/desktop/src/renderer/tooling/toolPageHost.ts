@@ -12,6 +12,8 @@ export { formatVisibleApplicationError, VisibleApplicationError, reportApplicati
 export { type CodexTaskPushModelCapability } from '../session/sessionTypes.js';
 export { type DashboardClient, type ProjectRecord } from '../apiClient.js';
 export { Button } from '../ui/Button.js';
+/** 工具页行为埋点通过宿主统一出口上报。 */
+export { trackEvolutionEvent } from '../features/evolution/evolutionTelemetry.js';
 export { FormDialog } from '../ui/FormDialog.js';
 export { ClockTimeInput } from '../ui/ClockTimeInput.js';
 export { AstraSelect } from '../AstraSelect.js';

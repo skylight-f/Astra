@@ -1,8 +1,7 @@
 import { PdfPreview } from './PdfPreview.js';
-import { FileSelectionQuestionContext } from '../session/sideQuestionContext.js';
 import { useWindowDocument } from '../ui/windowDocument.js';
 import { createPortal } from 'react-dom';
-import { createContext, useContext, Fragment, lazy, Suspense, useEffect, useMemo, useState, useRef, useCallback, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { createContext, Fragment, lazy, Suspense, useEffect, useMemo, useState, useRef, useCallback, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { ReadingStateScope, useReadingScroll, useReadingState } from '../ui/readingState.js';
 import { isMacOSPlatform } from '../platform.js';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
@@ -829,10 +828,8 @@ function FilePreviewContent(props: {
   const [error, setError] = useState<UserFacingErrorCause | string>('');
   /** Markdown 使用已有受限阅读组件。 */
   const markdown = /\.(md|markdown)$/iu.test(item.name);
-  /** 文件选区交付给所属会话的侧栏。 */
-  const onAskInSidebar = useContext(FileSelectionQuestionContext);
-  /** 文件阅览在有侧栏时共用选区工具栏，不要求评论可写。 */
-  const selectionPreviewVisible = props.comments !== undefined || props.onCommentsChange !== undefined || Boolean(onAskInSidebar);
+  /** 文件阅览在有评论时共用选区工具栏，不要求评论可写。 */
+  const selectionPreviewVisible = props.comments !== undefined || props.onCommentsChange !== undefined;
   /** 文本效果页切到源码，已显示的差异保持当前视图。 */
   function openSourceFind(): void {
     if (item.content !== undefined) setSource(true);
@@ -1019,8 +1016,6 @@ function FilePreviewContent(props: {
 export function FilePreviewDialog(props: { request: FilePreviewRequest; zh: boolean; onClose(): void }) {
   /** 弹窗与嵌入视图共用加载和释放流程，以请求身份隔离异步结果。 */
   const identity = JSON.stringify(props.request);
-  /** 弹窗引用交付后关闭阅览窗口，让所属会话的侧栏接管焦点。 */
-  const onAskInSidebar = useContext(FileSelectionQuestionContext);
   return (
     <ModalPortal
       systemWindow="file-preview"
@@ -1032,18 +1027,7 @@ export function FilePreviewDialog(props: { request: FilePreviewRequest; zh: bool
       aria-label={props.zh ? '文件预览' : 'File preview'}
     >
       <section className="file-preview-dialog" data-modal-surface="dialog">
-        <FileSelectionQuestionContext.Provider
-          value={
-            onAskInSidebar
-              ? (position, sendImmediately) => {
-                  props.onClose();
-                  onAskInSidebar(position, sendImmediately);
-                }
-              : null
-          }
-        >
-          <FilePreviewBody key={identity} identity={identity} zh={props.zh} onClose={props.onClose} />
-        </FileSelectionQuestionContext.Provider>
+        <FilePreviewBody key={identity} identity={identity} zh={props.zh} onClose={props.onClose} />
       </section>
     </ModalPortal>
   );

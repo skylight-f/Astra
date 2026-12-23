@@ -26,7 +26,7 @@ interface CoreOperationContext {
   /** 保留真实用户或员工，供审计核对。 */
   actor: WorkManagementCommandActor;
   /** 仅由内部创建端口指定，禁止从用户任务正文推断员工来源。 */
-  taskOrigin?: 'automation' | 'digital_team_workflow';
+  taskOrigin?: 'automation' | 'digital_team_workflow' | 'evolution';
 }
 
 interface WorkManagementCoreOperationPorts {

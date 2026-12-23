@@ -4,6 +4,8 @@ import { createNotificationApiClient, type NotificationApiClient } from './featu
 import { createCommandCenterApiClient, type CommandCenterApiClient } from './features/command-center/commandCenterApiClient.js';
 import { createConversationApiClient, type ConversationApiClient } from './features/conversations/conversationApiClient.js';
 import { createDashboardApiClient, type DashboardApiClient } from './features/dashboard/dashboardApiClient.js';
+import { createEvolutionApiClient, type EvolutionApiClient } from './features/evolution/evolutionApiClient.js';
+import { setEvolutionTelemetrySink } from './features/evolution/evolutionTelemetry.js';
 import { createDigitalEmployeeApiClient, type DigitalEmployeeApiClient } from './features/digital-employees/digitalEmployeeApiClient.js';
 import { createDigitalTeamApiClient, type DigitalTeamApiClient } from './features/digital-teams/digitalTeamApiClient.js';
 import { createGitApiClient, type GitApiClient } from './features/git/gitApiClient.js';
@@ -43,6 +45,7 @@ export interface DashboardClient
     TaskApiClient,
     ImApiClient {
   memory: MemoryApiClient;
+  evolution: EvolutionApiClient;
   knowledge: KnowledgeApiClient;
   conversations: ConversationApiClient;
   projects: ProjectApiClient;
@@ -88,6 +91,8 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
     onPerformanceSpan: (span) => currentOptions.onPerformanceSpan?.(span),
   });
   const memory = createMemoryApiClient(transport);
+  const evolution = createEvolutionApiClient(transport);
+  setEvolutionTelemetrySink((events) => evolution.recordEvents(events));
   const automations = createAutomationApiClient(transport);
   /** 统一通知仅负责通知查看，不启动任何业务执行。 */
   const notifications = createNotificationApiClient(transport);
@@ -103,6 +108,7 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
 
   return {
     memory,
+    evolution,
     knowledge: createKnowledgeApiClient(transport),
     ...automations,
     ...notifications,

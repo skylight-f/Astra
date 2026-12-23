@@ -610,6 +610,13 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   projectGitQueries: ProjectGitQueryApplication;
   conversationCapabilityQueries: ConversationCapabilityQueryApplication;
   commandCenter: ReturnType<typeof createCommandCenter>;
+  createEvolutionTask(input: { proposalId: string; projectId: string; title: string; description: string; priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4'; taskType?: 'task' | 'requirement' | 'defect' | 'optimization' }): {
+    id: string;
+    title: string;
+    projectId: string;
+  };
+  /** 可选的模型根因分析只使用显式选中的 API 模型连接，不创建会话。 */
+  generateEvolutionAnalysis(input: { modelRef: string; system: string; prompt: string }): Promise<string>;
 }> {
   const {
     server,
@@ -5819,5 +5826,56 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     projectGitQueries,
     conversationCapabilityQueries,
     commandCenter,
+    /** 自进化提案采纳后按稳定任务身份生成可执行任务，重试不重复创建。 */
+    createEvolutionTask: (input: { proposalId: string; projectId: string; title: string; description: string; priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4'; taskType?: 'task' | 'requirement' | 'defect' | 'optimization' }) => {
+      if (readOnlyValidation) throw new Error('当前为只读验证模式，不能创建任务。');
+      const project = projects.getById(input.projectId);
+      if (!project) throw new Error('目标项目不存在。');
+      const taskId = stableIdentity('evolution_task', input.proposalId);
+      let task = tasks.getById(taskId);
+      if (!task) {
+        task = workManagementCoreOperations.createUserTask(
+          {
+            projectId: project.id,
+            title: input.title,
+            taskType: input.taskType ?? 'requirement',
+            description: input.description,
+            priority: input.priority ?? 'p2',
+            sourceContext: { type: 'evolution', evolutionProposalId: input.proposalId, suppressAutomation: true },
+          },
+          taskId,
+          { commandId: `evolution-task:${input.proposalId}`, operationIdentity: `evolution-task:${input.proposalId}`, actor: { kind: 'system', id: 'evolution-analysis' }, taskOrigin: 'evolution' },
+        );
+      }
+      return { id: task.id, title: task.title, projectId: task.projectId };
+    },
+    generateEvolutionAnalysis: async (input) => {
+      const modelService = modelConnections as import('./modelConnectionService.js').ModelConnectionService;
+      const connections = await modelService.loadRuntimeConnections(input.modelRef);
+      const available = connections
+        .filter((connection) => connection.enabled && connection.apiKey)
+        .flatMap((connection) => connection.models.filter((model) => model.enabled).map((model) => ({ connection, model, ref: modelRef(connection.id, model.id) })));
+      const selected = available.find((entry) => entry.ref === input.modelRef);
+      if (!selected) throw new Error('所选模型不可用，请选择已启用且配置 API Key 的模型连接。');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 70_000);
+      timer.unref?.();
+      try {
+        const text = await generateConfiguredModelText({
+          connection: selected.connection,
+          model: selected.model,
+          apiKey: selected.connection.apiKey!,
+          system: input.system,
+          text: input.prompt,
+          maxTokens: 1400,
+          maxRetries: 0,
+          timeoutMs: 65_000,
+          signal: controller.signal,
+        });
+        return typeof text === 'string' ? text.slice(0, 12_000) : '';
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   };
 }

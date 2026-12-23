@@ -4,7 +4,6 @@ import {
   digitalDispatchTemplateEligible,
   digitalDispatchMaximumWorkItems,
   parseDigitalDispatchDraft,
-  type KnowledgeModelOption,
   type DigitalDispatchDraft,
   type DigitalDispatchTriageDecision,
   type DigitalTeamWorkflowRunRecord,
@@ -12,6 +11,8 @@ import {
 } from '@astra/shared';
 import { AstraSelect } from '../../AstraSelect.js';
 import { Button } from '../../ui/Button.js';
+import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
+import { useTextModelCatalog } from '../integrations/useTextModelCatalog.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import type { DashboardClient } from '../../dashboardClient.js';
@@ -77,9 +78,13 @@ export function DigitalDispatchWorkspace({
   const [acceptance, setAcceptance] = useState(cached?.acceptance ?? '');
   const [draft, setDraft] = useState<DigitalDispatchDraft | null>(cached?.draft ?? null);
   const [busy, setBusy] = useState<'analyze' | 'create' | 'start' | 'accept' | 'control' | 'triage' | 'append' | null>(null);
-  const [models, setModels] = useState<KnowledgeModelOption[]>([]);
-  const [modelId, setModelId] = useState(cachedIntake?.modelId ?? '');
-  const [modelError, setModelError] = useState(false);
+  const { models, loading: modelLoading, failed: modelError, isAvailable: isAnalysisModelAvailable } = useTextModelCatalog(client?.knowledge?.listModels);
+  const [modelSelection, setModelSelection] = useState({ client, id: cachedIntake?.modelId ?? '' });
+  const modelId = modelSelection.client === client ? modelSelection.id : (cachedIntake?.modelId ?? '');
+  const modelReady = isAnalysisModelAvailable(modelId);
+  const setModelId = (id: string) => {
+    if (!id || isAnalysisModelAvailable(id)) setModelSelection({ client, id });
+  };
   const [items, setItems] = useState<DigitalDispatchItem[]>([]);
   const [listError, setListError] = useState(false);
   const [staleProjects, setStaleProjects] = useState<string[]>([]);
@@ -90,32 +95,6 @@ export function DigitalDispatchWorkspace({
   useEffect(() => {
     if (client) intakeCache.set(client, { intents, modelId });
   }, [client, intents, modelId]);
-  useEffect(() => {
-    let active = true;
-    if (!client?.knowledge?.listModels) {
-      setModelError(true);
-      return;
-    }
-    setModelError(false);
-    void client.knowledge
-      .listModels()
-      .then((m) => {
-        if (active) {
-          setModels(m);
-          setModelId((id) => (m.some((x) => x.id === id) ? id : ''));
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setModelError(true);
-          setModels([]);
-          setModelId('');
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [client]);
   useEffect(() => {
     let active = true;
     let reading = false;
@@ -227,7 +206,7 @@ export function DigitalDispatchWorkspace({
     update({ ...draft, work: [...draft.work, { id: `work-${crypto.randomUUID()}`, title: '', templateId: template.id, templateRevision: template.revision, dependsOn: [], deliverable: '' }] });
   }
   async function analyze() {
-    if (!client?.analyzeDigitalDispatch || busy || !inputReady || !modelId) return;
+    if (!client?.analyzeDigitalDispatch || busy || !inputReady || !isAnalysisModelAvailable(modelId)) return;
     setBusy('analyze');
     setError('');
     setApproved(false);
@@ -362,7 +341,7 @@ export function DigitalDispatchWorkspace({
     setError('');
   }
   async function analyzeIntent() {
-    if (!client?.triageDigitalDispatch || busy || !intentText.trim() || !effectiveProject || !modelId) return;
+    if (!client?.triageDigitalDispatch || busy || !intentText.trim() || !effectiveProject || !isAnalysisModelAvailable(modelId)) return;
     setBusy('triage');
     clearRoute();
     try {
@@ -422,7 +401,7 @@ export function DigitalDispatchWorkspace({
     setError('');
     setAnalysisNote('');
     setComposerOpen(true);
-    if (useSuggestion && nextAcceptance && client?.analyzeDigitalDispatch && modelId) {
+    if (useSuggestion && nextAcceptance && client?.analyzeDigitalDispatch && isAnalysisModelAvailable(modelId)) {
       setBusy('analyze');
       try {
         const result = await client.analyzeDigitalDispatch({ projectId: effectiveProject, goal: nextGoal, acceptance: nextAcceptance, modelId });
@@ -744,14 +723,15 @@ export function DigitalDispatchWorkspace({
                   disabled={Boolean(busy) || Boolean(selected)}
                   searchable
                 />
-                <AstraSelect
-                  size="regular"
+                <SettingsModelSelect
+                  zh={zh}
                   ariaLabel={zh ? '输入分析模型' : 'Intake model'}
+                  placeholder={zh ? '选择分析模型' : 'Choose analysis model'}
                   value={modelId}
-                  options={[{ value: '', label: zh ? '选择分析模型' : 'Choose analysis model' }, ...models.map((m) => ({ value: m.id, label: m.label }))]}
+                  models={models}
+                  loading={modelLoading}
                   onChange={setModelId}
-                  disabled={Boolean(busy) || !models.length}
-                  searchable
+                  disabled={Boolean(busy) || modelLoading || modelError || !models.length}
                 />
                 <div className="dispatch-intake-spacer" />
                 <Button
@@ -763,12 +743,18 @@ export function DigitalDispatchWorkspace({
                 >
                   {zh ? '手工选择' : 'Choose manually'}
                 </Button>
-                <Button variant="primary" busy={busy === 'triage'} disabled={Boolean(busy) || !intentText.trim() || !effectiveProject || !modelId || !client?.triageDigitalDispatch} onClick={analyzeIntent}>
+                <Button variant="primary" busy={busy === 'triage'} disabled={Boolean(busy) || !intentText.trim() || !effectiveProject || !modelReady || !client?.triageDigitalDispatch} onClick={analyzeIntent}>
                   {zh ? '分析并建议去向' : 'Analyze and suggest routing'}
                 </Button>
               </div>
               {!effectiveProject ? <p role="status">{zh ? '先选择任务所属项目，输入仍会保留。' : 'Choose a project first. Your input is preserved.'}</p> : null}
-              {modelError || !models.length ? <p>{zh ? '暂无可用模型，可手工选择，不会发送输入。' : 'No available model. Choose manually; nothing is sent.'}</p> : null}
+              {modelLoading ? (
+                <p role="status">{zh ? '正在读取可独立分析的模型…' : 'Loading models that support standalone analysis…'}</p>
+              ) : modelError || !models.length || (modelId && !modelReady) ? (
+                <p role="status">{zh ? '当前分析模型不可用。可另选模型或手工选择，不会发送输入。' : 'The analysis model is unavailable. Choose another model or route manually; nothing is sent.'}</p>
+              ) : (
+                <p>{zh ? '这里只列支持独立分析的模型。' : 'Only models supporting standalone analysis are listed.'}</p>
+              )}
               {error ? (
                 <p role="alert" className="collaboration-warning">
                   {error}
@@ -1065,24 +1051,31 @@ export function DigitalDispatchWorkspace({
                 </div>
               </div>
               <div className="dispatch-actions">
-                <AstraSelect
-                  size="regular"
+                <SettingsModelSelect
+                  zh={zh}
                   ariaLabel={zh ? '分析模型' : 'Analysis model'}
+                  placeholder={zh ? '选择分析模型' : 'Choose analysis model'}
                   value={modelId}
-                  options={[{ value: '', label: zh ? '选择分析模型' : 'Choose analysis model' }, ...models.map((m) => ({ value: m.id, label: m.label }))]}
+                  models={models}
+                  loading={modelLoading}
                   onChange={setModelId}
-                  disabled={Boolean(busy) || !models.length}
-                  searchable
+                  disabled={Boolean(busy) || modelLoading || modelError || !models.length}
                 />
-                <p>{zh ? '仅使用已配置且符合只读范围的团队。分析本身不会启动团队。' : 'Uses configured teams within a read-only scope. Analysis does not launch teams.'}</p>
+                <p>
+                  {zh ? '这里只列支持独立分析的模型。分析不会启动团队，分工仍限于已配置的只读团队。' : 'Only standalone analysis models are listed. Analysis does not launch teams; assignments are limited to configured read-only teams.'}
+                </p>
                 <Button disabled={!inputReady || Boolean(busy)} onClick={manual}>
                   {zh ? '手工分工' : 'Manual plan'}
                 </Button>
-                <Button variant="primary" busy={busy === 'analyze'} disabled={!inputReady || Boolean(busy) || !client?.analyzeDigitalDispatch || !modelId} onClick={analyze}>
+                <Button variant="primary" busy={busy === 'analyze'} disabled={!inputReady || Boolean(busy) || !client?.analyzeDigitalDispatch || !modelReady} onClick={analyze}>
                   {zh ? '分析所需团队' : 'Analyze teams'}
                 </Button>
               </div>
-              {!client?.analyzeDigitalDispatch || modelError || !models.length ? <p role="status">{zh ? '未读取到可用分析模型，可手工填写草案。' : 'No analysis model available. You can plan manually.'}</p> : null}
+              {modelLoading ? (
+                <p role="status">{zh ? '正在读取可独立分析的模型…' : 'Loading models that support standalone analysis…'}</p>
+              ) : !client?.analyzeDigitalDispatch || modelError || !models.length || (modelId && !modelReady) ? (
+                <p role="status">{zh ? '当前分析模型不可用。可另选模型或手工填写草案。' : 'The analysis model is unavailable. Choose another model or plan manually.'}</p>
+              ) : null}
               {error ? (
                 <p className="collaboration-warning" role="alert">
                   {error}

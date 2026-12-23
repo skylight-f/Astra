@@ -9,7 +9,6 @@ import type {
   KnowledgeDocumentSummary,
   KnowledgeLibrary,
   KnowledgeMatch,
-  KnowledgeModelOption,
   KnowledgeSearchMode,
 } from '@astra/shared';
 import { ChatCircleTextIcon } from '@phosphor-icons/react/dist/csr/ChatCircleText';
@@ -25,6 +24,7 @@ import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AstraSelect } from '../../AstraSelect.js';
 import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
+import { useTextModelCatalog } from '../integrations/useTextModelCatalog.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { KnowledgeDocumentTree } from './KnowledgeDocumentTree.js';
 import { Button } from '../../ui/Button.js';
@@ -841,33 +841,15 @@ function KnowledgeQuery({
   const [query, setQuery] = useState('');
   const [all, setAll] = useState(false);
   const [searchMode, setSearchMode] = useState<KnowledgeSearchMode>('hybrid');
-  const [modelId, setModelId] = useState('');
-  const [models, setModels] = useState<KnowledgeModelOption[]>();
+  const [modelSelection, setModelSelection] = useState({ client, id: '' });
+  const modelId = modelSelection.client === client ? modelSelection.id : '';
+  const { models, loading: modelLoading, failed: modelError, isAvailable: isAnswerModelAvailable } = useTextModelCatalog(client.listModels, ask && active);
+  const modelReady = isAnswerModelAvailable(modelId);
   const [result, setResult] = useState<KnowledgeAnswer & { query: string; all: boolean; revision: number; searchMode: KnowledgeSearchMode; modelId: string }>();
   const [busy, setBusy] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [error, setError] = useState('');
-  const [modelError, setModelError] = useState('');
   const abort = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (!ask || !active) return;
-    let current = true;
-    void client
-      .listModels()
-      .then((entries) => {
-        if (!current) return;
-        setModels(entries);
-        setModelError('');
-        setModelId((id) => (entries.some((entry) => entry.id === id) ? id : ''));
-      })
-      .catch((reason: unknown) => {
-        if (current) setModelError(message(reason, zh ? '无法读取模型。' : 'Could not load models.'));
-      });
-    return () => {
-      current = false;
-    };
-  }, [active, ask, client, zh]);
 
   useEffect(() => () => abort.current?.abort(), [active]);
 
@@ -875,7 +857,7 @@ function KnowledgeQuery({
   const changed = result && (result.query !== query.trim() || result.all !== all || result.searchMode !== searchMode || result.modelId !== modelId);
 
   async function submit() {
-    if (abort.current || !query.trim() || (ask && !modelId)) return;
+    if (abort.current || !query.trim() || (ask && !isAnswerModelAvailable(modelId))) return;
     const controller = new AbortController();
     abort.current = controller;
     setBusy(true);
@@ -929,26 +911,30 @@ function KnowledgeQuery({
                 zh={zh}
                 ariaLabel={zh ? '回答模型' : 'Answer model'}
                 placeholder={zh ? '选择模型' : 'Choose a model'}
-                models={models ?? []}
-                loading={!models && !modelError}
+                models={models}
+                loading={modelLoading}
                 value={modelId}
-                disabled={busy || !models?.length}
+                disabled={busy || modelLoading || modelError || !models.length}
                 onChange={(value) => {
-                  setModelId(value);
+                  if (value && !isAnswerModelAvailable(value)) return;
+                  setModelSelection({ client, id: value });
                   setCancelled(false);
                   setError('');
                 }}
               />
             </div>
-            <p className="knowledge-hint" role={modelError ? 'alert' : undefined}>
-              {modelError ||
-                (models?.length === 0
+            <p className="knowledge-hint" role="status">
+              {modelLoading
+                ? zh
+                  ? '正在读取可用回答模型…'
+                  : 'Loading available answer models…'
+                : modelError || !models.length || (modelId && !modelReady)
                   ? zh
-                    ? '请先在「设置 → 模型」配置文本模型。'
-                    : 'Configure a text model in Settings → Models.'
+                    ? '回答模型当前不可用。请另选可用模型或在「设置 → 模型」检查配置。'
+                    : 'The answer model is unavailable. Choose another model or check Settings → Models.'
                   : zh
                     ? '提问时，问题和匹配的资料片段会发送给所选模型。'
-                    : 'Your question and matching excerpts are sent to the selected model.')}
+                    : 'Your question and matching excerpts are sent to the selected model.'}
             </p>
           </>
         ) : null}
@@ -962,7 +948,7 @@ function KnowledgeQuery({
             placeholder={ask ? (zh ? '根据资料提问…' : 'Ask about your documents…') : zh ? '检索标题、标签或正文…' : 'Search titles, tags, or text…'}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <Button type="submit" variant="primary" busy={busy} disabled={!query.trim() || (ask && !modelId)}>
+          <Button type="submit" variant="primary" busy={busy} disabled={!query.trim() || (ask && !modelReady)}>
             <MagnifyingGlassIcon size={15} aria-hidden="true" />
             {ask ? (zh ? '提问' : 'Ask') : zh ? '检索' : 'Search'}
           </Button>

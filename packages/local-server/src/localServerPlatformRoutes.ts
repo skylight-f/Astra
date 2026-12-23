@@ -21,6 +21,7 @@ import { missingTaskRepositories } from './taskRepositoryMembership.js';
 import type { AutomationExecutionState, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@astra/shared';
 import { DefectWorkflowRepository, EmployeeMemoryProposalRepository, InputSuggestionJobRepository, KnowledgeRepository, KnowledgeTeamRepository, migrateEmployeeAutomationsToUnified, WorkArtifactRepository } from '@astra/storage';
 import { registerKnowledgeRoutes } from './knowledgeRoutes.js';
+import { codeBuddyDirectTextModels, createDirectTextCatalog, registerDirectTextPurposeRoutes, generateCodeBuddyDirectText, generateDirectText, resolveConfiguredDirectTextModel } from './directTextModels.js';
 import { WorkArtifactDelivery } from './workArtifactDelivery.js';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { TaskWorkPlanningRepository, TaskWorkReviewRepository, TaskWorkDeploymentRepository } from '@astra/storage';
@@ -983,37 +984,22 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
 
   server.get('/api/projects/:projectId/git/commit-models', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply) => {
     if (!projects.getById(request.params.projectId)) return reply.code(404).send({ error: 'ASTRA_PROJECT_NOT_FOUND', message: '项目不存在。' });
-    /** 直接复用会话模型能力目录，不另行维护提交入口的供应商白名单或连接读取。 */
-    const capabilities = await conversationCapabilityQueries.readConversation(request.params.projectId);
-    const items = capabilities.models
-      .filter((model) => model.available !== false)
-      .map((model) => ({
-        // Codex 目录 ID 由 app-server 提供，提交生成沿用带来源的模型引用。
-        id: model.sourceId === 'codex' ? modelRef('codex', model.model) : model.id,
-        model: model.model,
-        label: `${model.sourceName} · ${model.displayName || model.model}`,
-        sourceId: model.sourceId,
-        sourceName: model.sourceName,
-        displayName: model.displayName || model.model,
-        supports1MContext: model.supports1MContext,
-        ...(typeof model.speedLabel === 'string' ? { speedLabel: model.speedLabel } : {}),
-        supportedReasoningEfforts: model.supportedReasoningEfforts,
-        defaultReasoningEffort: model.defaultReasoningEffort ?? null,
-        serviceTiers: model.serviceTiers.map((tier) => ({ id: tier.id, name: tier.name ?? tier.id, description: tier.description ?? '' })),
-      }));
+    /** 提交说明只展示具备独立文本派发的来源，不从普通会话能力猜测。 */
+    const catalog = await loadDirectTextModels();
+    const items = catalog.items.map((model) => ({ ...model, defaultReasoningEffort: model.defaultReasoningEffort ?? null, serviceTiers: model.serviceTiers ?? [] }));
     /** 只有提交模型入口预热提交池，建议目录读取不启动额外提交进程。 */
     if (codexNativeEnabled && !readOnlyValidation && items.some((item) => item.id.startsWith('codex:'))) {
       void commitCodexPool.warm({ commandPath: currentCodexRuntimeCommandPath(), codexHome: options.codexHome ?? dataLayout.codexHome, ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }).catch(() => {
         console.info(JSON.stringify({ event: 'git_commit_prewarm_failed' }));
       });
     }
-    return { items, warning: items.length ? '' : (capabilities.availabilityReason ?? '') };
+    return { items, warning: items.length ? '' : catalog.warning };
   });
 
   /** 提交说明和输入建议共用现有模型目录及登录能力。 */
   async function loadTextGenerationModels(selectedModelRef?: string, purpose: 'agent' | 'text' = 'agent', source?: 'codex' | 'custom') {
     /** 设置入口和生成服务使用同一份模型能力，不能猜测可用档位。 */
-    const items: Array<InputSuggestionModelOption & Pick<CodexModelCapability, 'model' | 'supportedReasoningEfforts' | 'defaultReasoningEffort' | 'serviceTiers'> & { sourceName: string; displayName: string }> = (
+    const items: Array<InputSuggestionModelOption & Pick<CodexModelCapability, 'model' | 'supportedReasoningEfforts' | 'defaultReasoningEffort' | 'serviceTiers'> & { sourceId: string; sourceName: string; displayName: string }> = (
       source === 'codex' || selectedModelRef?.startsWith('codex:') ? [] : await modelConnections.listSelectableModels(selectedModelRef, purpose)
     )
       .filter((model: SelectableConnectionModel) => model.available && model.enabled)
@@ -1077,23 +1063,16 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     return { items, warning, codexLoginRequired };
   }
 
-  /** 消息助理只需要文本能力。用户主动刷新时才初始化尚未就绪的 Codex。 */
+  const activeDirectCodeBuddy = () => (settings.getJson('codebuddy.enabled') === true ? codeBuddyNativeCoordinator.antigravityDriver : null);
+  const loadDirectTextModels = createDirectTextCatalog({ loadBase: loadTextGenerationModels, codeBuddy: activeDirectCodeBuddy, readOnly: () => Boolean(readOnlyValidation) });
+  registerDirectTextPurposeRoutes({ server, loadBase: loadTextGenerationModels, readOnly: () => Boolean(readOnlyValidation) });
+  /** 消息助理只需要文本能力。主动刷新可刷新已授权目录，不自动打开登录。 */
   server.get<{ Querystring: { refresh?: string } }>('/api/message-assistant/models', async (request) => {
     if (readOnlyValidation) return { items: [], warning: '只读模式下无法连接模型。' };
-    const refresh = request.query.refresh === '1';
-    const driver = settings.getJson('codebuddy.enabled') === true ? codeBuddyNativeCoordinator.antigravityDriver : null;
-    // 首次打开等待已接入账号的启动检查，手动刷新时重新读取权益。其他文本入口没有 CodeBuddy 派发能力。
-    const checkCodeBuddy = driver && (refresh || driver.readAccount().status === 'checking') ? driver.refreshAccount().catch(() => null) : null;
-    const [catalog, custom] = await Promise.all([loadTextGenerationModels(undefined, 'text', refresh ? 'codex' : undefined), refresh ? loadTextGenerationModels(undefined, 'text', 'custom') : null, checkCodeBuddy]);
-    const codeBuddy = (driver?.readAvailableModels() ?? []).map(({ id, name }) => ({
-      id: modelRef('codebuddy', id),
-      model: id,
-      label: `CodeBuddy · ${name}`,
-      sourceId: 'codebuddy',
-      sourceName: 'CodeBuddy',
-      displayName: name,
-    }));
-    return { ...catalog, items: [...(custom?.items ?? []), ...catalog.items, ...codeBuddy] };
+    if (request.query.refresh !== '1') return loadDirectTextModels();
+    const driver = activeDirectCodeBuddy();
+    const [catalog, custom] = await Promise.all([loadTextGenerationModels(undefined, 'text', 'codex'), loadTextGenerationModels(undefined, 'text', 'custom'), driver ? driver.refreshAccount().catch(() => null) : null]);
+    return { ...catalog, items: [...custom.items, ...catalog.items, ...codeBuddyDirectTextModels(activeDirectCodeBuddy())] };
   });
 
   // 仅主进程持有本地服务令牌，插件页面只能请求 Git 服务构造的提交或评审任务。
@@ -1103,8 +1082,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     const { projectId } = request.params;
     const { system, prompt, modelRef: ref, unlimitedOutput } = request.body ?? {};
     if (!projects.getById(projectId) || typeof system !== 'string' || typeof prompt !== 'string' || typeof ref !== 'string' || readOnlyValidation) return reply.code(400).send({ message: '请检查项目和模型设置。' });
-    const capabilities = await conversationCapabilityQueries.readConversation(projectId);
-    const choice = capabilities.models.find((m) => m.available !== false && (m.sourceId === 'codex' ? modelRef('codex', m.model) : m.id) === ref);
+    const choice = (await loadDirectTextModels(ref)).items.find((m) => m.id === ref);
     if (!choice) return reply.code(409).send({ message: '所选模型不可用，请在 Astra 设置中检查模型。' });
     const stream = new PassThrough();
     const controller = new AbortController();
@@ -1140,16 +1118,16 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         );
         return result.text;
       }
-      if (choice.sourceId === 'codebuddy' && codeBuddyNativeCoordinator.antigravityDriver) {
-        return codeBuddyNativeCoordinator.antigravityDriver.generateCodeBuddyText({ model: choice.model, system, prepare: async () => ({ prompt, images: [] }), signal, onUsage });
+      if (choice.sourceId === 'codebuddy') {
+        return generateCodeBuddyDirectText({ codeBuddy: activeDirectCodeBuddy, ref, system, prepare: async () => ({ prompt, images: [] }), signal, onUsage, unavailable: () => new Error('所选 CodeBuddy 模型不可用。') });
       }
-      const connection = (await (modelConnections as import('./modelConnectionService.js').ModelConnectionService).loadRuntimeConnections()).find((c) => c.enabled && c.id === choice.sourceId);
-      const model = connection?.models.find((m) => m.enabled && modelRef(connection.id, m.id) === ref);
-      if (!connection?.apiKey || !model) throw new Error('模型不可用');
+      const resolved = await resolveConfiguredDirectTextModel(modelConnections, ref);
+      if (!resolved) throw new Error('模型不可用');
+      const { connection, model, apiKey } = resolved;
       return generateConfiguredModelText({
         connection,
         model,
-        apiKey: connection.apiKey,
+        apiKey,
         system,
         text: prompt,
         signal,
@@ -1290,6 +1268,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
           ...(body.serviceTier === null || isCodexServiceTierId(body.serviceTier) ? { serviceTier: body.serviceTier } : {}),
         };
         const run = async () => {
+          if (input.modelRef && !(await loadDirectTextModels(input.modelRef)).items.some((m) => m.id === input.modelRef)) throw new Error('所选提交模型不可用，请重新选择。');
           if (input.modelRef?.startsWith('codex:')) {
             if (!codexNativeEnabled) throw new Error('Codex 尚未启用。');
             return await commitCodexPool.generate(input, {
@@ -1301,7 +1280,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
               onProgress: (stage, elapsedMs) => console.info(JSON.stringify({ event: 'git_commit_generation_stage', requestId: request.id, stage, elapsedMs, prepareMs: Math.round(prepared - started), diffChars: input.stagedDiff.length })),
             });
           }
-          return await generateGitCommitMessage(modelConnections, request.params.projectId, input, controller.signal, codeBuddyNativeCoordinator.antigravityDriver);
+          return await generateGitCommitMessage(modelConnections, request.params.projectId, input, controller.signal, activeDirectCodeBuddy);
         };
         const result = await run();
         const generated = performance.now();
@@ -1744,7 +1723,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     secrets: secretStore,
     ocrExecutable: options.knowledgeOcrExecutable,
     models: modelConnections,
-    loadModels: async (modelId) => (await loadTextGenerationModels(modelId, 'text')).items,
+    loadModels: async (modelId) => (await loadDirectTextModels(modelId)).items,
+    codeBuddy: activeDirectCodeBuddy,
     codexOptions: () => ({
       workingDirectory: ensureSessionDirectory(dataLayout.root, 'knowledge'),
       commandPath: currentCodexRuntimeCommandPath(),
@@ -1794,8 +1774,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     modelConnections,
     recordDiagnostic: inputSuggestionDiagnostics?.record,
     flushDiagnostics: inputSuggestionDiagnostics?.flush,
-    loadModels: loadTextGenerationModels,
-    loadModel: async (selectedModelRef) => (await loadTextGenerationModels(selectedModelRef)).items.find((model) => model.id === selectedModelRef),
+    loadModels: () => loadTextGenerationModels(undefined, 'text'),
+    loadModel: async (selectedModelRef) => (await loadTextGenerationModels(selectedModelRef, 'text')).items.find((model) => model.id === selectedModelRef),
     readSources: async (projectId, conversationId) => {
       /** 项目规则使用登记的项目根，与正常会话一致；新草稿不猜测项目归属。 */
       const project = projectId ? projects.getById(projectId) : undefined;
@@ -4353,22 +4333,15 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       if (readOnlyValidation) throw createAutomationDraftError('只读验收模式不能调用模型生成自动化配置。', 403, 'ASTRA_AUTOMATION_DRAFT_READ_ONLY');
       /** 使用当前默认对话模型，不新增独立模型配置；只从支持独立文本生成的来源中选择。 */
       const snapshot = await conversationCapabilityQueries.readDigitalEmployee();
-      const codeBuddyDriver = settings.getJson('codebuddy.enabled') === true ? codeBuddyNativeCoordinator.antigravityDriver : null;
-      const usable = snapshot.models.filter((model) => {
-        if (model.available === false) return false;
-        if (model.sourceId === 'codex') return codexNativeEnabled;
-        if (model.sourceId === 'codebuddy') return Boolean(codeBuddyDriver);
-        return model.agentKind === 'pi' && model.protocolFamily !== 'openai_images';
-      });
-      const preferred = snapshot.preferredModel
-        ? usable.find(
-            (model) =>
-              model.id === snapshot.preferredModel ||
-              (model.sourceId === 'codex' ? model.model === snapshot.preferredModel || modelRef('codex', model.model) === snapshot.preferredModel : modelRef(model.sourceId, model.model) === snapshot.preferredModel),
-          )
-        : undefined;
-      const selected = preferred ?? usable[0];
-      if (!selected) throw createAutomationDraftError('当前没有可用的对话模型，请先在设置中配置并启用模型。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+      const usable = (await loadDirectTextModels()).items;
+      const configured = platformMutableState.runtimeSettings.adapterModels.codex;
+      const compatible = (candidate: (typeof snapshot.models)[number]) =>
+        candidate.available !== false ? usable.find((model) => model.id === candidate.id || (candidate.sourceId === 'codex' && model.sourceId === 'codex' && model.model === candidate.model)) : undefined;
+      const selected = configured
+        ? usable.find((model) => model.id === snapshot.preferredModel || (model.sourceId === 'codex' && model.model === snapshot.preferredModel))
+        : snapshot.models.map(compatible).find((model) => model !== undefined);
+      if (!selected)
+        throw createAutomationDraftError(configured ? '当前默认对话模型不支持独立文本生成或不可用，请修改默认模型后重试。' : '当前没有可用的对话模型，请先在设置中配置并启用模型。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
       const generatedAt = new Date(now());
       const { system, prompt } = buildAutomationDraftPrompt(input, generatedAt);
       let text: string;
@@ -4388,19 +4361,24 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         text = result.text;
         label = `Codex · ${selected.displayName || selected.model}`;
       } else if (selected.sourceId === 'codebuddy') {
-        if (!codeBuddyDriver) throw createAutomationDraftError('CodeBuddy 尚未接入，请先在设置中完成登录。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
-        text = await codeBuddyDriver.generateCodeBuddyText({ model: selected.model, system, prepare: async () => ({ prompt, images: [] }), signal });
+        text = await generateCodeBuddyDirectText({
+          codeBuddy: activeDirectCodeBuddy,
+          ref: selected.id,
+          system,
+          prepare: async () => ({ prompt, images: [] }),
+          signal,
+          unavailable: () => createAutomationDraftError('CodeBuddy 尚未接入或模型不可用。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE'),
+        });
         label = `CodeBuddy · ${selected.displayName || selected.model}`;
       } else {
-        const connections = await (modelConnections as import('./modelConnectionService.js').ModelConnectionService).loadRuntimeConnections(selected.id);
-        const connection = connections.find((entry) => entry.id === selected.sourceId && entry.enabled && entry.apiKey);
-        const definition = connection?.models.find((entry) => entry.enabled && modelRef(connection.id, entry.id) === selected.id);
-        if (!connection?.apiKey || !definition) throw createAutomationDraftError('所选对话模型不可用，请检查模型连接设置后重试。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+        const resolved = await resolveConfiguredDirectTextModel(modelConnections, selected.id);
+        if (!resolved) throw createAutomationDraftError('所选对话模型不可用，请检查模型连接设置后重试。', 409, 'ASTRA_AUTOMATION_DRAFT_MODEL_UNAVAILABLE');
+        const { connection, model: definition, apiKey } = resolved;
         const effort = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].find((value) => definition.capability.reasoning.options.some((option) => option.id === value));
         text = await generateConfiguredModelText({
           connection,
           model: definition,
-          apiKey: connection.apiKey,
+          apiKey,
           system,
           text: prompt,
           ...(effort ? { effort } : {}),
@@ -4653,31 +4631,22 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     readOnly: Boolean(readOnlyValidation),
     generate: async ({ modelId, system, prompt, signal }) => {
       const unavailable = () => Object.assign(new Error('所选文字模型不可用，请配置模型或手动填写分工。'), { statusCode: 409, code: 'ASTRA_DIGITAL_DISPATCH_MODEL_UNAVAILABLE' });
-      const selected = (await loadTextGenerationModels(modelId, 'text')).items.find((item) => item.id === modelId);
-      if (!selected) throw unavailable();
-      signal.throwIfAborted();
       try {
-        if (modelId.startsWith('codex:')) {
-          if (!codexNativeEnabled) throw unavailable();
-          return (
-            await dispatchDraftPool.generate(
-              { modelRef: modelId, system, prompt },
-              {
-                commandPath: currentCodexRuntimeCommandPath(),
-                codexHome: options.codexHome ?? dataLayout.codexHome,
-                ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}),
-                timeoutMs: 60_000,
-                stopOnRetry: true,
-                signal,
-              },
-            )
-          ).text;
-        }
-        const connections = await (modelConnections as import('./modelConnectionService.js').ModelConnectionService).loadRuntimeConnections(modelId);
-        const connection = connections.find((entry) => entry.enabled && entry.id === selected.sourceId && entry.apiKey);
-        const model = connection?.models.find((entry) => entry.enabled && entry.protocolFamily !== 'openai_images' && modelRef(connection.id, entry.id) === modelId);
-        if (!connection?.apiKey || !model) throw unavailable();
-        return await generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system, text: prompt, maxTokens: Math.min(model.maxTokens, 8192), timeoutMs: 60_000, maxRetries: 0, signal });
+        return await generateDirectText({
+          modelId,
+          system,
+          text: prompt,
+          signal,
+          loadModels: async (ref) => (await loadDirectTextModels(ref)).items,
+          modelConnections,
+          codeBuddy: activeDirectCodeBuddy,
+          codexPool: dispatchDraftPool,
+          codexOptions: () => ({ commandPath: currentCodexRuntimeCommandPath(), codexHome: options.codexHome ?? dataLayout.codexHome, ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }),
+          codexTimeoutMs: 60_000,
+          apiTimeoutMs: 60_000,
+          maxTokens: 8192,
+          unavailable,
+        });
       } catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 'ASTRA_DIGITAL_DISPATCH_MODEL_UNAVAILABLE') throw error;
         throw Object.assign(new Error('模型未能生成分工草案，请重试或手动编辑。'), { statusCode: signal.aborted ? 504 : 502, code: 'ASTRA_DIGITAL_DISPATCH_MODEL_FAILED' });
@@ -5962,13 +5931,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       return { id: task.id, title: task.title, projectId: task.projectId };
     },
     generateEvolutionAnalysis: async (input) => {
-      const modelService = modelConnections as import('./modelConnectionService.js').ModelConnectionService;
-      const connections = await modelService.loadRuntimeConnections(input.modelRef);
-      const available = connections
-        .filter((connection) => connection.enabled && connection.apiKey)
-        .flatMap((connection) => connection.models.filter((model) => model.enabled).map((model) => ({ connection, model, ref: modelRef(connection.id, model.id) })));
-      const selected = available.find((entry) => entry.ref === input.modelRef);
-      if (!selected) throw new Error('所选模型不可用，请选择已启用且配置 API Key 的模型连接。');
+      const selected = await resolveConfiguredDirectTextModel(modelConnections, input.modelRef);
+      if (!selected) throw new Error('所选模型不可用，请选择已启用且配置 API Key 的文本模型连接。');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 70_000);
       timer.unref?.();
@@ -5976,7 +5940,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         const text = await generateConfiguredModelText({
           connection: selected.connection,
           model: selected.model,
-          apiKey: selected.connection.apiKey!,
+          apiKey: selected.apiKey,
           system: input.system,
           text: input.prompt,
           maxTokens: 1400,

@@ -30,6 +30,8 @@ export interface InputSuggestionModelOption {
   sourceName?: string;
   /** 供应商连接 ID，用于区分同名模型的图标。 */
   sourceId?: string;
+  /** 当前已授权的运行时账号；不包含账号标识或凭据。 */
+  accountScope?: 'active-runtime';
   /** 模型名称，不含供应商前缀。 */
   displayName?: string;
   /** 目录确认是否支持百万 Token 上下文。 */

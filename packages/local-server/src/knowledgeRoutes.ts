@@ -1,4 +1,4 @@
-import { generateConfiguredModelText, modelRef } from '@astra/ai-runtime';
+import { generateDirectText, pinCodeBuddyTextAccount, type DirectCodeBuddy } from './directTextModels.js';
 import {
   knowledgeDocumentKinds,
   knowledgeDocumentTextLimit,
@@ -85,6 +85,7 @@ export function registerKnowledgeRoutes(options: {
   ocrExecutable?: string;
   models: ModelConnectionService;
   loadModels(modelId?: string): Promise<KnowledgeModelOption[]>;
+  codeBuddy?(): DirectCodeBuddy | null;
   codexOptions(): CodexTextGenerationOptions;
   redact(text: string): string;
   readOnly: boolean;
@@ -140,7 +141,7 @@ export function registerKnowledgeRoutes(options: {
       if (!model) continue;
       const { indexed, total } = repository.indexCounts(id, 'vector');
       if (indexed === total) continue;
-      startIndex(id, 'vector', (signal) => buildKnowledgeVectorIndex(repository, id, model.model, signal, requireWritable));
+      startIndex(id, 'vector', (signal) => buildKnowledgeVectorIndex(repository, id, model.model, signal, requireWritable, model.digest));
       break;
     }
   }
@@ -156,26 +157,24 @@ export function registerKnowledgeRoutes(options: {
     return { ...repository.indexCounts(id, type), running: Boolean(run?.task), ...(run?.error ? { error: run.error } : {}) };
   }
 
-  async function generate(modelId: string, system: string, text: string, signal: AbortSignal, verifySources?: () => void): Promise<string> {
-    const selected = (await options.loadModels(modelId)).find(({ id }) => id === modelId);
-    const unavailable = () => Object.assign(new Error('所选模型不可用，请重新选择。'), { statusCode: 409, code: 'ASTRA_KNOWLEDGE_MODEL_UNAVAILABLE' });
-    if (!selected) throw unavailable();
-    signal.throwIfAborted();
-    const effort = ['none', 'off', 'minimal', 'low', 'medium', 'high'].find((level) => selected.supportedReasoningEfforts?.includes(level));
-    if (modelId.startsWith('codex:')) {
-      verifySources?.();
-      return (await codexPool.generate({ modelRef: modelId, system, prompt: text, effort }, { ...options.codexOptions(), signal, timeoutMs: 80_000, stopOnRetry: true })).text;
-    }
-    const connections = await models.loadRuntimeConnections(modelId);
-    for (const connection of connections) {
-      if (!connection.enabled || !connection.apiKey) continue;
-      const model = connection.models.find((entry) => entry.enabled && entry.protocolFamily !== 'openai_images' && modelRef(connection.id, entry.id) === modelId);
-      if (!model) continue;
-      verifySources?.();
-      const answer = await generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system, text, effort, maxTokens: Math.min(model.maxTokens, 8192), timeoutMs: 60_000, maxRetries: 0, signal });
-      return answer;
-    }
-    throw unavailable();
+  async function generate(modelId: string, system: string, text: string, signal: AbortSignal, verifySources?: () => void, codeBuddy = options.codeBuddy ?? (() => null)): Promise<string> {
+    return generateDirectText({
+      modelId,
+      system,
+      text,
+      signal,
+      verifySources,
+      loadModels: options.loadModels,
+      modelConnections: models,
+      codeBuddy,
+      codexPool,
+      codexOptions: options.codexOptions,
+      codexTimeoutMs: 80_000,
+      apiTimeoutMs: 60_000,
+      maxTokens: 8192,
+      chooseLowestEffort: true,
+      unavailable: () => Object.assign(new Error('所选模型不可用，请重新选择。'), { statusCode: 409, code: 'ASTRA_KNOWLEDGE_MODEL_UNAVAILABLE' }),
+    });
   }
 
   function directoryBusyError(): never {
@@ -338,10 +337,15 @@ export function registerKnowledgeRoutes(options: {
     ...indexProgress(request.params.libraryId, 'graph'),
     edges: repository.graphEdges(request.params.libraryId, field(request.query.q ?? '', '图谱查询', 100, false), 80),
   }));
-  server.post<{ Params: LibraryParams; Body: unknown }>(`${base}/libraries/:libraryId/graph`, (request, reply) => {
+  server.post<{ Params: LibraryParams; Body: unknown }>(`${base}/libraries/:libraryId/graph`, async (request, reply) => {
     const id = request.params.libraryId;
     const model = field(record(request.body).model, '图谱模型', 512);
-    return reply.code(202).send(startIndex(id, 'graph', (signal) => buildKnowledgeGraph(repository, id, (system, text, stepSignal) => generate(model, system, text, stepSignal), options.redact, signal, requireWritable)));
+    const codeBuddy = pinCodeBuddyTextAccount(model, options.codeBuddy ?? (() => null));
+    requireWritable();
+    if (!(await options.loadModels(model)).some((item) => item.id === model)) return reply.code(409).send({ code: 'ASTRA_KNOWLEDGE_MODEL_UNAVAILABLE', message: '所选图谱模型不可用，请重新选择。' });
+    return reply
+      .code(202)
+      .send(startIndex(id, 'graph', (signal) => buildKnowledgeGraph(repository, id, (system, text, stepSignal) => generate(model, system, text, stepSignal, undefined, codeBuddy), options.redact, signal, requireWritable)));
   });
   server.get(`${base}/models`, async (): Promise<KnowledgeModelOption[]> => options.loadModels());
   server.post<{ Body: unknown }>(`${base}/ask`, async (request, reply) => {
@@ -349,6 +353,7 @@ export function registerKnowledgeRoutes(options: {
     const input = record(request.body);
     const question = field(input.question, '问题', 600);
     const selectedModelId = field(input.modelId, '模型编号', 512);
+    const codeBuddy = pinCodeBuddyTextAccount(selectedModelId, options.codeBuddy ?? (() => null));
     const libraryId = input.libraryId === null ? null : field(input.libraryId, '知识库编号', 64);
     const mode = searchMode(input.mode);
     const controller = new AbortController();
@@ -371,7 +376,7 @@ export function registerKnowledgeRoutes(options: {
           throw Object.assign(new Error('引用资料在答复生成期间已改变，请重新提问。'), { statusCode: 409, code: 'ASTRA_KNOWLEDGE_REVISION_CHANGED' });
         }
       };
-      const answer = await generate(selectedModelId, knowledgeInstructions, text, signal, verifySources);
+      const answer = await generate(selectedModelId, knowledgeInstructions, text, signal, verifySources, codeBuddy);
       verifySources();
       return { answer, sources };
     } catch (error) {

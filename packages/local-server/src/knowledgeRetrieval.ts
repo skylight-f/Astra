@@ -1,6 +1,6 @@
 import type { KnowledgeMatch, KnowledgeRelation, KnowledgeSearchMode } from '@astra/shared';
 import type { KnowledgeRepository } from '@astra/storage';
-import { installedKnowledgeModels, requestLocalOllama } from './knowledgeOllama.js';
+import { installedKnowledgeEmbeddingModels, requestLocalOllama } from './knowledgeOllama.js';
 
 type VectorModel = ReturnType<KnowledgeRepository['vectorModels']>[number];
 
@@ -8,8 +8,8 @@ function modelError(message: string, statusCode = 503): Error {
   return Object.assign(new Error(message), { statusCode, code: 'ASTRA_KNOWLEDGE_EMBEDDING_UNAVAILABLE' });
 }
 
-export async function listKnowledgeEmbeddingModels(): Promise<Array<Pick<VectorModel, 'model' | 'digest'>>> {
-  return (await installedKnowledgeModels()).flatMap(({ name, digest, capabilities }) => (capabilities?.includes('embedding') || (!capabilities && /embed/iu.test(name)) ? [{ model: name, digest }] : []));
+export async function listKnowledgeEmbeddingModels(signal?: AbortSignal): Promise<Array<Pick<VectorModel, 'model' | 'digest'>>> {
+  return (await installedKnowledgeEmbeddingModels(signal)).map(({ name, digest }) => ({ model: name, digest }));
 }
 
 async function embed(model: string, input: string[], signal: AbortSignal): Promise<Float32Array[]> {
@@ -32,9 +32,12 @@ function encodeVector(vector: Float32Array): Uint8Array {
   return bytes;
 }
 
-export async function buildKnowledgeVectorIndex(repository: KnowledgeRepository, libraryId: string, model: string, signal: AbortSignal, requireWritable: () => void): Promise<void> {
-  const configured = (await listKnowledgeEmbeddingModels()).find((entry) => entry.model === model);
-  if (!configured) throw modelError('所选向量模型未安装或本机 Ollama 未运行。');
+export async function buildKnowledgeVectorIndex(repository: KnowledgeRepository, libraryId: string, model: string, signal: AbortSignal, requireWritable: () => void, expectedDigest?: string): Promise<void> {
+  const configured = (await listKnowledgeEmbeddingModels(signal)).find((entry) => entry.model === model);
+  signal.throwIfAborted();
+  if (!configured) throw modelError('所选向量模型未安装、能力无法确认，或本机 Ollama 未运行。');
+  // 后台补齐只允许沿用旧索引的模型文件；同名模型被替换时，必须由用户明确重建。
+  if (expectedDigest && configured.digest !== expectedDigest) throw modelError('本机向量模型已变更。现有索引未替换，请先确认模型，再手动更新。', 409);
   requireWritable();
   repository.setVectorModel(libraryId, configured);
   for (let batch = 0; batch < 32; batch++) {
@@ -76,7 +79,7 @@ export async function retrieveKnowledge(repository: KnowledgeRepository, library
     if (mode === 'semantic') throw modelError('请先为知识库建立向量索引。', 409);
     return lexical;
   }
-  const installed = await listKnowledgeEmbeddingModels();
+  const installed = await listKnowledgeEmbeddingModels(signal);
   const groups = installed.map(({ model, digest }) => ({ model, ids: specs.filter((spec) => spec.model === model && spec.digest === digest).map((spec) => spec.libraryId) })).filter(({ ids }) => ids.length);
   const embeddings = await Promise.allSettled(
     groups.map(async ({ model, ids }) => {

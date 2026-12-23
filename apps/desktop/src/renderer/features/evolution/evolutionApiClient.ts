@@ -42,6 +42,6 @@ export function createEvolutionApiClient(transport: LocalApiTransport): Evolutio
     updateCluster: async (id, status) => (await transport.request<{ cluster: EvolutionCluster }>(`/api/evolution/clusters/${encodeURIComponent(id)}`, jsonRequest('PATCH', { status }))).cluster,
     updateSettings: async (patch) => (await transport.request<{ settings: EvolutionSettings }>('/api/evolution/settings', jsonRequest('PATCH', patch))).settings,
     clearEvents: () => transport.request('/api/evolution/events', { method: 'DELETE' }),
-    loadModels: (signal) => transport.request('/api/input-suggestions/models', { signal }),
+    loadModels: (signal) => transport.request('/api/evolution/models', { signal }),
   };
 }

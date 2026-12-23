@@ -1,6 +1,6 @@
 import { ComposerDropdown } from '../session/ComposerDropdown.js';
 import { ModelBrainIcon } from '../session/ModelBrainIcon.js';
-import type { InputSuggestionModelOption } from '@astra/shared';
+import { parseModelRef, type InputSuggestionModelOption } from '@astra/shared';
 import { AstraSelect } from '../AstraSelect.js';
 import { modelProviderOptionForRef, presentModelOptions } from '../modelOptionPresentation.js';
 
@@ -27,7 +27,13 @@ export function SettingsModelSelect({
   disabled: boolean;
   onChange(modelRef: string): void;
 }) {
-  const catalog = models.map((item) => ({ ...item, id: item.catalogId ?? item.id, modelRef: item.id, model: item.model ?? item.id, displayName: item.displayName ?? item.label }));
+  const catalog = models.map((item) => {
+    const reference = parseModelRef(item.id);
+    const catalogId = item.catalogId ?? item.id;
+    // 原始目录 ID 仍用于共享置顶；若与另一连接或失效的已存引用冲突，则退回本模型的完整引用。
+    const collides = models.some((other) => other.id !== item.id && (other.id === catalogId || (other.catalogId ?? other.id) === catalogId)) || (value === catalogId && value !== item.id && !models.some((other) => other.id === value));
+    return { ...item, id: collides ? item.id : catalogId, modelRef: item.id, sourceId: item.sourceId ?? reference?.sourceId, model: item.model ?? reference?.modelId ?? item.id, displayName: item.displayName ?? item.label };
+  });
   const selected = catalog.find((item) => item.modelRef === value);
   const selectedId = selected?.id ?? value;
   const presentation = presentModelOptions(catalog, selectedId, zh ? 'zh-CN' : 'en-US', { preserveMissingSelection: true });

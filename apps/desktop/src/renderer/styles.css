@@ -26872,6 +26872,44 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     -webkit-app-region: no-drag;
   }
 
+  /* 左侧导航与会话列表共用中性闲置前景，保留独立的交互与状态配色。 */
+  .macos-ai-app.astra-shell :is(.project-workspace-mode-rail, .project-first-sidebar) {
+    --astra-sidebar-idle-foreground: light-dark(#565656, #b5b5b5);
+  }
+
+  .macos-ai-app.astra-shell .project-workspace-mode-rail > button:where(:not(.is-active, [aria-current='page'], :hover, :focus-visible, :disabled, [aria-disabled='true'])),
+  .macos-ai-app.astra-shell
+    .project-first-sidebar
+    .project-sidebar-conversations
+    .session-conversation-tree-row:where(
+      :not(.is-current, .is-active, [aria-current], [aria-pressed], [aria-expanded='true'], :hover, :focus-visible, :disabled, [aria-disabled='true'], :has(+ .session-conversation-row-action:is(:hover, :focus-visible)))
+    )
+    > .session-conversation-title,
+  .macos-ai-app.astra-shell
+    .project-first-sidebar
+    .astra-source-list-row[data-source-list-level='root']:where(:not(.is-active-project-root, :hover, :focus-within))
+    > .astra-source-list-row-main:where(:not(.is-active-project-root, [aria-current], :disabled, [aria-disabled='true']))
+    > .astra-source-list-row-label {
+    color: var(--astra-sidebar-idle-foreground);
+  }
+
+  /* 日期标签及普通目录图标略轻；工作树图标、模型徽标和运行状态仍保留其语义色。 */
+  .macos-ai-app.astra-shell .project-first-sidebar .session-conversation-date-group,
+  .macos-ai-app.astra-shell
+    .project-first-sidebar
+    .project-sidebar-conversations
+    .session-conversation-tree-row:where(
+      :not(.is-current, .is-active, [aria-current], [aria-pressed], [aria-expanded='true'], :hover, :focus-visible, :disabled, [aria-disabled='true'], :has(+ .session-conversation-row-action:is(:hover, :focus-visible)))
+    )
+    > .session-conversation-workspace-icon[data-workspace-mode='direct'],
+  .macos-ai-app.astra-shell
+    .project-first-sidebar
+    .astra-source-list-row[data-source-list-level='root']:where(:not(.is-active-project-root, :hover, :focus-within))
+    > .astra-source-list-row-main:where(:not(.is-active-project-root, [aria-current], :disabled, [aria-disabled='true']))
+    .native-folder-icon {
+    color: color-mix(in srgb, var(--astra-sidebar-idle-foreground) 85%, var(--astra-card-background));
+  }
+
   .macos-ai-app.astra-shell :is(.project-workspace-mode-rail, .project-workspace-tool-rail) > button:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--astra-source-list-hover);
     color: var(--agentdesk-text);

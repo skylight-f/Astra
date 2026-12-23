@@ -1,6 +1,6 @@
 const ollama = 'http://127.0.0.1:11434';
 
-export function requestLocalOllama(path: '/api/tags' | '/api/embed' | '/api/chat', signal: AbortSignal, input?: unknown) {
+export function requestLocalOllama(path: '/api/tags' | '/api/show' | '/api/embed' | '/api/chat', signal: AbortSignal, input?: unknown) {
   return fetch(`${ollama}${path}`, {
     signal,
     redirect: 'error',
@@ -8,11 +8,74 @@ export function requestLocalOllama(path: '/api/tags' | '/api/embed' | '/api/chat
   }).catch(() => null);
 }
 
-export async function installedKnowledgeModels() {
-  const response = await requestLocalOllama('/api/tags', AbortSignal.timeout(3000));
+interface InstalledKnowledgeModel {
+  name: string;
+  digest: string;
+  size: number;
+  capabilities?: string[];
+  remote_host?: string;
+  remote_model?: string;
+}
+
+function metadataSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  return signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+}
+
+export async function installedKnowledgeModels(signal?: AbortSignal): Promise<InstalledKnowledgeModel[]> {
+  const response = await requestLocalOllama('/api/tags', metadataSignal(signal, 3000));
   if (!response?.ok) return [];
-  const body = (await response.json()) as { models?: Array<{ name: string; digest: string; size: number; capabilities?: string[]; remote_host?: string; remote_model?: string }> };
-  return (body.models ?? []).filter((entry) => entry.name && entry.digest && entry.size > 0 && !entry.remote_host && !entry.remote_model && !/[:.-]cloud(?:$|[-:])/iu.test(entry.name) && !entry.capabilities?.includes('cloud'));
+  const body = (await response.json().catch(() => null)) as { models?: InstalledKnowledgeModel[] } | null;
+  if (!Array.isArray(body?.models)) return [];
+  return body.models.filter(
+    (entry) =>
+      typeof entry?.name === 'string' &&
+      entry.name.length > 0 &&
+      entry.name.length <= 300 &&
+      typeof entry.digest === 'string' &&
+      Boolean(entry.digest) &&
+      Number.isFinite(entry.size) &&
+      entry.size > 0 &&
+      !entry.remote_host &&
+      !entry.remote_model &&
+      !/[:.-]cloud(?:$|[-:])/iu.test(entry.name) &&
+      !(Array.isArray(entry.capabilities) && entry.capabilities.includes('cloud')),
+  );
+}
+
+// Ollama 的 tags 通常只列模型和摘要；名称不是 embedding 能力证明。
+const embeddingCatalogCache = new Map<string, { supported: boolean; expires: number }>();
+
+async function supportsLocalEmbedding(model: InstalledKnowledgeModel, signal: AbortSignal): Promise<boolean> {
+  if (Array.isArray(model.capabilities) && model.capabilities.length) return model.capabilities.includes('embedding');
+  const key = JSON.stringify([model.name, model.digest]);
+  const cached = embeddingCatalogCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.supported;
+  if (signal.aborted) return false;
+  const response = await requestLocalOllama('/api/show', metadataSignal(signal, 3000), { model: model.name, verbose: false });
+  if (!response?.ok) return false;
+  const detail = (await response.json().catch(() => null)) as Pick<InstalledKnowledgeModel, 'capabilities' | 'remote_host' | 'remote_model'> | null;
+  if (!Array.isArray(detail?.capabilities)) return false;
+  const supported = !detail.remote_host && !detail.remote_model && !detail.capabilities.includes('cloud') && detail.capabilities.includes('embedding');
+  embeddingCatalogCache.set(key, { supported, expires: Date.now() + 120_000 });
+  if (embeddingCatalogCache.size > 128) embeddingCatalogCache.delete(embeddingCatalogCache.keys().next().value!);
+  return supported;
+}
+
+/** 仅检查本机已安装模型的元数据，不执行模型或发送知识库资料。 */
+export async function installedKnowledgeEmbeddingModels(signal?: AbortSignal): Promise<Array<Pick<InstalledKnowledgeModel, 'name' | 'digest'>>> {
+  const deadline = metadataSignal(signal, 7000);
+  const models = await installedKnowledgeModels(deadline);
+  const supported = new Array<boolean>(models.length).fill(false);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(6, models.length) }, async () => {
+      while (next < models.length && !deadline.aborted) {
+        const index = next++;
+        supported[index] = await supportsLocalEmbedding(models[index]!, deadline);
+      }
+    }),
+  );
+  return models.filter((_model, index) => supported[index]).map(({ name, digest }) => ({ name, digest }));
 }
 
 export async function recognizeKnowledgeImage(model: string, bytes: Buffer, signal: AbortSignal): Promise<string> {

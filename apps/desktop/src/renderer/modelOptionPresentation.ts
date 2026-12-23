@@ -10,6 +10,8 @@ export interface ModelOptionSource {
   sourceName?: string;
   /** 指向实际供应商连接，同名模型可以来自不同来源。 */
   sourceId?: string;
+  /** 独立运行时只使用已授权的当前账号，不暴露实际账号标识。 */
+  accountScope?: 'active-runtime';
   /** 接入草稿尚未登记连接时使用模板或上传图标。 */
   templateId?: Parameters<typeof ModelProviderBadge>[0]['templateId'];
   iconDataUrl?: string | null;
@@ -52,11 +54,19 @@ export interface ModelOptionPresentation<Model extends ModelOptionSource> {
 }
 
 function providerName(model: ModelOptionSource, zh: boolean): string {
-  return model.sourceName?.trim() || (zh ? '未命名供应商' : 'Unnamed provider');
+  const name = model.sourceName?.trim() || (zh ? '未命名供应商' : 'Unnamed provider');
+  return model.accountScope === 'active-runtime' ? `${name} · ${zh ? '当前账号' : 'Active account'}` : name;
 }
 
 function modelName(model: ModelOptionSource): string {
   return model.displayName?.trim() || model.model;
+}
+
+/** 仅在连接显示名重复时附加稳定的非敏感标识；不在界面显示原始连接 ID。 */
+function sourceIdentityLabel(identity: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < identity.length; i += 1) hash = Math.imul(hash ^ identity.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /** 固定英文排序避免系统语言改变 A–Z 顺序，忽略大小写及名称分隔符。 */
@@ -113,16 +123,30 @@ export function presentModelOptions<Model extends ModelOptionSource>(
 
   for (const model of availableModels) {
     const name = providerName(model, zh);
-    const current = providerModels.get(name);
+    // 已登记的连接按真实身份分组；未登记的接入草稿才按显示名分组。
+    const sourceId = model.sourceId?.trim();
+    const identity = sourceId ? `source:${sourceId}` : `draft:${name}`;
+    const current = providerModels.get(identity);
     if (current) current.push(model);
-    else providerModels.set(name, [model]);
+    else providerModels.set(identity, [model]);
   }
 
-  const providerNames = [...providerModels.keys()].sort(compareModelNames);
-  const groups = providerNames.map((name) => {
-    const sortedModels = [...(providerModels.get(name) ?? [])].sort(compareModelOptions);
-    return { providerName: name, models: sortedModels } satisfies PresentedModelGroup<Model>;
-  });
+  const providers = [...providerModels].map(([identity, entries]) => ({
+    identity,
+    name: entries.map((model) => providerName(model, zh)).sort(compareModelNames)[0]!,
+    models: [...entries].sort(compareModelOptions),
+  }));
+  const groups = providers
+    .sort((left, right) => compareModelNames(left.name, right.name) || left.identity.localeCompare(right.identity))
+    .map(({ identity, name, models: entries }) => {
+      const matches = providers.filter((provider) => provider.name === name);
+      const suffix = sourceIdentityLabel(identity);
+      // 极少见的短标识碰撞仍保持列表可区分，且不泄露原始连接信息。
+      const collisions = matches.filter((provider) => sourceIdentityLabel(provider.identity) === suffix);
+      const disambiguation = collisions.length > 1 ? `${suffix}-${collisions.findIndex((provider) => provider.identity === identity) + 1}` : suffix;
+      const label = matches.length > 1 ? `${name} · ${zh ? '连接' : 'Connection'} ${disambiguation}` : name;
+      return { providerName: label, models: entries } satisfies PresentedModelGroup<Model>;
+    });
   const sortedModels = groups.flatMap((group) => group.models);
   const options = groups.flatMap((group) =>
     group.models.map((model) => {
@@ -140,6 +164,7 @@ export function presentModelOptions<Model extends ModelOptionSource>(
     }),
   );
   const resolvedSelectedModel = sortedModels.find((model) => model.id === resolvedSelectedId);
+  const resolvedProvider = resolvedSelectedModel ? groups.find((group) => group.models.includes(resolvedSelectedModel)) : undefined;
 
   return {
     models: sortedModels,
@@ -147,7 +172,7 @@ export function presentModelOptions<Model extends ModelOptionSource>(
     options,
     selectedId: resolvedSelectedId,
     triggerLabel: resolvedSelectedModel
-      ? `${providerName(resolvedSelectedModel, zh)} / ${modelName(resolvedSelectedModel)}${resolvedSelectedModel.supports1MContext ? ' · 1M' : ''}`
+      ? `${resolvedProvider?.providerName ?? providerName(resolvedSelectedModel, zh)} / ${modelName(resolvedSelectedModel)}${resolvedSelectedModel.supports1MContext ? ' · 1M' : ''}`
       : resolvedSelectedId
         ? zh
           ? '当前选择不可用'

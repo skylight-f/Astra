@@ -1,4 +1,4 @@
-import type { KnowledgeGraphEdge, KnowledgeGraphStatus, KnowledgeIndexProgress, KnowledgeModelOption, KnowledgeVectorStatus } from '@astra/shared';
+import type { KnowledgeGraphEdge, KnowledgeGraphStatus, KnowledgeIndexProgress, KnowledgeVectorStatus } from '@astra/shared';
 import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './knowledge-content.css';
@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { Button } from '../../ui/Button.js';
 import { AstraSelect } from '../../AstraSelect.js';
 import { SettingsModelSelect } from '../../settings/SettingsModelSelect.js';
+import { useTextModelCatalog } from '../integrations/useTextModelCatalog.js';
 import type { DocumentTarget } from './KnowledgeDialogs.js';
 import type { KnowledgeApiClient } from './knowledgeApiClient.js';
 
@@ -68,32 +69,36 @@ function IndexStatus({ zh, progress, busy, error }: { zh: boolean; progress?: Kn
   );
 }
 
-function useModels<T>(load: () => Promise<T[]>) {
-  const [models, setModels] = useState<T[]>();
-  const [failed, setFailed] = useState(false);
+/** Ollama 目录与文本模型完全分开，刷新只读取本机可用向量模型。 */
+function useEmbeddingModels(load: () => Promise<string[]>) {
+  const [revision, refresh] = useState(0);
+  const [catalog, setCatalog] = useState<{ load: typeof load; revision: number; models: string[]; failed: boolean }>();
+  const current = catalog?.load === load && catalog.revision === revision;
   useEffect(() => {
     let active = true;
     void load()
-      .then((result) => {
-        if (active) setModels(result);
+      .then((models) => {
+        if (active) setCatalog({ load, revision, models, failed: false });
       })
       .catch(() => {
-        if (active) setFailed(true);
+        if (active) setCatalog({ load, revision, models: [], failed: true });
       });
     return () => {
       active = false;
     };
-  }, [load]);
-  return { models, failed };
+  }, [load, revision]);
+  return { models: current ? catalog.models : [], loading: !current, failed: current && catalog.failed, refresh: () => refresh((value) => value + 1) };
 }
 
 export function KnowledgeVectorIndex({ client, libraryId, zh, expanded = false }: { client: KnowledgeApiClient; libraryId: string; zh: boolean; expanded?: boolean }) {
   const load = useCallback(() => client.getVectorStatus(libraryId), [client, libraryId]);
   const start = useCallback((model: string) => client.startVectorIndex(libraryId, model), [client, libraryId]);
   const { snapshot, busy, error, run, retry, readFailed } = useIndex<KnowledgeVectorStatus>(load, start, zh ? '无法读取向量索引。' : 'Could not load vector index.');
-  const { models, failed } = useModels(client.listEmbeddingModels);
-  const [selected, setSelected] = useState('');
-  const model = selected || (snapshot?.model && models?.includes(snapshot.model) ? snapshot.model : models?.[0]) || '';
+  const { models, loading, failed, refresh } = useEmbeddingModels(client.listEmbeddingModels);
+  const [selection, setSelection] = useState<{ client: KnowledgeApiClient; libraryId: string; model: string }>();
+  const model = selection?.client === client && selection.libraryId === libraryId ? selection.model : (snapshot?.model ?? '');
+  const available = !loading && !failed && Boolean(model && models.includes(model));
+  const ready = available && !busy && !readFailed && Boolean(snapshot?.total);
   return (
     <details className="knowledge-index" open={expanded}>
       <summary>
@@ -104,7 +109,7 @@ export function KnowledgeVectorIndex({ client, libraryId, zh, expanded = false }
         className="knowledge-query-row"
         onSubmit={(event) => {
           event.preventDefault();
-          if (model) void run(model);
+          if (ready) void run(model);
         }}
       >
         <div className="knowledge-model">
@@ -113,17 +118,51 @@ export function KnowledgeVectorIndex({ client, libraryId, zh, expanded = false }
             size="regular"
             ariaLabel={zh ? '本机 Ollama 模型' : 'Local Ollama model'}
             value={model}
-            options={(models ?? []).map((entry) => ({ value: entry, label: entry }))}
-            disabled={busy || !models?.length}
+            options={[
+              { value: '', label: zh ? '选择本机向量模型' : 'Choose a local embedding model' },
+              ...models.map((entry) => ({ value: entry, label: entry })),
+              ...(model && !models.includes(model) ? [{ value: model, label: `${model} · ${loading ? (zh ? '正在读取' : 'Loading') : zh ? '不可用' : 'Unavailable'}`, disabled: true }] : []),
+            ]}
+            disabled={Boolean(busy) || loading || failed || !models.length}
             searchable
-            onChange={setSelected}
+            onChange={(value) => {
+              if (!value || (!loading && !failed && models.includes(value))) setSelection({ client, libraryId, model: value });
+            }}
           />
         </div>
-        <Button type="submit" busy={busy} disabled={!model || !snapshot?.total}>
+        <Button type="button" disabled={loading} onClick={refresh}>
+          {zh ? '刷新模型' : 'Refresh models'}
+        </Button>
+        <Button type="submit" busy={busy} disabled={!ready}>
           {zh ? '更新向量索引' : 'Update vector index'}
         </Button>
       </form>
-      {models?.length === 0 || failed ? <p className="knowledge-hint">{zh ? '请启动本机 Ollama 并安装向量模型。' : 'Start local Ollama with an embedding model installed.'}</p> : null}
+      <p className="knowledge-hint" role="status">
+        {loading
+          ? zh
+            ? '正在读取本机向量模型…'
+            : 'Loading local embedding models…'
+          : failed
+            ? zh
+              ? '无法读取本机 Ollama 模型，请检查服务后刷新。'
+              : 'Could not read local Ollama models. Check the service and refresh.'
+            : model && !available
+              ? zh
+                ? '已选向量模型不可用，原索引不变。请刷新或显式选择可用模型。'
+                : 'The selected embedding model is unavailable. The existing index is unchanged. Refresh or explicitly choose an available model.'
+              : !models.length
+                ? zh
+                  ? '请启动本机 Ollama 并安装支持向量嵌入的模型。'
+                  : 'Start local Ollama with a model that supports embeddings.'
+                : zh
+                  ? '这里只列本机支持向量嵌入的模型。'
+                  : 'Only local models supporting embeddings are listed.'}
+      </p>
+      {snapshot?.model ? (
+        <p className="knowledge-hint">
+          {zh ? '当前索引模型' : 'Current index model'}：{snapshot.model}
+        </p>
+      ) : null}
       <IndexStatus zh={zh} progress={snapshot} busy={busy} error={error} />
       {readFailed ? (
         <Button size="compact" onClick={retry}>
@@ -169,11 +208,13 @@ export function KnowledgeGraph({
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
-  const [model, setModel] = useState('');
+  const [modelSelection, setModelSelection] = useState({ client, id: '' });
+  const model = modelSelection.client === client ? modelSelection.id : '';
   const load = useCallback(() => client.getGraph(libraryId, filter), [client, filter, libraryId]);
   const start = useCallback((id: string) => client.startGraphIndex(libraryId, id), [client, libraryId]);
   const { snapshot, busy, error, run, retry, readFailed } = useIndex<KnowledgeGraphStatus>(load, start, zh ? '无法读取知识图谱。' : 'Could not load knowledge graph.');
-  const { models, failed } = useModels<KnowledgeModelOption>(client.listModels);
+  const { models, loading: modelLoading, failed, isAvailable: isExtractionModelAvailable } = useTextModelCatalog(client.listModels);
+  const modelReady = isExtractionModelAvailable(model);
   const relations = snapshot?.edges;
   const diagram = useMemo(() => projectGraph(relations ?? []), [relations]);
   return (
@@ -182,7 +223,7 @@ export function KnowledgeGraph({
         className="knowledge-query-row knowledge-graph-controls"
         onSubmit={(event) => {
           event.preventDefault();
-          if (model) void run(model);
+          if (isExtractionModelAvailable(model) && !busy && snapshot?.total && snapshot.total !== snapshot.indexed) void run(model);
         }}
       >
         <div className="knowledge-model">
@@ -191,25 +232,31 @@ export function KnowledgeGraph({
             zh={zh}
             ariaLabel={zh ? '提取模型' : 'Extraction model'}
             placeholder={zh ? '选择模型' : 'Choose a model'}
-            models={models ?? []}
-            loading={!models && !failed}
+            models={models}
+            loading={modelLoading}
             value={model}
-            disabled={busy || !models?.length}
-            onChange={setModel}
+            disabled={busy || modelLoading || failed || !models.length}
+            onChange={(id) => {
+              if (!id || isExtractionModelAvailable(id)) setModelSelection({ client, id });
+            }}
           />
         </div>
-        <Button type="submit" variant="primary" busy={busy} disabled={!model || !snapshot?.total || snapshot.total === snapshot.indexed}>
+        <Button type="submit" variant="primary" busy={busy} disabled={!modelReady || !snapshot?.total || snapshot.total === snapshot.indexed}>
           {zh ? (snapshot?.indexed ? '继续提取关系' : '提取实体关系') : snapshot?.indexed ? 'Continue extraction' : 'Extract relationships'}
         </Button>
       </form>
-      <p className="knowledge-hint">
-        {failed || models?.length === 0
+      <p className="knowledge-hint" role="status">
+        {modelLoading
           ? zh
-            ? '请先配置一个文本模型。'
-            : 'Configure a text model first.'
-          : zh
-            ? '提取时，资料片段会发送给所选模型。每条关系都可以查看出处。'
-            : 'Excerpts are sent to the selected model. Each relationship links to its source.'}
+            ? '正在读取可用提取模型…'
+            : 'Loading available extraction models…'
+          : failed || !models.length || (model && !modelReady)
+            ? zh
+              ? '提取模型当前不可用。请另选可用模型或检查文本模型配置。'
+              : 'The extraction model is unavailable. Choose another model or check text model settings.'
+            : zh
+              ? '提取时，资料片段会发送给所选模型。每条关系都可以查看出处。'
+              : 'Excerpts are sent to the selected model. Each relationship links to its source.'}
       </p>
       <IndexStatus zh={zh} progress={snapshot} busy={busy} error={error} />
       {readFailed ? (

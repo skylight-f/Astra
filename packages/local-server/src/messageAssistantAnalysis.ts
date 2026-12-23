@@ -1,4 +1,5 @@
-import { generateConfiguredModelText, modelRef, parseModelRef, type AntigravityRuntimeDriver } from '@astra/ai-runtime';
+import { generateConfiguredModelText, parseModelRef } from '@astra/ai-runtime';
+import { generateCodeBuddyDirectText, resolveConfiguredDirectTextModel, type DirectCodeBuddy } from './directTextModels.js';
 import { prepareMessageImages, type MessageImageReader } from './dingTalkMessageImage.js';
 import { normalizeMessageDate, extractionFields, type ExtractionField, type ExtractedValues, type MessageProcessingStep, resolveMessageReplySettings } from '@astra/shared';
 import type { MessageAiSettings, MessageAnalysis, MessageAnalysisState, MessageAutoReplyRule, MessageEntry, MessageThread, MessageContext } from '@astra/shared';
@@ -8,7 +9,7 @@ import type { ModelConnectionService } from './modelConnectionService.js';
 
 export interface MessageGenerationOptions {
   modelConnections: ModelConnectionService;
-  codeBuddy(): Pick<AntigravityRuntimeDriver, 'generateCodeBuddyText'> | null;
+  codeBuddy(): DirectCodeBuddy | null;
   codexOptions(): CodexTextGenerationOptions;
   notify(payload: Record<string, unknown>): void;
 }
@@ -100,21 +101,16 @@ async function generateIntentText(prefs: MessageAiSettings, systemPrompt: string
   const prepare = async () => ({ prompt, images: [] });
   const selected = parseModelRef(ref);
   if (selected?.sourceId === 'codebuddy') {
-    const driver = runtime.codeBuddy();
-    if (!driver) throw new Error('CodeBuddy 尚未接入');
-    return driver.generateCodeBuddyText({ model: selected.modelId, system: systemPrompt, prepare, signal });
+    return generateCodeBuddyDirectText({ codeBuddy: runtime.codeBuddy, ref, system: systemPrompt, prepare, signal, unavailable: () => new Error('所选 CodeBuddy 模型不可用。') });
   }
   if (ref.startsWith('codex:')) {
     const response = await runtime.pool.generate({ modelRef: ref, system: systemPrompt, prompt: prepare }, { ...runtime.codexOptions(), timeoutMs: 45000, signal, stopOnRetry: true });
     return response.text;
   }
-  const connections = await runtime.modelConnections.loadRuntimeConnections(ref);
-  for (const connection of connections) {
-    if (!connection.enabled || !connection.apiKey) continue;
-    const model = connection.models.find((m) => m.enabled && modelRef(connection.id, m.id) === ref);
-    if (!model) continue;
+  const model = await resolveConfiguredDirectTextModel(runtime.modelConnections, ref);
+  if (model) {
     signal.throwIfAborted();
-    return generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system: systemPrompt, text: prompt, maxTokens: model.maxTokens, timeoutMs: 45000, maxRetries: 0, signal });
+    return generateConfiguredModelText({ ...model, system: systemPrompt, text: prompt, maxTokens: model.model.maxTokens, timeoutMs: 45000, maxRetries: 0, signal });
   }
   throw new Error('所选模型不可用');
 }
@@ -260,23 +256,19 @@ export async function generateMessageReply(
   const finish = (raw: string) => ({ ...parseResult(raw, ref), sources });
   const selected = parseModelRef(ref);
   if (selected?.sourceId === 'codebuddy') {
-    const driver = runtime.codeBuddy();
-    if (!driver) throw new Error('CodeBuddy 尚未接入');
-    const raw = await driver.generateCodeBuddyText({ model: selected.modelId, system, prepare, signal });
+    const raw = await generateCodeBuddyDirectText({ codeBuddy: runtime.codeBuddy, ref, system, prepare, signal, unavailable: () => new Error('所选 CodeBuddy 模型不可用。') });
     return finish(raw);
   }
   if (ref.startsWith('codex:')) {
     const response = await runtime.pool.generate({ modelRef: ref, system, prompt: prepare }, { ...runtime.codexOptions(), timeoutMs: 60000, signal, stopOnRetry: true });
     return finish(response.text);
   }
-  const connections = await runtime.modelConnections.loadRuntimeConnections(ref);
-  for (const connection of connections) {
-    if (!connection.enabled || !connection.apiKey) continue;
-    const model = connection.models.find((m) => m.enabled && modelRef(connection.id, m.id) === ref);
-    if (!model) continue;
+  const configured = await resolveConfiguredDirectTextModel(runtime.modelConnections, ref);
+  if (configured) {
     signal.throwIfAborted();
-    const { prompt, images } = await prepare(model.capability.imageInput.state === 'supported');
-    const raw = await generateConfiguredModelText({ connection, model, apiKey: connection.apiKey, system, text: prompt, images, maxTokens: model.maxTokens, timeoutMs: 60000, maxRetries: 0, signal });
+    const { prompt, images } = await prepare(configured.model.capability.imageInput.state === 'supported');
+    signal.throwIfAborted();
+    const raw = await generateConfiguredModelText({ ...configured, system, text: prompt, images, maxTokens: configured.model.maxTokens, timeoutMs: 60000, maxRetries: 0, signal });
     return finish(raw);
   }
   throw new Error('所选模型不可用');

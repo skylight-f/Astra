@@ -1,5 +1,6 @@
 import type { CodexServiceTierId } from '@astra/shared';
-import { generateConfiguredModelText, modelRef, parseModelRef, type AntigravityRuntimeDriver } from '@astra/ai-runtime';
+import { generateConfiguredModelText, parseModelRef } from '@astra/ai-runtime';
+import { generateCodeBuddyDirectText, resolveConfiguredDirectTextModel, type DirectCodeBuddy } from './directTextModels.js';
 import type { ModelConnectionService } from './modelConnectionService.js';
 
 /** AI 提交说明的总字符上限，包含提交前缀、标点和空格。 */
@@ -41,20 +42,17 @@ export async function generateGitCommitMessage(
   projectId: string,
   input: GitCommitMessageInput,
   signal?: AbortSignal,
-  codeBuddy?: Pick<AntigravityRuntimeDriver, 'generateCodeBuddyText'> | null,
+  codeBuddy: () => DirectCodeBuddy | null = () => null,
 ): Promise<{ message: string; model: string }> {
   if (!input.files.length || !input.stagedDiff.trim()) throw failure(input.scope === 'selection' ? '请先勾选需要提交的文件。' : '请先暂存需要提交的改动。', 400);
   const requestedModelRef = input.modelRef;
   const codeBuddyReference = requestedModelRef ? parseModelRef(requestedModelRef) : null;
-  if (codeBuddyReference?.sourceId === 'codebuddy') return generateWithCodeBuddy(codeBuddy, codeBuddyReference.modelId, input, signal);
-  const connections = await service.loadRuntimeConnections();
-  const available = connections
-    .filter((connection) => connection.enabled && connection.apiKey)
-    .flatMap((connection) => connection.models.filter((model) => model.enabled).map((model) => ({ connection, model, ref: modelRef(connection.id, model.id) })));
-  // 未记住提交模型时退回第一个可用模型，不再依赖项目级白名单或默认模型配置。
-  const selected = requestedModelRef ? available.find((entry) => entry.ref === requestedModelRef) : available[0];
-  if (!selected) throw failure('所选模型不可用，请选择已启用且配置 API Key 的模型连接。', 409);
-  const { connection, model } = selected;
+  if (codeBuddyReference?.sourceId === 'codebuddy') return generateWithCodeBuddy(codeBuddy, requestedModelRef!, input, signal);
+  // 未保存提交模型时延续第一个真实 API 文本模型，不读取其他连接密钥；已有明确选择绝不回退。
+  const ref = requestedModelRef ?? (await service.listSelectableModels(undefined, 'text')).find((m) => m.available && m.enabled)?.id;
+  const selected = ref ? await resolveConfiguredDirectTextModel(service, ref) : undefined;
+  if (!selected) throw failure('所选模型不可用，请选择已启用且配置 API Key 的文本模型连接。', 409);
+  const { connection, model, apiKey } = selected;
   if (input.serviceTier) throw failure('所选模型不支持该加速档位，请使用标准速度。', 400);
   if (input.effort && !model.capability.reasoning.options.some((option) => option.id === input.effort)) throw failure('所选模型不支持此推理深度，请重新选择。', 400);
   const { system, prompt } = buildGitCommitPrompt(input);
@@ -65,7 +63,7 @@ export async function generateGitCommitMessage(
     const content = await generateConfiguredModelText({
       connection,
       model,
-      apiKey: connection.apiKey!,
+      apiKey,
       system,
       text: prompt,
       effort: input.effort,
@@ -92,23 +90,24 @@ function failure(message: string, statusCode: number): Error & { statusCode: num
 }
 
 /** CodeBuddy 订阅模型沿用官方 CLI 的无状态文本生成，不创建会话或工具调用。 */
-async function generateWithCodeBuddy(driver: Pick<AntigravityRuntimeDriver, 'generateCodeBuddyText'> | null | undefined, modelId: string, input: GitCommitMessageInput, signal?: AbortSignal): Promise<{ message: string; model: string }> {
-  if (!driver) throw failure('CodeBuddy 尚未接入，请先在设置中登录 CodeBuddy。', 409);
+async function generateWithCodeBuddy(codeBuddy: () => DirectCodeBuddy | null, ref: string, input: GitCommitMessageInput, signal?: AbortSignal): Promise<{ message: string; model: string }> {
   if (input.serviceTier) throw failure('所选模型不支持该加速档位，请使用标准速度。', 400);
   if (input.effort) throw failure('所选模型不支持此推理深度，请重新选择。', 400);
   const { system, prompt } = buildGitCommitPrompt(input);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 80_000);
   try {
-    const content = await driver.generateCodeBuddyText({
-      model: modelId,
+    const content = await generateCodeBuddyDirectText({
+      codeBuddy,
+      ref,
+      unavailable: () => failure('CodeBuddy 尚未接入或所选模型不可用。', 409),
       system,
       prepare: async () => ({ prompt, images: [] }),
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
     const message = typeof content === 'string' && content.length <= 10_000 ? normalizeGitCommitMessage(content) : '';
     if (!message) throw failure('模型未返回有效的提交说明，请重试。', 502);
-    return { message, model: `CodeBuddy · ${modelId}` };
+    return { message, model: `CodeBuddy · ${parseModelRef(ref)?.modelId ?? ''}` };
   } catch (error) {
     if (controller.signal.aborted) throw failure('AI 生成超时，请重试。', 504);
     if (error instanceof Error && 'statusCode' in error) throw error;

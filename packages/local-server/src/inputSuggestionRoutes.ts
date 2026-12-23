@@ -1,7 +1,8 @@
+import { resolveConfiguredDirectTextModel } from './directTextModels.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
 import { currentDatabasePerformanceTraceId, type InputSuggestionJobRepository, type ConversationSnapshotV2Repository } from '@astra/storage';
-import { generateConfiguredModelText, modelRef } from '@astra/ai-runtime';
+import { generateConfiguredModelText } from '@astra/ai-runtime';
 import {
   classifyAssistantMessage,
   normalizeInputSuggestionSettings,
@@ -120,25 +121,22 @@ async function generateSuggestionText(options: {
     return result.text;
   }
   /** 已配置 API 模型使用没有工具的文本生成通路。 */
-  const connections = await options.modelConnections.loadRuntimeConnections(options.selectedModelRef);
-  for (const connection of connections) {
-    if (!connection.enabled || !connection.apiKey) continue;
-    /** 完整目录身份同时绑定连接和模型。 */
-    const model = connection.models.find((entry) => entry.enabled && modelRef(connection.id, entry.id) === options.selectedModelRef);
-    if (!model) continue;
+  const resolved = await resolveConfiguredDirectTextModel(options.modelConnections, options.selectedModelRef);
+  if (resolved) {
+    const { connection, model, apiKey } = resolved;
+    options.signal.throwIfAborted();
     options.onDiagnostic({ event: 'provider_selected', protocol: model.protocolFamily, maxTokens: model.maxTokens });
     options.onGenerationStarted();
     return generateConfiguredModelText({
       connection,
       model,
-      apiKey: connection.apiKey,
+      apiKey,
       system,
       text: material,
       effort,
-      /** 推理与正文可能共用输出额度；沿用所选模型上限，不能用短建议长度压缩推理空间。 */
       maxTokens: model.maxTokens,
       maxRetries: 0,
-      timeoutMs: 60_000,
+      timeoutMs: 60000,
       signal: options.signal,
       onDiagnostic: (entry) => options.onDiagnostic({ ...entry }),
     });

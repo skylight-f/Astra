@@ -36,6 +36,7 @@ export function CopilotAccountSettings(props: {
   /** 错误只显示当前账号操作的失败原因。 */
   const [error, setError] = useState<string | null>(null);
   /** 卸载时取消尚未完成的授权轮询。 */
+  const loginGeneration = useRef(0);
   const pendingLoginRef = useRef<string | null>(null);
   pendingLoginRef.current = loginId && step?.kind !== 'completed' ? loginId : null;
 
@@ -68,42 +69,63 @@ export function CopilotAccountSettings(props: {
   useEffect(() => {
     if (!props.client || !loginId || step?.kind !== 'awaiting') return;
     let active = true;
-    const timer = window.setInterval(() => {
-      void props
-        .client!.loadCopilotLoginStep(loginId)
-        .then(({ step: next }) => {
-          if (!active) return;
+    const client = props.client;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const { step: next } = await client.loadCopilotLoginStep(loginId);
+        if (!active) return;
+        if (next.kind !== 'awaiting') {
           setStep(next);
-          if (next.kind === 'completed') {
-            setLoginId(null);
-            void props
-              .client!.refreshCopilotAccount()
-              .then((value) => {
-                if (!active) return;
-                setCatalog(value);
-                window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
-              })
-              .catch((cause: unknown) => {
-                if (active) setError(cause instanceof Error ? cause.message : String(cause));
-              });
-          } else if (next.kind === 'error') {
-            setError(next.message ?? (zh ? 'Copilot 登录失败。' : 'Copilot sign-in failed.'));
-            setLoginId(null);
-          }
-        })
-        .catch((cause: unknown) => {
-          if (active) setError(cause instanceof Error ? cause.message : String(cause));
-        });
-    }, 1200);
+          return;
+        }
+      } catch (cause) {
+        if (!active) return;
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+      timer = window.setTimeout(poll, 1200);
+    };
+    timer = window.setTimeout(poll, 1200);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [props.client, loginId, step?.kind, zh]);
+  }, [props.client, loginId, step?.kind]);
+
+  /** 轮询结束后独立读取账号，刷新完成前保留本次登录身份。 */
+  useEffect(() => {
+    if (!props.client || !loginId || !step) return;
+    if (step.kind === 'error') {
+      setError(step.message ?? (zh ? 'Copilot 登录失败。' : 'Copilot sign-in failed.'));
+      setLoginId(null);
+      return;
+    }
+    if (step.kind !== 'completed') return;
+    let active = true;
+    setError(null);
+    void props.client
+      .refreshCopilotAccount()
+      .then((value) => {
+        if (!active) return;
+        setCatalog(value);
+        if (!value.account?.authenticated) setError(zh ? 'GitHub 授权结束，但 Copilot 尚未登录。' : 'GitHub authorization ended without signing in to Copilot.');
+        window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (active) setLoginId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [props.client, loginId, step, zh]);
 
   /** 退出供应商页时释放未完成的设备码登录。 */
   useEffect(
     () => () => {
+      loginGeneration.current += 1;
       if (pendingLoginRef.current) void props.client?.cancelCopilotLogin(pendingLoginRef.current).catch(() => undefined);
     },
     [props.client],
@@ -114,12 +136,17 @@ export function CopilotAccountSettings(props: {
     if (!props.client) return;
     setBusy(true);
     setError(null);
+    const generation = loginGeneration.current;
     setCopiedCode(null);
+    setLoginInput('');
     try {
       const result = await props.client.startCopilotLogin();
+      if (generation !== loginGeneration.current) {
+        await props.client.cancelCopilotLogin(result.loginId).catch(() => undefined);
+        return;
+      }
       setLoginId(result.loginId);
       setStep(result.step);
-      if (result.step.kind === 'error') setError(result.step.message ?? (zh ? 'Copilot 登录失败。' : 'Copilot sign-in failed.'));
       await openVerificationPage(result.step);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -166,11 +193,6 @@ export function CopilotAccountSettings(props: {
     try {
       const result = await props.client.advanceCopilotLogin(loginId, step?.kind === 'input-required' ? loginInput : undefined);
       setStep(result.step);
-      if (result.step.kind === 'completed') {
-        setLoginId(null);
-        setCatalog(await props.client.refreshCopilotAccount());
-        window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
-      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -222,25 +244,33 @@ export function CopilotAccountSettings(props: {
   return (
     <section className="settings-product-section model-setup-account" data-provider="copilot" aria-label={zh ? 'GitHub Copilot 订阅' : 'GitHub Copilot subscription'}>
       <ModelProviderIdentity provider="copilot" name="GitHub Copilot" connected={catalog?.account?.authenticated} busy={accountLoading || Boolean(loginId)}>
-        {catalog?.account?.authenticated
-          ? zh
-            ? `已登录 · ${catalog.account.login ?? 'GitHub'}`
-            : `Signed in · ${catalog.account.login ?? 'GitHub'}`
-          : catalog
+        {loginId
+          ? step?.kind === 'completed'
             ? zh
-              ? '未登录'
-              : 'Not signed in'
-            : !props.client
+              ? '正在刷新账号…'
+              : 'Refreshing account…'
+            : zh
+              ? '正在登录…'
+              : 'Signing in…'
+          : catalog?.account?.authenticated
+            ? zh
+              ? `已登录 · ${catalog.account.login ?? 'GitHub'}`
+              : `Signed in · ${catalog.account.login ?? 'GitHub'}`
+            : catalog
               ? zh
-                ? '账号状态尚未检查'
-                : 'Account status not checked'
-              : accountLoading
+                ? '未登录'
+                : 'Not signed in'
+              : !props.client
                 ? zh
-                  ? '正在读取账号状态…'
-                  : 'Loading account status…'
-                : zh
-                  ? '暂时无法读取账号状态'
-                  : 'Account status is temporarily unavailable'}
+                  ? '账号状态尚未检查'
+                  : 'Account status not checked'
+                : accountLoading
+                  ? zh
+                    ? '正在读取账号状态…'
+                    : 'Loading account status…'
+                  : zh
+                    ? '暂时无法读取账号状态'
+                    : 'Account status is temporarily unavailable'}
       </ModelProviderIdentity>
       <div className="model-setup-actions">
         {catalog?.account?.authenticated ? (
@@ -257,7 +287,7 @@ export function CopilotAccountSettings(props: {
             {zh ? '选择模型' : 'Choose a model'}
           </Button>
         ) : null}
-        {loginId ? (
+        {loginId && step?.kind !== 'completed' ? (
           <Button variant="secondary" disabled={busy} onClick={() => cancelLogin()}>
             {zh ? '取消登录' : 'Cancel sign-in'}
           </Button>
@@ -278,9 +308,22 @@ export function CopilotAccountSettings(props: {
               {zh ? '打开 GitHub 授权页' : 'Open GitHub verification'}
             </Button>
           ) : null}
-          {step.kind === 'input-required' ? <input aria-label={step.prompt ?? (zh ? '登录信息' : 'Sign-in input')} value={loginInput} onChange={(event) => setLoginInput(event.target.value)} /> : null}
-          {step.kind !== 'awaiting' ? (
-            <Button variant="primary" onClick={() => advanceLogin()}>
+          {step.status === 'needs-plaintext-consent' ? (
+            <span>{zh ? 'Copilot 无法安全保存凭据。请取消登录，解锁系统钥匙串后重试。' : 'Copilot cannot store credentials securely. Cancel, unlock your keychain and retry.'}</span>
+          ) : step.accounts ? (
+            <select aria-label={zh ? '选择账号' : 'Choose account'} value={loginInput} onChange={(event) => setLoginInput(event.target.value)}>
+              <option value="">{zh ? '选择账号' : 'Choose account'}</option>
+              {step.accounts.map((account) => (
+                <option key={account.selectionId} value={account.selectionId}>
+                  {account.login} ({account.host})
+                </option>
+              ))}
+            </select>
+          ) : step.kind === 'input-required' ? (
+            <input aria-label={step.prompt ?? (zh ? '登录信息' : 'Sign-in input')} value={loginInput} onChange={(event) => setLoginInput(event.target.value)} />
+          ) : null}
+          {step.status === 'needs-plaintext-consent' ? null : step.kind !== 'awaiting' ? (
+            <Button variant="primary" disabled={Boolean(step.accounts && !loginInput)} onClick={() => advanceLogin()}>
               {zh ? '已完成授权' : 'Continue sign-in'}
             </Button>
           ) : (

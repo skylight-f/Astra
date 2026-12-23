@@ -27,6 +27,11 @@ function zentaoPickerDate(value: string) {
   return value ? dayjs(new Date(`${value}T00:00:00`)) : null;
 }
 
+/** 弹窗内的日期面板挂在可交互的遮罩内，避免被焦点隔离拉回而无法点选。 */
+function zentaoPickerPopupContainer(trigger: HTMLElement): HTMLElement {
+  return trigger.closest<HTMLElement>('.astra-modal-backdrop') ?? trigger.ownerDocument.body;
+}
+
 export interface ZentaoImportModalProps {
   controls?: PlanDialogControls;
   /** 由工作区统一分发已验证实例，失效后立即移除。 */
@@ -488,6 +493,7 @@ export function ZentaoTaskDestinationFields(props: {
             locale={props.zh ? zentaoDatePickerChinese : undefined}
             value={zentaoPickerDate(props.value.estStarted)}
             allowClear={false}
+            getPopupContainer={zentaoPickerPopupContainer}
             onChange={(date) => props.onChange({ ...props.value, estStarted: date?.format(zentaoDateFormat) ?? '' })}
             disabled={props.disabled}
           />
@@ -500,6 +506,7 @@ export function ZentaoTaskDestinationFields(props: {
             locale={props.zh ? zentaoDatePickerChinese : undefined}
             value={zentaoPickerDate(props.value.deadline)}
             allowClear={false}
+            getPopupContainer={zentaoPickerPopupContainer}
             onChange={(date) => props.onChange({ ...props.value, deadline: date?.format(zentaoDateFormat) ?? '' })}
             disabled={props.disabled}
           />

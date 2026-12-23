@@ -51,6 +51,7 @@ export interface CopilotLoginStep {
   userCode?: string;
   expiresIn?: number;
   prompt?: string;
+  accounts?: Array<{ selectionId: string; login: string; host: string }>;
   status?: string;
   message?: string;
 }
@@ -165,10 +166,12 @@ export class CopilotRuntimeManager {
   async beginLogin(): Promise<{ loginId: string; step: CopilotLoginStep }> {
     const started = await (await this.ensureLoginSession()).rpc.accounts.login.begin({ kind: 'githubDotCom', method: 'device-code' });
     const loginId = randomUUID();
-    this.logins.set(loginId, started.flowId);
     const step = this.projectLoginStep(started.step);
+    if (step.kind === 'error' || step.kind === 'completed') return { loginId, step };
+    this.logins.set(loginId, started.flowId);
     this.loginSteps.set(loginId, step);
-    return { loginId, step };
+    // 设备码签发后立即等待授权，页面只需读取进度。
+    return { loginId, step: step.kind === 'device-code' ? this.startLoginAdvance(loginId) : step };
   }
 
   /** 页面轮询只读本次授权状态，不重复提交 SDK 登录命令。 */
@@ -180,9 +183,10 @@ export class CopilotRuntimeManager {
   startLoginAdvance(loginId: string, input?: string): CopilotLoginStep {
     const step = this.loginSteps.get(loginId);
     if (!step || !this.logins.has(loginId)) throw new Error('Copilot 登录已结束或不存在。');
-    if (this.advancingLogins.has(loginId)) return { kind: 'awaiting' };
+    if (this.advancingLogins.has(loginId)) return step;
     this.advancingLogins.add(loginId);
-    this.loginSteps.set(loginId, { kind: 'awaiting' });
+    const waiting: CopilotLoginStep = step.kind === 'device-code' ? { ...step, kind: 'awaiting' } : { kind: 'awaiting' };
+    this.loginSteps.set(loginId, waiting);
     void this.advanceLogin(loginId, input)
       .catch((error: unknown) => {
         if (this.logins.has(loginId)) {
@@ -191,7 +195,7 @@ export class CopilotRuntimeManager {
         }
       })
       .finally(() => this.advancingLogins.delete(loginId));
-    return { kind: 'awaiting' };
+    return waiting;
   }
 
   /** 前进当前登录；一次 device-code advance 会等待用户完成授权，不能并发重放。 */
@@ -199,14 +203,16 @@ export class CopilotRuntimeManager {
     const flowId = this.logins.get(loginId);
     if (!flowId) throw new Error('Copilot 登录已结束或不存在。');
     const step = await (await this.ensureLoginSession()).rpc.accounts.login.advance({ flowId, ...(input === undefined ? {} : { input }) });
-    if (step.kind === 'completed' && (step.result.status === 'completed' || step.result.status === 'declined')) {
-      this.logins.delete(loginId);
-      await this.refreshAccount();
-      this.models = [];
-    }
-    if (step.kind === 'error') this.logins.delete(loginId);
     const projected = this.projectLoginStep(step);
-    if (this.logins.has(loginId) || projected.kind === 'completed') this.loginSteps.set(loginId, projected);
+    if (this.logins.get(loginId) !== flowId) return projected;
+    if (projected.kind === 'completed') {
+      this.models = [];
+      await this.refreshAccount();
+      if (this.logins.get(loginId) !== flowId) return projected;
+    }
+    // 先发布终态，避免错误或刷新异常导致页面一直等待。
+    this.loginSteps.set(loginId, projected);
+    if (projected.kind === 'completed' || projected.kind === 'error') this.logins.delete(loginId);
     return projected;
   }
 
@@ -293,6 +299,11 @@ export class CopilotRuntimeManager {
       case 'input-required':
         return { kind: step.kind, prompt: step.prompt };
       case 'completed':
+        if (step.result.status === 'needs-account-selection') {
+          return { kind: 'input-required', accounts: step.result.accounts?.map(({ selectionId, login, host }) => ({ selectionId, login, host })) ?? [] };
+        }
+        if (step.result.status === 'needs-plaintext-consent') return { kind: 'needs-interaction', status: step.result.status };
+        if (step.result.status === 'declined') return { kind: 'error', status: step.result.status };
         return { kind: step.kind, status: step.result.status };
       case 'error':
         return { kind: step.kind, message: step.message };

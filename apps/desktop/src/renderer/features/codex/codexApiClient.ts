@@ -70,6 +70,7 @@ export interface CopilotLoginStep {
   verificationUri?: string;
   userCode?: string;
   prompt?: string;
+  accounts?: Array<{ selectionId: string; login: string; host: string }>;
   status?: string;
   message?: string;
 }

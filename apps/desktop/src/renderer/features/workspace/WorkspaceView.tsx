@@ -142,6 +142,7 @@ const TerminalSettingsPane = lazy(() => import('../../settings/TerminalSettingsP
 /** BrowserSettingsPane 仅在对应页面打开时加载。 */
 const BrowserSettingsPane = lazy(() => import('../../settings/BrowserSettingsPane.js').then((module) => ({ default: module.BrowserSettingsPane })));
 /** GeneralSettingsPane 仅在对应页面打开时加载。 */
+const MenuBarUsageSettingsPane = lazy(() => import('../../settings/MenuBarUsageSettingsPane.js').then((module) => ({ default: module.MenuBarUsageSettingsPane })));
 const GeneralSettingsPane = lazy(() => import('../../settings/GeneralSettingsPane.js').then((module) => ({ default: module.GeneralSettingsPane })));
 /** NetworkSettingsPane 仅在对应页面打开时加载。 */
 const NetworkSettingsPane = lazy(() => import('../../settings/NetworkSettingsPane.js').then((module) => ({ default: module.NetworkSettingsPane })));
@@ -813,6 +814,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       group: settingsWorkspaceCopy.sectionGroups.personal,
       items: [
         ['general', settingsWorkspaceCopy.categories.general, SlidersHorizontalIcon],
+        ['menu-bar', settingsWorkspaceCopy.categories['menu-bar'], ChartBarIcon],
         ['memory', settingsWorkspaceCopy.categories.memory, BrainIcon],
         ['network', settingsWorkspaceCopy.categories.network, GlobeIcon],
       ],
@@ -1232,6 +1234,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             loadTaskSearchPage={props.nativeConversationClient?.tasks.loadTaskSummaries}
             searchConversationContent={props.nativeConversationClient?.conversations.searchConversationContent}
             loadConversationGroups={props.nativeConversationClient?.conversations.loadProjectConversationChoiceGroups}
+            knowledgeClient={props.commandClient?.knowledge}
             gitSnapshot={projectCodeGitSnapshot}
             open={searchOpen}
             language={appShellSettings.appLanguage}
@@ -1239,6 +1242,10 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             onOpenProject={(project) => openProjectSection(project, 'sessions')}
             onOpenTask={openSearchedTask}
             onOpenConversation={(conversation) => selectNativeConversation(conversation)}
+            onOpenKnowledgeMatch={(match, libraryName) => {
+              setKnowledgeSource({ libraryId: match.libraryId, documentId: match.documentId, revision: match.revision, passage: match.passage, title: match.title, libraryName, excerpt: match.excerpt });
+              handleMainNavigate('knowledge');
+            }}
             onOpenSourceMatch={openSourceMatch}
           />
         </Suspense>
@@ -2683,6 +2690,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   </aside>
                   <section key={settingsCategory} id={settingsPanelId} role="tabpanel" tabIndex={0} className="settings-detail-pane" aria-labelledby={`${settingsPanelId}-${settingsCategory}`}>
                     <div className="settings-content-column">
+                      {settingsCategory === 'menu-bar' ? <MenuBarUsageSettingsPane value={appShellSettings} client={props.nativeConversationClient ?? null} onChange={setAppShellSettings} /> : null}
                       {settingsCategory === 'general' ? <GeneralSettingsPane value={appShellSettings} client={props.nativeConversationClient?.settings ?? null} onChange={setAppShellSettings} /> : null}
                       {settingsCategory === 'projects' ? (
                         <Suspense fallback={null}>

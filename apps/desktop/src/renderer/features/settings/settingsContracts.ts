@@ -2,9 +2,10 @@ import type { AppAccentColor, CommandDefinition, ProjectCodeWorkspacePreference,
 import type { ProjectRecord } from '../projects/projectContracts.js';
 import type { RuntimeSettings } from '../runtime/runtimeContracts.js';
 import type { TaskEventRecord, TaskRecord, TaskTableColumnPreferences, TaskTableEnumSortOrders, TaskTemplateRecord } from '../tasks/taskContracts.js';
-import type { InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters } from '@astra/shared';
+import type { MenuBarUsagePreferences, InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters } from '@astra/shared';
 
 export interface AppShellSettings {
+  menuBarUsagePreferences?: MenuBarUsagePreferences;
   /** 操作任务的独立模型，空值保留主会话执行。 */
   automationModels?: import('@astra/shared').AutomationModelSettings;
   /** 完全退出并重开应用后使用的网络代理。 */
@@ -77,6 +78,7 @@ export type UpdateAppShellSettingsRequest = Partial<
     | 'autoUpdateChannel'
   >
 > & {
+  menuBarUsagePreferences?: Partial<MenuBarUsagePreferences>;
   /** 单个能力保存时保留另一个能力的服务端当前选择。 */
   automationModels?: Partial<import('@astra/shared').AutomationModelSettings>;
   /** 省略时保留当前代理，兼容其他设置的局部保存。 */

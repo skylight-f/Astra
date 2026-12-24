@@ -3,8 +3,15 @@ import { join } from 'node:path';
 import { applyRestoredMainWindowPlacement, createWindowStatePersistenceGate, type WindowPlacementResult } from './windowRestoration.js';
 import { createPersistedMainWindowState, readPersistedMainWindowState, resolveMainWindowState, writePersistedMainWindowState, type ResolvedMainWindowState } from './windowState.js';
 
+type PersistentWindowOptions = BrowserWindowConstructorOptions &
+  Rectangle & {
+    /** 非模态窗口也保留父窗口关系，始终位于父窗口及其页面层级之上。 */
+    keepAboveParent?: boolean;
+  };
+
 /** 所有可调整的工作窗口共用创建、恢复和保存流程，文件名仅区分各类窗口的偏好。 */
-export function createPersistentWindow(stateFileName: string, options: BrowserWindowConstructorOptions & Rectangle, initialState?: ResolvedMainWindowState): { window: BrowserWindow; reveal: (show?: () => void) => WindowPlacementResult } {
+export function createPersistentWindow(stateFileName: string, options: PersistentWindowOptions, initialState?: ResolvedMainWindowState): { window: BrowserWindow; reveal: (show?: () => void) => WindowPlacementResult } {
+  const { keepAboveParent = false, ...windowOptions } = options;
   /** 偏好与当前应用数据身份隔离，测试应用不会读写正式窗口记录。 */
   const filePath = join(app.getPath('userData'), stateFileName);
   /** 原屏幕不可用时使用调用入口所在的屏幕。 */
@@ -26,8 +33,8 @@ export function createPersistentWindow(stateFileName: string, options: BrowserWi
         });
   /** 原生窗口从创建时就使用恢复后的边界。 */
   const window = new BrowserWindow({
-    ...options,
-    parent: options.modal ? options.parent : undefined,
+    ...windowOptions,
+    parent: windowOptions.modal || keepAboveParent ? windowOptions.parent : undefined,
     movable: true,
     ...restored.bounds,
     minWidth: Math.min(options.minWidth ?? 0, restored.bounds.width),

@@ -4,7 +4,7 @@ import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
 import type { CodexOfficialRateWindow, UsageOverviewSnapshot, UsageProviderSummary } from '@astra/shared';
 import type { WorkBuddyAccountItem, WorkBuddyAccountSnapshot } from '@astra/ai-runtime';
-import { hasPositiveCodexCredits, formatCodexCredits } from '@astra/shared';
+import { hasPositiveCodexCredits, formatCodexCredits, normalizeMenuBarUsagePreferences, isMenuBarProviderVisible, resolveMenuBarTrayProvider, type MenuBarUsagePreferences } from '@astra/shared';
 import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { menuBarRateLimitWindows, renderClassicTray } from './menuBarClassicTray.js';
@@ -15,7 +15,7 @@ import './AstraMenuBarUsageWindow.css';
 
 type Language = AppShellSettings['appLanguage'];
 type Appearance = AppShellSettings['appearance'];
-type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'loadCodexAccountProfiles' | 'loadCodexProfileUsage' | 'subscribeEvents'>;
+type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'loadCodexAccountProfiles' | 'loadCodexProfileUsage' | 'subscribeEvents'> & Partial<Pick<DashboardClient, 'settings'>>;
 
 // 两端共用界面。原生浮窗由系统提供玻璃背景，隐藏时仍需绘制菜单栏额度。
 const parameters = new URLSearchParams(window.location.search);
@@ -138,8 +138,10 @@ const copy = {
   },
 } as const;
 
-export function MenuBarUsageWindow(props: { client: UsageClient; language: Language; appearance: Appearance }) {
+export function MenuBarUsageWindow(props: { client: UsageClient; language: Language; appearance: Appearance; preferences?: MenuBarUsagePreferences }) {
   const [surfaceSettings, setSurfaceSettings] = useState<{ language: Language; appearance: Appearance }>({ language: props.language, appearance: props.appearance });
+  const [preferences, setPreferences] = useState(() => normalizeMenuBarUsagePreferences(props.preferences));
+  const preferencesRevision = useRef(0);
   const text = copy[surfaceSettings.language];
   const [snapshot, setSnapshot] = useState<UsageOverviewSnapshot | null>(() => readStoredSnapshot());
   const [selection, setSelection] = useState(() => readStoredSelection());
@@ -163,6 +165,14 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const reportedWindowHeight = useRef(0);
 
   useEffect(() => window.astra?.onMenuBarUsageSettingsChanged?.(setSurfaceSettings), []);
+  useEffect(
+    () =>
+      window.astra?.onMenuBarUsagePreferencesChanged?.((next) => {
+        preferencesRevision.current++;
+        setPreferences(normalizeMenuBarUsagePreferences(next));
+      }),
+    [],
+  );
   useEffect(() => {
     document.title = surfaceSettings.language === 'zh-CN' ? `${applicationName} 用量` : `${applicationName} Usage`;
   }, [surfaceSettings.language]);
@@ -262,12 +272,19 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     );
     const refreshWhenShown = () => {
       if (!canRefresh()) return;
+      const revision = ++preferencesRevision.current;
+      void props.client.settings
+        ?.loadAppShellSettings()
+        .then((settings) => {
+          if (!disposed && revision === preferencesRevision.current) setPreferences(normalizeMenuBarUsagePreferences(settings.menuBarUsagePreferences));
+        })
+        .catch(() => undefined);
       dirty = true;
       refresh = 'if-stale';
       schedule();
     };
     refreshWhenShown();
-    const refreshTimer = nativePopover ? window.setInterval(refreshWhenShown, 60_000) : undefined;
+    const refreshTimer = nativePopover ? window.setInterval(refreshWhenShown, preferences.refreshSeconds * 1_000) : undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (document.querySelector('.menu-bar-usage-provider-select:open, .menu-bar-usage-workbuddy-switch-control select:open')) return;
@@ -286,7 +303,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       document.removeEventListener('visibilitychange', refreshWhenShown);
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [load, props.client]);
+  }, [load, props.client, preferences.refreshSeconds]);
 
   useEffect(() => {
     if (!snapshot || selection === 'all' || snapshot.providers.some((provider) => !provider.deleted && provider.providerId === selection)) return;
@@ -328,6 +345,15 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       setNavigationError(cause);
     }
   }
+  async function openDisplaySettings(): Promise<void> {
+    setNavigationError(null);
+    try {
+      const result = await window.astra?.openMenuBarUsageSettings?.('menu-bar');
+      if (!result?.opened) throw new Error(text.navigationFailed);
+    } catch (cause) {
+      setNavigationError(cause);
+    }
+  }
   async function openAccountSettings(): Promise<void> {
     setNavigationError(null);
     try {
@@ -339,13 +365,21 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   }
 
   /** 列表与标签共用后台返回的供应商顺序。 */
-  const providers = (snapshot?.providers ?? []).filter((provider) => !provider.deleted);
+  const availableProviders = (snapshot?.providers ?? []).filter((provider) => !provider.deleted);
+  const providers = availableProviders.filter((provider) => isMenuBarProviderVisible(preferences, provider.providerId) && (!isCodeBuddyProvider(provider) || isMenuBarProviderVisible(preferences, 'codebuddy')));
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
-  const trayProvider = selectedProvider ?? snapshot?.providers.find((provider) => provider.providerId === 'codex') ?? snapshot?.providers[0] ?? null;
+  const trayProvider = resolveMenuBarTrayProvider(preferences, providers, selection);
+  const codexVisible = isMenuBarProviderVisible(preferences, 'codex');
+  const workBuddyVisible = isMenuBarProviderVisible(preferences, 'codebuddy') && (!availableProviders.some(isCodeBuddyProvider) || providers.some(isCodeBuddyProvider));
   useEffect(() => {
     if (!nativePopover || !window.astra?.updateMenuBarUsageTray) return;
     let cancelled = false;
-    void renderClassicTray(trayProvider, !hasLoaded || Boolean(error), surfaceSettings.language)
+    void renderClassicTray(
+      trayProvider,
+      !hasLoaded || Boolean(error) || Boolean(snapshot && localDayKey(new Date(snapshot.updatedAt)) !== localDayKey(new Date())),
+      surfaceSettings.language,
+      trayProvider || !preferences.hiddenProviderIds.length ? preferences.trayMode : 'icon',
+    )
       .then((image) => {
         if (!cancelled) return window.astra?.updateMenuBarUsageTray(image);
       })
@@ -353,21 +387,21 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     return () => {
       cancelled = true;
     };
-  }, [trayProvider, hasLoaded, error, surfaceSettings.language]);
+  }, [trayProvider, hasLoaded, error, snapshot, surfaceSettings.language, preferences.trayMode, preferences.hiddenProviderIds.length]);
   // 顶部时间表示本次用量读取完成时间，供应源数据的新鲜度仍由卡片单独提示。
   const updatedAt = snapshot?.updatedAt;
   const snapshotStale = Boolean(error) || !hasLoaded || Boolean(snapshot && localDayKey(new Date(snapshot.updatedAt)) !== localDayKey(new Date()));
   const stale = Boolean(providers.some((provider) => provider.stale) || (snapshot && snapshotStale));
   const freshness = updatedAt ? formatUpdatedAt(updatedAt, surfaceSettings.language, stale ? text.stale : '') : loading ? text.loading : error ? text.failed : text.loading;
   // 只改变展示对象，账号数据只能来自对应账号自身的快照。
-  const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, viewedWorkBuddyAccountId);
+  const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, preferences.allowAccountSwitch ? viewedWorkBuddyAccountId : null);
   const codexProfiles = codexAccounts?.profiles.filter((entry) => !entry.removedAt) ?? [];
-  const codexProfile = codexProfiles.find((entry) => entry.id === viewedCodexAccount) ?? codexProfiles.find((entry) => entry.id === codexAccounts?.activeProfileId) ?? null;
+  const codexProfile = codexProfiles.find((entry) => preferences.allowAccountSwitch && entry.id === viewedCodexAccount) ?? codexProfiles.find((entry) => entry.id === codexAccounts?.activeProfileId) ?? null;
   const codexProfileId = codexProfile?.id;
   const codexScope = codexProfile?.accountScopeId;
   useEffect(() => {
     setCodexProfileUsage(null);
-    if (!codexProfileId || !codexScope) return;
+    if (!codexVisible || !preferences.showAccountDetails || !codexProfileId || !codexScope) return;
     let alive = true;
     void props.client.loadCodexProfileUsage(codexProfileId).then(
       (usage) => {
@@ -380,60 +414,63 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     return () => {
       alive = false;
     };
-  }, [props.client, codexProfileId, codexScope, codexAccounts]);
+  }, [props.client, codexProfileId, codexScope, codexAccounts, codexVisible, preferences.showAccountDetails]);
   const accountUsage = verifiedProfileUsage(codexProfile, codexProfileUsage);
-  const codexCard = codexProfile ? (
-    <section className="menu-bar-usage-workbuddy-list" aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号用量' : 'View Codex account usage'}>
-      <div className="menu-bar-usage-workbuddy-summary">
-        {codexProfiles.length > 1 ? (
-          <label className="menu-bar-usage-workbuddy-switch">
-            <span>{text.accountUsage}</span>
-            <span className="menu-bar-usage-workbuddy-switch-control">
-              <select aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号' : 'View Codex account'} value={codexProfile.id} onChange={(event) => setViewedCodexAccount(event.currentTarget.value)}>
-                {codexProfiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
-                    {profile.label}
-                  </option>
-                ))}
-              </select>
-              <CaretDownIcon aria-hidden="true" />
-            </span>
-          </label>
-        ) : (
-          <div className="menu-bar-usage-workbuddy-single">
-            <span>{text.accountUsage}</span>
-            <strong>{codexProfile.label}</strong>
-          </div>
-        )}
-        {accountUsage ? (
-          <CodexMenuBarAccountMetrics usage={accountUsage} language={surfaceSettings.language} />
-        ) : (
-          <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '暂无此账号已确认的官方用量' : 'No verified official account usage'}</small>
-        )}
-      </div>
-      <div className="menu-bar-usage-workbuddy-view-actions">
-        <small className="menu-bar-usage-workbuddy-note">{text.accountViewHint}</small>
-        <button type="button" className="menu-bar-usage-workbuddy-manage" onClick={() => void openAccountSettings()}>
-          {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
-        </button>
-      </div>
-    </section>
-  ) : codexProfileError ? (
-    <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '账号目录暂不可用' : 'Account directory unavailable'}</small>
-  ) : null;
-  const workBuddyCard = (
-    <WorkBuddyMenuBarCredits
-      snapshot={workBuddy}
-      account={viewedWorkBuddyAccount}
-      loading={workBuddyLoading}
-      error={workBuddyError}
-      checkingInId={workBuddyCheckingInId}
-      language={surfaceSettings.language}
-      onCheckIn={(accountId) => void checkInWorkBuddy(accountId)}
-      onSelect={setViewedWorkBuddyAccountId}
-      onManage={() => void openAccountSettings()}
-    />
-  );
+  const codexCard =
+    !codexVisible || !preferences.showAccountDetails ? null : codexProfile ? (
+      <section className="menu-bar-usage-workbuddy-list" aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号用量' : 'View Codex account usage'}>
+        <div className="menu-bar-usage-workbuddy-summary">
+          {preferences.allowAccountSwitch && codexProfiles.length > 1 ? (
+            <label className="menu-bar-usage-workbuddy-switch">
+              <span>{text.accountUsage}</span>
+              <span className="menu-bar-usage-workbuddy-switch-control">
+                <select aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号' : 'View Codex account'} value={codexProfile.id} onChange={(event) => setViewedCodexAccount(event.currentTarget.value)}>
+                  {codexProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.label}
+                    </option>
+                  ))}
+                </select>
+                <CaretDownIcon aria-hidden="true" />
+              </span>
+            </label>
+          ) : (
+            <div className="menu-bar-usage-workbuddy-single">
+              <span>{text.accountUsage}</span>
+              <strong>{codexProfile.label}</strong>
+            </div>
+          )}
+          {accountUsage ? (
+            <CodexMenuBarAccountMetrics usage={accountUsage} language={surfaceSettings.language} preferences={preferences} />
+          ) : (
+            <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '暂无此账号已确认的官方用量' : 'No verified official account usage'}</small>
+          )}
+        </div>
+        <div className="menu-bar-usage-workbuddy-view-actions">
+          <small className="menu-bar-usage-workbuddy-note">{text.accountViewHint}</small>
+          <button type="button" className="menu-bar-usage-workbuddy-manage" onClick={() => void openAccountSettings()}>
+            {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+    ) : codexProfileError ? (
+      <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '账号目录暂不可用' : 'Account directory unavailable'}</small>
+    ) : null;
+  const workBuddyCard =
+    !workBuddyVisible || !preferences.showAccountDetails ? null : (
+      <WorkBuddyMenuBarCredits
+        preferences={preferences}
+        snapshot={workBuddy}
+        account={viewedWorkBuddyAccount}
+        loading={workBuddyLoading}
+        error={workBuddyError}
+        checkingInId={workBuddyCheckingInId}
+        language={surfaceSettings.language}
+        onCheckIn={(accountId) => void checkInWorkBuddy(accountId)}
+        onSelect={setViewedWorkBuddyAccountId}
+        onManage={() => void openAccountSettings()}
+      />
+    );
 
   /** 浮窗按卡片和明细内容自适应高度，超出屏幕可用区域时由内容区滚动。 */
   useLayoutEffect(() => {
@@ -444,7 +481,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       if (frame !== undefined) return;
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        const height = measureMenuBarUsageHeight(root);
+        const measured = measureMenuBarUsageHeight(root);
+        const height = preferences.popupHeight === 'auto' ? measured : Math.min(measured, Number(preferences.popupHeight));
         if (!height || height === reportedWindowHeight.current) return;
         reportedWindowHeight.current = height;
         void window.astra?.setMenuBarUsageHeight(height).catch((cause: unknown) => {
@@ -484,7 +522,13 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
             <strong>{applicationName}</strong>
           </span>
           <div className="menu-bar-usage-provider-picker">
-            <select className="menu-bar-usage-provider-select" aria-label={text.providers} value={selectedProvider?.providerId ?? 'all'} disabled={providers.length === 0} onChange={(event) => select(event.currentTarget.value)}>
+            <select
+              className="menu-bar-usage-provider-select"
+              aria-label={text.providers}
+              value={(preferences.trayProvider === 'follow-popup' ? selectedProvider : preferences.trayProvider === 'auto' ? null : providers.find((provider) => provider.providerId === preferences.trayProvider))?.providerId ?? 'all'}
+              disabled={providers.length === 0 || preferences.trayProvider !== 'follow-popup'}
+              onChange={(event) => select(event.currentTarget.value)}
+            >
               <option value="all">{text.automaticProvider}</option>
               {providers.map((provider) => (
                 <option key={provider.providerId} value={provider.providerId}>
@@ -526,8 +570,10 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
               snapshotStale={snapshotStale}
               workBuddyPanel={workBuddyCard}
               codexPanel={codexCard}
-              hasCodexAccounts={Boolean(codexProfile)}
-              hasWorkBuddyAccounts={Boolean(workBuddy?.accounts.length)}
+              preferences={preferences}
+              hiddenSurfaces={availableProviders.length > providers.length || (Boolean(codexProfile) && !codexVisible) || (Boolean(workBuddy?.accounts.length) && !workBuddyVisible)}
+              hasCodexAccounts={codexVisible && Boolean(codexProfile)}
+              hasWorkBuddyAccounts={workBuddyVisible && Boolean(workBuddy?.accounts.length)}
               language={surfaceSettings.language}
               onOpen={(providerId) => void openUsage(providerId)}
             />
@@ -537,6 +583,9 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         </div>
 
         <footer className="menu-bar-usage-actions">
+          <button type="button" onClick={() => void openDisplaySettings()} aria-label={surfaceSettings.language === 'zh-CN' ? '状态栏设置' : 'Menu bar settings'}>
+            {surfaceSettings.language === 'zh-CN' ? '设置' : 'Settings'}
+          </button>
           <button type="button" onClick={() => void window.astra?.showMainWindowFromMenuBarUsage?.()}>
             {text.showAstra}
           </button>
@@ -565,6 +614,8 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
 /** 大卡片保留所有用量信息：供应商、套餐、官方额度、余额和本机今日用量。 */
 function AllProviders(props: {
   providers: UsageProviderSummary[];
+  preferences: MenuBarUsagePreferences;
+  hiddenSurfaces: boolean;
   snapshotUpdatedAt?: string;
   snapshotStale: boolean;
   workBuddyPanel: ReactNode;
@@ -578,8 +629,8 @@ function AllProviders(props: {
   if (props.providers.length === 0 && !props.hasWorkBuddyAccounts && !props.hasCodexAccounts) {
     return (
       <div className="menu-bar-usage-empty">
-        <strong>{text.noProviders}</strong>
-        <span>{text.noProvidersDetail}</span>
+        <strong>{props.hiddenSurfaces ? (props.language === 'zh-CN' ? '没有启用的供应商' : 'No visible providers') : text.noProviders}</strong>
+        <span>{props.hiddenSurfaces ? (props.language === 'zh-CN' ? '在状态栏设置中启用供应商。完整用量不受影响。' : 'Enable providers in Menu bar settings. Full usage is unchanged.') : text.noProvidersDetail}</span>
       </div>
     );
   }
@@ -592,8 +643,17 @@ function AllProviders(props: {
   const accountProviderId = props.providers.find((provider) => provider.providerId === 'codebuddy')?.providerId ?? props.providers.find(isCodeBuddyProvider)?.providerId;
   return (
     <section className="menu-bar-usage-provider-list" aria-label={text.allProviders}>
-      {props.providers.length >= 2 ? (
-        <AllProvidersSummary providers={props.providers} todayKey={todayKey} currentDay={currentDay} snapshotStale={snapshotStale} nowSeconds={nowSeconds} language={props.language} onOpen={() => props.onOpen()} />
+      {props.preferences.showSummary && props.providers.length >= 2 ? (
+        <AllProvidersSummary
+          providers={props.providers}
+          todayKey={todayKey}
+          currentDay={currentDay}
+          snapshotStale={snapshotStale}
+          nowSeconds={nowSeconds}
+          language={props.language}
+          preferences={props.preferences}
+          onOpen={() => props.onOpen()}
+        />
       ) : null}
       {props.providers.map((provider) => {
         const fullName = providerDisplayName(provider);
@@ -610,7 +670,7 @@ function AllProviders(props: {
         const hasWorkBuddyPanel = provider.providerId === accountProviderId;
         const hasCodexPanel = provider.providerId === 'codex' && props.hasCodexAccounts;
         const hasAccountPanel = hasWorkBuddyPanel || hasCodexPanel;
-        const balanceText = providerBalanceText(provider, props.language);
+        const balanceText = props.preferences.showBalance ? providerBalanceText(provider, props.language) : null;
         const liveWindows = quotaWindows.filter((window) => isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale));
         const hasStaleQuota = snapshotStale || provider.stale || liveWindows.length < quotaWindows.length;
         const partialStale = hasStaleQuota && liveWindows.length > 0;
@@ -638,11 +698,13 @@ function AllProviders(props: {
               ? null
               : text.localRecords;
         const quotaDescription = provider.officialState === 'signed_out' ? text.signedOut : provider.officialState === 'unavailable' ? text.quotaUnavailable : provider.officialState === 'available' ? text.quotaNoWindow : text.noQuota;
-        const sourceLabel = [source, providerDetail].filter(Boolean).join(' · ');
-        const sourceInQuotaColumn = quotaWindows.length === 0 && !balanceText;
+        const sourceLabel = props.preferences.showSource ? [source, providerDetail].filter(Boolean).join(' · ') : '';
+        const visibleWindows = props.preferences.showQuota ? quotaWindows : [];
+        const showMeasures = props.preferences.showTodayTokens || props.preferences.showQuota || Boolean(balanceText);
+        const sourceInQuotaColumn = props.preferences.showQuota && visibleWindows.length === 0 && !balanceText;
         return (
           <div className="menu-bar-usage-provider-group" key={provider.providerId} data-account-panel={hasAccountPanel}>
-            <button className="menu-bar-usage-provider-open" data-status={status.tone} data-has-quota={quotaWindows.length > 0} type="button" onClick={() => props.onOpen(provider.providerId)}>
+            <button className="menu-bar-usage-provider-open" data-status={status.tone} data-has-quota={visibleWindows.length > 0} type="button" onClick={() => props.onOpen(provider.providerId)}>
               <span className="menu-bar-usage-provider-heading">
                 <span className="menu-bar-usage-provider-title model-provider-labelled">
                   <ModelProviderBadge sourceId={provider.sourceId} sourceName={fullName} />
@@ -653,57 +715,65 @@ function AllProviders(props: {
                 </span>
                 <Chevron />
               </span>
-              <span className="menu-bar-usage-provider-measures">
-                <span className="menu-bar-usage-provider-metrics" aria-label={hasAccountPanel ? text.currentConnectionQuota : undefined}>
-                  {quotaWindows.length ? (
-                    quotaWindows.map((window, index) => {
-                      const percent = window.remainingPercent;
-                      const live = isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale);
-                      const label = windowRemainingLabel(window, provider, props.language);
-                      const compactLabel = windowRemainingLabel(window, provider, props.language, true);
-                      const reset = formatQuotaReset(window.resetsAt, props.language);
-                      return (
-                        <span className="menu-bar-usage-provider-metric" data-live={live} key={`${window.limitId ?? 'default'}-${window.kind}-${index}`}>
-                          <small>{compactLabel}</small>
-                          <strong>{formatPercent(percent / 100, props.language)}</strong>
-                          <span className="menu-bar-usage-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                            <i style={{ inlineSize: `${percent}%` }} />
-                          </span>
-                          {reset || !live ? (
-                            <small className="menu-bar-usage-provider-reset" aria-label={`${!live ? text.stale : ''} ${reset ? `${text.reset} ${reset}` : ''}`}>
-                              {[reset, !live ? (props.language === 'zh-CN' ? '旧' : 'Stale') : null].filter(Boolean).join(' · ')}
-                            </small>
-                          ) : null}
+              {showMeasures ? (
+                <span className="menu-bar-usage-provider-measures" data-hide-tokens={!props.preferences.showTodayTokens} data-hide-metrics={!props.preferences.showQuota && !balanceText}>
+                  {props.preferences.showQuota || balanceText ? (
+                    <span className="menu-bar-usage-provider-metrics" aria-label={hasAccountPanel ? text.currentConnectionQuota : undefined}>
+                      {visibleWindows.length ? (
+                        visibleWindows.map((window, index) => {
+                          const percent = window.remainingPercent;
+                          const live = isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale);
+                          const label = windowRemainingLabel(window, provider, props.language);
+                          const compactLabel = windowRemainingLabel(window, provider, props.language, true);
+                          const reset = props.preferences.showReset ? formatQuotaReset(window.resetsAt, props.language) : null;
+                          return (
+                            <span className="menu-bar-usage-provider-metric" data-live={live} key={`${window.limitId ?? 'default'}-${window.kind}-${index}`}>
+                              <small>{compactLabel}</small>
+                              <strong>{formatPercent(percent / 100, props.language)}</strong>
+                              <span className="menu-bar-usage-progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+                                <i style={{ inlineSize: `${percent}%` }} />
+                              </span>
+                              {reset || !live ? (
+                                <small className="menu-bar-usage-provider-reset" aria-label={`${!live ? text.stale : ''} ${reset ? `${text.reset} ${reset}` : ''}`}>
+                                  {[reset, !live ? (props.language === 'zh-CN' ? '旧' : 'Stale') : null].filter(Boolean).join(' · ')}
+                                </small>
+                              ) : null}
+                            </span>
+                          );
+                        })
+                      ) : balanceText ? (
+                        <span className="menu-bar-usage-provider-balance">
+                          <small>{balanceText.label}</small>
+                          <strong>{balanceText.value}</strong>
                         </span>
-                      );
-                    })
-                  ) : balanceText ? (
-                    <span className="menu-bar-usage-provider-balance">
-                      <small>{balanceText.label}</small>
-                      <strong>{balanceText.value}</strong>
+                      ) : (
+                        <span className="menu-bar-usage-provider-quota-empty">
+                          <span>{quotaDescription}</span>
+                          {sourceLabel ? <small className="menu-bar-usage-provider-source">{sourceLabel}</small> : null}
+                        </span>
+                      )}
                     </span>
-                  ) : (
-                    <span className="menu-bar-usage-provider-quota-empty">
-                      <span>{quotaDescription}</span>
-                      {sourceLabel ? <small className="menu-bar-usage-provider-source">{sourceLabel}</small> : null}
+                  ) : null}
+                  {props.preferences.showTodayTokens ? (
+                    <span className="menu-bar-usage-provider-totals">
+                      <span className="menu-bar-usage-provider-value">
+                        <small aria-label={`${text.todayShort}${hasAccountPanel ? text.providerTotal : ''}`}>{text.todayCompact}</small>
+                        <strong>{formatIncompleteTokens(today.value, today.complete, props.language)}</strong>
+                        {hasAccountPanel ? <small className="menu-bar-usage-provider-reset">{text.providerTotal}</small> : null}
+                      </span>
                     </span>
-                  )}
+                  ) : null}
                 </span>
-                <span className="menu-bar-usage-provider-totals">
-                  <span className="menu-bar-usage-provider-value">
-                    <small aria-label={`${text.todayShort}${hasAccountPanel ? text.providerTotal : ''}`}>{text.todayCompact}</small>
-                    <strong>{formatIncompleteTokens(today.value, today.complete, props.language)}</strong>
-                    {hasAccountPanel ? <small className="menu-bar-usage-provider-reset">{text.providerTotal}</small> : null}
-                  </span>
-                </span>
-              </span>
-              {sourceInQuotaColumn ? null : (
+              ) : null}
+              {sourceInQuotaColumn || (!sourceLabel && !(visibleWindows.length > 0 && balanceText)) ? null : (
                 <span className="menu-bar-usage-provider-source-line">
-                  <small className="menu-bar-usage-provider-source">
-                    {hasCodexPanel ? (props.language === 'zh-CN' ? '当前连接 · ' : 'Current connection · ') : ''}
-                    {sourceLabel}
-                  </small>
-                  {quotaWindows.length > 0 && balanceText ? (
+                  {sourceLabel ? (
+                    <small className="menu-bar-usage-provider-source">
+                      {hasCodexPanel ? (props.language === 'zh-CN' ? '当前连接 · ' : 'Current connection · ') : ''}
+                      {sourceLabel}
+                    </small>
+                  ) : null}
+                  {visibleWindows.length > 0 && balanceText ? (
                     <span className="menu-bar-usage-provider-balance menu-bar-usage-provider-balance-inline">
                       <small>{balanceText.label}</small>
                       <strong>{balanceText.value}</strong>
@@ -728,7 +798,7 @@ function AllProviders(props: {
       {!accountProviderId && props.hasWorkBuddyAccounts ? (
         <div className="menu-bar-usage-provider-group" data-account-panel="true">
           <button className="menu-bar-usage-account-usage-link" type="button" onClick={() => props.onOpen('codebuddy')}>
-            {text.workBuddyCredits} <Chevron />
+            {props.preferences.showBalance && props.preferences.showAccountDetails ? text.workBuddyCredits : 'WorkBuddy'} <Chevron />
           </button>
           {props.workBuddyPanel}
         </div>
@@ -738,7 +808,7 @@ function AllProviders(props: {
 }
 
 /** 后端按互斥供应商本机账本分组；这里只合计当前展示的供应商，不混入官方余额或账号历史。 */
-function AllProvidersSummary(props: { providers: UsageProviderSummary[]; todayKey: string; currentDay: boolean; snapshotStale: boolean; nowSeconds: number; language: Language; onOpen: () => void }) {
+function AllProvidersSummary(props: { providers: UsageProviderSummary[]; todayKey: string; currentDay: boolean; snapshotStale: boolean; nowSeconds: number; language: Language; preferences: MenuBarUsagePreferences; onOpen: () => void }) {
   const text = copy[props.language];
   const totals = props.providers.map((provider) => readProviderToday(provider, props.todayKey, props.currentDay));
   const known = totals.flatMap((total) => (total.value === null ? [] : [total.value]));
@@ -757,12 +827,14 @@ function AllProvidersSummary(props: { providers: UsageProviderSummary[]; todayKe
       </span>
       <span className="menu-bar-usage-all-label">
         <strong>{text.allSummary}</strong>
-        <small>{coverage}</small>
+        {props.preferences.showQuota ? <small>{coverage}</small> : null}
       </span>
-      <span className="menu-bar-usage-provider-value">
-        <small>{text.todayTotal}</small>
-        <strong>{known.length ? formatIncompleteTokens(sum, complete, props.language) : '—'}</strong>
-      </span>
+      {props.preferences.showTodayTokens ? (
+        <span className="menu-bar-usage-provider-value">
+          <small>{text.todayTotal}</small>
+          <strong>{known.length ? formatIncompleteTokens(sum, complete, props.language) : '—'}</strong>
+        </span>
+      ) : null}
       <Chevron />
     </button>
   );
@@ -775,30 +847,34 @@ function findViewedWorkBuddyAccount(snapshot: WorkBuddyAccountSnapshot | null, s
 }
 
 /** 单独展示所选登录档已确认的官方快照，不替换供应商总账或托盘的当前连接。 */
-function CodexMenuBarAccountMetrics({ usage, language }: { usage: CodexProfileUsage; language: Language }) {
+function CodexMenuBarAccountMetrics({ usage, language, preferences }: { usage: CodexProfileUsage; language: Language; preferences: MenuBarUsagePreferences }) {
   const zh = language === 'zh-CN';
   const { windows, credits, todayTokens } = profileUsageMetrics(usage);
   return (
     <div className="menu-bar-usage-codex-metrics">
       <div>
-        {windows.map((window, index) => (
-          <span key={index}>
-            {windows.some((other) => other.limitId !== window.limitId) ? (window.limitName ?? window.limitId) + ' · ' : ''}
-            {window.windowDurationMins === 300 ? '5h' : window.windowDurationMins === 10080 ? '7d' : window.windowDurationMins ? `${window.windowDurationMins}m` : zh ? '配额' : 'Limit'}{' '}
-            <strong>{formatPercent(window.remainingPercent / 100, language)}</strong>
-            {window.resetsAt && window.resetsAt <= Date.now() / 1000 ? (zh ? ' 旧' : ' stale') : ''}
-          </span>
-        ))}
-        {credits?.unlimited === true ? (
-          <span>{zh ? '点数不限' : 'Unlimited credits'}</span>
-        ) : credits?.balance != null ? (
+        {preferences.showQuota &&
+          windows.map((window, index) => (
+            <span key={index}>
+              {windows.some((other) => other.limitId !== window.limitId) ? (window.limitName ?? window.limitId) + ' · ' : ''}
+              {window.windowDurationMins === 300 ? '5h' : window.windowDurationMins === 10080 ? '7d' : window.windowDurationMins ? `${window.windowDurationMins}m` : zh ? '配额' : 'Limit'}{' '}
+              <strong>{formatPercent(window.remainingPercent / 100, language)}</strong>
+              {window.resetsAt && window.resetsAt <= Date.now() / 1000 ? (zh ? ' 旧' : ' stale') : ''}
+            </span>
+          ))}
+        {preferences.showBalance &&
+          (credits?.unlimited === true ? (
+            <span>{zh ? '点数不限' : 'Unlimited credits'}</span>
+          ) : credits?.balance != null ? (
+            <span>
+              {zh ? '点数' : 'Credits'} <strong>{credits.balance}</strong>
+            </span>
+          ) : null)}
+        {preferences.showTodayTokens ? (
           <span>
-            {zh ? '点数' : 'Credits'} <strong>{credits.balance}</strong>
+            {zh ? '官方今日' : 'Official today'} <strong>{todayTokens === null ? '—' : formatTokens(todayTokens, language)}</strong>
           </span>
         ) : null}
-        <span>
-          {zh ? '官方今日' : 'Official today'} <strong>{todayTokens === null ? '—' : formatTokens(todayTokens, language)}</strong>
-        </span>
       </div>
       <small>
         {zh ? '官方快照' : 'Official snapshot'} · {formatUpdatedAt(usage.updatedAt, language, Date.now() - Date.parse(usage.updatedAt) > 10 * 60_000 ? copy[language].stale : '')}
@@ -809,6 +885,7 @@ function CodexMenuBarAccountMetrics({ usage, language }: { usage: CodexProfileUs
 
 /** 账号选择仅决定展示哪份积分/签到快照；签到是独立的显式按钮动作。 */
 function WorkBuddyMenuBarCredits(props: {
+  preferences: MenuBarUsagePreferences;
   snapshot: WorkBuddyAccountSnapshot | null;
   account: WorkBuddyAccountItem | null;
   loading: boolean;
@@ -836,7 +913,7 @@ function WorkBuddyMenuBarCredits(props: {
       {account ? (
         <>
           <div className="menu-bar-usage-workbuddy-summary">
-            {accounts.length > 1 ? (
+            {props.preferences.allowAccountSwitch && accounts.length > 1 ? (
               <label className="menu-bar-usage-workbuddy-switch">
                 <span>{text.accountUsage}</span>
                 <span className="menu-bar-usage-workbuddy-switch-control">
@@ -856,21 +933,23 @@ function WorkBuddyMenuBarCredits(props: {
                 <strong aria-label={accountLabel(account)}>{accountLabel(account)}</strong>
               </div>
             )}
-            {ready?.credits && Number.isFinite(ready.credits.total) ? (
-              <div className="menu-bar-usage-workbuddy-credit">
-                <span>
-                  {text.availableCredits} <strong>{formatCreditValue(ready.credits.total, language)}</strong>
-                </span>
-                {ready.credits.planName ? <small>{ready.credits.planName}</small> : null}
-                {remainingPercent !== null ? (
-                  <span className="menu-bar-usage-progress" role="progressbar" aria-label={`${ready.name} ${text.availableCredits}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(remainingPercent)}>
-                    <i style={{ inlineSize: `${remainingPercent}%` }} />
+            {props.preferences.showBalance ? (
+              ready?.credits && Number.isFinite(ready.credits.total) ? (
+                <div className="menu-bar-usage-workbuddy-credit">
+                  <span>
+                    {text.availableCredits} <strong>{formatCreditValue(ready.credits.total, language)}</strong>
                   </span>
-                ) : null}
-              </div>
-            ) : (
-              <small className="menu-bar-usage-workbuddy-note">{account.message ?? (account.status === 'signed_out' ? text.signedOut : text.workBuddyUnavailable)}</small>
-            )}
+                  {ready.credits.planName ? <small>{ready.credits.planName}</small> : null}
+                  {remainingPercent !== null ? (
+                    <span className="menu-bar-usage-progress" role="progressbar" aria-label={`${ready.name} ${text.availableCredits}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(remainingPercent)}>
+                      <i style={{ inlineSize: `${remainingPercent}%` }} />
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <small className="menu-bar-usage-workbuddy-note">{account.message ?? (account.status === 'signed_out' ? text.signedOut : text.workBuddyUnavailable)}</small>
+              )
+            ) : null}
           </div>
           {checkIn ? (
             <div className="menu-bar-usage-workbuddy-checkin">
@@ -880,7 +959,7 @@ function WorkBuddyMenuBarCredits(props: {
                 {checkIn.streakDays > 0 ? (zh ? ` · 连续 ${checkIn.streakDays} 天` : ` · ${checkIn.streakDays} days`) : ''}
                 {zh ? ` · 自动签到${checkIn.active ? (props.snapshot?.autoCheckin ? '已开启' : '未开启') : '不可用'}` : ` · Auto check-in ${props.snapshot?.autoCheckin && checkIn.active ? 'on' : 'off'}`}
               </small>
-              {!checkIn.todayCheckedIn && checkIn.active ? (
+              {props.preferences.showCheckIn && !checkIn.todayCheckedIn && checkIn.active ? (
                 <button type="button" className="menu-bar-usage-workbuddy-action" disabled={props.checkingInId !== null} aria-busy={props.checkingInId === account.id || undefined} onClick={() => props.onCheckIn(account.id)}>
                   {props.checkingInId === account.id ? text.checkingIn : `${text.checkIn}${checkIn.dailyCredit > 0 ? ` +${formatCreditValue(checkIn.dailyCredit, language)}` : ''}`}
                 </button>

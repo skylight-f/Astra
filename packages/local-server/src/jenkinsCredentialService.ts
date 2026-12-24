@@ -3,6 +3,8 @@ import {
   jenkinsSecretAccount,
   parseJenkinsInstanceBaseUrl,
   userFacingErrorCause,
+  type JenkinsImportableJob,
+  type JenkinsImportableView,
   type JenkinsInstanceRecord,
   type JenkinsInstanceVerifyResult,
   type JenkinsJobParameterDefinition,
@@ -17,6 +19,8 @@ export const jenkinsInstancesSettingKey = 'jenkins.instances';
 const jenkinsAccountMaxLength = 200;
 const jenkinsTokenMaxLength = 4_096;
 const jenkinsVerifyTimeoutMs = 12_000;
+const JenkinsImportMaxFolderDepth = 4;
+const JenkinsImportMaxJobs = 300;
 
 export interface JenkinsCommandConnection {
   instanceId: string;
@@ -40,6 +44,8 @@ export interface JenkinsCredentialService {
   resolveCommandConnection(selector?: string): Promise<JenkinsCommandConnection>;
   /** 根据 Jenkins 页面链接读取 Job 的构建参数定义与可选值；凭据只在服务端使用。 */
   inspectJobParameters(jobUrl: string): Promise<JenkinsJobParameterSchema>;
+  /** 读取 Jenkins View 或目录下的流水线列表，包含嵌套文件夹；凭据只在服务端使用。 */
+  listImportableViews(viewUrl: string): Promise<JenkinsImportableView>;
 }
 
 /** Jenkins 实例元数据进 SQLite settings，API Token 只进 SecretStore。 */
@@ -300,8 +306,142 @@ export function createJenkinsCredentialService(options: { settings: SettingRepos
         clearTimeout(timer);
       }
     },
+    async listImportableViews(rawViewUrl) {
+      const parsed = parseJenkinsViewUrl(rawViewUrl);
+      const record = readStored()
+        .filter((candidate) => {
+          try {
+            const base = new URL(candidate.baseUrl);
+            if (base.origin !== parsed.url.origin) return false;
+            const basePath = base.pathname.replace(/\/+$/u, '');
+            return basePath === '' || parsed.url.pathname === basePath || parsed.url.pathname.startsWith(`${basePath}/`);
+          } catch {
+            return false;
+          }
+        })
+        .sort((left, right) => right.baseUrl.length - left.baseUrl.length)[0];
+      if (!record) throw serviceError('ASTRA_JENKINS_INSTANCE_NOT_FOUND', '未找到与该链接匹配的已保存 Jenkins 实例，请先在 设置 → 第三方接入 中保存该地址的实例。', 404);
+      const token = (await options.secretStore.getSecret(jenkinsSecretAccount(record.id))) ?? '';
+      if (record.account && !token) throw serviceError('ASTRA_JENKINS_CREDENTIALS_MISSING', `Jenkins 实例 ${record.baseUrl} 尚未保存 API Token，请先在 设置 → 第三方接入 中配置。`, 400);
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (record.account && token) headers.Authorization = `Basic ${Buffer.from(`${record.account}:${token}`, 'utf8').toString('base64')}`;
+      const viewPath = parsed.names.map((name) => `view/${encodeURIComponent(name)}`).join('/');
+      const viewUrl = `${record.baseUrl}/${viewPath}/`;
+      const tree = 'name,jobs[name,url,_class,buildable]';
+      const requestJson = async (url: string): Promise<Record<string, unknown>> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), jenkinsVerifyTimeoutMs);
+        try {
+          const response = await fetcher(url, { headers, signal: controller.signal });
+          if (response.status === 401 || response.status === 403) throw serviceError('ASTRA_JENKINS_AUTH_FAILED', 'Jenkins 拒绝了访问，请检查该实例的用户名、API Token 和视图读取权限。', 403);
+          if (response.status === 404) throw serviceError('ASTRA_JENKINS_VIEW_NOT_FOUND', `Jenkins 中未找到 View「${parsed.names.join('/')}」，请检查链接是否正确。`, 404);
+          if (!response.ok) throw serviceError('ASTRA_JENKINS_VIEW_JOBS_FAILED', `读取 Jenkins 流水线列表失败，HTTP ${response.status}。`, 502);
+          const payload = (await response.json().catch(() => null)) as unknown;
+          if (!isRecord(payload)) throw serviceError('ASTRA_JENKINS_VIEW_JOBS_FAILED', 'Jenkins 返回了无法解析的视图信息。', 502);
+          return payload;
+        } catch (error) {
+          if (isRecord(error) && typeof error.statusCode === 'number') throw error;
+          if (error instanceof Error && error.name === 'AbortError') throw serviceError('ASTRA_JENKINS_TIMEOUT', '读取 Jenkins 流水线列表超时，请检查地址与网络。', 504);
+          throw serviceError('ASTRA_JENKINS_NETWORK_FAILED', '无法连接 Jenkins 实例，请检查地址与网络。', 502);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      try {
+        const payload = await requestJson(`${viewUrl}api/json?tree=${encodeURIComponent(tree)}`);
+        const viewName = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : parsed.names[parsed.names.length - 1]!;
+        const seen = new Set<string>();
+        const collect = async (items: unknown[], depth: number): Promise<JenkinsImportableJob[]> => {
+          const collected: JenkinsImportableJob[] = [];
+          for (const item of items) {
+            if (!isRecord(item) || collected.length >= JenkinsImportMaxJobs) continue;
+            const name = typeof item.name === 'string' ? item.name.trim() : '';
+            const jobUrl = typeof item.url === 'string' ? item.url.trim() : '';
+            if (!name || !jobUrl) continue;
+            const jobClass = typeof item._class === 'string' ? item._class : '';
+            if (depth < JenkinsImportMaxFolderDepth && /(?:folder|multibranch)/iu.test(jobClass)) {
+              if (seen.has(jobUrl)) continue;
+              seen.add(jobUrl);
+              const folder = await requestJson(`${jobUrl.replace(/\/+$/u, '')}/api/json?tree=${encodeURIComponent(tree)}`);
+              collected.push(...(await collect(Array.isArray(folder.jobs) ? folder.jobs : [], depth + 1)));
+              continue;
+            }
+            const jobPath = jenkinsJobPathFromUrl(jobUrl) ?? name;
+            if (seen.has(`job:${jobPath}`)) continue;
+            seen.add(`job:${jobPath}`);
+            collected.push({ name, jobPath, url: jobUrl, jobClass, buildable: item.buildable !== false });
+          }
+          return collected;
+        };
+        const jobs = await collect(Array.isArray(payload.jobs) ? payload.jobs : [], 0);
+        return { instanceId: record.id, baseUrl: record.baseUrl, viewName, viewUrl, jobs } satisfies JenkinsImportableView;
+      } catch (error) {
+        if (isRecord(error) && typeof error.statusCode === 'number') throw error;
+        if (error instanceof Error && error.name === 'AbortError') throw serviceError('ASTRA_JENKINS_TIMEOUT', '读取 Jenkins 流水线列表超时，请检查地址与网络。', 504);
+        throw serviceError('ASTRA_JENKINS_NETWORK_FAILED', '无法连接 Jenkins 实例，请检查地址与网络。', 502);
+      }
+    },
     verify,
   };
+}
+
+function parseJenkinsViewUrl(rawViewUrl: string): { url: URL; names: string[] } {
+  const trimmed = typeof rawViewUrl === 'string' ? rawViewUrl.trim() : '';
+  if (!trimmed) throw serviceError('ASTRA_JENKINS_VIEW_URL_REQUIRED', '请粘贴 Jenkins View 链接。', 400);
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw serviceError('ASTRA_JENKINS_VIEW_URL_INVALID', 'Jenkins 链接格式无效。', 400);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw serviceError('ASTRA_JENKINS_VIEW_URL_INVALID', 'Jenkins 链接只支持 http 或 https 地址。', 400);
+  if (url.username || url.password) throw serviceError('ASTRA_JENKINS_VIEW_URL_INVALID', 'Jenkins 链接不能包含账号或密码，请使用已保存的 Jenkins 实例凭据。', 400);
+  const segments = url.pathname
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+  const names: string[] = [];
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index] === 'view' && segments[index + 1]) {
+      names.push(segments[index + 1]!);
+      index += 1;
+    }
+  }
+  if (names.length === 0) throw serviceError('ASTRA_JENKINS_VIEW_URL_INVALID', '无法从链接中识别 Jenkins View 路径，请粘贴 View 页面地址。', 400);
+  return { url, names };
+}
+
+function jenkinsJobPathFromUrl(rawUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const segments = url.pathname
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+  const names: string[] = [];
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index] === 'job' && segments[index + 1]) {
+      names.push(segments[index + 1]!);
+      index += 1;
+    }
+  }
+  return names.length > 0 ? names.join('/') : null;
 }
 
 function parseJenkinsJobUrl(rawJobUrl: string): { url: URL; names: string[] } {

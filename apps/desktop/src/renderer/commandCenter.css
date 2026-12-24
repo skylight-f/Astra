@@ -996,6 +996,79 @@
   gap: 12px;
 }
 
+.macos-ai-app .astra-form-dialog.jenkins-import-dialog {
+  block-size: auto;
+  inline-size: min(680px, calc(100vw - 48px));
+  max-block-size: var(--astra-dialog-block-size);
+}
+
+.jenkins-import-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.jenkins-import-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.jenkins-import-summary small {
+  color: var(--astra-control-muted-text);
+  font-size: var(--astra-text-small);
+}
+
+.jenkins-import-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 0;
+}
+
+.jenkins-import-job {
+  align-items: center;
+  background: var(--astra-control-bg);
+  border: 1px solid var(--astra-control-border);
+  border-radius: 8px;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 8px 10px;
+}
+
+.jenkins-import-job > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.jenkins-import-job strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.jenkins-import-job small {
+  color: var(--astra-control-muted-text);
+  font-size: var(--astra-text-micro);
+  white-space: nowrap;
+}
+
+.jenkins-import-job[data-state='unavailable'] {
+  opacity: 0.6;
+}
+
+.jenkins-import-notice {
+  color: var(--astra-control-muted-text);
+  margin: 0;
+}
+
 .macos-ai-app .astra-form-dialog.command-history-dialog .astra-form-fields {
   display: flex;
   flex-direction: column;

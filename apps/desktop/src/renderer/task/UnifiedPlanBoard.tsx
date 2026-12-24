@@ -12,7 +12,7 @@ import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
 import { TrashIcon } from '@phosphor-icons/react/dist/csr/Trash';
 import { AstraSelect } from '../AstraSelect.js';
 import { PlanDayLabel } from './PlanDayLabel.js';
-import { formatPlanRange, planDays, type planPeriod, type PlanDay } from './taskPlanModel.js';
+import { planDays, type planPeriod, type PlanDay } from './taskPlanModel.js';
 import { TaskPlanTypeTag, type PlanTimelineItem, type PlanTimelineRow } from './TaskPlanTimeline.js';
 import {
   comparePlanValues,
@@ -41,6 +41,8 @@ import {
 } from './UnifiedPlanCell.js';
 export type { UnifiedPlanCellDescription, UnifiedPlanCellDraft, UnifiedPlanCellEdit, UnifiedPlanCellCommitResult } from './UnifiedPlanCell.js';
 import { dayWidthFor, usePlanTimelineWindow } from './usePlanTimelineWindow.js';
+import { PlanGanttTrack } from './PlanGanttTrack.js';
+import { sameGanttSnapshot, type PlanGanttSnapshot, type PlanGanttMutation, type PlanGanttResult, type PlanGanttUndo } from './planGanttRange.js';
 import './unifiedPlanBoard.css';
 
 export interface UnifiedPlanItem extends PlanTimelineItem {
@@ -113,6 +115,8 @@ interface Props {
   onOpenLink?(url: string): void;
   describeCell?(item: UnifiedPlanItem, column: UnifiedPlanColumn): UnifiedPlanCellDescription | undefined;
   commitCell?(edit: UnifiedPlanCellEdit): Promise<UnifiedPlanCellCommitResult>;
+  describeGantt?(item: UnifiedPlanItem): PlanGanttSnapshot | null;
+  commitGantt?(edit: PlanGanttMutation): Promise<PlanGanttResult>;
   /** 父级可在同窗切换工作面时保留草稿，不会自动保存业务值。 */
   draftState?: UnifiedPlanCellDraft | null;
   onDraftChange?: Dispatch<SetStateAction<UnifiedPlanCellDraft | null>>;
@@ -525,6 +529,8 @@ export function UnifiedPlanBoard({
   onOpenLink,
   describeCell,
   commitCell,
+  describeGantt,
+  commitGantt,
   draftState,
   onDraftChange,
   staffing,
@@ -568,6 +574,44 @@ export function UnifiedPlanBoard({
   const controlledDraft = draftState !== undefined && Boolean(onDraftChange);
   const draft = controlledDraft ? draftState : localDraft;
   const setDraft = controlledDraft ? onDraftChange! : setLocalDraft;
+  const [ganttUndo, setGanttUndo] = useState<PlanGanttUndo | null>(null);
+  const [ganttPendingRow, setGanttPendingRow] = useState<string | null>(null);
+  const [ganttError, setGanttError] = useState('');
+  const ganttPending = useRef(false);
+  const latestGantt = useRef({ rows, describeGantt, commitGantt, draft, workbenchDraftBlocked, staffing, ganttUndo });
+  latestGantt.current = { rows, describeGantt, commitGantt, draft, workbenchDraftBlocked, staffing, ganttUndo };
+  const ganttStale = () => ({ ok: false as const, message: zh ? '排期或来源已变化。请核对后重试。' : 'Dates or source changed. Review before retrying.' });
+  async function changeGantt(input: PlanGanttMutation, undo = false): Promise<PlanGanttResult> {
+    const current = latestGantt.current;
+    const row = current.rows.find(({ item }) => item.id === input.rowId)?.item;
+    const snapshot = row && current.describeGantt?.(row);
+    if (ganttPending.current || current.draft || current.workbenchDraftBlocked || current.staffing || !row || row.busy || !snapshot || !sameGanttSnapshot(snapshot, input.expected) || !current.commitGantt) {
+      return ganttStale();
+    }
+    ganttPending.current = true;
+    setGanttPendingRow(input.rowId);
+    setGanttError('');
+    try {
+      const result = await current.commitGantt(input);
+      if (result.ok) {
+        setGanttUndo(undo ? null : { rowId: input.rowId, before: input.expected, after: result.after });
+        setContextNotice(undo ? (zh ? '已撤销排期调整' : 'Schedule edit undone') : zh ? '计划日期已保存' : 'Planned dates saved');
+      }
+      return result;
+    } catch {
+      return { ok: false, message: zh ? '计划日期未保存，请核对后重试。' : 'Planned dates were not saved. Review before retrying.' };
+    } finally {
+      ganttPending.current = false;
+      setGanttPendingRow(null);
+    }
+  }
+  async function undoGantt() {
+    const action = latestGantt.current.ganttUndo;
+    if (!action) return false;
+    const result = await changeGantt({ rowId: action.rowId, expected: action.after, range: action.before.range, inherit: action.before.storage === 'inherited' }, true);
+    if (!result.ok) setGanttError(result.message);
+    return result.ok;
+  }
   const latestDeleteRows = useRef({ rows, draft, workbenchDraftBlocked });
   latestDeleteRows.current = { rows, draft, workbenchDraftBlocked };
   const committing = useRef(false);
@@ -1307,6 +1351,16 @@ export function UnifiedPlanBoard({
           {failed ? (zh ? ' · 来源读取失败' : ' · Source unavailable') : ''}
           {contextNotice ? ' · ' + contextNotice : ''}
         </span>
+        {!staffing && ganttUndo ? (
+          <Button size="compact" className="unified-plan-gantt-undo" disabled={Boolean(draft) || Boolean(workbenchDraftBlocked) || ganttPendingRow !== null} onClick={() => void undoGantt()}>
+            {zh ? '撤销排期' : 'Undo schedule'}
+          </Button>
+        ) : null}
+        {!staffing && ganttError ? (
+          <small className="unified-plan-gantt-undo-error" role="alert">
+            {ganttError}
+          </small>
+        ) : null}
         <Button size="compact" onClick={() => setShowFilters(true)} aria-label={zh ? '字段筛选' : 'Field filters'}>
           <FunnelSimpleIcon size={15} aria-hidden="true" />
           {zh ? '字段筛选' : 'Field filters'}
@@ -1579,16 +1633,6 @@ export function UnifiedPlanBoard({
               );
             })
           : visibleRows.map(({ item, nested, expandable, collapsed }) => {
-              const first = item.schedule ? taskScheduleDay(item.schedule.startDate) : null;
-              const last = item.schedule ? taskScheduleDay(item.schedule.endDate) : null;
-              const scheduled = first !== null && last !== null && last >= first;
-              const inRange = scheduled && last >= start && first < start + count;
-              const left = inRange ? Math.max(0, first - start) * dayWidth : 0;
-              const width = inRange ? (Math.min(last, start + count - 1) - Math.max(first, start) + 1) * dayWidth : 0;
-              const range = item.schedule && scheduled ? formatPlanRange(item.schedule, language, true) : '';
-              const visibleBar = inRange && left + width > timelineOffset && left < timelineOffset + viewportTimelineWidth;
-              const label = [item.code, item.title].filter(Boolean).join(' · ');
-              const open = (event: React.MouseEvent<HTMLElement>) => item.onOpen(event.currentTarget);
               return (
                 <div className="unified-plan-row unified-plan-pair" key={item.id} data-row-id={item.id} data-selected={item.id === selectedId || undefined}>
                   <div className="unified-plan-clip" onWheel={(event) => horizontalWheel(event, 'table')} onFocus={(event) => revealFocus(event, 'table')}>
@@ -1610,39 +1654,23 @@ export function UnifiedPlanBoard({
                     }}
                   />
                   <div className="unified-plan-clip" onWheel={(event) => horizontalWheel(event, 'timeline')} onFocus={(event) => revealFocus(event, 'timeline')}>
-                    <div className="unified-plan-time-row unified-plan-timeline-track">
-                      {todayDay !== null && todayDay >= start && todayDay < start + count ? <i className="unified-plan-today-line" style={{ left: (todayDay - start) * dayWidth }} aria-hidden="true" /> : null}
-                      {visibleBar ? (
-                        <button
-                          type="button"
-                          className="unified-plan-bar"
-                          data-kind={item.kind}
-                          data-complete={item.complete || undefined}
-                          title={label + ' · ' + range}
-                          aria-label={label + ' · ' + range}
-                          disabled={item.busy}
-                          style={{
-                            left: Math.max(left + 3, timelineOffset + 1),
-                            width: Math.max(10, Math.min(left + width - 3, timelineOffset + viewportTimelineWidth - 1) - Math.max(left + 3, timelineOffset + 1)),
-                          }}
-                          onClick={open}
-                        >
-                          {item.title}
-                        </button>
-                      ) : (
-                        <div className="unified-plan-date-message" style={{ left: timelineOffset + 8 }}>
-                          {scheduled && onNavigateDate ? (
-                            <button type="button" className="unified-plan-link" onClick={() => onNavigateDate(item.schedule!.startDate)}>
-                              {zh ? '定位排期' : 'Locate schedule'} · {range}
-                            </button>
-                          ) : (
-                            <button type="button" className="unified-plan-link" disabled={item.busy} onClick={open}>
-                              {scheduled ? range : zh ? '安排日期' : 'Schedule dates'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    <PlanGanttTrack
+                      item={item}
+                      language={language}
+                      snapshot={describeGantt?.(item) ?? null}
+                      disabled={Boolean(draft) || Boolean(workbenchDraftBlocked) || ganttPendingRow !== null}
+                      start={start}
+                      count={count}
+                      dayWidth={dayWidth}
+                      offset={timelineOffset}
+                      width={viewportTimelineWidth}
+                      todayDay={todayDay}
+                      onScroll={scrollTimelineBy}
+                      onNavigateDate={onNavigateDate}
+                      onCommit={commitGantt ? changeGantt : undefined}
+                      canUndo={ganttUndo?.rowId === item.id}
+                      onUndo={undoGantt}
+                    />
                   </div>
                 </div>
               );

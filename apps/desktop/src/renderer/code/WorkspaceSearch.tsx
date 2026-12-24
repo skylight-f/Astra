@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { XIcon } from '@phosphor-icons/react/dist/csr/X';
-import { temporaryWorkspaceId, type FilePreviewSourceWorkspace, type ProjectSourceContentMatch } from '@astra/shared';
+import { temporaryWorkspaceId, type FilePreviewSourceWorkspace, type KnowledgeMatch, type ProjectSourceContentMatch } from '@astra/shared';
 import type { DashboardClient, ProjectRecord, TaskRecord } from '../apiClient.js';
 import type { TaskSummary } from '../features/tasks/taskContracts.js';
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
@@ -11,13 +11,14 @@ import { AstraSelect } from '../AstraSelect.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { FileTypeIcon } from './FileTypeIcon.js';
+import type { KnowledgeApiClient } from '../features/knowledge/knowledgeApiClient.js';
 import { projectGitFileStatuses } from '../git/projectGitWorkbenchState.js';
 import type { ProjectGitWorkbenchSnapshot } from '../features/git/gitContracts.js';
 import './projectCodeSearch.css';
 import { Button } from '../ui/Button.js';
 
 /** 内容分类与项目范围独立，全部分类保留各类结果的来源。 */
-type SearchScope = 'all' | 'project' | 'task' | 'conversation' | 'source';
+type SearchScope = 'all' | 'project' | 'task' | 'conversation' | 'knowledge' | 'source';
 /** 会话保留所属项目和任务名称，点击仍使用原有导航身份。 */
 interface SearchConversation {
   /** 原生会话身份。 */
@@ -27,8 +28,18 @@ interface SearchConversation {
   /** 所属任务标题。 */
   taskTitle: string;
 }
+/** 知识库命中保留所在知识库名称，点击后打开对应原文位置。 */
+interface SearchKnowledge {
+  match: KnowledgeMatch;
+  libraryName: string;
+}
 /** 统一列表按内容种类跳转，不从显示文案推断身份。 */
-type SearchSelection = { kind: 'project'; project: ProjectRecord } | { kind: 'task'; task: TaskSummary } | ({ kind: 'conversation' } & SearchConversation) | { kind: 'source'; project: ProjectRecord; match: ProjectSourceContentMatch };
+type SearchSelection =
+  | { kind: 'project'; project: ProjectRecord }
+  | { kind: 'task'; task: TaskSummary }
+  | ({ kind: 'conversation' } & SearchConversation)
+  | ({ kind: 'knowledge' } & SearchKnowledge)
+  | { kind: 'source'; project: ProjectRecord; match: ProjectSourceContentMatch };
 /** 查询结果仅在文字、范围和匹配选项均一致时显示。 */
 interface SearchResponse {
   /** 查询身份包含刷新次数。 */
@@ -39,6 +50,8 @@ interface SearchResponse {
   conversations: SearchConversation[];
   /** 持久正文的命中身份。 */
   conversationIds: string[];
+  /** 本机知识库检索命中的片段。 */
+  knowledge: SearchKnowledge[];
   /** 保留源项目的文件命中。 */
   sources: Array<{ project: ProjectRecord; match: ProjectSourceContentMatch }>;
   /** 失败单独呈现，成功项目仍可查看。 */
@@ -62,6 +75,8 @@ interface WorkspaceSearchProps {
   searchConversationContent?: DashboardClient['conversations']['searchConversationContent'];
   /** 全局搜索补齐尚未打开项目的会话目录。 */
   loadConversationGroups?: DashboardClient['conversations']['loadProjectConversationChoiceGroups'];
+  /** 本机知识库检索与知识库目录。 */
+  knowledgeClient?: KnowledgeApiClient;
   /** 文件状态仅使用当前已有的真实快照。 */
   gitSnapshot?: ProjectGitWorkbenchSnapshot | null;
   /** 搜索弹窗开关。 */
@@ -76,6 +91,8 @@ interface WorkspaceSearchProps {
   onOpenTask(taskId: string, projectId: string): void;
   /** 会话导航保留原生身份。 */
   onOpenConversation(conversation: NativeConversationChoice): void;
+  /** 知识库命中打开原文片段，并带出所在知识库名称。 */
+  onOpenKnowledgeMatch(match: KnowledgeMatch, libraryName: string): void;
   /** 文件打开必须带上命中项目。 */
   onOpenSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void;
 }
@@ -125,6 +142,8 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
   const includeTasks = scope === 'all' || scope === 'task';
   /** 会话正文与标题共用分类。 */
   const includeConversations = scope === 'all' || scope === 'conversation';
+  /** 知识库检索跨全部本机资料库，不受项目范围筛选限制。 */
+  const includeKnowledge = scope === 'all' || scope === 'knowledge';
   /** 代码保留原有本地读取边界。 */
   const includeSource = scope === 'all' || scope === 'source';
   /** 所有异步条件组成唯一请求身份。 */
@@ -143,7 +162,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
     /** 输入停顿后才扫描完整内容。 */
     const timer = window.setTimeout(async () => {
       /** 每类查询独立失败，不丢弃其他成功结果。 */
-      const next: SearchResponse = { key: requestKey, tasks: [], conversations: [], conversationIds: [], sources: [], errors: [], incomplete: false };
+      const next: SearchResponse = { key: requestKey, tasks: [], conversations: [], conversationIds: [], knowledge: [], sources: [], errors: [], incomplete: false };
       /** 按项目聚合，不读取未授权目录。 */
       const jobs: Array<Promise<void>> = [];
       for (const project of projectsRef.current) {
@@ -207,6 +226,25 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
             }),
           );
       }
+      if (includeKnowledge) {
+        jobs.push(
+          (async () => {
+            if (!props.knowledgeClient) {
+              next.incomplete = true;
+              return;
+            }
+            /** 全局搜索使用关键词模式，避免每次输入都等待本机向量模型。 */
+            const [matches, libraries] = await Promise.allSettled([props.knowledgeClient.search(normalizedQuery, null, 'keyword', controller.signal), props.knowledgeClient.listLibraries()]);
+            if (matches.status === 'fulfilled') {
+              const libraryNames = new Map((libraries.status === 'fulfilled' ? libraries.value : []).map((library) => [library.id, library.name]));
+              next.knowledge.push(...matches.value.map((match) => ({ match, libraryName: libraryNames.get(match.libraryId) ?? '' })));
+            } else {
+              next.errors.push(zh ? '知识库搜索失败' : 'Knowledge search failed');
+            }
+            if (libraries.status === 'rejected') next.errors.push(zh ? '知识库目录读取失败' : 'Knowledge library directory unavailable');
+          })(),
+        );
+      }
       await Promise.all(jobs);
       if (!controller.signal.aborted) setResponse(next);
     }, 250);
@@ -223,6 +261,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
     query,
     includeTasks,
     includeConversations,
+    includeKnowledge,
     includeSource,
     caseSensitive,
     wholeWord,
@@ -230,6 +269,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
     props.loadTaskSearchPage,
     props.searchConversationContent,
     props.loadConversationGroups,
+    props.knowledgeClient,
     props.sourceWorkspace,
     searchSource,
     zh,
@@ -269,6 +309,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
           .map((entry) => ({ kind: 'conversation' as const, ...entry })),
       );
     }
+    if (includeKnowledge) results.push(...(current?.knowledge ?? []).map((entry) => ({ kind: 'knowledge' as const, ...entry })));
     if (includeSource)
       results.push(
         ...[...(current?.sources ?? [])]
@@ -276,7 +317,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
           .map((entry) => ({ kind: 'source' as const, ...entry })),
       );
     return results;
-  }, [hasQuery, projects, normalizedQuery, scope, includeTasks, includeConversations, includeSource, props.tasks, props.conversationGroups, current]);
+  }, [hasQuery, projects, normalizedQuery, scope, includeTasks, includeConversations, includeKnowledge, includeSource, props.tasks, props.conversationGroups, current]);
   /** 各分类有独立可见上限，全部搜索不会被代码结果挤满。 */
   const visible = useMemo(() => {
     /** 每类独立计数，避免长结果列表重复扫描。 */
@@ -291,7 +332,14 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
   /** 同一项目的文件状态映射只计算一次，不随每条命中重复遍历。 */
   const gitFileStatuses = useMemo(() => new Map(projects.map((project) => [project.id, projectGitFileStatuses(props.gitSnapshot, project.id)])), [projects, props.gitSnapshot]);
   /** 每种内容都有明确的可选筛选标签。 */
-  const labels: Record<SearchScope, string> = { all: zh ? '全部' : 'All', project: zh ? '项目' : 'Projects', task: zh ? '任务' : 'Tasks', conversation: zh ? '会话' : 'Conversations', source: zh ? '代码' : 'Code' };
+  const labels: Record<SearchScope, string> = {
+    all: zh ? '全部' : 'All',
+    project: zh ? '项目' : 'Projects',
+    task: zh ? '任务' : 'Tasks',
+    conversation: zh ? '会话' : 'Conversations',
+    knowledge: zh ? '知识库' : 'Knowledge',
+    source: zh ? '代码' : 'Code',
+  };
   useEffect(() => setActiveIndex(0), [requestKey, props.open]);
   useEffect(() => {
     if (props.open) document.getElementById(`${id}-match-${Math.min(activeIndex, visible.length - 1)}`)?.scrollIntoView({ block: 'nearest' });
@@ -302,6 +350,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
     if (selection.kind === 'project') props.onOpenProject(selection.project);
     else if (selection.kind === 'task') props.onOpenTask(selection.task.id, selection.task.projectId);
     else if (selection.kind === 'conversation') props.onOpenConversation(selection.conversation);
+    else if (selection.kind === 'knowledge') props.onOpenKnowledgeMatch(selection.match, selection.libraryName);
     else props.onOpenSourceMatch(selection.project, selection.match);
   }
   /** 输入法确认不触发跳转，方向键沿完整可见列表移动。 */
@@ -336,12 +385,12 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
                   }}
                   type="text"
                   role="combobox"
-                  aria-label={zh ? '搜索项目、任务、会话或代码' : 'Search projects, tasks, conversations, or code'}
+                  aria-label={zh ? '搜索项目、任务、会话、知识库或代码' : 'Search projects, tasks, conversations, knowledge base, or code'}
                   aria-autocomplete="list"
                   aria-expanded={visible.length > 0}
                   aria-controls={`${id}-results`}
                   aria-activedescendant={visible.length ? `${id}-match-${Math.min(activeIndex, visible.length - 1)}` : undefined}
-                  placeholder={zh ? '搜索项目、任务、会话或代码…' : 'Search projects, tasks, conversations, or code…'}
+                  placeholder={zh ? '搜索项目、任务、会话、知识库或代码…' : 'Search projects, tasks, conversations, knowledge base, or code…'}
                   value={query}
                   maxLength={256}
                   spellCheck={false}
@@ -426,7 +475,8 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
             <div id={`${id}-results`} className="project-code-search-results" role="listbox" aria-label={zh ? '搜索结果' : 'Search results'} aria-busy={loading} onKeyDown={handleResultKeys}>
               {visible.map((selection, index) => {
                 /** 每条命中显示实际所属项目。 */
-                const resultProjectId = selection.kind === 'project' || selection.kind === 'source' ? selection.project.id : selection.kind === 'task' ? selection.task.projectId : selection.projectId;
+                const resultProjectId =
+                  selection.kind === 'project' || selection.kind === 'source' ? selection.project.id : selection.kind === 'task' ? selection.task.projectId : selection.kind === 'conversation' ? selection.projectId : '';
                 /** 文件状态只读取匹配项目的已有快照。 */
                 const projectName = selection.kind === 'source' ? selection.project.name : (props.projects.find((project) => project.id === resultProjectId)?.name ?? resultProjectId);
                 /** 同类结果使用固定分组标题。 */
@@ -439,7 +489,9 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
                       ? selection.task.id
                       : selection.kind === 'conversation'
                         ? (selection.conversation.navigationId ?? selection.conversation.id)
-                        : `${selection.project.id}:${selection.match.matchKind}:${selection.match.relativePath}:${selection.match.line}:${selection.match.column}`;
+                        : selection.kind === 'knowledge'
+                          ? `${selection.match.libraryId}:${selection.match.documentId}:${selection.match.revision}:${selection.match.passage}`
+                          : `${selection.project.id}:${selection.match.matchKind}:${selection.match.relativePath}:${selection.match.line}:${selection.match.column}`;
                 /** 非代码命中保留标题和来源摘要。 */
                 const title =
                   selection.kind === 'project'
@@ -448,7 +500,9 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
                       ? selection.task.title
                       : selection.kind === 'conversation'
                         ? conversationDisplayTitle(selection.conversation.title, selection.taskTitle, props.language)
-                        : selection.match.relativePath;
+                        : selection.kind === 'knowledge'
+                          ? selection.match.title
+                          : selection.match.relativePath;
                 /** 不使用完整正文填充结果行。 */
                 const description =
                   selection.kind === 'project'
@@ -457,7 +511,9 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
                       ? [projectName, selection.task.taskCode, selection.task.contentPreview].filter(Boolean).join(' · ')
                       : selection.kind === 'conversation'
                         ? [projectName, selection.taskTitle, selection.conversation.summary].filter(Boolean).join(' · ')
-                        : '';
+                        : selection.kind === 'knowledge'
+                          ? [selection.libraryName, selection.match.excerpt].filter(Boolean).join(' · ')
+                          : '';
                 /** 源码文件分组保留项目，避免跨项目同路径混淆。 */
                 const previous = visible[index - 1];
                 /** 只有同项目同文件才合并代码行标题。 */

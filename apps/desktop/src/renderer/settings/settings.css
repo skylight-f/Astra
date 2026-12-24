@@ -4107,3 +4107,39 @@
   padding-top: 14px;
   justify-items: start;
 }
+
+/* 状态栏偏好是短控件行，独立设置窗口也保持名称左、开关右；狭窄时仅较长下拉换行。 */
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane {
+  gap: 24px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .settings-product-section {
+  gap: 10px;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .native-control-row {
+  grid-template-columns: minmax(0, 1fr) minmax(130px, 210px);
+  align-items: center;
+  gap: 14px;
+  min-block-size: 48px;
+  padding: 10px 0;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .native-control-row:has(.settings-switch-state) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .native-control-slot {
+  justify-content: flex-end;
+}
+.macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .settings-product-section > p {
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
+@media (max-width: 540px) {
+  .macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .native-control-row:not(:has(.settings-switch-state)) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .macos-ai-app.astra-shell .settings-reference-shell .menu-bar-settings-pane .native-control-row:not(:has(.settings-switch-state)) .native-control-slot {
+    justify-content: flex-start;
+  }
+}

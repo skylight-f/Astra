@@ -461,7 +461,16 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                 </Button>
               ) : null}
               {menuDecisions.length > (hasAllowOnce ? 1 : 0) ? (
-                <div ref={menuRef} popover="manual" style={{ positionAnchor: menuAnchor }} className="session-approval-grant-menu" role="menu" onKeyDown={handleMenuKeyDown}>
+                <div
+                  ref={menuRef}
+                  popover="manual"
+                  data-motion-surface="popover"
+                  data-motion-state={menuOpen ? 'open' : 'closed'}
+                  style={{ positionAnchor: menuAnchor }}
+                  className="session-approval-grant-menu"
+                  role="menu"
+                  onKeyDown={handleMenuKeyDown}
+                >
                   {menuDecisions.map((decision) => {
                     /** 选项说明只在标题旁的图标中展开，不占菜单正文。 */
                     const help =
@@ -573,7 +582,18 @@ function ApprovalDecisionHelp(props: { title: string; description: string }) {
       >
         <WarningCircle aria-hidden="true" />
       </Button>
-      <div ref={popoverRef} id={id} popover="auto" role="tooltip" className="session-approval-grant-help" style={{ positionAnchor: anchor }}>
+      <div
+        ref={popoverRef}
+        id={id}
+        popover="auto"
+        data-motion-surface="popover"
+        role="tooltip"
+        className="session-approval-grant-help"
+        style={{ positionAnchor: anchor }}
+        onToggle={(event) => {
+          event.currentTarget.dataset.motionState = event.newState;
+        }}
+      >
         {props.description}
       </div>
     </span>

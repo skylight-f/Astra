@@ -501,3 +501,107 @@
   padding: 18px 12px;
   text-align: center;
 }
+
+/* 甘特空格保持留白；仅在用户指向或键盘选中实际日期时显示轻量日期预览。 */
+.unified-plan-gantt-track[data-gantt-editable][data-gantt-empty] {
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.unified-plan-gantt-track[data-gantt-gesture] {
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+.unified-plan-gantt-track:focus-visible {
+  outline: 1px solid var(--astra-accent);
+  outline-offset: -1px;
+}
+.unified-plan-gantt-ghost {
+  position: absolute;
+  inset-block: 6px;
+  border-radius: 4px;
+  border: 1px dashed color-mix(in srgb, var(--astra-accent) 62%, transparent);
+  background: color-mix(in srgb, var(--astra-accent) 10%, transparent);
+  pointer-events: none;
+}
+.unified-plan-gantt-track .unified-plan-bar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  user-select: none;
+  z-index: 2;
+}
+.unified-plan-gantt-track .unified-plan-bar[data-gantt-mode='move'] {
+  cursor: grab;
+  touch-action: none;
+}
+.unified-plan-gantt-track[data-gantt-gesture] .unified-plan-bar {
+  cursor: grabbing;
+}
+.unified-plan-gantt-track .unified-plan-bar[data-gantt-preview] {
+  border-style: dashed;
+  pointer-events: none;
+}
+.unified-plan-gantt-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-plan-gantt-handle {
+  position: absolute;
+  inset-block: 0;
+  width: min(7px, 38%);
+  cursor: ew-resize;
+  border-radius: 3px;
+}
+.unified-plan-gantt-handle[data-gantt-edge='start'] { inset-inline-start: 0; }
+.unified-plan-gantt-handle[data-gantt-edge='end'] { inset-inline-end: 0; }
+.unified-plan-gantt-handle:is(:hover, :active) {
+  background: color-mix(in srgb, var(--astra-accent) 25%, transparent);
+}
+.unified-plan-derived-bar {
+  position: absolute;
+  inset-block: 7px;
+  border: 1px dotted var(--astra-product-muted);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--astra-product-muted) 12%, transparent);
+  cursor: pointer;
+  z-index: 1;
+}
+.unified-plan-locate-schedule {
+  position: absolute;
+  inset-block-start: 8px;
+  max-width: min(300px, calc(100% - 16px));
+  height: 21px;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  border: 0;
+  border-radius: 3px;
+  color: var(--astra-product-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.unified-plan-locate-schedule:is(:hover, :focus-visible) { color: var(--astra-accent); }
+.unified-plan-gantt-feedback {
+  position: absolute;
+  inset-block-start: 6px;
+  z-index: 4;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--astra-control-danger, #b91c1c);
+  background: var(--unified-surface);
+  border: 1px solid var(--unified-line);
+  border-radius: 4px;
+  padding: 2px 6px;
+  pointer-events: none;
+}
+.unified-plan-gantt-undo-error {
+  color: var(--astra-control-danger, #b91c1c);
+  font-size: var(--astra-text-small);
+}

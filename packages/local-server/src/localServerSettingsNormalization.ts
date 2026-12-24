@@ -4,6 +4,8 @@ import {
   defaultTaskManagementStatusConfig,
   isTaskStatusFilter,
   normalizeNetworkProxySettings,
+  normalizeMenuBarUsagePreferences,
+  type MenuBarUsagePreferences,
   normalizeAppAccentColor,
   normalizeInputSuggestionSettings,
   type AppAccentColor,
@@ -320,6 +322,7 @@ export function migrateLegacyTaskTableColumnKeys(value: unknown): unknown {
 }
 
 export interface AppShellSettingsSnapshot {
+  menuBarUsagePreferences?: MenuBarUsagePreferences;
   /** 操作任务的独立模型；空值跟随主会话。 */
   automationModels?: import('@astra/shared').AutomationModelSettings;
   /** 旧设置缺省关闭，不随主会话模型变化。 */
@@ -374,6 +377,7 @@ export interface AppShellSettingsSnapshot {
 }
 
 export interface UpdateAppShellSettingsBody {
+  menuBarUsagePreferences?: Partial<MenuBarUsagePreferences>;
   /** 只更新操作模型，不改变主会话的模型偏好。 */
   automationModels?: Partial<import('@astra/shared').AutomationModelSettings>;
   /** 只更新专用建议设置，不改变 Provider 配置。 */
@@ -536,6 +540,7 @@ export function normalizeAppShellSettings(value: AppShellSettingsSnapshot | unde
   const taskManagementStatusTemplate = normalizeTaskManagementStatusConfig(value?.taskManagementStatusTemplate, defaultTaskManagementStatusConfig);
   return {
     networkProxy: normalizeNetworkProxySettings(value?.networkProxy),
+    menuBarUsagePreferences: normalizeMenuBarUsagePreferences(value?.menuBarUsagePreferences),
     inputSuggestions: normalizeInputSuggestionSettings(value?.inputSuggestions),
     followUpBehavior: value?.followUpBehavior === 'steer_now' ? 'steer_now' : 'queue',
     automationModels: normalizeAutomationModelSettings(value?.automationModels),
@@ -592,6 +597,8 @@ export function patchAppShellSettings(current: AppShellSettingsSnapshot, input: 
     {
       ...current,
       networkProxy: input.networkProxy === undefined ? current.networkProxy : normalizeNetworkProxySettings(input.networkProxy),
+      menuBarUsagePreferences:
+        input.menuBarUsagePreferences === undefined ? current.menuBarUsagePreferences : normalizeMenuBarUsagePreferences(input.menuBarUsagePreferences, normalizeMenuBarUsagePreferences(current.menuBarUsagePreferences)),
       inputSuggestions: input.inputSuggestions === undefined ? current.inputSuggestions : normalizeInputSuggestionSettings(input.inputSuggestions),
       followUpBehavior: input.followUpBehavior === 'queue' || input.followUpBehavior === 'steer_now' ? input.followUpBehavior : current.followUpBehavior,
       automationModels: input.automationModels === undefined ? current.automationModels : normalizeAutomationModelSettings({ ...current.automationModels, ...input.automationModels }),

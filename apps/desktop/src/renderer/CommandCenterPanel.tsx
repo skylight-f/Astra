@@ -26,6 +26,8 @@ import {
   type CommandKind,
   type CommandShell,
   type CommandRiskFlags,
+  type JenkinsImportableJob,
+  type JenkinsImportableView,
   type JenkinsJobParameterSchema,
   type ProjectPackageScriptCatalog,
 } from '@astra/shared';
@@ -580,6 +582,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<CommandDefinition | 'new' | null>(null);
+  const [jenkinsImportOpen, setJenkinsImportOpen] = useState(false);
   const [draft, setDraft] = useState<CommandDraft>(emptyDraft);
   const draftBaseline = useRef('');
   const discardOnUnmount = useRef(false);
@@ -984,6 +987,17 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
     }
   }
 
+  function handleJenkinsImported(created: CommandDefinition[]): void {
+    if (created.length === 0) return;
+    invalidateCommandDefinitions(props.client);
+    const current = definitionsQuery.getSnapshot().value ?? [];
+    const createdIds = new Set(created.map((command) => command.id));
+    definitionsQuery.set([...created, ...current.filter((command) => !createdIds.has(command.id))]);
+    void reloadCommands().catch(() => undefined);
+    if (settings) retainedCommandDrafts.delete(props.client);
+    setNotice(zh ? `已从 Jenkins 导入 ${created.length} 条流水线。` : `Imported ${created.length} pipelines from Jenkins.`);
+  }
+
   function showRunConfirmation(command: CommandDefinition): void {
     const initialValues: Record<string, string | number | boolean> = {};
     for (const parameter of command.parameters) {
@@ -1097,6 +1111,11 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
             {settings ? <p>{zh ? '管理全局命令和所有项目的命令' : 'Manage global commands and commands for all projects'}</p> : null}
           </span>
           <div className="command-center-header-actions">
+            {settings && !props.onClose ? (
+              <Button variant="secondary" onClick={() => setJenkinsImportOpen(true)} disabled={!canMaintain || busy}>
+                {zh ? '从 Jenkins 导入' : 'Import from Jenkins'}
+              </Button>
+            ) : null}
             {!props.onClose ? (
               <Button variant="primary" onClick={openCreate} disabled={!canMaintain || busy}>
                 <Plus aria-hidden="true" />
@@ -1247,6 +1266,8 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
               })
             : null}
         </section>
+
+        <MotionPresence>{jenkinsImportOpen ? <JenkinsImportDialog client={props.client} language={errorLanguage} commands={commands} onClose={() => setJenkinsImportOpen(false)} onImported={handleJenkinsImported} /> : null}</MotionPresence>
 
         <MotionPresence>
           {editing ? (
@@ -1871,6 +1892,261 @@ function CommandDefinitionModal(props: {
       )}
     </FormDialog>
   );
+}
+
+function JenkinsImportDialog(props: { client: DashboardClient; language: ApplicationErrorLanguage; commands: CommandDefinition[]; onClose: () => void; onImported: (created: CommandDefinition[]) => void }) {
+  const zh = props.language === 'zh-CN';
+  const [url, setUrl] = useState('');
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [result, setResult] = useState<JenkinsImportableView | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'importing'>('idle');
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [importedPaths, setImportedPaths] = useState<readonly string[]>([]);
+  const requestRef = useRef(0);
+
+  const busy = phase !== 'idle';
+  const existingPaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const command of props.commands) for (const path of commandJenkinsJobPaths(command)) paths.add(path);
+    for (const path of importedPaths) paths.add(path);
+    return paths;
+  }, [props.commands, importedPaths]);
+  const jobs = result?.jobs ?? [];
+  const buildableJobs = jobs.filter((job) => job.buildable);
+  const importedNowCount = buildableJobs.filter((job) => importedPaths.includes(job.jobPath)).length;
+  const existingCount = buildableJobs.filter((job) => existingPaths.has(job.jobPath) && !importedPaths.includes(job.jobPath)).length;
+  const pendingJobs = buildableJobs.filter((job) => !existingPaths.has(job.jobPath));
+  const needsLoad = !result || url.trim() !== loadedUrl;
+  const canSubmit = Boolean(url.trim()) && !busy && (needsLoad || pendingJobs.length > 0);
+
+  async function loadJobs(): Promise<void> {
+    const requestedUrl = url.trim();
+    if (!requestedUrl || busy) return;
+    const request = ++requestRef.current;
+    setPhase('loading');
+    setError(null);
+    setNotice(null);
+    setProgress({ done: 0, total: 0 });
+    try {
+      const loaded = await props.client.loadJenkinsViewJobs(requestedUrl);
+      if (request !== requestRef.current) return;
+      setResult(loaded);
+      setLoadedUrl(requestedUrl);
+      if (!loaded.jobs.some((job) => job.buildable)) setNotice(zh ? '该视图下没有可构建的流水线。' : 'No buildable pipelines in this view.');
+    } catch (loadError) {
+      if (request !== requestRef.current) return;
+      setResult(null);
+      setLoadedUrl(null);
+      setError(loadError);
+    } finally {
+      if (request === requestRef.current) setPhase('idle');
+    }
+  }
+
+  async function importJobs(): Promise<void> {
+    if (busy || pendingJobs.length === 0) return;
+    const total = pendingJobs.length;
+    const template = jenkinsCommandTemplate();
+    const usedTokens = new Set<string>();
+    for (const command of props.commands) {
+      usedTokens.add(normalizeJenkinsImportToken(command.name));
+      for (const alias of command.aliases) usedTokens.add(normalizeJenkinsImportToken(alias));
+    }
+    const created: CommandDefinition[] = [];
+    const createdPaths: string[] = [];
+    let failure: unknown = null;
+    setPhase('importing');
+    setError(null);
+    setNotice(null);
+    setProgress({ done: 0, total });
+    try {
+      for (let index = 0; index < pendingJobs.length; index += 1) {
+        const job = pendingJobs[index]!;
+        try {
+          const name = uniqueJenkinsCommandName(job.name, usedTokens);
+          usedTokens.add(normalizeJenkinsImportToken(name));
+          const input: CommandDefinitionInput = {
+            kind: 'jenkins',
+            name,
+            aliases: [],
+            title: job.name.slice(0, 80),
+            description: job.jobPath === job.name ? '' : `Jenkins 路径：${job.jobPath}`,
+            command: template.command,
+            shell: template.shell,
+            timeoutSeconds: 3600,
+            enabled: true,
+            riskFlags: { gitWrite: false, outsideProjectWrite: false, externalServiceWrite: true },
+            parameters: jenkinsImportParameters(job),
+          };
+          const saved = await props.client.createGlobalCommand(input);
+          created.push(saved);
+          createdPaths.push(job.jobPath);
+          setProgress({ done: index + 1, total });
+        } catch (createError) {
+          failure = createError;
+          break;
+        }
+      }
+    } finally {
+      if (created.length > 0) {
+        setImportedPaths((current) => [...current, ...createdPaths]);
+        props.onImported(created);
+      }
+      if (failure) {
+        if (created.length > 0) setNotice(zh ? `已导入 ${created.length}/${total} 条，其余未导入。` : `Imported ${created.length}/${total} pipelines; the rest were skipped.`);
+        setError(failure);
+      } else {
+        setNotice(zh ? `已导入 ${created.length} 条全局 Jenkins 命令，可在命令列表中编辑或分配项目。` : `Imported ${created.length} global Jenkins commands. Edit them or assign projects from the command list.`);
+      }
+      setPhase('idle');
+    }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (!canSubmit) return;
+    if (needsLoad) void loadJobs();
+    else void importJobs();
+  }
+
+  return (
+    <FormDialog
+      className="command-editor-dialog jenkins-import-dialog"
+      title={zh ? '从 Jenkins 导入流水线' : 'Import pipelines from Jenkins'}
+      description={
+        zh
+          ? '读取已保存 Jenkins 实例对应 View 下可构建的流水线，并批量创建为全局 Jenkins 命令；导入后可在命令列表中分配项目。'
+          : 'Load buildable pipelines from a Jenkins view on a saved instance and create them as global Jenkins commands; assign projects from the command list afterwards.'
+      }
+      zh={zh}
+      busy={busy}
+      submitLabel={needsLoad ? (zh ? '读取流水线' : 'Load pipelines') : zh ? `导入 ${pendingJobs.length} 条到全局` : `Import ${pendingJobs.length} to global`}
+      submitBusyLabel={phase === 'loading' ? (zh ? '正在读取…' : 'Loading…') : zh ? `正在导入 ${progress.done}/${progress.total}…` : `Importing ${progress.done}/${progress.total}…`}
+      submitDisabled={!canSubmit}
+      onClose={props.onClose}
+      onSubmit={handleSubmit}
+    >
+      <label className="wide">
+        {zh ? 'Jenkins View 链接' : 'Jenkins view link'}
+        <input
+          autoFocus
+          maxLength={1024}
+          value={url}
+          placeholder="http://jenkins.example.com:8080/view/example/"
+          onChange={(event) => {
+            setUrl(event.currentTarget.value);
+            setResult(null);
+            setLoadedUrl(null);
+            setError(null);
+            setNotice(null);
+            setProgress({ done: 0, total: 0 });
+          }}
+        />
+        <small>{zh ? '使用「设置 → 第三方接入」中已保存的 Jenkins 实例凭据读取。' : 'Uses the credentials saved for the Jenkins instance in Settings → Integrations.'}</small>
+      </label>
+      {result ? (
+        <section className="jenkins-import-result" aria-label={zh ? '可导入流水线' : 'Importable pipelines'}>
+          <header className="jenkins-import-summary">
+            <strong>{result.viewName}</strong>
+            <small>
+              {zh
+                ? `共 ${buildableJobs.length} 条可构建流水线，${importedNowCount > 0 ? `已导入 ${importedNowCount} 条，` : ''}${existingCount} 条已存在，待导入 ${pendingJobs.length} 条。`
+                : `${buildableJobs.length} buildable pipelines, ${importedNowCount > 0 ? `${importedNowCount} imported now, ` : ''}${existingCount} existing, ${pendingJobs.length} ready to import.`}
+            </small>
+          </header>
+          {jobs.length === 0 ? (
+            <p className="command-center-empty">{zh ? '该视图下没有流水线。' : 'No pipelines in this view.'}</p>
+          ) : (
+            <ul className="jenkins-import-jobs">
+              {jobs.map((job) => {
+                const importedNow = importedPaths.includes(job.jobPath);
+                const existing = importedNow || existingPaths.has(job.jobPath);
+                const state = !job.buildable ? 'unavailable' : importedNow ? 'imported' : existing ? 'existing' : 'pending';
+                return (
+                  <li className="jenkins-import-job" key={job.jobPath} data-state={state}>
+                    <span>
+                      <strong>{job.name}</strong>
+                      {job.jobPath !== job.name ? <small>{job.jobPath}</small> : null}
+                    </span>
+                    <small>{state === 'unavailable' ? (zh ? '不可构建' : 'Not buildable') : state === 'imported' ? (zh ? '已导入' : 'Imported') : state === 'existing' ? (zh ? '已存在' : 'Existing') : zh ? '待导入' : 'Ready'}</small>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : null}
+      {notice ? (
+        <p className="jenkins-import-notice" role="status">
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="command-dialog-error" role="alert">
+          <VisibleApplicationError error={error} language={props.language} />
+        </p>
+      ) : null}
+    </FormDialog>
+  );
+}
+
+function commandJenkinsJobPaths(command: CommandDefinition): string[] {
+  const paths = new Set<string>();
+  for (const parameter of command.parameters) {
+    if (parameter.key !== 'JENKINS_JOB' || typeof parameter.defaultValue !== 'string') continue;
+    const value = parameter.defaultValue.trim();
+    if (!value) continue;
+    paths.add(jenkinsJobPathFromUrl(value) ?? value.replace(/\/+$/u, ''));
+  }
+  return [...paths];
+}
+
+function jenkinsJobPathFromUrl(value: string): string | null {
+  if (!/^https?:\/\//iu.test(value)) return null;
+  try {
+    const url = new URL(value);
+    const segments = url.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      });
+    const names: string[] = [];
+    for (let index = 0; index < segments.length; index += 1) {
+      if (segments[index] === 'job' && segments[index + 1]) {
+        names.push(segments[index + 1]!);
+        index += 1;
+      }
+    }
+    return names.length > 0 ? names.join('/') : null;
+  } catch {
+    return null;
+  }
+}
+
+function jenkinsImportParameters(job: JenkinsImportableJob): CommandParameterDefinition[] {
+  return [
+    { key: 'JENKINS_INSTANCE', label: 'Jenkins 实例', description: '可填写已保存的 Jenkins 实例地址或 ID；只有一个实例时可留空。', type: 'string', required: false, sensitive: false },
+    { key: 'JENKINS_JOB', label: 'Jenkins Job', description: '粘贴 Jenkins 流水线链接或填写 Job 名称，自动读取构建参数。', type: 'string', required: true, sensitive: false, defaultValue: job.url },
+    { key: 'JENKINS_PARAMETERS', label: '其他构建参数', description: '动态解析的参数会保存在这里；未解析时可用 key=value;key2=value2 手动填写。', type: 'string', required: false, sensitive: false },
+  ];
+}
+
+function normalizeJenkinsImportToken(value: string): string {
+  return value.trim().toLocaleLowerCase();
+}
+
+function uniqueJenkinsCommandName(baseName: string, usedTokens: Set<string>): string {
+  const base = baseName.trim() || 'jenkins-job';
+  let candidate = base;
+  for (let suffix = 2; usedTokens.has(normalizeJenkinsImportToken(candidate)); suffix += 1) candidate = `${base}-${suffix}`;
+  return candidate;
 }
 
 function CommandPermissionModal(props: { request: CommandPermissionRequest; project: ProjectRecord; busy: boolean; language: 'zh-CN' | 'en-US'; onClose: () => void; onContinue: () => void | Promise<void> }) {

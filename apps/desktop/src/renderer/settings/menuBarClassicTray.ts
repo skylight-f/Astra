@@ -1,4 +1,4 @@
-import type { CodexOfficialRateWindow, UsageProviderSummary } from '@astra/shared';
+import type { CodexOfficialRateWindow, UsageProviderSummary, MenuBarUsagePreferences } from '@astra/shared';
 
 /** 浮窗和状态栏共用额度过滤，Spark 不占用经典圆环的位置。 */
 export function menuBarRateLimitWindows(provider: UsageProviderSummary): CodexOfficialRateWindow[] {
@@ -9,7 +9,7 @@ const logoUrl = new URL('../../../assets/icon.png', import.meta.url).href;
 let logoPromise: Promise<HTMLImageElement> | undefined;
 
 /** 经典模式使用 18px Logo；Codex 显示额度圆环，其他供应商显示今日 Token。 */
-export async function renderClassicTray(provider: UsageProviderSummary | null, unavailable: boolean, language: 'zh-CN' | 'en-US') {
+export async function renderClassicTray(provider: UsageProviderSummary | null, unavailable: boolean, language: 'zh-CN' | 'en-US', mode: MenuBarUsagePreferences['trayMode'] = 'classic') {
   logoPromise ??= new Promise<HTMLImageElement>((resolve, reject) => {
     const logo = new Image();
     logo.onload = () => resolve(logo);
@@ -20,13 +20,16 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
     logo.src = logoUrl;
   });
   const logo = await logoPromise;
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   // API 供应商没有官方额度，以本机今日用量替代占位圆环，不依赖官方账户状态。
-  const tokenProvider = provider && provider.providerId !== 'codex' ? provider : null;
+  const tokenProvider = provider && (mode === 'tokens' || (mode === 'classic' && provider.providerId !== 'codex')) ? provider : null;
   const todayTokens =
     tokenProvider &&
     !unavailable &&
     !tokenProvider.stale &&
     tokenProvider.overviewRanges.today.complete !== false &&
+    !tokenProvider.incompleteLocalDates?.includes(todayKey) &&
     Number.isFinite(tokenProvider.overviewRanges.today.local.totalTokens) &&
     tokenProvider.overviewRanges.today.local.totalTokens >= 0
       ? tokenProvider.overviewRanges.today.local.totalTokens
@@ -36,10 +39,13 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
   // 优先展示同一额度池的短、长周期，避免把两个模型误读为两个周期。
   const first = windows.find((window) => window.kind === 'primary') ?? windows[0];
   const pool = first ? windows.filter((window) => (window.limitId || window.limitName) === (first.limitId || first.limitName)) : [];
-  const slots: Array<CodexOfficialRateWindow | undefined> = tokenProvider ? [] : pool.length ? [...pool].sort((a, b) => a.kind.localeCompare(b.kind)).slice(0, 2) : [undefined, undefined];
+  const slots: Array<CodexOfficialRateWindow | undefined> =
+    mode === 'icon' || tokenProvider || (mode === 'tokens' && !provider) ? [] : pool.length ? [...pool].sort((a, b) => a.kind.localeCompare(b.kind)).slice(0, 2) : [undefined, undefined];
   const available = !unavailable && provider?.officialState === 'available' && !provider.stale;
+  const quotaValue = (window: CodexOfficialRateWindow | undefined): number | null =>
+    available && window && Number.isFinite(window.remainingPercent) && window.remainingPercent >= 0 && window.remainingPercent <= 100 && (!window.resetsAt || window.resetsAt > now.getTime() / 1_000) ? window.remainingPercent : null;
   const tokenFont = '600 13px -apple-system, BlinkMacSystemFont, sans-serif';
-  let width = 22 + slots.length * 23;
+  let width = Math.max(24, 22 + slots.length * 23);
   if (tokenProvider) {
     const measurement = document.createElement('canvas').getContext('2d');
     if (!measurement) throw new Error('无法测量状态栏用量');
@@ -63,7 +69,7 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
       context.fillText(tokenLabel, 24, 11.5, width - 26);
     }
     slots.forEach((window, index) => {
-      const value = available && window && Number.isFinite(window.remainingPercent) ? Math.max(0, Math.min(100, window.remainingPercent)) : null;
+      const value = quotaValue(window);
       const x = 22 + index * 23 + 11;
       const radius = 9.25;
       context.lineWidth = 1.5;
@@ -106,6 +112,7 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
     return canvas.toDataURL('image/png');
   };
   const zh = language === 'zh-CN';
+  if (mode === 'icon' || (mode === 'tokens' && !provider)) return { dataUrl: draw(false), darkDataUrl: draw(true), tooltip: zh ? '查看用量' : 'View usage' };
   if (tokenProvider) {
     const value = todayTokens === null ? (zh ? '暂无完整数据' : 'Complete data unavailable') : new Intl.NumberFormat(language).format(todayTokens);
     return { dataUrl: draw(false), darkDataUrl: draw(true), tooltip: `${tokenProvider.name} · ${zh ? '今日 Token（本机统计）' : 'Today tokens (local stats)'}: ${value}` };
@@ -113,7 +120,8 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
   const summary = slots
     .map((window) => {
       const period = window?.windowDurationMins ? `${window.windowDurationMins / 60}${zh ? ' 小时' : ' hours'}` : window?.kind === 'secondary' ? (zh ? '长期' : 'Long term') : zh ? '短期' : 'Short term';
-      const value = available && window && Number.isFinite(window.remainingPercent) ? `${Math.round(Math.max(0, Math.min(100, window.remainingPercent)))}%` : '—';
+      const quota = quotaValue(window);
+      const value = quota === null ? '—' : `${Math.round(quota)}%`;
       return `${period}: ${value}`;
     })
     .join(' · ');

@@ -34,6 +34,7 @@ import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import type { TaskEditResult } from './TaskDetailPaneContent.js';
 import { TaskPlanTypeTag, planStatusTagColor } from './TaskPlanTimeline.js';
 import { UnifiedPlanBoard, type UnifiedPlanItem, type UnifiedPlanRow, type UnifiedPlanCellDescription, type UnifiedPlanCellEdit, type UnifiedPlanCellCommitResult, type UnifiedPlanCellDraft } from './UnifiedPlanBoard.js';
+import { sameGanttRange, sameGanttSnapshot, type PlanGanttSnapshot, type PlanGanttMutation, type PlanGanttResult } from './planGanttRange.js';
 import { planMetadataFields, samePlanFieldValue, updateInlinePlanDate, updateInlinePlanMetadata, updateInlineProjectAllocation, type PlanFieldPatch, type PlanMetadataField } from './planInlineEditing.js';
 import { UnifiedPlanItemFields } from './UnifiedPlanItemFields.js';
 import { PlanStaffingAssignmentDialog, PlanStaffingDayCells, PlanStaffingSettingsDialog, type PlanStaffingQuickCommit } from './PlanStaffingPanels.js';
@@ -261,7 +262,6 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const [filters, setFilters] = useState<Partial<Record<PlanFilterSurface, PlanFilters>>>({});
   const filterSurface: PlanFilterSurface = team ? 'team' : 'gantt';
   const { project: projectFilter, source: sourceFilter, status: statusFilter, priority: priorityFilter } = filters[filterSurface] ?? noPlanFilters;
-  const [onlyUnscheduled, setOnlyUnscheduled] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showIgnoredItems, setShowIgnoredItems] = useState(false);
   const [sourceEdit, setSourceEdit] = useState<{ target: ZentaoSourceEditTarget; identityKey: string; instanceVersion: string; client: ZentaoSourceEditClient } | null>(null);
@@ -643,8 +643,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       if (team) teamRows.push({ ...row, localPlanning: metadata });
     }
   }
-  const awaiting = timelineItems.filter((item) => !item.schedule);
-  const timelineRows = groupTimelineRows(onlyUnscheduled ? timelineItems.filter((item) => !item.schedule) : timelineItems, collapsed);
+  const timelineRows = groupTimelineRows(timelineItems, collapsed);
   // 只比较筛选后实际展示的同一组行，含未排期事项。
   if (view === 'gantt' && !scope) {
     const displayed = timelineRows.map((row) => row.item);
@@ -898,6 +897,84 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     return source.kind === 'local' ? (source.item.task.schedule ?? null) : null;
   }
 
+  /** 不把混合后的实际个人工时投影当成可写排期，始终只写原有计划字段/本机 overlay。 */
+  function ganttLocalItemSnapshot(identityKey: string, item: { schedule: TaskSchedule | null; updatedAt: string }, storage: 'standalone' | 'task'): PlanGanttSnapshot {
+    return { identity: identityKey, revision: JSON.stringify([item.updatedAt, item.schedule]), range: item.schedule, storage };
+  }
+
+  function ganttOverlaySnapshot(identityKey: string, allocation: ScheduleItem, data: typeof schedule.data): PlanGanttSnapshot | null {
+    const entry = data.entries[allocation.id];
+    const local = localPlanFor(allocation, data);
+    // 损坏或未知的历史 planning 留给显式修复，不由日期格悄悄改写。
+    if (entry?.planning !== undefined && !local && (entry.planning === null || typeof entry.planning !== 'object' || Object.keys(entry.planning).length > 0)) return null;
+    const inherited = local?.schedule === undefined;
+    return {
+      identity: identityKey,
+      revision: JSON.stringify([allocation.id, allocation.sourceSchedule ?? null, entry?.planning ?? null, entry?.work ?? null, entry?.manual ?? null, entry?.cleared ?? null]),
+      range: inherited ? (entry?.cleared ? null : (allocation.sourceSchedule ?? null)) : local!.schedule!,
+      storage: inherited ? 'inherited' : 'override',
+    };
+  }
+
+  function describeGanttSchedule(row: UnifiedPlanItem): PlanGanttSnapshot | null {
+    const source = planCellSources.get(row.id);
+    const scopeKey = planClipboardScope(row.id);
+    if (!source || !scopeKey || (source.kind === 'remote' && !verifiedCurrentSource(source.item))) return null;
+    const allocation = allocationForCell(source);
+    if (source.kind === 'standalone') return ganttLocalItemSnapshot(JSON.stringify([row.id, scopeKey, 'standalone']), source.item, 'standalone');
+    const local = source.kind === 'local' ? source.item : undefined;
+    const linkedPlan = Boolean(allocation && (source.kind === 'remote' || (local && isSourceBound(local))));
+    if (linkedPlan && allocation) return ganttOverlaySnapshot(JSON.stringify([row.id, scopeKey, 'overlay', allocation.id]), allocation, schedule.data);
+    if (local && !local.fromZentao && !isSourceBound(local) && local.task.updatedAt && props.onUpdateCellContent) {
+      return ganttLocalItemSnapshot(JSON.stringify([row.id, scopeKey, 'task', local.task.id]), { schedule: local.task.schedule ?? null, updatedAt: local.task.updatedAt }, 'task');
+    }
+    return null;
+  }
+
+  /** 整段起止日通过一次已有 CAS 写入；取消或保存失败绝不半写一端。 */
+  async function commitGanttSchedule(edit: PlanGanttMutation): Promise<PlanGanttResult> {
+    const stale = () => ({ ok: false as const, message: zh ? '排期或来源已变化，请核对后重试。' : 'Dates or source changed. Review before retrying.' });
+    const failed = () => ({ ok: false as const, message: zh ? '日期未保存，请核对最新计划后重试。' : 'Dates were not saved. Review the latest plan and retry.' });
+    if (view !== 'gantt' || staffingMode || cellDraft || draftForAnotherSource || latestPlanAction.current.cellDraft) return stale();
+    const row = timelineItems.find((candidate) => candidate.id === edit.rowId);
+    const source = planCellSources.get(edit.rowId);
+    const before = row && describeGanttSchedule(row);
+    if (!row || row.busy || !source || !before || !sameGanttSnapshot(before, edit.expected)) return stale();
+    const range = edit.range === null ? null : normalizeTaskSchedule(edit.range);
+    if (edit.range !== null && (!range || !sameGanttRange(range, edit.range))) return failed();
+    if (edit.inherit && before.storage !== 'override' && before.storage !== 'inherited') return stale();
+    if (!edit.inherit && sameGanttRange(before.range, range)) return { ok: true, after: before };
+    const allocation = allocationForCell(source);
+    if (source.kind === 'standalone') {
+      const next = updatePlanItem(unified, source.item.id, { schedule: range });
+      const updated = next?.items.find((item) => item.id === source.item.id);
+      if (!next || !updated || !saveUnified(next)) return failed();
+      return { ok: true, after: ganttLocalItemSnapshot(before.identity, updated, 'standalone') };
+    }
+    if ((before.storage === 'inherited' || before.storage === 'override') && allocation) {
+      // 清空是明确的本机 null；撤销到继承状态才删除 overlay，保留源日期及独立工时。
+      const inheritedRange = schedule.data.entries[allocation.id]?.cleared ? null : (allocation.sourceSchedule ?? null);
+      if (edit.inherit && !sameGanttRange(range, inheritedRange)) return stale();
+      const planning = { ...localPlanFor(allocation, schedule.data) };
+      if (edit.inherit) delete planning.schedule;
+      else planning.schedule = range;
+      const next = setLocalPlanning(schedule.data, allocation, planning);
+      const after = next && ganttOverlaySnapshot(before.identity, allocation, next);
+      if (!next || !after || (next !== schedule.data && !schedule.save(next, schedule.data))) return failed();
+      return { ok: true, after };
+    }
+    const local = source.kind === 'local' ? source.item : undefined;
+    if (!local || local.fromZentao || isSourceBound(local) || !props.onUpdateCellContent || before.storage !== 'task') return stale();
+    let updated: TaskRecord | undefined;
+    const ok = await save(local, async (expectedUpdatedAt) => {
+      const result = await props.onUpdateCellContent!(local.task.id, { expectedUpdatedAt, schedule: range });
+      if (result?.kind === 'updated') updated = result.task;
+      return result;
+    });
+    if (!ok || !updated) return failed();
+    return { ok: true, after: ganttLocalItemSnapshot(before.identity, { updatedAt: updated.updatedAt ?? '', schedule: updated.schedule ?? null }, 'task') };
+  }
+
   function describeInlinePlanCell(row: UnifiedPlanItem, column: UnifiedPlanColumn): UnifiedPlanCellDescription | undefined {
     const source = planCellSources.get(row.id);
     if (!source) return undefined;
@@ -976,7 +1053,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         display: row.schedule?.[column.id],
         editable: true,
         revision: JSON.stringify([linkedPlan ? allocation?.id : revision, dates ?? null]),
-        reason: zh ? '开始和结束日期需成对。清空整段请使用事项详情。' : 'Dates form a range. To clear both dates, open the item details.',
+        reason: zh ? '开始和结束日期需成对。也可在甘特图直接拖动或右键清空整段。' : 'Dates form a range. Drag or right-click the Gantt bar to clear the range.',
       };
     }
     if (planMetadataFields.has(column.id)) {
@@ -997,7 +1074,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     const saveFailure = () => failure(zh ? '字段未保存，旧值没有被覆盖。核对后重试。' : 'Field not saved. Its original value was not overwritten.');
     const invalid = () => failure(zh ? '输入不符合这个字段的类型、长度或允许值。' : 'The value does not match this field’s type, length or options.');
     const patchFailure = (result: Extract<PlanFieldPatch<unknown>, { ok: false }>) => {
-      if (result.reason === 'paired') return failure(zh ? '开始日期不能晚于结束日期。要清空整段日期，请打开事项详情。' : 'Start cannot follow end. Open item details to clear the entire range.');
+      if (result.reason === 'paired') return failure(zh ? '开始日期不能晚于结束日期。可在甘特图右键清空整段。' : 'Start cannot follow end. Right-click the Gantt bar to clear the range.');
       if (result.reason === 'planned-work')
         return failure(zh ? '涉及已有个人排期或工时。请在本机计划设置或个人工时中确认项目调整。' : 'This affects recorded scheduling or hours. Confirm allocation changes in Local planning or My schedule.');
       return invalid();
@@ -1093,7 +1170,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const selected = selectedItem && isInZentaoScope(selectedItem) ? selectedItem : undefined;
   const selectedChildren = selected?.kind === 'requirement' ? items.filter((item) => item.requirementId === selected.task.id) : [];
   const sameProjectRequirements = selected && selected.kind !== 'requirement' ? items.filter((item) => item.kind === 'requirement' && item.task.projectId === selected.task.projectId) : [];
-  const hasFilters = Boolean(projectFilter || sourceFilter !== 'all' || statusFilter || priorityFilter || (!team && kindFilter !== 'all') || (view === 'gantt' && onlyUnscheduled));
+  const hasFilters = Boolean(projectFilter || sourceFilter !== 'all' || statusFilter || priorityFilter || (!team && kindFilter !== 'all'));
 
   /** 未提交的日期留在本窗口，关闭详情、换视图或刷新都不自动写入任务。 */
   useEffect(() => {
@@ -1127,7 +1204,6 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   function clearFilters() {
     setPlanFilters(noPlanFilters);
     if (!team) setKindFilter('all');
-    if (view === 'gantt') setOnlyUnscheduled(false);
     if (team) {
       setTeamQuery('');
       setTeamRiskOnly(false);
@@ -1315,9 +1391,6 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         <>
           {view === 'gantt' ? (
             <>
-              <Button aria-pressed={onlyUnscheduled} onClick={() => setOnlyUnscheduled(!onlyUnscheduled)}>
-                {zh ? '未设置项目日期' : 'No project dates'} {awaiting.length}
-              </Button>
               <div className="task-plan-period">
                 <Button onClick={() => movePeriod(planPeriod(todayForPlan(), scale))}>{zh ? '今天' : 'Today'}</Button>
                 <div className="task-plan-period-step">
@@ -1718,6 +1791,8 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
             clipboardScope={planClipboardScope}
             describeCell={describeInlinePlanCell}
             commitCell={draftForAnotherSource ? undefined : commitInlinePlanCell}
+            describeGantt={staffingMode ? undefined : describeGanttSchedule}
+            commitGantt={draftForAnotherSource || staffingMode ? undefined : commitGanttSchedule}
             draftState={draftForAnotherSource ? null : cellDraft}
             onDraftChange={setCellDraft}
             selectedId={fieldsTarget?.rowId ?? (selectedId ? `local:${selectedId}` : planningTarget?.localTaskId ? `local:${planningTarget.localTaskId}` : (planningTarget?.id ?? null))}

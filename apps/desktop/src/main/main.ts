@@ -54,6 +54,7 @@ import { chooseProjectDirectory } from './projectDirectoryPicker.js';
 import { rememberDialogSelection, withRememberedDialogDirectory } from './dialogPathMemory.js';
 import { exportSettingsSnapshotToFile, importBusinessDataSnapshotFromFile, importSettingsSnapshotFromFile } from './settingsPortability.js';
 import { openSourceLocation, type SourceLocation } from './sourceOpen.js';
+import { normalizeMenuBarUsagePreferences } from '@astra/shared';
 import { buildAppShellMenuTemplate, buildLoginItemSettings, buildMenuBarTrayTemplate, type MainAppShellSettings, shouldQuitWhenAllWindowsClosed, shouldUseSystemNotifications } from './appShellPolicy.js';
 import { createSystemNotificationBridge, type SystemNotificationBridge } from './systemNotifications.js';
 import { createDockNotificationBadge, notificationBadgeNeedsRefresh } from './dockNotificationBadge.js';
@@ -158,6 +159,7 @@ let desktopFaultMonitor: ReturnType<typeof startFaultMonitor> | undefined;
 let tray: Tray | undefined;
 let menuBarClassicImage: { image: Electron.NativeImage; light: Buffer; dark: Buffer; tooltip: string } | undefined;
 let menuBarUsageWindow: BrowserWindow | undefined;
+let menuBarUsagePreferencesRevision = 0;
 let menuBarUsageWindowBlurTimer: ReturnType<typeof setTimeout> | undefined;
 /** 任务与会话交付复用同一种原生窗口，分别按真实范围定位已有实例。 */
 const taskGitDeliveryWindows = new Map<string, BrowserWindow>();
@@ -1570,7 +1572,7 @@ async function startNewConversationFromMenu(): Promise<void> {
  * 设置使用独立窗口：加载完整 app 并定位到设置锚点，主窗口的研发上下文不被覆盖。
  * 单实例复用，已存在时只唤回并切换分类；不复制用量或账户配置流程。
  */
-async function openSettingsWindow(category: 'general' | 'usage' | 'runtime', providerId?: string): Promise<void> {
+async function openSettingsWindow(category: 'general' | 'usage' | 'runtime' | 'menu-bar', providerId?: string): Promise<void> {
   if (fatalStartup) return;
   const usageFilter = category === 'usage' && providerId ? `?${new URLSearchParams({ provider: providerId })}` : '';
   const categoryHash = `#settings-${category}${usageFilter}`;
@@ -1603,6 +1605,7 @@ async function openSettingsWindow(category: 'general' | 'usage' | 'runtime', pro
     minHeight: 520,
     parent: mainWindow,
     modal: false,
+    keepAboveParent: true,
     title: nativeText('设置', 'Settings'),
     show: false,
     ...systemWindowChrome(),
@@ -2543,6 +2546,21 @@ function setupIpc(): void {
     menuBarClassicImage = { image, light: image.toPNG({ scaleFactor: 2 }), dark: darkImage.toPNG({ scaleFactor: 2 }), tooltip: value.tooltip };
     updateMenuBarClassicImage();
   });
+  ipcMain.handle('astra:menu-bar-usage:preferences-changed', async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || window.isDestroyed() || !isTrustedAstraRendererWindow(window) || event.senderFrame !== event.sender.mainFrame || !localServerRuntime) throw new Error('状态栏设置请求来自不受信任的窗口。');
+    const revision = ++menuBarUsagePreferencesRevision;
+    const config = await localServerRuntime.refreshConfig();
+    const response = await fetch(`${config.baseUrl}/api/settings/app-shell`, { headers: { authorization: `Bearer ${config.apiToken}` }, signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error('无法读取已经保存的状态栏设置。');
+    const value = (await response.json()) as { menuBarUsagePreferences?: unknown };
+    if (revision !== menuBarUsagePreferencesRevision) return { applied: true };
+    startupSettings = undefined;
+    if (menuBarUsageWindow && !menuBarUsageWindow.isDestroyed() && !menuBarUsageWindow.webContents.isDestroyed()) {
+      menuBarUsageWindow.webContents.send('astra:menu-bar-usage:preferences', normalizeMenuBarUsagePreferences(value.menuBarUsagePreferences));
+    }
+    return { applied: true };
+  });
   ipcMain.handle('astra:menu-bar-usage:show-main', async (event) => {
     requireMenuBarUsageWindow(event);
     hideMenuBarUsageWindow();
@@ -2551,7 +2569,7 @@ function setupIpc(): void {
   });
   ipcMain.handle('astra:menu-bar-usage:open-settings', async (event, category: unknown, providerId: unknown) => {
     requireMenuBarUsageWindow(event);
-    if (category !== 'usage' && category !== 'runtime') throw new TypeError('菜单栏用量浮窗设置目标无效。');
+    if (category !== 'usage' && category !== 'runtime' && category !== 'menu-bar') throw new TypeError('菜单栏用量浮窗设置目标无效。');
     if (providerId !== undefined && (category !== 'usage' || typeof providerId !== 'string' || !/^[\w:-]{1,250}$/u.test(providerId))) throw new TypeError('菜单栏用量供应商身份无效。');
     await openSettingsWindow(category, providerId);
     if (!fatalStartup) hideMenuBarUsageWindow();

@@ -89,6 +89,7 @@ export async function decryptSettings(file: unknown, password: unknown) {
       taskStatusFilter,
       taskViewMode,
       taskPageView,
+      menuBarUsagePreferences,
     } = settings.appShell;
     const { adapterModels, defaultAdapterId, executionTimeoutSeconds, logRetentionDays } = settings.runtime;
     const input: ImportLocalSettingsBody = {
@@ -113,6 +114,7 @@ export async function decryptSettings(file: unknown, password: unknown) {
           taskStatusFilter,
           taskViewMode,
           taskPageView,
+          menuBarUsagePreferences,
         },
         runtime: { adapterModels, defaultAdapterId, executionTimeoutSeconds, logRetentionDays },
       },

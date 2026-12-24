@@ -381,6 +381,11 @@ export function createDesktopApi(transport: DesktopTransport) {
       return transport.subscribe('astra:requesting-window-foreground-changed', handler);
     },
     /** 按内容高度调整菜单栏用量窗口。 */
+    notifyMenuBarUsagePreferencesChanged: () => transport.invoke('astra:menu-bar-usage:preferences-changed'),
+    onMenuBarUsagePreferencesChanged: (listener: (preferences: unknown) => void) => {
+      const handler = (preferences: unknown) => listener(preferences);
+      return transport.subscribe('astra:menu-bar-usage:preferences', handler);
+    },
     setMenuBarUsageHeight: (height: number) => transport.invoke('astra:menu-bar-usage:resize', height),
     /** 收起菜单栏用量窗口。 */
     hideMenuBarUsage: () => transport.invoke('astra:menu-bar-usage:hide'),
@@ -393,7 +398,7 @@ export function createDesktopApi(transport: DesktopTransport) {
     /** 从菜单栏用量窗口显示主窗口。 */
     showMainWindowFromMenuBarUsage: () => transport.invoke('astra:menu-bar-usage:show-main'),
     /** 从菜单栏用量窗口打开设置；用量页可以定位到供应商。 */
-    openMenuBarUsageSettings: (category: 'usage' | 'runtime', providerId?: string) => transport.invoke('astra:menu-bar-usage:open-settings', category, providerId),
+    openMenuBarUsageSettings: (category: 'usage' | 'runtime' | 'menu-bar', providerId?: string) => transport.invoke('astra:menu-bar-usage:open-settings', category, providerId),
     /** 打开或唤回独立设置窗口。 */
     openSettings: () => transport.invoke('astra:app-settings:open'),
     /** 查询和选择项目的源码工作树。 */

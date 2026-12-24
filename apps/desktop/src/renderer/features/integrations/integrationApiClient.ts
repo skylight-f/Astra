@@ -2,6 +2,7 @@ import type {
   SaveJenkinsInstanceRequest,
   JenkinsInstanceRecord,
   JenkinsInstanceVerifyResult,
+  JenkinsImportableView,
   JenkinsJobParameterSchema,
   SaveRobotInstanceRequest,
   RobotInstanceRecord,
@@ -92,6 +93,8 @@ export interface IntegrationApiClient {
   verifyJenkinsInstance: (instanceId: string) => Promise<JenkinsInstanceVerifyResult>;
   /** 解析 Jenkins Job 链接，读取参数定义与可选值；凭据只在本地服务使用。 */
   inspectJenkinsJobParameters: (url: string) => Promise<JenkinsJobParameterSchema>;
+  /** 读取 Jenkins View 下可导入的流水线列表；凭据只在本地服务使用。 */
+  loadJenkinsViewJobs: (url: string) => Promise<JenkinsImportableView>;
   loadRobotInstances: () => Promise<RobotInstanceRecord[]>;
   createRobotInstance: (input: SaveRobotInstanceRequest) => Promise<RobotInstanceRecord>;
   updateRobotInstance: (instanceId: string, input: SaveRobotInstanceRequest) => Promise<RobotInstanceRecord>;
@@ -366,6 +369,7 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
     clearJenkinsInstanceToken: (instanceId) => jenkinsCommand(instanceId, integrationClientCommandTypes.jenkinsInstanceTokenClear, 'token_clear', 'DELETE', '/token', {}) as ReturnType<IntegrationApiClient['clearJenkinsInstanceToken']>,
     verifyJenkinsInstance: (instanceId) => jenkinsCommand(instanceId, integrationClientCommandTypes.jenkinsInstanceVerify, 'verify', 'POST', '/verify', {}) as ReturnType<IntegrationApiClient['verifyJenkinsInstance']>,
     inspectJenkinsJobParameters: (url) => transport.request<JenkinsJobParameterSchema>(`/api/jenkins-instances/job-parameters?url=${encodeURIComponent(url)}`),
+    loadJenkinsViewJobs: (url) => transport.request<JenkinsImportableView>(`/api/jenkins-instances/view-jobs?url=${encodeURIComponent(url)}`),
     loadRobotInstances: async () => (await transport.request<{ items: Awaited<ReturnType<IntegrationApiClient['loadRobotInstances']>> }>('/api/robot-instances')).items,
     // Webhook 地址与签名密钥响应由服务端禁止缓存，前端只在当前编辑器内短暂保留。
     revealRobotInstanceWebhookUrl: (instanceId) => transport.request(`${robotInstancePath(instanceId)}/webhook`),

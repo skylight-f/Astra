@@ -248,12 +248,14 @@ declare global {
       /** 已确认退出时为 true；退出中止并保留窗口时为 false。 */
       onQuitStateChanged: (listener: (quitting: boolean) => void) => () => void;
       onRequestingWindowForegroundChanged: (listener: (foreground: boolean) => void) => () => void;
+      notifyMenuBarUsagePreferencesChanged: () => Promise<{ applied: boolean }>;
+      onMenuBarUsagePreferencesChanged: (listener: (preferences: import('@astra/shared').MenuBarUsagePreferences) => void) => () => void;
       setMenuBarUsageHeight: (height: number) => Promise<{ height: number }>;
       hideMenuBarUsage: () => Promise<{ hidden: true }>;
       updateMenuBarUsageTray: (image: { dataUrl: string; darkDataUrl: string; tooltip: string }) => Promise<void>;
       onMenuBarUsageSettingsChanged: (listener: (settings: { language: 'zh-CN' | 'en-US'; appearance: 'light' | 'dark' | 'system' }) => void) => () => void;
       showMainWindowFromMenuBarUsage: () => Promise<{ shown: boolean }>;
-      openMenuBarUsageSettings: (category: 'usage' | 'runtime', providerId?: string) => Promise<{ opened: boolean; category: 'usage' | 'runtime' }>;
+      openMenuBarUsageSettings: (category: 'usage' | 'runtime' | 'menu-bar', providerId?: string) => Promise<{ opened: boolean; category: 'usage' | 'runtime' | 'menu-bar' }>;
       /** 打开或唤回独立设置窗口。 */
       openSettings: () => Promise<{ opened: boolean }>;
       /** 只读取项目已有的 worktree，切换结果复用源码工作区身份。 */

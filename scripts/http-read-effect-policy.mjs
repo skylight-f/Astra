@@ -88,7 +88,7 @@ export const httpReadEffectPolicy = Object.freeze({
       calleePatterns: Object.freeze([
         '^(?:secretStore|options\\.secretStore)\\.(?:get|getSecret|hasSecret|list)$',
         '^(?:readSecuritySecrets)$',
-        '^(?:modelConnections|zentaoCredentials|jenkinsCredentials|robotCredentials)\\.(?:getCredential|list|readSecret|status|revealToken|revealWebhookUrl|revealSigningSecret|inspectJobParameters|testSend|sendMessage|resolveConnection)$',
+        '^(?:modelConnections|zentaoCredentials|jenkinsCredentials|robotCredentials)\\.(?:getCredential|list|readSecret|status|revealToken|revealWebhookUrl|revealSigningSecret|inspectJobParameters|listImportableViews|testSend|sendMessage|resolveConnection)$',
       ]),
     }),
     Object.freeze({

@@ -1,4 +1,4 @@
-import { defaultTaskManagementStatusConfig, normalizeAppAccentColor, normalizeInputSuggestionSettings, normalizeTaskManagementStatusConfig } from '@astra/shared';
+import { defaultTaskManagementStatusConfig, normalizeAppAccentColor, normalizeMenuBarUsagePreferences, normalizeInputSuggestionSettings, normalizeTaskManagementStatusConfig } from '@astra/shared';
 import { type AppLanguage } from './workspaceCopy.js';
 import { normalizeTaskTableColumnPreferences, normalizeTaskTableEnumSortOrders } from '../../task/taskWorkspaceModel.js';
 import { type AiRuntimeLogEntry, type AppShellSettings, type ExecuteGitOperationRequest, type GitDiffHunk, type GitDiffSummary, type GitOperationConfirmation } from '../../apiClient.js';
@@ -171,6 +171,7 @@ export function toSafeAppShellImport(raw: Partial<AppShellSettings> | undefined)
     developerModeEnabled: raw.developerModeEnabled === true,
     multiWindowEnabled: typeof raw.multiWindowEnabled === 'boolean' ? raw.multiWindowEnabled : true,
     backgroundModeEnabled: typeof raw.backgroundModeEnabled === 'boolean' ? raw.backgroundModeEnabled : true,
+    menuBarUsagePreferences: normalizeMenuBarUsagePreferences(raw.menuBarUsagePreferences),
     desktopNotificationsEnabled: typeof raw.desktopNotificationsEnabled === 'boolean' ? raw.desktopNotificationsEnabled : true,
     inputSuggestions: raw.inputSuggestions === undefined ? undefined : normalizeInputSuggestionSettings(raw.inputSuggestions),
     followUpBehavior: raw.followUpBehavior === 'steer_now' ? 'steer_now' : 'queue',

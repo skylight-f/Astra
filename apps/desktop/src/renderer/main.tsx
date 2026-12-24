@@ -315,7 +315,12 @@ async function renderMenuBarUsageWithClient(client: DashboardClient): Promise<vo
   createRoot(root).render(
     <ModelProviderAppearanceScope client={client}>
       <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error) => reportSurfaceFatalError(error, errorLanguage, 'MenuBarUsageWindow')}>
-        <MenuBarUsageWindow client={client} language={appShellSettings.appLanguage} appearance={appShellSettings.appearance} />
+        <MenuBarUsageWindow
+          client={client}
+          language={appShellSettings.appLanguage}
+          appearance={appShellSettings.appearance}
+          preferences={'menuBarUsagePreferences' in appShellSettings ? appShellSettings.menuBarUsagePreferences : undefined}
+        />
         <RendererBootstrapReady />
       </RendererErrorBoundary>
       <ApplicationErrorDialogHost language={errorLanguage} />

@@ -946,3 +946,9 @@
   color: var(--usage-text);
   font-variant-numeric: tabular-nums;
 }
+
+/* 配置只隐藏真实字段；可用列随剩余指标自然铺满。 */
+.menu-bar-usage-provider-measures[data-hide-tokens='true'],
+.menu-bar-usage-provider-measures[data-hide-metrics='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}

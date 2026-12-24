@@ -854,6 +854,7 @@ export const languageCopy = {
       localStatus: '本机',
       categories: {
         general: '通用',
+        'menu-bar': '状态栏',
         projects: '项目管理',
         usage: '用量',
         memory: '长期记忆',
@@ -2053,6 +2054,7 @@ export const languageCopy = {
       localStatus: 'Local',
       categories: {
         general: 'General',
+        'menu-bar': 'Menu bar',
         projects: 'Project management',
         usage: 'Usage',
         memory: 'Long-term memory',

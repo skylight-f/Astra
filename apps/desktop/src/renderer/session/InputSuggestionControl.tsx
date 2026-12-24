@@ -290,10 +290,12 @@ function InputSuggestionPreview(props: {
       id={props.id}
       ref={props.previewRef}
       popover="auto"
+      data-motion-surface="popover"
       role="dialog"
       className="session-suggestion-preview"
       aria-label={props.language === 'zh-CN' ? '输入候选预览' : 'Draft preview'}
       onToggle={(event) => {
+        event.currentTarget.dataset.motionState = event.newState;
         props.onOpenChange(event.newState === 'open');
         if (event.newState === 'closed') props.suggestion.dismiss(props.requestId);
       }}

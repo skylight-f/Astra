@@ -1168,6 +1168,23 @@ export interface JenkinsJobParameterSchema {
   parameters: JenkinsJobParameterDefinition[];
 }
 
+/** Jenkins View 或目录下当前账号可见的流水线；buildable 来自 Jenkins API。 */
+export interface JenkinsImportableJob {
+  name: string;
+  jobPath: string;
+  url: string;
+  jobClass: string;
+  buildable: boolean;
+}
+
+export interface JenkinsImportableView {
+  instanceId: string;
+  baseUrl: string;
+  viewName: string;
+  viewUrl: string;
+  jobs: JenkinsImportableJob[];
+}
+
 /** 数字员工仅使用随应用分发的预置头像，不接受任意路径或网址。 */
 export const digitalEmployeeAvatarIds = ['loki', 'argus', 'eric', 'higgins', 'vidar'] as const;
 /** 头像身份跨模板与项目员工保持一致。 */
@@ -1195,3 +1212,5 @@ export * from './fileManager.js';
 export * from './ossManagement.js';
 export * from './ossBatch.js';
 export * from './taskLifecycle.js';
+
+export * from './menuBarUsagePreferences.js';

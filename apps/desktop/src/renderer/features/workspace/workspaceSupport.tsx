@@ -133,10 +133,11 @@ export type SessionDrawerTarget =
   | undefined;
 export type TaskConversationReopenState = Readonly<{ conversationId: string; status: 'busy' | 'error'; error?: string }> | undefined;
 /** 系统设置仅列出当前设置分区，数字员工由首页管理。 */
-export type SettingsCategory = 'general' | 'projects' | 'usage' | 'memory' | 'agents' | 'tasks' | 'runtime' | 'network' | 'models' | 'browser' | 'terminal' | 'im' | 'zentao' | 'commands' | 'release' | 'evolution' | 'data';
+export type SettingsCategory = 'menu-bar' | 'general' | 'projects' | 'usage' | 'memory' | 'agents' | 'tasks' | 'runtime' | 'network' | 'models' | 'browser' | 'terminal' | 'im' | 'zentao' | 'commands' | 'release' | 'evolution' | 'data';
 /** 设置哈希只接受真实存在的稳定分区。 */
 export const SETTINGS_CATEGORIES = [
   'general',
+  'menu-bar',
   'projects',
   'usage',
   'memory',

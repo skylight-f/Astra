@@ -5169,6 +5169,19 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     }
   });
 
+  server.get('/api/jenkins-instances/view-jobs', async (request: FastifyRequest<{ Querystring: { url?: string } }>, reply) => {
+    try {
+      const viewUrl = typeof request.query.url === 'string' ? request.query.url : '';
+      return await jenkinsCredentials.listImportableViews(viewUrl);
+    } catch (error) {
+      const candidate = error as { code?: unknown; statusCode?: unknown; message?: unknown };
+      const code = typeof candidate?.code === 'string' ? candidate.code : 'ASTRA_JENKINS_VIEW_JOBS_FAILED';
+      const statusCode = typeof candidate?.statusCode === 'number' && candidate.statusCode >= 400 && candidate.statusCode <= 599 ? candidate.statusCode : 400;
+      const message = typeof candidate?.message === 'string' && candidate.message.trim() ? candidate.message : '读取 Jenkins 流水线列表失败。';
+      return reply.code(statusCode).send({ error: code, message });
+    }
+  });
+
   server.get('/api/jenkins-instances', async () => ({ items: await jenkinsCredentials.list() }));
 
   // API Token 查看沿用禅道密码与本机来源校验，不进入缓存、命令回执或审计明文。

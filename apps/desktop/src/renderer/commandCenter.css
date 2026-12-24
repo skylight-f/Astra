@@ -165,22 +165,6 @@
   }
 }
 
-/* 分隔线支持指针拖动与上下方向键。 */
-.project-panel-resizer {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 6px;
-  cursor: row-resize;
-  touch-action: none;
-  z-index: 1;
-}
-
-.project-panel-resizer:hover,
-.project-panel-resizer:focus-visible {
-  background: var(--astra-brand-text);
-  outline: none;
-}
-
 /* 输出与当前标签关联，占满工具栏下方空间。 */
 .project-terminal-content {
   display: flex;
@@ -1389,4 +1373,44 @@
   .command-run-copy-spinner {
     animation: none;
   }
+}
+
+.command-project-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 16px 8px;
+}
+.command-project-tabs .astra-button[aria-pressed='true'] {
+  background: var(--astra-accent-soft);
+  color: var(--astra-accent);
+}
+.command-project-tabs > .astra-button:last-child:not([aria-pressed]) {
+  margin-inline-start: auto;
+}
+.command-package-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 0 16px 8px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+.command-package-context > small {
+  min-width: 0;
+}
+
+.command-package-invocation {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.command-package-risk {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
 }

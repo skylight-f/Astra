@@ -1,3 +1,4 @@
+import { migrateTaskLifecycleSchema } from './taskLifecycleStore.js';
 import { migrateGitDelivery, migrateGitDeliveryCommands, migrateGitDeliveryArchiving, migrateGitDeliveryNotificationRevision } from './gitDeliveryStore.js';
 import { migrateConversationWorktreeRecovery } from './conversationWorktreeRecoveryStore.js';
 export * from './conversationWorktreeRecoveryStore.js';
@@ -119,6 +120,7 @@ export * from './recoveryBackup.js';
 export * from './recoveryCandidatePromotion.js';
 export * from './tableOwnership.js';
 export * from './workManagementStore.js';
+export * from './taskLifecycleStore.js';
 export * from './runtimeSessionStore.js';
 export * from './conversationStore.js';
 export * from './turnChangeStore.js';
@@ -1046,6 +1048,7 @@ export async function createAstraDatabase(filePath: string, options: CreateAstra
       astraDb.execute(`UPDATE conversation_legacy_write_fence SET current_writer_open = 1 WHERE singleton = 1`);
     }
     migrateCoreSchema(astraDb);
+    migrateTaskLifecycleSchema(astraDb);
     migrateRetiredEmptyStorageTables(astraDb);
     migrateRetiredWorkflowStorage(astraDb);
     migrateTaskReminders(astraDb);

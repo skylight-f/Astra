@@ -1,4 +1,4 @@
-import type { TaskDeadlineFilter } from '@astra/shared';
+import type { TaskDeadlineFilter, TaskLifecycleState } from '@astra/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { sendNativeQueryRouteError } from './nativeQueryRouteError.js';
 import type { ListWorkManagementTasksQuery, WorkManagementQueryApplication } from './workManagementQueryApplication.js';
@@ -23,13 +23,16 @@ export function registerWorkManagementQueryRoutes(options: { server: FastifyInst
 
   options.server.get('/api/tasks/:taskId/events', async (request: FastifyRequest<{ Params: { taskId: string } }>) => options.application.listTaskEvents(request.params.taskId));
 
-  options.server.get('/api/task-summaries', async (request: FastifyRequest<{ Querystring: { projectId?: string; cursor?: string; limit?: string; query?: string; deadlineFilter?: TaskDeadlineFilter } }>, reply) => {
-    try {
-      return options.application.listTaskSummaries(request.query);
-    } catch (error) {
-      return sendNativeQueryRouteError(reply, error);
-    }
-  });
+  options.server.get(
+    '/api/task-summaries',
+    async (request: FastifyRequest<{ Querystring: { projectId?: string; cursor?: string; limit?: string; query?: string; deadlineFilter?: TaskDeadlineFilter; lifecycleState?: TaskLifecycleState } }>, reply) => {
+      try {
+        return options.application.listTaskSummaries(request.query);
+      } catch (error) {
+        return sendNativeQueryRouteError(reply, error);
+      }
+    },
+  );
 
   options.server.get('/api/tasks', async (request: FastifyRequest<{ Querystring: ListWorkManagementTasksQuery }>, reply) => {
     try {

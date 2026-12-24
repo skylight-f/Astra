@@ -1,0 +1,11 @@
+.task-lifecycle-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.task-lifecycle-progress {
+  font-size: inherit;
+  color: var(--text-secondary, currentColor);
+  font-weight: normal;
+}

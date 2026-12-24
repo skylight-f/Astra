@@ -59,6 +59,7 @@ import {
 } from './unifiedPlanModel.js';
 import { buildPlanItems, formatPlanRange, planPeriod, todayForPlan, type PlanItem, type PlanKind, type PlanScale } from './taskPlanModel.js';
 import { resolveTaskManagementStatus } from './taskWorkspaceModel.js';
+import { taskLifecycleLabel, taskLifecycleIsClosed, taskLifecycleUiConfig } from './taskLifecycleUi.js';
 import { useZentaoPlanFeed, type ZentaoPlanClient } from './useZentaoPlanFeed.js';
 import { usePlanTasks } from './usePlanTasks.js';
 import {
@@ -383,12 +384,16 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     sourceFilter !== 'zentao' || timeline || feed.scope === 'project' || !item.fromZentao || !item.source || item.source.kind === 'story' || !feed.confirmedKinds[item.source.kind] || Boolean(snapshotOf(item));
   const statuses = useMemo(() => new Map(props.statusDefinitions.map((status) => [status.id, formatTaskManagementStatusLabel(status, lang)])), [lang, props.statusDefinitions]);
   const remoteStatuses = new Map(feed.items.map((item) => [item.status, zentaoStatusLabel(item, lang)]));
-  const statusOptions = [...[...statuses].map(([value, label]) => ({ value: 'local:' + value, label })), ...[...remoteStatuses].map(([value, label]) => ({ value: `zentao:${value}`, label: `${zh ? '禅道' : 'ZenTao'} · ${label}` }))];
+  const statusOptions = [
+    ...taskLifecycleUiConfig.statuses.map(({ id }) => ({ value: 'lifecycle:' + id, label: (zh ? '事项 · ' : 'Item · ') + taskLifecycleLabel(id, lang) })),
+    ...[...statuses].map(([value, label]) => ({ value: 'local:' + value, label })),
+    ...[...remoteStatuses].map(([value, label]) => ({ value: `zentao:${value}`, label: `${zh ? '禅道' : 'ZenTao'} · ${label}` })),
+  ];
   const status = statusOptions.some((option) => option.value === statusFilter) ? statusFilter : '';
   const priorityOptions = ['p0', 'p1', 'p2', 'p3', 'p4'].map((value) => ({ value, label: value.toUpperCase() }));
   const statusLabel = (item: PlanItem) => {
     const status = resolveTaskManagementStatus(item.task);
-    return statuses.get(status) ?? status;
+    return taskLifecycleLabel(status, lang);
   };
   const localAllocation = (item: PlanItem) => scheduleItemsById.get(localScheduleItemId(item, identity));
   const remoteAllocation = (item: ZentaoPlanItem) => scheduleItemsById.get(identity.issue(feed.instanceId, item.kind, item.objectId));
@@ -409,11 +414,11 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     return {
       plan,
       statusId,
-      status: statuses.get(statusId) ?? statusId,
-      filterStatus: 'local:' + statusId,
+      status: plan?.status ? (statuses.get(statusId) ?? statusId) : taskLifecycleLabel(statusId, lang),
+      filterStatus: (plan?.status ? 'local:' : 'lifecycle:') + statusId,
       priority: plan?.priority ?? item.task.priority,
       schedule: isSourceBound(item) && allocation ? effectivePlanSchedule(allocation, schedule.data) : item.schedule,
-      complete: statusId === props.completedStatusId,
+      complete: plan?.status ? statusId === props.completedStatusId : taskLifecycleIsClosed(item.task),
     };
   };
   const effectiveRemote = (item: ZentaoPlanItem) => {
@@ -777,16 +782,67 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     return saveStaffing(setPlanStaffingAssignments(staffing, staffingTarget.rowId, from, to, ids));
   }
   async function importWorkbook(input: WorkbookStaffingImport) {
-    if (!staffing || (input.projectId && !projectNames.has(input.projectId))) return staffingFailure;
+    if (!staffing) return zh ? '当前人员排期配置无法读取，请备份现有数据后核对版本。未改动原计划。' : 'Existing staffing data cannot be read. Review its version before continuing; nothing changed.';
+    if (input.projectId && !projectNames.has(input.projectId)) return zh ? '所选代码项目已变化，请重新选择后导入。' : 'The selected project changed. Choose it again.';
     const base = schedule.data;
     const result = await preparePlanWorkbookImport(base, input, staffingStatus);
     if (!result.ok) {
+      const position =
+        result.groupIndex === undefined
+          ? ''
+          : zh
+            ? `第 ${result.groupIndex} 项需求${result.roleIndex === undefined ? '' : `，第 ${result.roleIndex} 个岗位`}：`
+            : `Item ${result.groupIndex}${result.roleIndex === undefined ? '' : `, role ${result.roleIndex}`}: `;
+      const field = result.field
+        ? {
+            title: zh ? '需求标题' : 'Requirement title',
+            role: zh ? '岗位' : 'Role',
+            owner: zh ? '产品负责人' : 'Owner',
+            risk: zh ? '风险说明' : 'Risk',
+            release: zh ? '上线日期' : 'Release date',
+            priority: zh ? '优先级' : 'Priority',
+            group: zh ? '组别' : 'Group',
+            project: zh ? '表格项目' : 'Workbook project',
+            date: zh ? '日期' : 'Date',
+            person: zh ? '人员姓名' : 'Person name',
+          }[result.field]
+        : '';
       if (result.reason === 'duplicate') return zh ? '这批内容已导入过，未重复创建事项。' : 'This batch was already imported. No duplicate items were created.';
-      if (result.reason === 'field-conflict') return zh ? '用于导入的字段名已被不兼容类型占用，或已达到字段上限。没有修改原计划。' : 'Import columns conflict with existing types or the column limit. Existing plans are unchanged.';
-      if (result.reason === 'people') return zh ? '人员无法匹配本机名单，请核对名字并确认新增。' : 'Names do not match the roster. Review them and approve any new people.';
-      return staffingFailure;
+      if (result.reason === 'field-conflict')
+        return zh ? 'Excel 组别或项目字段名称已被不兼容类型占用，或已达到字段上限。请核对字段设置。原计划未变更。' : 'Workbook fields conflict with existing types or column limit. Review field settings; nothing changed.';
+      if (result.reason === 'people')
+        return position + (zh ? '人员姓名未通过名单校验。请修正原表或手工排除非人员文字，并重新确认新增人员。' : 'The person name could not be validated. Correct the workbook or exclude non-person text and confirm names again.');
+      if (result.reason === 'capacity') {
+        const limit =
+          {
+            items: zh ? '事项' : 'items',
+            groups: zh ? '需求/岗位分组' : 'groups',
+            receipts: zh ? '导入历史' : 'import history',
+            people: zh ? '本机人员名单' : 'roster',
+            'day-people': zh ? '单日人员' : 'daily staffing',
+            assignments: zh ? '日格或人员安排' : 'assignments',
+          }[result.limit as 'items' | 'groups' | 'receipts' | 'people' | 'day-people' | 'assignments'] ?? (zh ? '计划' : 'plan');
+        return position + (zh ? `${limit}已达到本机容量上限，请拆分工作簿或减少本批内容。原计划未变更。` : `The ${limit} limit was reached. Split or reduce this batch; nothing changed.`);
+      }
+      if (result.reason === 'ledger-conflict')
+        return (
+          position +
+          (zh
+            ? '现有计划与本次导入无法通过无损合并校验。原计划未变更，请先备份并核对已有计划字段与版本。'
+            : 'The current plan and this batch could not be merged without data loss. Back up and review existing plan fields and versions; nothing changed.')
+        );
+      return (
+        position +
+        (zh ? `${field || '映射内容'}不符合保存规则，请核对预览、原表字符和日期。原计划未变更。` : `${field || 'Mapped content'} does not meet saving requirements. Review the preview, workbook characters and dates; nothing changed.`)
+      );
     }
-    if (!schedule.save(result.data, base)) return staffingStale;
+    const saved = schedule.saveResult(result.data, base);
+    if (!saved.ok) {
+      if (saved.issue === 'conflict') return staffingStale;
+      return zh
+        ? '本机计划存储写入失败（可能是容量或权限限制）。本批未提交，预览仍保留，请检查本机存储后手动重试。'
+        : 'Local plan storage could not be written (capacity or permission may be limited). Your preview remains; check local storage and retry manually.';
+    }
     setStaffingImportUndo(result.data);
     setStaffingNotice(zh ? `已导入 ${input.groups.length} 项需求和对应岗位。` : `Imported ${input.groups.length} items and their role rows.`);
     const first = input.groups.flatMap((group) => group.children.flatMap((child) => child.assignments.map((entry) => entry.date))).sort()[0];
@@ -868,7 +924,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     if (column.id === 'kind' && standalone) {
       return { type: 'select', value: standalone.kind, options: planKinds.map((kind) => ({ id: kind, label: viewLabels[lang][kind] })), editable: true, revision };
     }
-    if (column.id === 'status' && (standalone || linkedPlan || (writableTask && props.onUpdateCellStatus))) {
+    if (column.id === 'status' && (standalone || linkedPlan)) {
       const value = standalone?.status ?? (linkedPlan && allocation ? localPlanFor(allocation, schedule.data)?.status : local ? resolveTaskManagementStatus(local.task) : undefined) ?? null;
       return {
         type: 'select',
@@ -1005,8 +1061,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       }
       if (value === null) return invalid();
       if (standalone) return saveState(updatePlanItem(unified, standalone.id, { status: value }));
-      if (!local || !props.onUpdateCellStatus) return stale();
-      return (await save(local, (expectedUpdatedAt) => props.onUpdateCellStatus!(local.task.id, value, expectedUpdatedAt, local.task), true)) ? { ok: true } : saveFailure();
+      return stale();
     }
     if (id === 'priority') {
       if (value !== null && !isTaskPriority(value)) return invalid();

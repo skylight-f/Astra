@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'nod
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { readProjectPackageScripts, packageScriptCommandPrefix } from './projectPackageScripts.js';
 import { resolveWechatApplicationLaunch } from './wechatApplicationLaunch.js';
 import type { BrowserAutomationPort } from './browserAutomation.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -24,7 +25,7 @@ import {
   type CommandRunTrigger,
   type CommandScope,
 } from '@astra/shared';
-import { projectTerminalOutput, resolveCommandInvocation, type AiRuntimeLogEntry, type AiRuntimeSession, type AiRuntimeSessionManager } from '@astra/ai-runtime';
+import { projectTerminalOutput, resolveCommandInvocation, resolveExecutableInvocation, type AiRuntimeLogEntry, type AiRuntimeSession, type AiRuntimeSessionManager } from '@astra/ai-runtime';
 import {
   CommandArtifactRepository,
   CommandDeliveryRepository,
@@ -88,6 +89,7 @@ interface StoredCommandConfirmation extends CommandConfirmation {
 interface CommandConfirmationBody {
   /** 后台组合冻结审阅版本；普通直接运行不提供此约束。 */
   expectedRevision?: number;
+  expectedManifestIdentity?: string;
   parameters?: Record<string, unknown>;
   trigger?: CommandRunTrigger;
 }
@@ -143,6 +145,12 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
   options.server.get('/api/projects/:projectId/commands', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply) => {
     if (!requireProject(request.params.projectId, reply)) return;
     return definitions.listMerged(request.params.projectId);
+  });
+
+  options.server.get('/api/projects/:projectId/package-scripts', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply) => {
+    const project = requireProject(request.params.projectId, reply);
+    if (!project) return;
+    return readProjectPackageScripts(project);
   });
 
   options.server.post('/api/projects/:projectId/commands', async (request: FastifyRequest<{ Params: { projectId: string }; Body: CommandCenterMutationRequest<CommandDefinitionInput> }>, reply) => {
@@ -425,10 +433,13 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
     if (replay) return reply.code(201).send(replay.result);
     const project = requireProject(projectId, reply);
     if (!project) return;
-    const command = definitions.getById(commandId);
+    const command = commandId.startsWith(packageScriptCommandPrefix) ? readProjectPackageScripts(project).scripts.find((entry) => entry.id === commandId) : definitions.getById(commandId);
+    if (!command && commandId.startsWith(packageScriptCommandPrefix)) return reply.code(409).send({ error: 'ASTRA_COMMAND_REVISION_CHANGED', message: '项目脚本或包管理器已变化，请刷新并重新确认。' });
     if (!command || (command.scope === 'project' && command.projectId !== projectId)) {
       return notFound(reply, 'ASTRA_COMMAND_NOT_FOUND', 'Command definition not found');
     }
+    if (command.packageScript && (parsed.input.expectedManifestIdentity !== command.packageScript.manifestIdentity || Object.keys(parsed.input.parameters ?? {}).length))
+      return reply.code(409).send({ error: 'ASTRA_COMMAND_REVISION_CHANGED', message: '项目脚本或包管理器已变化，请刷新并重新确认。' });
     if (!command.enabled) return reply.code(409).send({ error: 'ASTRA_COMMAND_DISABLED', message: 'Command is disabled' });
     if (parsed.input.expectedRevision !== undefined && parsed.input.expectedRevision !== command.revision) return reply.code(409).send({ error: 'ASTRA_COMMAND_REVISION_CHANGED', message: '命令已修改，请重新审阅后运行。' });
     const permissionError = commandPermissionError(projectId, command);
@@ -516,13 +527,29 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
     if (acceptedReplay) return reply.code(201).send(acceptedReplay.result);
     const project = requireProject(projectId, reply);
     if (!project) return;
-    const command = definitions.getById(commandId);
-    if (!command || (command.scope === 'project' && command.projectId !== projectId)) {
-      return notFound(reply, 'ASTRA_COMMAND_NOT_FOUND', 'Command definition not found');
-    }
+    const command = commandId.startsWith(packageScriptCommandPrefix) ? readProjectPackageScripts(project).scripts.find((entry) => entry.id === commandId) : definitions.getById(commandId);
     const confirmationId = requiredInputIdentity(parsed.input.confirmationId, 'input.confirmationId');
     const confirmation = confirmations.get(confirmationId);
     const pendingRun = runs.getById(runId);
+    if (!command && commandId.startsWith(packageScriptCommandPrefix)) {
+      if (confirmation && confirmation.runId === runId && confirmation.commandId === commandId && confirmation.projectId === projectId && pendingRun?.commandId === commandId && pendingRun.projectId === projectId) {
+        return rejectRunStart({
+          parsed,
+          run: pendingRun,
+          confirmation,
+          externalOperationId,
+          error: 'ASTRA_COMMAND_CONFIRMATION_STALE',
+          message: '项目脚本或包管理器已变化，请刷新并重新确认。',
+          statusCode: 409,
+          reason: '项目脚本不再可用或包管理器已变化',
+          reply,
+        });
+      }
+      return reply.code(409).send({ error: 'ASTRA_COMMAND_REVISION_CHANGED', message: '项目脚本已变化，请刷新并重新确认。' });
+    }
+    if (!command || (command.scope === 'project' && command.projectId !== projectId)) {
+      return notFound(reply, 'ASTRA_COMMAND_NOT_FOUND', 'Command definition not found');
+    }
     if (!confirmation) {
       return rejectRunStart({
         parsed,
@@ -581,6 +608,7 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
       confirmation.commandId === command.id &&
       confirmation.projectId === projectId &&
       confirmation.commandRevision === command.revision &&
+      (!command.packageScript || (pendingRun.commandSnapshot.packageScript?.manifestIdentity === command.packageScript.manifestIdentity && Object.keys(parsed.input.parameters ?? {}).length === 0)) &&
       confirmation.cwd === project.localPath &&
       confirmation.parameterDigest === digestParameters(parameters.values);
     if (!unchanged) {
@@ -637,8 +665,14 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
     /** 只有固定模板和内置身份都匹配，才可请求 Main 打开微信用户应用。 */
     const applicationLaunch = resolveWechatApplicationLaunch(command);
     try {
+      if (command.packageScript && !readProjectPackageScripts(project).scripts.some((entry) => entry.id === commandId && entry.packageScript?.manifestIdentity === command.packageScript?.manifestIdentity))
+        throw new Error('项目脚本已变化，请刷新并重新确认。');
       if (applicationLaunch && !options.ensureWechatApplication) throw new Error('微信用户应用宿主不可用，命令尚未启动。');
-      commandInvocation = applicationLaunch ? { ...applicationLaunch, env: options.buildRuntimeProcessEnv() } : resolveCommandInvocation(command.shell ?? 'sh', command.command, options.buildRuntimeProcessEnv());
+      commandInvocation = command.packageScript
+        ? resolveExecutableInvocation(command.packageScript.manager, ['run', command.packageScript.name], { env: options.buildRuntimeProcessEnv(), cwd: command.packageScript.cwd })
+        : applicationLaunch
+          ? { ...applicationLaunch, env: options.buildRuntimeProcessEnv() }
+          : resolveCommandInvocation(command.shell ?? 'sh', command.command, options.buildRuntimeProcessEnv());
     } catch (error) {
       return rejectRunStart({
         parsed,
@@ -672,7 +706,7 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
       publishRun('command.run.starting', starting);
       const runDirectory = commandRunDirectory(runId);
       mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-      releaseNotesCapability = isReleaseCommand(command.command) ? options.createReleaseNotesCapability?.({ runId, projectId }) : undefined;
+      releaseNotesCapability = !command.packageScript && isReleaseCommand(command.command) ? options.createReleaseNotesCapability?.({ runId, projectId }) : undefined;
       const environment: NodeJS.ProcessEnv = {
         ...options.buildRuntimeProcessEnv(),
         ...parameterEnvironment(command.parameters, parameters.values),
@@ -974,6 +1008,7 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
 
   function scheduleRunTimeout(run: CommandRun): void {
     clearRunTimeout(run.id);
+    if (run.commandSnapshot.packageScript && run.timeoutSeconds === 0) return;
     timeoutHandles.set(
       run.id,
       setTimeout(() => {

@@ -61,7 +61,8 @@ import type { DashboardClient, ProjectGitAction, ProjectGitActionResponse, Proje
 import type { ProjectGitQueryClient } from '../git/projectGitWorkbenchState.js';
 import { openConversationResourceInMain, openTurnChangeFileInMain } from '../appShellBridge.js';
 import { codexCapabilitiesChangedEvent } from '../features/codex/codexApiClient.js';
-import { TaskManagementStatusSelect } from '../task/TaskManagementStatusSelect.js';
+import type { TaskExecutionProgress, TaskLifecycleSnapshot, TaskLifecycleCommandInput } from '@astra/shared';
+import { TaskLifecycleBadge, TaskLifecycleActions } from '../task/TaskLifecycleActions.js';
 import { canSteerActiveTurn, type ComposerRuntimeSettings, ConversationComposer, BrowserSubmissionAttachment, type ConversationComposerProps, resolveComposerKeyIntent, useGoalInputSwitch } from './ConversationComposer.js';
 import { ConversationTranscript, type ConversationTranscriptProps, hasUnclaimedRecoveredRequestUserInput, type SessionCreationStatus } from './ConversationTranscript.js';
 import { QueuedConversationMessages, type QueuedConversationMessagesProps } from './QueuedConversationMessages.js';
@@ -155,6 +156,9 @@ export interface SessionWorkspaceTask {
   /** 已完成或已取消的事项不能再直接新建会话。 */
   terminal?: boolean;
   managementStatus?: SessionWorkspaceTaskManagementStatus;
+  lifecycle?: TaskLifecycleSnapshot;
+  progress?: TaskExecutionProgress;
+  updatedAt?: string;
   managementStatusOptions?: readonly SessionWorkspaceTaskManagementStatus[];
 }
 
@@ -279,6 +283,7 @@ export interface SessionWorkspaceActions {
   onEditUserItem?: (item: NativeSessionItemBuffer, content: string, attachments: NativeConversationAttachment[]) => void | Promise<void>;
   onSelectTask?: (task: SessionWorkspaceTask) => void;
   onOpenTaskDetail?: (taskId: string) => void;
+  onTaskLifecycleAction?: (taskId: string, input: TaskLifecycleCommandInput) => Promise<boolean>;
   onTaskManagementStatusChange?: (taskId: string, status: string) => void | Promise<unknown>;
   onOpenTaskGitDelivery?: (taskId: string, workspaceId?: string | null) => void | Promise<void>;
   onNextTurnSettingsChange?: (settings: ComposerRuntimeSettings) => void | Promise<void>;
@@ -381,6 +386,7 @@ export interface ConnectedSessionWorkspaceProps {
   onOpenAiSettings?: SessionWorkspaceActions['onOpenAiSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
   onOpenTaskDetail?: SessionWorkspaceActions['onOpenTaskDetail'];
+  onTaskLifecycleAction?: SessionWorkspaceActions['onTaskLifecycleAction'];
   onTaskManagementStatusChange?: SessionWorkspaceActions['onTaskManagementStatusChange'];
   taskManagementStatusChangeBusy?: boolean;
   /** 任务内已展示标题与状态，会话只保留自身操作栏。 */
@@ -720,6 +726,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       onStartConversation: props.onStartConversation,
       onStartProjectConversation: props.onStartProjectConversation,
       onOpenTaskDetail: props.onOpenTaskDetail,
+      onTaskLifecycleAction: props.onTaskLifecycleAction,
       onTaskManagementStatusChange: props.onTaskManagementStatusChange,
       onOpenTaskGitDelivery: props.onOpenTaskGitDelivery,
       onLoadCapabilities: props.client.loadCodexConversationCapabilities ? loadConversationCapabilities : undefined,
@@ -750,6 +757,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     props.onOpenTaskGitDelivery,
     props.onStartConversation,
     props.onStartProjectConversation,
+    props.onTaskLifecycleAction,
     props.onTaskManagementStatusChange,
   ]);
   return (
@@ -1195,6 +1203,7 @@ export interface SessionHeaderSnapshot {
   requirementTitle: string | null;
   taskManagementStatus: SessionWorkspaceTask['managementStatus'] | null;
   taskManagementStatusOptions: SessionWorkspaceTask['managementStatusOptions'];
+  lifecycleTask: SessionWorkspaceTask | null;
 }
 
 export function createSessionHeaderSnapshot(
@@ -1218,6 +1227,7 @@ export function createSessionHeaderSnapshot(
     requirementTitle,
     taskManagementStatus: headerTask?.managementStatus ?? null,
     taskManagementStatusOptions: headerTask?.managementStatusOptions,
+    lifecycleTask: headerTask ?? null,
   };
 }
 
@@ -2444,58 +2454,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   <strong data-icon-tooltip={displayedHeader.title}>{displayedHeader.title}</strong>
                 )}
                 {conversationInformation}
-                {displayedHeader.taskId && displayedHeader.taskManagementStatus && displayedHeader.taskManagementStatusOptions?.length && actions.onTaskManagementStatusChange ? (
-                  <TaskManagementStatusSelect
-                    size="compact"
-                    ariaLabel={
-                      displayedHeader.requirementTitle
-                        ? props.language === 'zh-CN'
-                          ? `修改需求状态：${displayedHeader.requirementTitle}`
-                          : `Change requirement status: ${displayedHeader.requirementTitle}`
-                        : props.language === 'zh-CN'
-                          ? `修改任务状态：${displayedHeader.title}`
-                          : `Change task status: ${displayedHeader.title}`
-                    }
-                    value={displayedHeader.taskManagementStatus.id}
-                    options={displayedHeader.taskManagementStatusOptions.map((status) => ({
-                      value: status.id,
-                      label: status.label,
-                      color: status.color,
-                    }))}
-                    onChange={(status) => {
-                      if (!displayedHeader.taskId || status === displayedHeader.taskManagementStatus?.id) return;
-                      return Promise.resolve(actions.onTaskManagementStatusChange?.(displayedHeader.taskId, status)).catch(() => undefined);
-                    }}
-                    className="session-thread-task-status"
-                    disabled={props.taskManagementStatusChangeBusy}
-                    searchable={false}
-                  />
-                ) : displayedHeader.taskManagementStatus ? (
-                  <span
-                    className="task-status-chip task-status-custom session-thread-task-status"
-                    style={{ '--task-status-tone': displayedHeader.taskManagementStatus.color } as CSSProperties}
-                    role="status"
-                    aria-label={
-                      displayedHeader.requirementTitle
-                        ? props.language === 'zh-CN'
-                          ? `需求状态：${displayedHeader.taskManagementStatus.label}`
-                          : `Requirement status: ${displayedHeader.taskManagementStatus.label}`
-                        : props.language === 'zh-CN'
-                          ? `任务状态：${displayedHeader.taskManagementStatus.label}`
-                          : `Task status: ${displayedHeader.taskManagementStatus.label}`
-                    }
-                    data-icon-tooltip={
-                      displayedHeader.requirementTitle
-                        ? props.language === 'zh-CN'
-                          ? `需求状态：${displayedHeader.taskManagementStatus.label}`
-                          : `Requirement status: ${displayedHeader.taskManagementStatus.label}`
-                        : props.language === 'zh-CN'
-                          ? `任务状态：${displayedHeader.taskManagementStatus.label}`
-                          : `Task status: ${displayedHeader.taskManagementStatus.label}`
-                    }
-                  >
-                    <strong>{displayedHeader.taskManagementStatus.label}</strong>
-                  </span>
+                {displayedHeader.lifecycleTask ? (
+                  <>
+                    <TaskLifecycleBadge task={displayedHeader.lifecycleTask} language={props.language} />
+                    <TaskLifecycleActions key={displayedHeader.lifecycleTask.id} task={displayedHeader.lifecycleTask} language={props.language} onAction={actions.onTaskLifecycleAction} disabled={props.taskManagementStatusChangeBusy} />
+                  </>
                 ) : null}
               </span>
             </div>
@@ -2793,7 +2756,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     data-native-viewport-transition={(browserPresent && contextClosing) || undefined}
                   >
                     <div
-                      className="session-browser-resizer"
+                      className="session-browser-resizer astra-pane-divider"
                       role="separator"
                       aria-label={props.language === 'zh-CN' ? '调整会话与右侧面板宽度' : 'Resize conversation and side panel'}
                       aria-orientation="vertical"

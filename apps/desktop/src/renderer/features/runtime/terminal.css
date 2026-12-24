@@ -342,37 +342,18 @@
   z-index: 1;
 }
 
-/* 分隔线两侧各留 5px 可拖动范围，布局只占 1px。 */
+/* 分屏继续只占一个像素，11px 透明热区不挤压 xterm。 */
 .astra-terminal-divider {
   position: relative;
   z-index: 2;
   flex: 0 0 11px;
   margin-inline: -5px;
   cursor: col-resize;
-  touch-action: none;
-  user-select: none;
+  --astra-pane-divider-rest: var(--astra-control-border);
 }
-
-.astra-terminal-divider::after {
-  content: '';
-  position: absolute;
-  inset: 0 5px;
-  background: var(--astra-control-border);
-  pointer-events: none;
-}
-
 .astra-terminal-panes[data-stacked] > .astra-terminal-divider {
   margin: -5px 0;
   cursor: row-resize;
-}
-
-.astra-terminal-panes[data-stacked] > .astra-terminal-divider::after {
-  inset: 5px 0;
-}
-
-.astra-terminal-divider:is(:hover, :active, :focus-visible)::after {
-  background: var(--astra-brand-text);
-  box-shadow: 0 0 0 1px var(--astra-brand-text);
 }
 
 .project-terminal-workspace {

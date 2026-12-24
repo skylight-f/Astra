@@ -808,7 +808,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   const local = props.project && !isManagedWorkspaceId(props.project.id);
   const target = props.activeNavTarget;
   const active = target === 'projects' || target === 'conversations';
-  const globalEntry = (id: 'messages' | 'plan' | 'schedule' | 'knowledge' | 'douyin', label: string, icon: ReactNode): RailItem => ({
+  const globalEntry = (id: 'messages' | 'plan' | 'schedule' | 'knowledge' | 'douyin' | 'file-manager', label: string, icon: ReactNode): RailItem => ({
     id,
     label,
     icon,
@@ -835,6 +835,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     globalEntry('plan', zh ? '计划' : 'Plan', <KanbanIcon size={20} weight="duotone" />),
     globalEntry('schedule', zh ? '日程' : 'Schedule', <CalendarDotsIcon size={20} weight="duotone" />),
     globalEntry('knowledge', zh ? '知识库' : 'Knowledge base', <BooksIcon size={20} weight="duotone" />),
+    globalEntry('file-manager', zh ? '文件管理' : 'File manager', <FolderOpen size={20} weight="duotone" />),
     globalEntry('douyin', zh ? '抖音' : 'Douyin', <TiktokLogoIcon size={20} weight="duotone" />),
   ];
   if (props.project)
@@ -897,6 +898,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     schedule: zh ? '日程' : 'Schedule',
     knowledge: zh ? '知识库' : 'Knowledge base',
     douyin: zh ? '抖音' : 'Douyin',
+    'file-manager': zh ? '文件管理' : 'File manager',
     automations: zh ? '自动化' : 'Automations',
     skills: zh ? '扩展管理' : 'Extensions',
     'digital-collaboration': zh ? '数字协作' : 'Digital collaboration',
@@ -1184,45 +1186,49 @@ export function SidebarNav(props: {
         ? zh
           ? '日程'
           : 'Schedule'
-        : props.activeNavTarget === 'douyin'
+        : props.activeNavTarget === 'file-manager'
           ? zh
-            ? '抖音'
-            : 'Douyin'
-          : props.activeNavTarget === 'plan'
+            ? '文件管理'
+            : 'File manager'
+          : props.activeNavTarget === 'douyin'
             ? zh
-              ? '计划'
-              : 'Plan'
-            : props.activeNavTarget === 'automations'
+              ? '抖音'
+              : 'Douyin'
+            : props.activeNavTarget === 'plan'
               ? zh
-                ? '自动化'
-                : 'Automations'
-              : props.activeNavTarget === 'skills'
-                ? copy.skills
-                : props.activeNavTarget === 'digital-collaboration'
-                  ? zh
-                    ? '数字协作'
-                    : 'Digital collaboration'
-                  : props.activeNavTarget === 'digital-employees'
+                ? '计划'
+                : 'Plan'
+              : props.activeNavTarget === 'automations'
+                ? zh
+                  ? '自动化'
+                  : 'Automations'
+                : props.activeNavTarget === 'skills'
+                  ? copy.skills
+                  : props.activeNavTarget === 'digital-collaboration'
                     ? zh
-                      ? '数字员工'
-                      : 'Digital employees'
-                    : props.activeNavTarget === 'digital-teams'
+                      ? '数字协作'
+                      : 'Digital collaboration'
+                    : props.activeNavTarget === 'digital-employees'
                       ? zh
-                        ? '数字团队'
-                        : 'Digital teams'
-                      : props.activeProjectSection === 'tasks'
+                        ? '数字员工'
+                        : 'Digital employees'
+                      : props.activeNavTarget === 'digital-teams'
                         ? zh
-                          ? '任务'
-                          : 'Tasks'
-                        : props.activeProjectSection === 'code'
-                          ? props.activeProjectCodeMode === 'git'
-                            ? 'Git'
+                          ? '数字团队'
+                          : 'Digital teams'
+                        : props.activeProjectSection === 'tasks'
+                          ? zh
+                            ? '任务'
+                            : 'Tasks'
+                          : props.activeProjectSection === 'code'
+                            ? props.activeProjectCodeMode === 'git'
+                              ? 'Git'
+                              : zh
+                                ? '源码'
+                                : 'Source'
                             : zh
-                              ? '源码'
-                              : 'Source'
-                          : zh
-                            ? '会话'
-                            : 'Conversations';
+                              ? '会话'
+                              : 'Conversations';
   const openProjectRenameDialog = (project: ProjectRecord) => {
     closeProjectContextMenu();
     setProjectRenameTarget(project);
@@ -1560,6 +1566,7 @@ export function SidebarNav(props: {
                   props.activeNavTarget !== 'schedule' &&
                   props.activeNavTarget !== 'knowledge' &&
                   props.activeNavTarget !== 'douyin' &&
+                  props.activeNavTarget !== 'file-manager' &&
                   props.activeNavTarget !== 'automations';
                 const pinned = props.pinnedProjectIds.includes(project.id);
                 const expanded = !props.collapsedProjectIds.includes(project.id);

@@ -323,6 +323,7 @@ declare global {
       reportRendererBootstrapReady: () => void;
       chooseProjectDirectory: () => Promise<string | null>;
       chooseKnowledgeDirectory: () => Promise<string | null>;
+      fileManager: (request: import('@astra/shared').FileManagerRequest) => Promise<import('@astra/shared').FileManagerResponse>;
       revealProjectInFinder: (projectPath: string) => Promise<{ revealed: true; path: string }>;
       openLocalDirectory: (directoryPath: string) => Promise<{ opened: true; path: string }>;
       chooseConversationResources: () => Promise<ConversationInputResourceBridge[]>;

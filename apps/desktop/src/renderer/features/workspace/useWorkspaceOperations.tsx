@@ -258,6 +258,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     taskModelPushWorkspaceActions,
     updateTaskContent,
     updateTaskManagementStatus,
+    transitionTaskLifecycle,
     updateTaskRelationships,
   } = domainActions;
 
@@ -1706,10 +1707,10 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     const taskReadOnlyGate =
       (nativeSessionTaskReadOnly || selectedNativeConversation?.archived) && nativeSessionTask && selectedNativeConversation
         ? {
-            actionLabel: nativeSessionTaskReadOnly ? (appShellSettings.appLanguage === 'zh-CN' ? '重新打开任务' : 'Reopen task') : appShellSettings.appLanguage === 'zh-CN' ? '恢复会话' : 'Restore conversation',
+            actionLabel: nativeSessionTaskReadOnly ? (appShellSettings.appLanguage === 'zh-CN' ? '打开事项详情' : 'Open item details') : appShellSettings.appLanguage === 'zh-CN' ? '恢复会话' : 'Restore conversation',
             busy: taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'busy',
             error: taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'error' ? taskConversationReopenState.error : null,
-            onAction: () => reopenTaskFromConversation(nativeSessionTask.id, selectedNativeConversation.id),
+            onAction: () => (nativeSessionTaskReadOnly ? onOpenTaskDetail(nativeSessionTask.id) : reopenTaskFromConversation(nativeSessionTask.id, selectedNativeConversation.id)),
           }
         : undefined;
     if (selectedTaskModelPushOperation && (!taskModelPushHasRealChoice(selectedTaskModelPushOperation) || selectedTaskModelPushOperation.status !== 'accepted') && nativeSessionOwner && props.nativeConversationClient) {
@@ -1769,7 +1770,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
               handleMainNavigate('settings');
             }}
             onOpenTaskDetail={onOpenTaskDetail}
-            onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+            onTaskLifecycleAction={transitionTaskLifecycle}
             gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
             onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
             onLatestContentVisibilityChange={setLatestConversationContentVisible}
@@ -1836,7 +1837,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
               handleMainNavigate('settings');
             }}
             onOpenTaskDetail={onOpenTaskDetail}
-            onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+            onTaskLifecycleAction={transitionTaskLifecycle}
             gitContext={props.commandClient && selectedProject && !isManagedWorkspaceId(selectedProject.id) ? { client: props.commandClient, project: selectedProject } : undefined}
             onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
             onLatestContentVisibilityChange={setLatestConversationContentVisible}
@@ -1889,7 +1890,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             onStartConversation: startNativeConversation,
             onStartProjectConversation: startProjectConversation,
             onOpenTaskDetail,
-            onTaskManagementStatusChange: (taskId, status) => updateTaskManagementStatus(taskId, status),
+            onTaskLifecycleAction: transitionTaskLifecycle,
             onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
             onLoadSkills: props.nativeConversationClient?.loadSkills,
             onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
@@ -1923,7 +1924,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   function renderTaskDetailPaneContent(): ReactNode {
     if (!taskDetailPaneTask) return null;
     /** 状态标识来自当前任务配置，工作和会话入口共用终态限制。 */
-    const taskStatus = resolveTaskManagementStatus(taskDetailPaneTask);
     return (
       <Suspense fallback={null}>
         <LazyTaskDetailPaneContent
@@ -1944,9 +1944,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           priorityOptions={taskWorkspaceCopy.taskCreatePriorityOptions}
           busy={updatingTaskBusy}
           pushState={state.taskModelPushTaskId === taskDetailPaneTask.id && (state.taskModelPushEntry === 'checking' || state.taskModelPushEntry === 'error') ? state.taskModelPushEntry : undefined}
-          terminalReadOnly={
-            Boolean(state.optimisticTerminalTaskStatuses[taskDetailPaneTask.id]) || taskStatus === activeTaskManagementStatusConfig.roles.completedStatusId || taskStatus === activeTaskManagementStatusConfig.roles.cancelledStatusId
-          }
+          terminalReadOnly={taskDetailPaneTask.lifecycle?.state !== 'open'}
           onPushNewConversation={(taskId) => domainActions.startWorkItemConversation(taskId)}
           conversations={state.nativeConversationChoicesByTask[taskDetailPaneTask.id]?.choices ?? []}
           conversationsLoading={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.status === 'loading'}
@@ -1960,6 +1958,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onOpenRelatedTask={(taskId) => void domainActions.openTaskDetailPane(taskId, state.taskDetailPresentation)}
           onDeleteTask={(taskId) => setTaskDeleteDialogTaskId(taskId)}
           onManagementStatusChange={(taskId, status, expectedUpdatedAt) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt })}
+          onLifecycleAction={transitionTaskLifecycle}
           onAuthorizeFiles={props.onAuthorizeTaskFiles}
           onChooseAttachments={props.onChooseTaskAttachments}
           onMaterializeResources={props.onMaterializeTaskResources}

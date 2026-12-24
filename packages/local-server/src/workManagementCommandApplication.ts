@@ -18,6 +18,7 @@ export const workManagementCommandTypes = {
   taskCreate: 'work_management.task.create',
   taskStatusUpdate: 'work_management.task.status.update',
   taskManagementStatusUpdate: 'work_management.task.management_status.update',
+  taskLifecycleTransition: 'work_management.task.lifecycle.transition',
   taskBoardUpdate: 'work_management.task_board.update',
   taskBoardMove: 'work_management.task_board.move',
   taskRun: 'work_management.task.run',
@@ -240,7 +241,8 @@ export class WorkManagementCommandApplication {
   }
 
   replayAccepted<TInput extends object, TResult>(input: { parsed: ParsedWorkManagementMutation<TInput>; destinationIds: readonly string[]; resourceId: string }): WorkManagementMutationResult<TResult> | undefined {
-    const latest = this.options.deliveries.get(input.parsed.command.commandId)?.attempts.at(-1);
+    const snapshot = this.options.deliveries.get(input.parsed.command.commandId);
+    const latest = snapshot?.attempts.at(-1);
     if (
       !latest?.receipt ||
       latest.outcome !== 'accepted' ||
@@ -249,6 +251,16 @@ export class WorkManagementCommandApplication {
       latest.resourceId !== input.resourceId
     ) {
       return undefined;
+    }
+    // 退役入口只允许精确历史回执，不能把相同 commandId 的更改正文解释为已接纳的新操作。
+    const actualEnvelopeSha256 = createHash('sha256').update(canonicalCommandInputJson(input.parsed.command)).digest('hex');
+    if (
+      !snapshot ||
+      snapshot.inbox.requestSha256 !== input.parsed.inputSha256 ||
+      snapshot.inbox.envelopeSha256 !== actualEnvelopeSha256 ||
+      (latest.receipt.operationIdentity !== null && latest.receipt.operationIdentity !== input.parsed.operationIdentity)
+    ) {
+      throw new CommandDeliveryStoreError('ASTRA_COMMAND_DELIVERY_IDEMPOTENCY_CONFLICT', '命令身份已用于不同请求，不能重放历史回执。');
     }
     return {
       commandId: input.parsed.command.commandId,

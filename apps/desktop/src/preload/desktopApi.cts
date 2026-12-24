@@ -495,6 +495,8 @@ export function createDesktopApi(transport: DesktopTransport) {
     /** 通过原生选择器选择项目目录。 */
     chooseProjectDirectory: () => transport.invoke('astra:choose-project-directory'),
     chooseKnowledgeDirectory: () => transport.invoke('astra:choose-project-directory', 'knowledge'),
+    /** 文件管理只开放设备本地的受信宿主 IPC，不通过接管或浏览器桥传递本机文件授权。 */
+    fileManager: (request: import('@astra/shared').FileManagerRequest) => (transport.kind === 'electron-ipc' ? transport.invoke('astra:file-manager:request', request) : Promise.reject(new Error('文件管理仅在本机 Astra 桌面版可用。'))),
     /** 通过宿主在系统文件管理器中显示项目。 */
     revealProjectInFinder: (projectPath: string) => transport.invoke('astra:reveal-project-in-finder', projectPath),
     /** 在系统文件管理器中打开扩展安装目录。 */

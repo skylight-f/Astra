@@ -1,4 +1,4 @@
-import type { TaskDeadlineFilter, TaskReminderPage } from '@astra/shared';
+import type { TaskLifecycleCommandInput, TaskDeadlineFilter, TaskReminderPage } from '@astra/shared';
 import type { TaskSummaryPage, TaskTemplateRecord, CreateTaskTemplateRequest, CreateTaskFromTemplateRequest } from './taskContracts.js';
 import type { TaskBoardMoveRequest, TaskBoardViewSettings, TaskBoardViewSnapshot, TaskManagementStatus } from '@astra/shared';
 import type {
@@ -49,6 +49,7 @@ export interface TaskApiClient {
   loadArchivedTasks: (projectId: string) => Promise<TaskRecord[]>;
   loadTaskEvents: (taskId: string) => Promise<TaskEventRecord[]>;
   updateTaskStatus: (taskId: string, status: TaskStatus) => Promise<TaskRecord>;
+  transitionTaskLifecycle: (taskId: string, input: TaskLifecycleCommandInput) => Promise<TaskRecord>;
   updateTaskManagementStatus: (taskId: string, status: TaskManagementStatus, expectedUpdatedAt: string, confirmWorktreeCleanup?: boolean, reopenConversationId?: string) => Promise<TaskRecord>;
   archiveTask: (taskId: string) => Promise<TaskRecord>;
   restoreTask: (taskId: string) => Promise<TaskRecord>;
@@ -203,6 +204,18 @@ export function createTaskApiClient(transport: LocalApiTransport): TaskApiClient
         value: { status },
       });
       return transport.request<TaskRecord>(`${taskPath(taskId)}/status`, jsonRequest('PATCH', body));
+    },
+    transitionTaskLifecycle: async (taskId, input) => {
+      const body = await buildWorkManagementCommandRequest({
+        commandType: workManagementClientCommandTypes.taskLifecycleTransition,
+        scopeKind: 'task',
+        scopeId: () => taskId,
+        expectedRevision: input.expectedRevision,
+        operationPrefix: 'task_lifecycle_',
+        value: input,
+      });
+      body.command.actor = { kind: 'user', id: body.command.actor.id };
+      return transport.request<TaskRecord>(`${taskPath(taskId)}/lifecycle`, jsonRequest('POST', body));
     },
     updateTaskManagementStatus: async (taskId, status, expectedUpdatedAt, confirmWorktreeCleanup, reopenConversationId) => {
       const value = {

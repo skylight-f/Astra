@@ -1288,6 +1288,7 @@ export function UnifiedPlanBoard({
   return (
     <section
       className="unified-plan-board"
+      data-split-dragging={splitPreview !== null || undefined}
       ref={board}
       style={style}
       data-staffing={Boolean(staffing) || undefined}
@@ -1402,7 +1403,7 @@ export function UnifiedPlanBoard({
                     aria-valuemin={columnMin}
                     aria-valuemax={columnMax}
                     aria-valuenow={width}
-                    className="unified-plan-column-resize"
+                    className="unified-plan-column-resize astra-pane-divider"
                     onPointerDown={(event) =>
                       separator(
                         event,
@@ -1428,7 +1429,7 @@ export function UnifiedPlanBoard({
           </div>
         </div>
         <div
-          className="unified-plan-divider"
+          className="unified-plan-divider astra-pane-divider"
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
@@ -1545,7 +1546,9 @@ export function UnifiedPlanBoard({
                     </div>
                   </div>
                   <div
-                    className="unified-plan-row-divider unified-plan-row-grip"
+                    className="unified-plan-row-divider unified-plan-row-grip astra-pane-divider"
+                    data-pane-orientation="vertical"
+                    aria-disabled={actualSplitMax < splitMin || undefined}
                     aria-hidden="true"
                     onPointerDown={(event) => actualSplitMax >= splitMin && separator(event, split, splitMin, actualSplitMax, setSplitPreview, commitSplit, drag)}
                     onPointerMove={(event) => moveSeparator(event, drag)}
@@ -1594,7 +1597,9 @@ export function UnifiedPlanBoard({
                     </div>
                   </div>
                   <div
-                    className="unified-plan-row-divider unified-plan-row-grip"
+                    className="unified-plan-row-divider unified-plan-row-grip astra-pane-divider"
+                    data-pane-orientation="vertical"
+                    aria-disabled={actualSplitMax < splitMin || undefined}
                     aria-hidden="true"
                     onPointerDown={(event) => actualSplitMax >= splitMin && separator(event, split, splitMin, actualSplitMax, setSplitPreview, commitSplit, drag)}
                     onPointerMove={(event) => moveSeparator(event, drag)}

@@ -17,7 +17,18 @@ import { StopIcon as Stop } from '@phosphor-icons/react/dist/csr/Stop';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import { formatAstraDateTime, commandKinds, commandNeedsHighRiskConfirmation, commandShells, isManagedWorkspaceId, type CommandKind, type CommandShell, type CommandRiskFlags, type JenkinsJobParameterSchema } from '@astra/shared';
+import {
+  formatAstraDateTime,
+  commandKinds,
+  commandNeedsHighRiskConfirmation,
+  commandShells,
+  isManagedWorkspaceId,
+  type CommandKind,
+  type CommandShell,
+  type CommandRiskFlags,
+  type JenkinsJobParameterSchema,
+  type ProjectPackageScriptCatalog,
+} from '@astra/shared';
 import { AstraSelect } from './AstraSelect.js';
 import { projectTerminalOutput } from '@astra/shared';
 import { FileTypeIcon } from './code/FileTypeIcon.js';
@@ -525,6 +536,44 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
     return [...items].sort((a, b) => rank(a.projectId) - rank(b.projectId) || (a.projectId ?? '').localeCompare(b.projectId ?? ''));
   }, [definitionsSnapshot.value, props.projects, settings]);
   const loading = definitionsSnapshot.loading;
+  const [commandTab, setCommandTab] = useState<'custom' | 'scripts'>('custom');
+  const [scriptCatalog, setScriptCatalog] = useState<ProjectPackageScriptCatalog | null>(null);
+  const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptError, setScriptError] = useState<unknown>(null);
+  const scriptRequest = useRef(0);
+  const scriptsActive = !settings && commandTab === 'scripts';
+  const shownCommands = scriptsActive ? (scriptCatalog?.scripts ?? []) : commands;
+  const refreshScripts = useCallback(async () => {
+    if (!projectId) return;
+    const request = ++scriptRequest.current;
+    setScriptLoading(true);
+    setScriptError(null);
+    try {
+      const catalog = await props.client.loadProjectPackageScripts(projectId);
+      if (request === scriptRequest.current) setScriptCatalog(catalog);
+    } catch (error) {
+      if (request === scriptRequest.current) {
+        setScriptError(error);
+        setScriptCatalog(null);
+      }
+    } finally {
+      if (request === scriptRequest.current) setScriptLoading(false);
+    }
+  }, [props.client, projectId]);
+  useEffect(() => {
+    setScriptCatalog(null);
+    setScriptError(null);
+    return () => {
+      scriptRequest.current++;
+    };
+  }, [props.client, projectId]);
+  useEffect(() => {
+    if (scriptsActive) void refreshScripts();
+    return () => {
+      scriptRequest.current++;
+    };
+  }, [scriptsActive, refreshScripts]);
+
   const currentDefinitionsQuery = useRef(definitionsQuery);
   currentDefinitionsQuery.current = definitionsQuery;
   const [busy, setBusy] = useState(false);
@@ -997,6 +1046,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
       const confirmation = await props.client.createCommandConfirmation(props.project.id, runningCommand.id, {
         parameters: runParameters,
         trigger: 'desktop',
+        ...(runningCommand.packageScript ? { expectedManifestIdentity: runningCommand.packageScript.manifestIdentity } : {}),
       });
       const run = await props.client.startCommandRun(props.project.id, runningCommand.id, {
         runId: confirmation.runId,
@@ -1036,7 +1086,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   /** 项目已由工作区导航标明，页面标题只说明当前操作。 */
   const heading = zh ? '命令' : 'Commands';
   /** 等待回执或读取历史的错误在当前弹窗内显示。 */
-  const panelError = (editing || runningCommand || history ? null : error) ?? definitionsSnapshot.error;
+  const panelError = (editing || runningCommand || history ? null : error) ?? (scriptsActive ? scriptError : definitionsSnapshot.error);
 
   return (
     <div className="command-center-workspace">
@@ -1070,97 +1120,132 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
           </p>
         ) : null}
 
+        {!settings ? (
+          <div className="command-project-tabs" role="group" aria-label={zh ? '项目命令类型' : 'Project command type'}>
+            <Button size="compact" aria-pressed={!scriptsActive} disabled={busy} onClick={() => setCommandTab('custom')}>
+              {zh ? '自定义命令' : 'Custom commands'}
+            </Button>
+            <Button size="compact" aria-pressed={scriptsActive} disabled={busy} onClick={() => setCommandTab('scripts')}>
+              {zh ? 'package.json 脚本' : 'package.json scripts'}
+            </Button>
+            {scriptsActive ? (
+              <Button size="compact" busy={scriptLoading} onClick={() => void refreshScripts()}>
+                {zh ? '刷新脚本' : 'Refresh scripts'}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {scriptsActive && scriptCatalog ? (
+          <div className="command-package-context">
+            <small>{scriptCatalog.cwd}</small>
+            {scriptCatalog.manager ? (
+              <small>
+                {scriptCatalog.manager} · {scriptCatalog.managerSource === 'manifest' ? 'packageManager' : zh ? '根目录锁文件' : 'Root lockfile'}
+              </small>
+            ) : null}
+            {scriptCatalog.message ? <span role="status">{scriptCatalog.message}</span> : null}
+            {scriptCatalog.skipped ? <small>{zh ? `另有 ${scriptCatalog.skipped} 个不符合安全执行条件或超限的脚本未列出。` : `${scriptCatalog.skipped} unsupported or excess scripts omitted.`}</small> : null}
+          </div>
+        ) : null}
         <section className="command-definition-list" aria-label={zh ? '命令定义列表' : 'Command definitions'}>
-          {!definitionsSnapshot.hasValue && (loading || !definitionsSnapshot.error) ? (
+          {scriptsActive ? (
+            scriptLoading && !scriptCatalog ? (
+              <p className="command-center-empty">{zh ? '正在读取项目根目录脚本…' : 'Reading project scripts…'}</p>
+            ) : !shownCommands.length && scriptCatalog?.status === 'ready' ? (
+              <p className="command-center-empty">{zh ? 'package.json 未配置可运行脚本。' : 'No runnable scripts in package.json.'}</p>
+            ) : null
+          ) : !definitionsSnapshot.hasValue && (loading || !definitionsSnapshot.error) ? (
             <p className="command-center-empty">{zh ? '正在加载命令…' : 'Loading commands…'}</p>
           ) : commands.length === 0 ? (
             definitionsSnapshot.error ? null : (
               <p className="command-center-empty">{zh ? '尚未配置命令。' : 'No commands configured.'}</p>
             )
-          ) : (
-            commands.map((command, index) => {
-              const jenkins = usesJenkins(command);
-              const editable = canMaintain && (command.scope === 'global' || Boolean(command.projectId));
-              return (
-                <Fragment key={command.id}>
-                  {settings && (index === 0 || commands[index - 1]?.projectId !== command.projectId) ? <h3 className="command-scope-heading">{scopeLabel(command)}</h3> : null}
-                  <article className="command-definition-row" data-enabled={command.enabled ? 'true' : 'false'}>
-                    <details className="command-definition-copy">
-                      <summary className="command-definition-title">
-                        <CaretDown aria-hidden="true" />
-                        <strong>{command.title}</strong>
-                        <small className="command-kind-tag" data-kind={jenkins ? 'jenkins' : 'shell'}>
-                          {jenkins ? 'Jenkins' : zh ? '本地' : 'Local'}
-                        </small>
-                        <small>{command.scope === 'global' ? (zh ? '全局' : 'Global') : zh ? '项目' : 'Project'}</small>
-                        {!command.enabled ? <small>{zh ? '已停用' : 'Disabled'}</small> : null}
-                      </summary>
-                      <CommandDefinitionDetails command={command} zh={zh} />
-                    </details>
-                    <span className="command-definition-actions">
-                      {props.mode === 'project' ? (
-                        <>
-                          <Button
-                            data-busy-behavior="background"
-                            unstyled
-                            type="button"
-                            className="command-definition-icon-action"
-                            onClick={() => openRunHistory(command)}
-                            disabled={!props.project || busy}
-                            aria-label={`${zh ? '查看执行历史' : 'View run history'} ${command.title}`}
-                            data-icon-tooltip={zh ? '查看执行历史' : 'View run history'}
-                          >
-                            <ClockCounterClockwise aria-hidden="true" />
-                          </Button>
-                          <Button size="compact" onClick={() => openRun(command)} disabled={!command.enabled || !props.project || busy} aria-label={`${zh ? '运行' : 'Run'} ${command.title}`}>
-                            <Play aria-hidden="true" />
-                            {zh ? '运行' : 'Run'}
-                          </Button>
-                        </>
-                      ) : null}
-                      <span className="command-definition-management">
-                        {editable ? (
+          ) : null}
+          {shownCommands.length > 0 && (!scriptsActive || !scriptLoading)
+            ? shownCommands.map((command, index) => {
+                const jenkins = usesJenkins(command);
+                const editable = !command.packageScript && canMaintain && (command.scope === 'global' || Boolean(command.projectId));
+                return (
+                  <Fragment key={command.id}>
+                    {settings && (index === 0 || commands[index - 1]?.projectId !== command.projectId) ? <h3 className="command-scope-heading">{scopeLabel(command)}</h3> : null}
+                    <article className="command-definition-row" data-enabled={command.enabled ? 'true' : 'false'}>
+                      <details className="command-definition-copy">
+                        <summary className="command-definition-title">
+                          <CaretDown aria-hidden="true" />
+                          <strong>{command.title}</strong>
+                          {command.packageScript ? <code className="command-package-invocation">{command.command}</code> : null}
+                          <small className="command-kind-tag" data-kind={jenkins ? 'jenkins' : 'shell'}>
+                            {command.packageScript ? command.packageScript.manager : jenkins ? 'Jenkins' : zh ? '本地' : 'Local'}
+                          </small>
+                          <small>{command.packageScript ? 'package.json' : command.scope === 'global' ? (zh ? '全局' : 'Global') : zh ? '项目' : 'Project'}</small>
+                          {!command.enabled ? <small>{zh ? '已停用' : 'Disabled'}</small> : null}
+                        </summary>
+                        <CommandDefinitionDetails command={command} zh={zh} />
+                      </details>
+                      <span className="command-definition-actions">
+                        {props.mode === 'project' ? (
                           <>
                             <Button
+                              data-busy-behavior="background"
                               unstyled
-                              data-icon-tooltip={`${zh ? '编辑命令' : 'Edit command'} ${command.title}`}
                               type="button"
                               className="command-definition-icon-action"
-                              onClick={() => openEdit(command)}
-                              disabled={busy}
-                              aria-label={`${zh ? '编辑' : 'Edit'} ${command.title}`}
+                              onClick={() => openRunHistory(command)}
+                              disabled={!props.project || busy}
+                              aria-label={`${zh ? '查看执行历史' : 'View run history'} ${command.title}`}
+                              data-icon-tooltip={zh ? '查看执行历史' : 'View run history'}
                             >
-                              <PencilSimple aria-hidden="true" />
+                              <ClockCounterClockwise aria-hidden="true" />
                             </Button>
-                            <ConfirmPopconfirm
-                              title={zh ? `删除“${command.title}”？` : `Delete “${command.title}”?`}
-                              description={zh ? '命令定义删除后无法恢复，历史执行记录仍会保留。' : 'The command definition will be removed. Run history remains available.'}
-                              okText={zh ? '删除' : 'Delete'}
-                              cancelText={zh ? '取消' : 'Cancel'}
-                              disabled={busy}
-                              onConfirm={() => void removeCommand(command)}
-                            >
-                              <Button
-                                unstyled
-                                data-icon-tooltip={`${zh ? '删除命令' : 'Delete command'} ${command.title}`}
-                                type="button"
-                                className="command-definition-icon-action"
-                                data-danger="true"
-                                disabled={busy}
-                                aria-label={`${zh ? '删除' : 'Delete'} ${command.title}`}
-                              >
-                                <Trash aria-hidden="true" />
-                              </Button>
-                            </ConfirmPopconfirm>
+                            <Button size="compact" onClick={() => openRun(command)} disabled={!command.enabled || !props.project || busy || (scriptsActive && scriptLoading)} aria-label={`${zh ? '运行' : 'Run'} ${command.title}`}>
+                              <Play aria-hidden="true" />
+                              {zh ? '运行' : 'Run'}
+                            </Button>
                           </>
                         ) : null}
+                        <span className="command-definition-management">
+                          {editable ? (
+                            <>
+                              <Button
+                                unstyled
+                                data-icon-tooltip={`${zh ? '编辑命令' : 'Edit command'} ${command.title}`}
+                                type="button"
+                                className="command-definition-icon-action"
+                                onClick={() => openEdit(command)}
+                                disabled={busy}
+                                aria-label={`${zh ? '编辑' : 'Edit'} ${command.title}`}
+                              >
+                                <PencilSimple aria-hidden="true" />
+                              </Button>
+                              <ConfirmPopconfirm
+                                title={zh ? `删除“${command.title}”？` : `Delete “${command.title}”?`}
+                                description={zh ? '命令定义删除后无法恢复，历史执行记录仍会保留。' : 'The command definition will be removed. Run history remains available.'}
+                                okText={zh ? '删除' : 'Delete'}
+                                cancelText={zh ? '取消' : 'Cancel'}
+                                disabled={busy}
+                                onConfirm={() => void removeCommand(command)}
+                              >
+                                <Button
+                                  unstyled
+                                  data-icon-tooltip={`${zh ? '删除命令' : 'Delete command'} ${command.title}`}
+                                  type="button"
+                                  className="command-definition-icon-action"
+                                  data-danger="true"
+                                  disabled={busy}
+                                  aria-label={`${zh ? '删除' : 'Delete'} ${command.title}`}
+                                >
+                                  <Trash aria-hidden="true" />
+                                </Button>
+                              </ConfirmPopconfirm>
+                            </>
+                          ) : null}
+                        </span>
                       </span>
-                    </span>
-                  </article>
-                </Fragment>
-              );
-            })
-          )}
+                    </article>
+                  </Fragment>
+                );
+              })
+            : null}
         </section>
 
         <MotionPresence>
@@ -1249,10 +1334,12 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
             <Button type="button" onClick={props.onClose} disabled={busy}>
               {zh ? '关闭' : 'Close'}
             </Button>
-            <Button variant="primary" onClick={openCreate} disabled={!canMaintain || busy}>
-              <Plus aria-hidden="true" />
-              {zh ? '新建命令' : 'New command'}
-            </Button>
+            {!scriptsActive ? (
+              <Button variant="primary" onClick={openCreate} disabled={!canMaintain || busy}>
+                <Plus aria-hidden="true" />
+                {zh ? '新建命令' : 'New command'}
+              </Button>
+            ) : null}
           </footer>
         ) : null}
       </section>
@@ -1262,7 +1349,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
 
 /** 兼容尚未记录命令类型的内置 Jenkins 命令。 */
 function usesJenkins(command: CommandDefinition): boolean {
-  return command.kind === 'jenkins' || command.id === 'builtin_jenkins-build' || command.name === 'jenkins-build';
+  return !command.packageScript && (command.kind === 'jenkins' || command.id === 'builtin_jenkins-build' || command.name === 'jenkins-build');
 }
 
 /** 完整说明与技术配置按需展开，列表和运行确认共用一处展示。 */
@@ -1276,7 +1363,7 @@ function CommandDefinitionDetails(props: { command: CommandDefinition; zh: boole
           <dt>{props.zh ? '类型' : 'Type'}</dt>
           <dd>{usesJenkins(props.command) ? 'Jenkins' : props.zh ? '本地命令' : 'Local command'}</dd>
         </div>
-        {usesJenkins(props.command) ? null : (
+        {usesJenkins(props.command) || props.command.packageScript ? null : (
           <div>
             <dt>{props.zh ? '解释器' : 'Shell'}</dt>
             <dd>{props.command.shell ?? 'sh'}</dd>
@@ -1294,7 +1381,7 @@ function CommandDefinitionDetails(props: { command: CommandDefinition; zh: boole
         ) : null}
         <div>
           <dt>{props.zh ? '超时' : 'Timeout'}</dt>
-          <dd>{props.command.timeoutSeconds}s</dd>
+          <dd>{props.command.packageScript ? (props.zh ? '持续运行，可手动停止' : 'Runs until stopped') : props.command.timeoutSeconds + 's'}</dd>
         </div>
       </dl>
     </div>
@@ -1470,7 +1557,7 @@ function CommandRunHistoryModal(props: {
                         </div>
                         <div>
                           <dt>{zh ? '超时上限' : 'Timeout limit'}</dt>
-                          <dd>{props.runDetail.run.timeoutSeconds}s</dd>
+                          <dd>{props.runDetail.run.commandSnapshot.packageScript ? (zh ? '持续运行，可手动停止' : 'Runs until stopped') : props.runDetail.run.timeoutSeconds + 's'}</dd>
                         </div>
                         <div>
                           <dt>{zh ? '退出码' : 'Exit code'}</dt>
@@ -1850,7 +1937,13 @@ function CommandRunModal(props: {
   /** 控件和说明使用同一弹窗内的唯一标识建立可访问关联。 */
   const fieldPrefix = useId();
   /** 整分钟超时使用易读单位，其余仍显示精确秒数。 */
-  const timeoutLabel = props.command.timeoutSeconds % 60 === 0 ? `${props.command.timeoutSeconds / 60}${zh ? ' 分钟' : ' min'}` : `${props.command.timeoutSeconds}${zh ? ' 秒' : ' s'}`;
+  const timeoutLabel = props.command.packageScript
+    ? zh
+      ? '持续运行，可手动停止'
+      : 'Runs until stopped'
+    : props.command.timeoutSeconds % 60 === 0
+      ? `${props.command.timeoutSeconds / 60}${zh ? ' 分钟' : ' min'}`
+      : `${props.command.timeoutSeconds}${zh ? ' 秒' : ' s'}`;
   const isJenkinsCommand = usesJenkins(props.command);
   const jenkinsJobValue = typeof props.values.JENKINS_JOB === 'string' ? props.values.JENKINS_JOB.trim() : '';
   const savedJob = parameters.find((parameter) => parameter.key === 'JENKINS_JOB')?.defaultValue;
@@ -1978,6 +2071,13 @@ function CommandRunModal(props: {
         </span>
         <small data-icon-tooltip={zh ? '超时上限' : 'Timeout limit'}>{timeoutLabel}</small>
       </div>
+      {props.command.packageScript ? (
+        <p className="command-package-risk">
+          {zh
+            ? '将运行项目根目录 package.json 中的脚本；包管理器可能自动执行该脚本的前置/后置生命周期。请确认命令及其实际行为，关闭弹窗不会停止运行。'
+            : 'Run this root package.json script. The package manager may run its pre/post lifecycle scripts. Verify the command and its behavior. Closing the dialog does not stop execution.'}
+        </p>
+      ) : null}
       {boundJob && !jenkinsSchema ? (
         <div className="command-run-jenkins-parse-row" role="status">
           {jenkinsParseError ? (

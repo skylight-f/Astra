@@ -856,7 +856,8 @@ export function GitDeliveryActions(props: {
   const executionSettings: GitDeliverySettings = {
     ...settings,
     postPushCommandIds: settings.push && followUps.commands ? followUps.postPushCommandIds : [],
-    finalTaskStatus: props.hasTask && followUps.taskStatus ? followUps.finalTaskStatus : null,
+    // 历史偏好仅用于提示；交付不再隐式关闭任务。
+    finalTaskStatus: null,
     archiveConversation: !props.hasTask && settings.archiveConversation === true,
   };
   /** 复制成功才显示确认图标，目标变化后旧回执不再匹配。 */

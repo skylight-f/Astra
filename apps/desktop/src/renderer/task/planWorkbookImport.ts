@@ -1,4 +1,6 @@
 import { taskScheduleDay } from '@astra/shared';
+import { normalizeUnifiedPlanText, unifiedPlanStandaloneLimit } from './unifiedPlanModel.js';
+import { normalizePlanStaffingPersonName, planStaffingLimits } from './planStaffingModel.js';
 
 export interface PlanWorkbookCell {
   value: string | number | boolean | null;
@@ -59,8 +61,12 @@ export interface PlanWorkbookMappingResult {
   groups: PlanWorkbookGroup[];
   warnings: PlanWorkbookIssue[];
   errors: PlanWorkbookIssue[];
+  candidateNames: string[];
+  excludedNames: string[];
+  excludedOccurrences: number;
 }
 
+export const workbookImportGroupLimit = 500;
 const fileLimit = 8 * 1024 * 1024;
 const importTimeout = 20_000;
 /** 每次由用户选中的本地文件独立解析，可终止；不向任何网络接口传输工作簿。 */
@@ -131,8 +137,13 @@ const textFor = (cell?: PlanWorkbookCell) => (cell?.formula || cell?.invalid || 
 const hasValue = (cell?: PlanWorkbookCell) => Boolean(cell?.formula || cell?.invalid || textFor(cell));
 
 /** 合并范围用于确认父需求归属，而不是盲目向下填充所有空单元格。 */
-export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWorkbookMapping): PlanWorkbookMappingResult {
-  const result: PlanWorkbookMappingResult = { resolvedDates: [], groups: [], warnings: [], errors: [] };
+export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWorkbookMapping, excludedNames: readonly string[] = []): PlanWorkbookMappingResult {
+  const result: PlanWorkbookMappingResult = { resolvedDates: [], groups: [], warnings: [], errors: [], candidateNames: [], excludedNames: [], excludedOccurrences: 0 };
+  const excluded = new Set(excludedNames),
+    candidateNames = new Set<string>(),
+    excludedFound = new Set<string>(),
+    normalizedFields = new Set<string>();
+
   const addIssue = (type: 'warnings' | 'errors', row: number, message: string, column?: number) => {
     const issues = result[type];
     if (issues.length < 300) issues.push({ row: row + 1, ...(column === undefined ? {} : { column: column + 1 }), message });
@@ -174,6 +185,23 @@ export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWork
     if (cell?.invalid) addIssue('errors', row, '单元格包含无效值。', column);
     return cell;
   };
+  function fieldText(row: number, column: number | undefined, label: string, max: number, multiline = false, required = false): string {
+    const raw = textFor(mappedCell(row, column));
+    // 单行字段只将可安全解释的换行/Tab折叠为一个空格；不改原始合并锚点。
+    const value = multiline ? raw : raw.replace(/[ \t\r\n]*[\t\r\n][ \t\r\n]*/gu, ' ');
+    const origin = column === undefined ? row : verticalAnchor(row, column);
+    const key = String(origin) + ':' + String(column);
+    if (raw !== value && !normalizedFields.has(key)) {
+      normalizedFields.add(key);
+      addIssue('warnings', origin, `${label}中的换行或制表符已转为单个空格，请核对预览。`, column);
+    }
+    const normalized = normalizeUnifiedPlanText(value, max, !required, multiline);
+    if (normalized === undefined) {
+      addIssue('errors', origin, `${label}${required ? '不能为空，' : ''}包含不支持的控制字符或超过 ${max} 字，请修正原表。`, column);
+      return '';
+    }
+    return normalized;
+  }
   // 允许上行明确的月份标题与下行日数配对。跨列合并只用于读取这个真实标题，
   // 不将「第 N 周」或任意数字猜成日期；年份缺失时仍要求用户确认。
   const headerDate = (column: number): { date: string | null; candidate: boolean } => {
@@ -250,17 +278,16 @@ export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWork
       addIssue('errors', row, '每次最多导入 500 项需求，请拆分工作簿。');
       break;
     }
-    const title = textFor(mappedCell(row, mapping.titleColumn));
-    if (!title || title.length > 240) {
-      addIssue('errors', row, '事项标题为空或超过 240 字；空白行不会自动继承上一个需求。', mapping.titleColumn);
+    const title = fieldText(row, mapping.titleColumn, '需求标题', 240, false, true);
+    if (!title) {
       continue;
     }
     const anchor = verticalAnchor(row, mapping.titleColumn);
     let group = groupsByAnchor.get(anchor);
-    const groupText = textFor(mappedCell(row, mapping.groupColumn));
-    const project = textFor(mappedCell(row, mapping.projectColumn));
-    const owner = textFor(mappedCell(row, mapping.ownerColumn));
-    const risk = textFor(mappedCell(row, mapping.riskColumn));
+    const groupText = fieldText(row, mapping.groupColumn, '组别', 120);
+    const project = fieldText(row, mapping.projectColumn, '表格项目', 120);
+    const owner = fieldText(row, mapping.ownerColumn, '产品负责人', 120);
+    const risk = fieldText(row, mapping.riskColumn, '风险说明', 1000, true);
     const priority = textFor(mappedCell(row, mapping.priorityColumn)).toLowerCase();
     const releaseCell = mappedCell(row, mapping.releaseColumn);
     const release = planWorkbookDate(releaseCell, mapping.year);
@@ -281,8 +308,8 @@ export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWork
         if (next && group[key] && next !== group[key]) addIssue('errors', row, '同一合并需求下的公共字段互相冲突，请确认原表。');
         else if (next && !group[key]) group[key] = next;
       }
-    const role = textFor(mappedCell(row, mapping.roleColumn));
-    if (role.length > 120) addIssue('errors', row, '岗位名称超过 120 字。', mapping.roleColumn);
+    const role = fieldText(row, mapping.roleColumn, '岗位', 120);
+    let hadCandidate = false;
     const assignments: PlanWorkbookGroup['children'][number]['assignments'] = [];
     for (const [column, date] of dates) {
       const cell = staffingMerged.get(row)?.get(column) ?? cellAt(row, column, false);
@@ -300,15 +327,28 @@ export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWork
         .split(/[、,，;；\n\r]+/u)
         .map((name) => name.trim())
         .filter(Boolean);
-      const people = [...new Set(entries)];
-      if (people.length !== entries.length) addIssue('warnings', row, '同日重复姓名已去重，请核对。', column);
-      if (people.length > 40 || people.some((name) => name.length > 120)) {
-        addIssue('errors', row, '该日人员数量或姓名长度超出限制。', column);
+      hadCandidate ||= entries.length > 0;
+      const normalized = entries.map((name) => name.normalize('NFC'));
+      for (const name of normalized) candidateNames.add(name);
+      const kept = normalized.filter((name) => {
+        if (!excluded.has(name)) return true;
+        excludedFound.add(name);
+        result.excludedOccurrences++;
+        return false;
+      });
+      const people = [...new Set(kept)];
+      if (people.length !== kept.length) addIssue('warnings', row, '同日重复姓名已去重，请核对。', column);
+      if (people.length > planStaffingLimits.peoplePerDay) {
+        addIssue('errors', row, `同一岗位每日最多 ${planStaffingLimits.peoplePerDay} 人，请拆分或排除非人员文字。`, column);
         continue;
       }
-      assignments.push({ date, people });
+      if (people.some((name) => normalizePlanStaffingPersonName(name) !== name)) {
+        addIssue('errors', row, '人员姓名包含不支持的不可见字符或超过120字；请修正原表，或在候选名单中手工排除非人员文字。', column);
+        continue;
+      }
+      if (people.length) assignments.push({ date, people });
     }
-    if (role || assignments.length) {
+    if (role || assignments.length || hadCandidate) {
       if (!role) addIssue('warnings', row, '未填写岗位，人员排期仍保留在预览中，请确认。', mapping.roleColumn);
       const signature = JSON.stringify([anchor, role, assignments]);
       if (rowSignatures.has(signature)) addIssue('warnings', row, '同一需求中发现重复岗位排期行；不会自动覆盖。');
@@ -316,5 +356,28 @@ export function mapPlanWorkbookSheet(sheet: PlanWorkbookSheet, mapping: PlanWork
       group.children.push({ role, assignments });
     }
   }
+  result.candidateNames = [...candidateNames];
+  result.excludedNames = [...excludedFound];
+  const roleCount = result.groups.reduce((sum, group) => sum + group.children.length, 0);
+  const dayCount = result.groups.flatMap((group) => group.children).reduce((sum, role) => sum + role.assignments.length, 0);
+  const assignmentCount = result.groups
+    .flatMap((group) => group.children)
+    .flatMap((role) => role.assignments)
+    .reduce((sum, entry) => sum + entry.people.length, 0);
+  const currentNames = new Set(
+    result.groups
+      .flatMap((group) => group.children)
+      .flatMap((role) => role.assignments)
+      .flatMap((entry) => entry.people),
+  );
+  if (
+    result.groups.length > workbookImportGroupLimit ||
+    result.groups.length + roleCount > unifiedPlanStandaloneLimit ||
+    result.groups.some((group) => group.children.length > planStaffingLimits.groupChildren) ||
+    dayCount > planStaffingLimits.days ||
+    assignmentCount > planStaffingLimits.assignments ||
+    currentNames.size > planStaffingLimits.people
+  )
+    addIssue('errors', mapping.headerRow, '本批事项、岗位或人员安排超过本机计划容量，请拆分工作簿后重试。');
   return result;
 }

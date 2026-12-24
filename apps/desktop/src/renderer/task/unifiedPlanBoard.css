@@ -108,22 +108,28 @@
 .unified-plan-column-resize {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: -3px;
+  /* 对齐表头原有 1px 边框的中心，而不是内侧边界。 */
+  inset-inline-end: -5.5px;
   z-index: 2;
-  width: 8px;
+  width: 10px;
   cursor: col-resize;
-  touch-action: none;
 }
-.unified-plan-divider {
-  background: color-mix(in srgb, var(--astra-product-text) 6%, var(--unified-surface));
-  border-inline: 1px solid var(--unified-line);
+.unified-plan-divider,
+.unified-plan-row-grip {
+  position: relative;
+  background: var(--astra-product-panel-muted);
+  --astra-pane-divider-rest: var(--unified-line);
+  --astra-pane-hit-overhang: 2px;
   cursor: col-resize;
-  touch-action: none;
+  z-index: 1;
 }
-.unified-plan-column-resize:is(:hover, :focus-visible),
-.unified-plan-divider:is(:hover, :focus-visible) {
-  background: var(--astra-accent-soft);
-  outline: 1px solid var(--astra-accent);
+.unified-plan-divider[aria-disabled='true'],
+.unified-plan-row-grip[aria-disabled='true'] {
+  cursor: default;
+}
+.unified-plan-board:is([data-split-dragging='true'], :has(.unified-plan-divider:not([aria-disabled='true']):is(:hover, :focus-visible), .unified-plan-row-grip:hover:not([aria-disabled='true'])))
+  :is(.unified-plan-divider, .unified-plan-row-grip) {
+  --astra-pane-divider-ink: var(--astra-product-accent);
 }
 .unified-plan-days {
   display: grid;
@@ -179,10 +185,6 @@
 }
 .unified-plan-row[data-selected] {
   background: var(--astra-accent-soft);
-}
-.unified-plan-row-divider {
-  border-inline: 1px solid var(--unified-line);
-  background: var(--astra-product-panel-muted);
 }
 .unified-plan-cell {
   display: flex;
@@ -305,12 +307,9 @@
   cursor: default;
   opacity: 0.65;
 }
-.unified-plan-row-grip {
-  cursor: col-resize;
-  touch-action: none;
-}
-.unified-plan-row-grip:hover {
-  background: var(--astra-accent-soft);
+/* 键盘聚焦分隔线同样只点亮轴线，其余表格控件仍保留焦点边框。 */
+.unified-plan-board .astra-pane-divider:focus-visible {
+  outline: none;
 }
 .unified-plan-source-cell {
   display: flex;

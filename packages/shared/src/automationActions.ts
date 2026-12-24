@@ -1,3 +1,5 @@
+import type { TaskLifecycleState } from './taskLifecycle.js';
+
 /** 专属会话直接执行，员工和项目流程保留各自的工作引用。 */
 export type AutomationActionKind = 'conversation' | 'employee_work' | 'project_task';
 
@@ -21,6 +23,7 @@ export interface AutomationActionConfig {
   taskFilter?: {
     /** 可领取的任务状态。 */
     managementStatuses: string[];
+    lifecycleStates?: TaskLifecycleState[];
     /** 可领取的任务类型。 */
     taskTypes: string[];
     /** 任务必须同时包含的标签。 */
@@ -115,4 +118,24 @@ export function automationEventStatusId(payload: Record<string, unknown>, before
     return typeof status === 'string' ? status : null;
   }
   return null;
+}
+
+export const automationLifecycleMigrationCode = 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED';
+const explicitTaskEventKinds = new Set(['task_created', 'task_updated', 'task_lifecycle_changed', 'code_changed', 'task.created', 'task.updated', 'task.tags.updated', 'task.relationships.updated', 'task.lifecycle.changed']);
+
+/** Wildcard and unknown legacy event selectors cannot be converted to a new trigger. */
+export function automationHasExplicitEvents(config: { eventKinds?: string[] }): boolean {
+  return Array.isArray(config.eventKinds) && config.eventKinds.length > 0 && config.eventKinds.every((kind) => explicitTaskEventKinds.has(kind)) && (!config.eventKinds.includes('code_changed') || config.eventKinds.length === 1);
+}
+
+/** Old state predicates are not equivalent to lifecycle; never silently widen them. */
+export function automationNeedsLifecycleReview(definition: { action: AutomationActionConfig; triggerKind?: string; triggerConfig: { eventKinds?: string[]; beforeStatusId?: string; afterStatusId?: string } }): boolean {
+  return Boolean(
+    (definition.action.kind === 'project_task' && !definition.action.taskFilter) ||
+    definition.action.taskFilter?.managementStatuses?.length ||
+    definition.triggerConfig.beforeStatusId ||
+    definition.triggerConfig.afterStatusId ||
+    (definition.triggerKind === 'event' && !automationHasExplicitEvents(definition.triggerConfig)) ||
+    (Array.isArray(definition.triggerConfig.eventKinds) && definition.triggerConfig.eventKinds.some((kind) => ['task_status_changed', 'task.status.changed', 'task.management_status.changed'].includes(kind))),
+  );
 }

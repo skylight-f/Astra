@@ -1,3 +1,4 @@
+import type { TaskLifecycleSnapshot } from './taskLifecycle.js';
 /** 任务截止时间保留用户选择的日期和时区，时区变化不重新解释既定时刻。 */
 export interface TaskDeadline {
   /** 截止日期，格式为 YYYY-MM-DD。 */
@@ -133,11 +134,17 @@ export function taskDeadlineTimes(deadline: TaskDeadline): { dueAt: string; remi
 }
 
 /** 快捷筛选在服务端分页及界面展示中共用，终态来自项目配置。 */
-export function matchesTaskDeadline(task: { deadline?: TaskDeadline | null; managementStatus?: string }, filter: TaskDeadlineFilter, now = Date.now(), terminalStatuses: readonly string[] = ['completed', 'cancelled']): boolean {
+export function matchesTaskDeadline(
+  task: { deadline?: TaskDeadline | null; managementStatus?: string; lifecycle?: TaskLifecycleSnapshot },
+  filter: TaskDeadlineFilter,
+  now = Date.now(),
+  terminalStatuses: readonly string[] = ['completed', 'cancelled'],
+): boolean {
   if (filter === 'all') return true;
   if (filter === 'unset') return !task.deadline;
   if (!task.deadline) return false;
-  if (filter === 'overdue') return !terminalStatuses.includes(task.managementStatus ?? 'todo') && Date.parse(taskDeadlineTimes(task.deadline).dueAt) <= now;
+  if (filter === 'overdue')
+    return !(task.lifecycle ? task.lifecycle.state === 'completed' || task.lifecycle.state === 'cancelled' : terminalStatuses.includes(task.managementStatus ?? 'todo')) && Date.parse(taskDeadlineTimes(task.deadline).dueAt) <= now;
   /** 今天按任务保存的时区解释，避免旅行后改变日期语义。 */
   const today = localDeadlineParts(now, task.deadline.timeZone).date;
   return filter === 'today' ? task.deadline.date === today : task.deadline.date > today && task.deadline.date <= shiftDeadlineDate(today, 7);

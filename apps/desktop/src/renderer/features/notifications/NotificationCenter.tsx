@@ -91,6 +91,8 @@ export function NotificationCenter({
               id={id}
               ref={surface}
               popover="auto"
+              data-motion-surface="popover"
+              data-motion-state={open ? 'open' : 'closed'}
               role="dialog"
               tabIndex={-1}
               aria-label={zh ? '通知中心' : 'Notifications'}

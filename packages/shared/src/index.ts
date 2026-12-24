@@ -1191,3 +1191,7 @@ export * from './knowledge.js';
 export * from './dwsCli.js';
 export * from './douyinCli.js';
 export * from './projectNavigation.js';
+export * from './fileManager.js';
+export * from './ossManagement.js';
+export * from './ossBatch.js';
+export * from './taskLifecycle.js';

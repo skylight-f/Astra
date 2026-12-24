@@ -20,7 +20,7 @@ import {
   digitalDispatchAcceptanceNodeId,
   missingDigitalTeamVerificationCommands,
   validateDigitalTeamStructuredPlan,
-  validateDigitalTeamProjectWorkflowStatuses,
+  lifecycleAllowsDispatch,
   normalizeDigitalTeamWorkflowDefinition,
   resolveDigitalTeamAssignmentEntry,
   type DigitalTeamEmployeeNode,
@@ -142,9 +142,7 @@ export interface DigitalTeamWorkflowCoordinatorOptions {
   /** 完成状态只能由已收口的终点分工推进。 */
   isCompletedTaskStatus?(projectId: string, statusId: string): boolean;
   /** 统一推进真实状态并携带流程来源，避免自身再次触发。 */
-  advanceTaskStatus?(taskId: string, statusId: string, source: { runId: string; nodeId: string; phase: 'started' | 'completed' }): void;
   /** 父流程复验通过后关闭已验收的 defect 子任务。 */
-  finishAcceptedDefect?(taskId: string, runId: string): void;
   /** 预检及接纳读取同一员工身份和默认配置。 */
   employees: DigitalEmployeeRepository;
   /** 模板仓储。 */
@@ -214,8 +212,12 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
       save: options.save,
       prepareAgent: (run, node) => this.prepareGraphAgent(run, node),
       dispatchAgent: (run, node, attempt) => this.dispatchEmployee(this.options.runs.getById(run.id)!, node, attempt),
-      startWorkflow: (run, node, attempt) => this.startChildWorkflow(run, node, attempt),
+      startWorkflow: (run, node, attempt) => {
+        this.requireDispatchLifecycle(run);
+        return this.startChildWorkflow(run, node, attempt);
+      },
       invokeTool: (run, reference, input, approved, signal) => {
+        this.requireDispatchLifecycle(run);
         if (!options.invokeWorkflowTool) throw new Error('当前运行环境未提供受控工具调用端口。');
         return options.invokeWorkflowTool(run, reference, input, approved, signal);
       },
@@ -584,39 +586,32 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     return this.options.templates.create({ id, name: input.name, description: input.description, definition: input.definition as never });
   }
 
-  /** 状态属于实时项目事实，配置保存和危险状态推进前都要核对。 */
-  private requireProjectStatuses(projectId: string, definition: DigitalTeamWorkflowDefinition): void {
-    const issue = validateDigitalTeamProjectWorkflowStatuses(definition, {
-      hasStatus: (statusId) => this.options.validateTaskStatus?.(projectId, statusId) ?? true,
-      isCompletedStatus: (statusId) => this.options.isCompletedTaskStatus?.(projectId, statusId) ?? statusId === 'completed',
-    })[0];
-    if (issue) throw routeError(issue.code, issue.message, 400);
-  }
-
-  /** 历史运行使用精确归档映射读取当前状态身份，冻结定义始终保持原文。 */
-  private resolveRunTaskStatus(run: DigitalTeamWorkflowRunRecord, statusId: string): string {
-    return this.options.resolveLegacyTaskStatus?.(run.projectId, statusId, run.id) ?? statusId;
-  }
-
-  /** 历史状态只在核验副本上投影，不写回已冻结节点或任务事实。 */
-  private requireRunStatuses(run: DigitalTeamWorkflowRunRecord, source = digitalTeamExecutionDefinition(run)): void {
-    /** 当前结构可能直接引用原快照，必须复制后才能替换展示身份。 */
-    const definition = structuredClone(source);
-    for (const node of definition.nodes) {
-      if (node.type !== 'employee') continue;
-      for (const key of ['triggerStatusId', 'startStatusId', 'completionStatusId'] as const) if (node.data[key]) node.data[key] = this.resolveRunTaskStatus(run, node.data[key]!);
+  /** Frozen legacy status bindings remain visible but cannot authorize new dispatch. */
+  private requireProjectStatuses(_projectId: string, definition: DigitalTeamWorkflowDefinition): void {
+    if (definition.nodes.some((node) => node.type === 'employee' && (node.data.triggerStatusId || node.data.startStatusId || node.data.completionStatusId))) {
+      throw routeError('ASTRA_DIGITAL_TEAM_LIFECYCLE_REVIEW_REQUIRED', '旧流程任务状态条件需要人工核对并保存新模板。', 409);
     }
-    this.requireProjectStatuses(run.projectId, definition);
   }
 
-  /** 状态配置被删除或改成非法完成映射时先暂停，旧冻结定义保持供人工修正。 */
+  private requireDispatchLifecycle(run: DigitalTeamWorkflowRunRecord): void {
+    const current = this.options.runs.getById(run.id);
+    if (!current || !lifecycleAllowsDispatch(this.options.tasks.getById(current.taskId)?.lifecycle)) throw routeError('ASTRA_TASK_LIFECYCLE_CLOSED', '当前任务不能接纳新的流程工作。', 409);
+    this.requireRunStatuses(current);
+  }
+
+  private requireRunStatuses(run: DigitalTeamWorkflowRunRecord, source = digitalTeamExecutionDefinition(run)): void {
+    this.requireProjectStatuses(run.projectId, source);
+  }
+
   private projectStatusesRemainValid(run: DigitalTeamWorkflowRunRecord): boolean {
     try {
       this.requireRunStatuses(run);
       return true;
     } catch (error) {
       const latest = this.options.runs.getById(run.id)!;
-      this.options.runs.update(latest.id, { expectedRevision: latest.revision, controlState: 'paused', error: serializeError(error) });
+      if (latest.error?.code !== 'ASTRA_DIGITAL_TEAM_LIFECYCLE_REVIEW_REQUIRED') {
+        this.options.runs.update(latest.id, { expectedRevision: latest.revision, controlState: 'paused', error: serializeError(error) });
+      }
       return false;
     }
   }
@@ -915,7 +910,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     const task = this.options.tasks.getById(requiredText(input.taskId, '任务身份无效。', 512));
     if (!task || task.projectId !== projectId) throw routeError('ASTRA_DIGITAL_TEAM_TASK_NOT_FOUND', '任务不存在或不属于当前项目。', 404);
     if (!input.expectedTaskUpdatedAt || task.updatedAt !== input.expectedTaskUpdatedAt) throw routeError('ASTRA_DIGITAL_TEAM_TASK_CONFLICT', '任务内容已变化，请返回任务详情刷新后重试。');
-    if (this.options.isTaskTerminal(task) || task.status === 'completed' || task.status === 'cancelled') throw routeError('ASTRA_DIGITAL_TEAM_TASK_TERMINAL', '请先重新打开任务，再使用数字团队流程。');
+    if (!lifecycleAllowsDispatch(task.lifecycle)) throw routeError('ASTRA_DIGITAL_TEAM_TASK_TERMINAL', '请先重新打开任务，再使用数字团队流程。');
     if (this.options.runs.listByTask(task.id).some((run) => !['completed', 'failed', 'cancelled'].includes(run.status))) throw routeError('ASTRA_DIGITAL_TEAM_TASK_RUNNING', '当前任务已有未结束的团队运行，请先查看现有运行。');
     return task;
   }
@@ -1004,6 +999,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     requireHumanActor(context);
     const run = this.requireRun(runId, input.expectedRevision);
     if (['completed', 'failed', 'cancelled'].includes(run.status)) throw routeError('ASTRA_DIGITAL_TEAM_RUN_TERMINAL', '已经结束的运行不能暂停或继续。');
+    if (input.state === 'running') this.requireDispatchLifecycle(run);
     if (input.state === 'running' && this.options.attempts.listByRun(run.id).some((attempt) => attempt.status === 'outcome_unknown')) {
       throw routeError('ASTRA_DIGITAL_TEAM_UNKNOWN_OUTCOME', '仍有结果未知的外部操作，核对前不能继续派发。');
     }
@@ -1154,15 +1150,18 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
       await this.processHandoff(run);
       return;
     }
-    if (!this.projectStatusesRemainValid(run)) {
-      await this.stopPausedRun(this.options.runs.getById(run.id)!);
-      return;
-    }
     /** 暂停后仍先接纳已经终结的准确轮次，再停止真正仍在途的工作。 */
     for (const attempt of this.currentAttempts(run)) if (!usesWorkflowPrimitives(run.definitionSnapshot) || attempt.nodeType === 'employee') await this.reconcileAttempt(run, attempt);
     run = this.options.runs.getById(run.id)!;
+    const admitsNewWork = lifecycleAllowsDispatch(this.options.tasks.getById(run.taskId)?.lifecycle);
+    const validFrozen = this.projectStatusesRemainValid(run);
+    if (!validFrozen || !admitsNewWork) {
+      // Reconcile accepted child/tool/employee facts without running a new graph node.
+      if (usesWorkflowPrimitives(run.definitionSnapshot)) await this.primitiveRuntime.advance(run.id, true);
+      return;
+    }
     if (run.controlState === 'paused') {
-      await this.stopPausedRun(run);
+      if (run.error?.code !== 'ASTRA_DIGITAL_TEAM_LIFECYCLE_REVIEW_REQUIRED') await this.stopPausedRun(run);
       return;
     }
     if (run.controlState !== 'running' || ['completed', 'failed', 'cancelled', 'outcome_unknown'].includes(run.status)) return;
@@ -1182,7 +1181,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     for (const node of digitalTeamExecutionDefinition(run).nodes) {
       /** 派发会等待外部接纳，期间的暂停或未知结果必须阻止下一份工作。 */
       run = this.options.runs.getById(run.id)!;
-      if (run.controlState !== 'running' || ['completed', 'failed', 'cancelled', 'outcome_unknown'].includes(run.status)) break;
+      if (run.controlState !== 'running' || ['completed', 'failed', 'cancelled', 'outcome_unknown'].includes(run.status) || !lifecycleAllowsDispatch(this.options.tasks.getById(run.taskId)?.lifecycle)) break;
       const prior = current.get(node.id);
       if (prior && !['invalidated', 'cancelled'].includes(prior.status)) continue;
       if (!allPredecessorsSucceeded(run, node.id, current)) continue;
@@ -1350,16 +1349,6 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     latestRun = this.options.runs.getById(run.id)!;
     /** 实际 Git 核对期间的返工会改变运行修订，旧成功快照不能推进任务或流程。 */
     if (latestRun.revision !== verificationRevision || latestRun.controlState !== 'running' || latestRun.runtimeState.handoff?.status === 'stopping') return;
-    if (!this.projectStatusesRemainValid(latestRun)) {
-      await this.stopPausedRun(this.options.runs.getById(run.id)!);
-      return;
-    }
-    /** 任务完成与团队完成共用最终门禁，不能在节点成果接纳时提前关单。 */
-    for (const node of nodes) {
-      const statusId = node.data.completionStatusId ? this.resolveRunTaskStatus(latestRun, node.data.completionStatusId) : undefined;
-      if (statusId && (this.options.isCompletedTaskStatus?.(latestRun.projectId, statusId) ?? statusId === 'completed'))
-        this.options.advanceTaskStatus?.(latestRun.taskId, statusId, { runId: latestRun.id, nodeId: node.id, phase: 'completed' });
-    }
     this.options.runs.update(latestRun.id, { expectedRevision: latestRun.revision, status: 'completed', completedAt: this.options.now().toISOString(), error: null });
   }
 
@@ -1611,7 +1600,6 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     }
     if (attempts.every((attempt) => attempt!.status === 'succeeded')) {
       for (const test of round.tests) this.options.defects.acceptRetest(run.id, test.nodeId);
-      for (const defect of this.options.defects.listByRun(run.id).filter((item) => item.status === 'accepted')) this.options.finishAcceptedDefect?.(defect.defectTaskId, run.id);
       this.options.runs.update(run.id, { expectedRevision: run.revision, runtimeState: { ...run.runtimeState, verificationRound: null }, error: null });
       return true;
     }
@@ -1830,6 +1818,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
 
   /** 为本次尝试创建员工会话；dispatching 先落库，副作用后才绑定 submission。 */
   private async dispatchEmployee(run: DigitalTeamWorkflowRunRecord, node: DigitalTeamEmployeeNode, attempt: DigitalTeamNodeAttemptRecord): Promise<void> {
+    this.requireDispatchLifecycle(run);
     this.options.attempts.update(attempt.id, {
       expectedRevision: attempt.revision,
       status: 'dispatching',
@@ -1841,6 +1830,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
     try {
       /** dispatching 标记必须先耐久化，重启后不猜测外部操作是否发生。 */
       await this.options.save();
+      this.requireDispatchLifecycle(run);
       /** 每个节点尝试拥有独立工作运行；汇总通过上游成果继承上下文。 */
       /** 最新失效尝试携带本次人工返工要求，不能只保存历史而让新员工重复旧目标。 */
       /** 只传递直接针对本节点的返工要求；上游失效原因不能冒充下游的新指令。 */
@@ -1936,13 +1926,6 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
           workspaceId: workspace?.id ?? null,
         });
         externalOutcomeUncertain = false;
-        if (accepted.submissionId && node.data.startStatusId) {
-          if (!this.projectStatusesRemainValid(this.options.runs.getById(run.id)!)) {
-            await this.stopPausedRun(this.options.runs.getById(run.id)!);
-            return;
-          }
-          this.options.advanceTaskStatus?.(run.taskId, this.resolveRunTaskStatus(run, node.data.startStatusId), { runId: run.id, nodeId: node.id, phase: 'started' });
-        }
         if (node.data.purpose === 'plan' && accepted.run.conversationId) {
           const latestRun = this.options.runs.getById(run.id)!;
           this.options.runs.update(latestRun.id, { expectedRevision: latestRun.revision, mainConversationId: accepted.run.conversationId });
@@ -2259,15 +2242,7 @@ export class DigitalTeamWorkflowCoordinator implements DigitalTeamWorkflowRouteC
         }
       if (node.data.purpose === 'verify' && node.data.executionMode === 'candidate_read_only' && !this.options.runs.getById(run.id)?.runtimeState.verificationRound) {
         this.options.defects.acceptRetest(run.id, node.id);
-        for (const defect of this.options.defects.listByRun(run.id).filter((item) => item.status === 'accepted')) this.options.finishAcceptedDefect?.(defect.defectTaskId, run.id);
       }
-      /** 中间状态随节点推进，真实完成状态必须等待整个运行最终验真。 */
-      const statusId = node.data.completionStatusId ? this.resolveRunTaskStatus(run, node.data.completionStatusId) : undefined;
-      if (statusId && !this.projectStatusesRemainValid(this.options.runs.getById(run.id)!)) {
-        await this.stopPausedRun(this.options.runs.getById(run.id)!);
-        return;
-      }
-      if (statusId && !(this.options.isCompletedTaskStatus?.(run.projectId, statusId) ?? statusId === 'completed')) this.options.advanceTaskStatus?.(run.taskId, statusId, { runId: run.id, nodeId: node.id, phase: 'completed' });
     } catch (error) {
       this.failAttempt(attempt, 'ASTRA_DIGITAL_TEAM_RESULT_EVIDENCE_INVALID', error instanceof Error ? error.message : String(error), result);
     }

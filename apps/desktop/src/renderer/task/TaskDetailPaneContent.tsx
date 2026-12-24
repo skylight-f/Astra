@@ -1,3 +1,5 @@
+import type { TaskLifecycleCommandInput } from '@astra/shared';
+import { TaskLifecycleBadge, TaskLifecycleActions } from './TaskLifecycleActions.js';
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import { compareConversationCreatedAsc } from '../session/conversationOrdering.js';
 import { TaskDeadlineEditor } from './TaskDeadlineField.js';
@@ -49,7 +51,7 @@ import {
   type TaskResourcePayload,
   toPersistedTaskAttachment,
 } from './taskAttachments.js';
-import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, resolveTaskManagementStatus, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
+import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
 
 import type { DashboardClient } from '../dashboardClient.js';
 import type { WorkspacePageProps } from '../features/workspace/workspaceContracts.js';
@@ -140,6 +142,7 @@ export interface TaskDetailPaneContentProps {
   /** 父子和关联任务复用当前任务详情入口。 */
   onOpenRelatedTask: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
+  onLifecycleAction?: (taskId: string, input: TaskLifecycleCommandInput) => Promise<boolean>;
   onManagementStatusChange: (taskId: string, status: TaskManagementStatus, expectedUpdatedAt: string) => Promise<TaskEditResult | undefined>;
   /** 附件导入复用任务原生授权，支持粘贴和拖放。 */
   onAuthorizeFiles?: (files: File[], source: 'paste' | 'drop') => Promise<TaskResourceAuthorizationResult>;
@@ -1125,7 +1128,6 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
   }, [zentaoAvailable]);
   const zh = props.language === 'zh-CN';
   const editCopy = taskEditCopies[props.language];
-  const managementStatus = resolveTaskManagementStatus(props.task);
   /** 会话按创建顺序展示任务的发展时间线。 */
   const conversations = [...props.conversations].sort(compareConversationCreatedAsc);
   /** 重试仍进入原推送流程，避免产生第二套提交状态。 */
@@ -1551,21 +1553,8 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
             />
           </span>
           <span className="task-detail-header-status">
-            <TaskImmediateSelect
-              task={props.task}
-              value={managementStatus}
-              options={props.statusDefinitions.map((status) => ({
-                value: status.id,
-                label: props.statusLabels[status.id] ?? status.id,
-                color: status.color,
-              }))}
-              colorized
-              showSaveSpinner={false}
-              ariaLabel={props.copy.detailStatusSelectAria}
-              copy={editCopy}
-              disabled={props.busy}
-              onSave={(status, expectedUpdatedAt) => props.onManagementStatusChange(props.task.id, status, expectedUpdatedAt)}
-            />
+            <TaskLifecycleBadge task={props.task} language={props.language} />
+            <TaskLifecycleActions task={props.task} language={props.language} onAction={props.onLifecycleAction} disabled={props.busy} />
           </span>
           <div className="task-detail-header-actions" aria-label={props.copy.primaryActionsTitle} onKeyDown={closeMoreActionsOnEscape}>
             <Button

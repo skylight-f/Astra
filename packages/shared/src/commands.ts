@@ -37,8 +37,27 @@ export interface CommandRiskFlags {
   externalServiceWrite: boolean;
 }
 
+export type PackageScriptManager = 'pnpm' | 'npm' | 'yarn' | 'bun';
+export interface CommandPackageScript {
+  name: string;
+  manager: PackageScriptManager;
+  manifestIdentity: string;
+  cwd: string;
+}
+export interface ProjectPackageScriptCatalog {
+  status: 'ready' | 'missing' | 'invalid' | 'ambiguous';
+  cwd: string;
+  manager?: PackageScriptManager;
+  managerSource?: 'manifest' | 'lockfile';
+  scripts: CommandDefinition[];
+  message?: string;
+  skipped?: number;
+}
+
 export interface CommandDefinition {
   id: string;
+  /** 项目根包脚本的只读快照，不是持久命令定义。 */
+  packageScript?: CommandPackageScript;
   /** 命令类型；历史数据缺省表示本地脚本命令。 */
   kind?: CommandKind;
   scope: CommandScope;

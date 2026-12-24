@@ -87,7 +87,7 @@ export function PaneSeparator(props: {
   return (
     <div
       ref={element}
-      className={`git-pane-separator is-${axis} git-separator-${props.name}`}
+      className={`git-pane-separator astra-pane-divider is-${axis} git-separator-${props.name}`}
       role="separator"
       tabIndex={0}
       aria-label={props.label}

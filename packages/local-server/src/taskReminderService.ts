@@ -8,8 +8,6 @@ export function registerTaskReminderService(options: {
   server: FastifyInstance;
   /** 提醒与任务共享耐久事务。 */
   db: AstraDatabasePort;
-  /** 项目定义的完成和取消角色。 */
-  terminalStatuses(projectId: string): readonly string[];
   /** 只读诊断不能生成或确认提醒。 */
   readOnly: boolean;
   /** 通知变化唤醒现有工作台连接。 */
@@ -18,7 +16,7 @@ export function registerTaskReminderService(options: {
   now(): Date;
 }) {
   /** 一份仓库负责未读和系统投递状态。 */
-  const reminders = new TaskReminderRepository(options.db, options.terminalStatuses);
+  const reminders = new TaskReminderRepository(options.db);
   /** 空闲时也检查时钟，休眠恢复后首个回调补齐遗漏。 */
   let timer: ReturnType<typeof setInterval> | undefined;
   /** 事件在事务落盘之后发布，读取方不会看到半完成状态。 */

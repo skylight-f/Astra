@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AutomationActionConfig, AutomationExecutionReference } from '@astra/shared';
+import { automationNeedsLifecycleReview, type AutomationActionConfig, type AutomationExecutionReference } from '@astra/shared';
 import type { AstraDatabasePort } from './databasePort.js';
 import { AutomationRunRepository, AutomationTaskRepository } from './automationStore.js';
 import { DigitalEmployeeRepository } from './digitalEmployeeStore.js';
@@ -165,7 +165,7 @@ export function migrateEmployeeAutomationsToUnified(db: AstraDatabasePort): void
           (existing.action.projectEmployeeIds?.[legacy.project_id] ?? existing.action.employeeId) === (existing.action.projectEmployeeIds?.[legacy.project_id] ? employee.id : (employee.globalEmployeeId ?? employee.id)) &&
           (existing.action.taskId ?? null) === (typeof action.taskId === 'string' ? action.taskId : null) &&
           existing.action.useEventTask === (action.useEventTask === true);
-        if (unchanged) {
+        if (unchanged && existing.action.taskFilter && !automationNeedsLifecycleReview(existing) && !existing.migrationIssue) {
           db.transaction(() => {
             /** 保留已有同范围授权，更正策略不扩大执行权限。 */
             const granted = tasks.hasFullAccessGrant(existing.id, existing.revision);
@@ -177,7 +177,7 @@ export function migrateEmployeeAutomationsToUnified(db: AstraDatabasePort): void
             /** 更正任务策略不能抹掉另行要求重新授权的说明。 */
             if (existing.migrationIssue && existing.migrationIssue !== '旧自动化的目标选择需要核对，请明确选择领取已有任务或创建新任务后保存。') tasks.setMigrationIssue(existing.id, existing.migrationIssue);
           });
-        } else tasks.setMigrationIssue(existing.id, '旧自动化的目标选择需要核对，请明确选择领取已有任务或创建新任务后保存。');
+        } else tasks.setMigrationIssue(existing.id, existing.migrationIssue ?? 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧自动化的目标选择需要核对，请明确选择领取已有任务或创建新任务后保存。');
       }
       /** 旧调度权已移交，后续更正不能恢复第二个消费者。 */
       db.execute('UPDATE digital_employee_automations SET enabled = 0 WHERE id = ?', [legacy.id]);
@@ -360,21 +360,28 @@ function migrateEmployeeWorkRules(db: AstraDatabasePort): void {
     for (const task of tasks.list().filter((entry) => entry.action.kind === 'project_task' && !entry.action.taskFilter)) {
       /** 同一多项目规则只能接纳一致的旧筛选，差异必须由用户拆分。 */
       const projectIds = tasks.listTargets(task.id).map((target) => target.projectId);
-      const filters = employees
-        .filter(
-          (employee) =>
-            projectIds.includes(employee.project_id) &&
-            (task.action.projectEmployeeIds?.[employee.project_id] ? employee.id === task.action.projectEmployeeIds[employee.project_id] : employee.id === task.action.employeeId || employee.global_employee_id === task.action.employeeId),
-        )
-        .map((employee) => JSON.parse(employee.task_filter_json) as NonNullable<AutomationActionConfig['taskFilter']>);
+      const candidateEmployees = employees.filter(
+        (employee) =>
+          projectIds.includes(employee.project_id) &&
+          (task.action.projectEmployeeIds?.[employee.project_id] ? employee.id === task.action.projectEmployeeIds[employee.project_id] : employee.id === task.action.employeeId || employee.global_employee_id === task.action.employeeId),
+      );
+      const filters = candidateEmployees.flatMap((employee) => {
+        try {
+          const filter = JSON.parse(employee.task_filter_json) as AutomationActionConfig['taskFilter'];
+          return filter && Array.isArray(filter.managementStatuses) && Array.isArray(filter.taskTypes) && Array.isArray(filter.requiredTags) ? [filter] : [];
+        } catch {
+          return [];
+        }
+      });
+      if (!filters.length || filters.length !== projectIds.length) {
+        tasks.setMigrationIssue(task.id, 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 原项目员工筛选依据不完整，请人工核对。');
+        continue;
+      }
       if (new Set(filters.map((filter) => JSON.stringify(filter))).size > 1) {
         tasks.setMigrationIssue(task.id, '原项目员工使用不同任务筛选，请按项目拆分规则后保存。');
         continue;
       }
-      const granted = tasks.hasFullAccessGrant(task.id, task.revision);
-      const updated = tasks.update(task.id, { expectedRevision: task.revision, action: { ...task.action, taskFilter: filters[0] ?? { managementStatuses: [], taskTypes: [], requiredTags: [] } } });
-      if (granted) tasks.setFullAccessGrant(task.id, updated.revision, true);
-      if (task.migrationIssue) tasks.setMigrationIssue(task.id, task.migrationIssue);
+      tasks.setMigrationIssue(task.id, 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 原项目员工筛选必须人工核对并保存新的生命周期筛选。');
     }
     for (const employee of employees) {
       /** ponytail: 沿用最小一分钟间隔并立即首轮领取，确需秒级再扩展触发器。 */

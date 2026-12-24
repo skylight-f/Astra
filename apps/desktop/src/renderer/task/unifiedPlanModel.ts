@@ -67,6 +67,7 @@ export const defaultPlanColumns: readonly UnifiedPlanColumn[] = [
 ];
 const maxCustomColumns = 48;
 const maxStandaloneItems = 2000;
+export const unifiedPlanStandaloneLimit = maxStandaloneItems;
 const maxRows = 10000;
 const types: readonly UnifiedPlanFieldType[] = ['text', 'number', 'date', 'select', 'checkbox', 'multiselect', 'person', 'project'];
 const extendedType = (type: UnifiedPlanFieldType) => type === 'multiselect' || type === 'person' || type === 'project';
@@ -81,11 +82,12 @@ const hasControl = (value: string, allowNewline = false) =>
     const code = character.charCodeAt(0);
     return (code < 32 && !(allowNewline && (code === 9 || code === 10 || code === 13))) || (code >= 127 && code <= 159);
   });
-function text(value: unknown, max: number, empty = false, allowNewline = false): string | undefined {
+export function normalizeUnifiedPlanText(value: unknown, max: number, empty = false, allowNewline = false): string | undefined {
   if (typeof value !== 'string' || value.length > max || hasControl(value, allowNewline)) return undefined;
   const result = value.trim();
   return result || (empty ? '' : undefined);
 }
+const text = normalizeUnifiedPlanText;
 function finite(value: unknown, low: number, high: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
 }

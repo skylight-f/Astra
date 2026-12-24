@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { GitDeliveryCombinationContext, writeGitDeliveryFollowUps, writeGitDeliverySettings, type GitDeliveryFollowUpPreferences } from './gitDeliverySettings.js';
-import { formatTaskManagementStatusLabel, type CommandDefinition, type GitDeliveryInput, type GitDeliveryRun, type GitDeliverySettings, type GitDeliveryStep, type TaskManagementStatusDefinition } from '@astra/shared';
+import { type CommandDefinition, type GitDeliveryInput, type GitDeliveryRun, type GitDeliverySettings, type GitDeliveryStep } from '@astra/shared';
 import type { DashboardClient } from '../apiClient.js';
 import { Button } from '../ui/Button.js';
 import { FormDialog } from '../ui/FormDialog.js';
@@ -9,7 +9,6 @@ import { loadGitCommitModelOptions } from './gitCommitModels.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { SkillSelector } from '../features/skills/SkillSelector.js';
 import { ConflictAiPermissions, TaskGitConflictWorkspace } from '../task/TaskGitConflictWorkspace.js';
-import { TaskManagementStatusSelect } from '../task/TaskManagementStatusSelect.js';
 import { createConflictDocument, serializeConflictForGit, countUnresolvedConflictBlocks, type ConflictDocument } from '../task/taskConflictModel.js';
 import type { TaskIntegrationConflictFile } from '../session/sessionTypes.js';
 import { GitDeliveryProgress, GitDeliveryStepError, gitDeliveryActionLabel as actionLabel } from './GitDeliveryProgress.js';
@@ -191,8 +190,6 @@ export function GitDeliveryRunControl(props: {
   const taskId = props.input.scope.kind === 'task' ? props.input.scope.taskId : props.taskId;
   /** 设置草稿承载需要保存的 AI 冲突权限与 Skill。 */
   const [draft, setDraft] = useState<Pick<GitDeliverySettings, 'permissionMode' | 'skillId'> | null>(null);
-  /** 项目当前真实状态定义。 */
-  const [statuses, setStatuses] = useState<TaskManagementStatusDefinition[]>([]);
   /** 命令目录沿用项目与全局合并结果，不在交付页复制脚本配置。 */
   const [commands, setCommands] = useState<CommandDefinition[]>([]);
   /** 未读取成功前禁止携带上次选择运行，避免旧命令被静默省略。 */
@@ -235,7 +232,6 @@ export function GitDeliveryRunControl(props: {
         .then((result) => {
           if (!disposed) {
             setCommands(result.commands);
-            setStatuses(result.statuses);
             setCommandsLoaded(true);
           }
         })
@@ -269,20 +265,8 @@ export function GitDeliveryRunControl(props: {
       setDraft(null);
       return;
     }
-    let active = true;
     setError(null);
     setDraft({ permissionMode: settings.permissionMode, skillId: settings.skillId });
-    void props.client
-      .loadGitDeliveryOptions(props.projectId)
-      .then((result) => {
-        if (active) setStatuses(result.statuses);
-      })
-      .catch((reason: unknown) => {
-        if (active) setError(reason);
-      });
-    return () => {
-      active = false;
-    };
   }, [settingsOpen, props.client, props.projectId, settings.resolveConflicts, settings.permissionMode, settings.skillId]);
 
   /** 接纳与后台运行期间，功能旁的复选框不能改变正在执行的组合。 */
@@ -429,10 +413,6 @@ export function GitDeliveryRunControl(props: {
   const commandToggleDisabled = controlsDisabled || !settings.push;
   /** 只计入本次会执行的已选命令。 */
   const commandCount = executionSettings.push ? (executionSettings.postPushCommandIds?.length ?? 0) : 0;
-  /** 内置状态跟随界面语言，自定义状态使用配置中的名称。 */
-  const language = props.zh ? 'zh-CN' : 'en-US';
-  /** 下拉菜单按配置顺序显示状态名称和颜色。 */
-  const statusOptions = statuses.map((status) => ({ value: status.id, label: formatTaskManagementStatusLabel(status, language), color: status.color }));
   /** 按钮名称直接表达实际执行顺序，不再重复渲染功能说明。 */
   const summary = (['commit', 'merge', 'push'] as const)
     .filter((action) => executionSettings[action])
@@ -498,21 +478,10 @@ export function GitDeliveryRunControl(props: {
                   />
                 </div>
                 {taskId ? (
-                  <div className="task-git-delivery-field-row">
-                    <label className="git-delivery-checkbox" aria-disabled={controlsDisabled || undefined}>
-                      <input type="checkbox" checked={followUps.taskStatus} disabled={controlsDisabled} onChange={(event) => changeFollowUps({ taskStatus: event.target.checked })} />
-                      {props.zh ? '修改任务状态' : 'Set task status'}
-                    </label>
-                    <TaskManagementStatusSelect
-                      size="compact"
-                      disabled={controlsDisabled || !followUps.taskStatus}
-                      value={followUps.finalTaskStatus ?? ''}
-                      triggerLabel={followUps.finalTaskStatus ? undefined : props.zh ? '选择状态' : 'Select status'}
-                      options={statusOptions}
-                      onChange={(value) => changeFollowUps({ finalTaskStatus: value })}
-                      ariaLabel={props.zh ? '交付成功后修改任务状态' : 'Task status after delivery succeeds'}
-                    />
-                  </div>
+                  <p className="task-git-delivery-field-row">
+                    {props.zh ? '交付不会自动结束任务。完成后请在任务详情独立确认。' : 'Delivery does not close the task. Confirm completion separately in the task detail.'}
+                    {followUps.taskStatus && followUps.finalTaskStatus ? (props.zh ? '（原手工状态偏好已停用，历史保留。）' : ' (Legacy status preference retired; history retained.)') : ''}
+                  </p>
                 ) : (
                   <label className="git-delivery-checkbox">
                     <input type="checkbox" disabled={controlsDisabled} checked={settings.archiveConversation === true} onChange={(event) => setSettings((current) => ({ ...current, archiveConversation: event.target.checked }))} />

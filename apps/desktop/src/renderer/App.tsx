@@ -134,6 +134,7 @@ function routeFromHash(hash: string | undefined): MainNavTarget {
   if (target === 'schedule') return 'schedule';
   if (target === 'knowledge') return 'knowledge';
   if (target === 'douyin') return 'douyin';
+  if (target === 'file-manager') return 'file-manager';
   if (target === 'telegram' || target === 'settings' || target.startsWith('settings-')) return 'settings';
   return 'conversations';
 }

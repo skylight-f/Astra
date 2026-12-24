@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { compareNotificationPositions, type NotificationPosition, type TaskDeadline, type TaskReminder, type TaskReminderPage } from '@astra/shared';
+import { TaskLifecycleRepository } from './taskLifecycleStore.js';
 import type { AstraDatabasePort } from './databasePort.js';
 
 /** 截止时间及提醒修订与任务共用事务，不依赖 Renderer 存活。 */
@@ -64,11 +65,8 @@ interface ReminderCandidate {
 
 /** 提醒记录只拥有已读和投递状态，标题及项目始终读取当前任务。 */
 export class TaskReminderRepository {
-  /** 调用方提供耐久事务以及项目的完成、取消角色。 */
-  constructor(
-    private readonly db: AstraDatabasePort,
-    private readonly terminalStatuses: (projectId: string) => readonly string[],
-  ) {}
+  /** 调用方提供耐久事务。 */
+  constructor(private readonly db: AstraDatabasePort) {}
 
   /** 过期计划被取消；同任务同修订的唯一约束阻止重启后重复生成。 */
   synchronize(now: string): number {
@@ -79,9 +77,13 @@ export class TaskReminderRepository {
       FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.reminder_at IS NOT NULL`);
     /** 实际变化才发送刷新事件，避免空轮询刷新工作台。 */
     let changed = 0;
+    const lifecycles = new TaskLifecycleRepository(this.db).getMany(candidates.map((task) => task.id));
     for (const task of candidates) {
       /** 管理终态与执行状态相互独立。 */
-      const cancelled = Boolean(task.retired) || this.terminalStatuses(task.projectId).includes(task.managementStatus);
+      const state = lifecycles.get(task.id)?.state;
+      // 无法核实旧任务时不触发新提醒；不把历史标签当成真实完成。
+      if (!task.retired && (!state || state === 'legacy_review')) continue;
+      const cancelled = Boolean(task.retired) || state === 'completed' || state === 'cancelled';
       if (!cancelled && task.remindAt > now) continue;
       this.db.execute('INSERT OR IGNORE INTO task_reminders (id, task_id, revision, occurred_at, cancelled_at) VALUES (?, ?, ?, ?, ?)', [`${task.id}:${task.revision}`, task.id, task.revision, task.remindAt, cancelled ? now : null]);
       changed += this.db.get<{ count: number }>('SELECT changes() AS count')?.count ?? 0;
@@ -95,17 +97,18 @@ export class TaskReminderRepository {
 
   /** 当前有效未读从同一查询投影，终态配置变更立即影响列表和系统投递。 */
   private unread(systemOnly = false): TaskReminder[] {
-    return this.db
-      .select<Omit<TaskReminder, 'deadline'> & { deadlineJson: string; managementStatus: string }>(
-        `SELECT n.id, t.id AS taskId,
+    const rows = this.db.select<Omit<TaskReminder, 'deadline'> & { deadlineJson: string; managementStatus: string }>(
+      `SELECT n.id, t.id AS taskId,
       t.project_id AS projectId, p.name AS projectName, t.title, t.deadline_json AS deadlineJson, t.management_status AS managementStatus, n.occurred_at AS occurredAt
       FROM task_reminders n JOIN tasks t ON t.id = n.task_id JOIN projects p ON p.id = t.project_id
       WHERE n.revision = t.reminder_revision AND n.read_at IS NULL AND n.cancelled_at IS NULL
         AND t.deadline_json IS NOT NULL AND t.archived = 0 AND t.deleted_at IS NULL AND p.archived = 0 AND p.deleted_at IS NULL
         ${systemOnly ? 'AND n.system_consumed_at IS NULL' : ''}
       ORDER BY n.occurred_at DESC, n.id DESC`,
-      )
-      .filter((row) => !this.terminalStatuses(row.projectId).includes(row.managementStatus))
+    );
+    const lifecycles = new TaskLifecycleRepository(this.db).getMany(rows.map((row) => row.taskId));
+    return rows
+      .filter((row) => lifecycles.get(row.taskId)?.state === 'open')
       .map((row) => ({ id: row.id, taskId: row.taskId, projectId: row.projectId, projectName: row.projectName, title: row.title, occurredAt: row.occurredAt, deadline: JSON.parse(row.deadlineJson) as TaskDeadline }));
   }
 

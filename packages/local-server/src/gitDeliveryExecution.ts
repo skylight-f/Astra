@@ -68,6 +68,7 @@ import { readCommitFingerprint } from './gitCommitContext.js';
 import { buildGitConflictIntentContext } from './taskConflictAi.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { workspaceGitCommandTypes, type WorkspaceGitCommandApplication } from './workspaceGitCommandApplication.js';
+import { legacyGitTaskStatusReceiptAccepted } from './gitDeliveryLifecycle.js';
 
 /** 只读核对远端结果，绝不通过恢复路径推送。 */
 const readGit = promisify(execFile);
@@ -330,6 +331,7 @@ export class GitDeliveryExecution {
         if (this.stopping.has(id)) throw deliveryError('正在终止，请等待当前操作确认结束。');
         if (this.repository.latest(projectId, run.scope)?.id !== id) throw deliveryError('这不是最后一次交付，请处理当前最新记录。', 'ASTRA_GIT_DELIVERY_SUPERSEDED');
         this.assertMergeDirection(run);
+        if (run.input.settings.finalTaskStatus) throw deliveryError('该历史交付包含已退役的手工状态步骤。请核对历史结果，再按当前任务生命周期单独处理；不要重放旧交付。', 'ASTRA_TASK_MANUAL_STATUS_RETIRED');
       }
       return run;
     };
@@ -338,7 +340,7 @@ export class GitDeliveryExecution {
       reply.code((error as { statusCode?: number }).statusCode ?? 500).send({ error: (error as { code?: string }).code ?? 'ASTRA_GIT_DELIVERY_FAILED', message: error instanceof Error ? error.message : '交付失败。' });
     server.get<{ Params: { projectId: string } }>('/api/projects/:projectId/git-delivery-options', async (request, reply) => {
       if (!this.options.projects.getById(request.params.projectId)) return reply.code(404).send({ message: '项目不存在。' });
-      return { statuses: this.options.statusOptions(request.params.projectId), commands: new CommandDefinitionRepository(db).listMerged(request.params.projectId, true) };
+      return { statuses: [], commands: new CommandDefinitionRepository(db).listMerged(request.params.projectId, true) };
     });
     server.get<{ Params: { projectId: string }; Querystring: { scopeId?: string } }>('/api/projects/:projectId/git-delivery-runs', async (request, reply) => {
       try {
@@ -360,6 +362,7 @@ export class GitDeliveryExecution {
           if (canonicalCommandInputJson(previous.input) !== canonicalCommandInputJson(input)) throw deliveryError('同一次运行身份不能用于不同输入。');
           return reply.code(202).send(this.view(previous));
         }
+        if (input.settings.finalTaskStatus !== null) throw deliveryError('交付后的手工状态已停用。交付成功后请在任务详情独立确认是否完成。', 'ASTRA_TASK_MANUAL_STATUS_RETIRED');
         const names: Record<string, string> = {};
         for (const selection of input.repositories) {
           /** 接纳前校验目标属于该仓库，避免提交完成后才发现目标选错。 */
@@ -374,13 +377,10 @@ export class GitDeliveryExecution {
         await this.assertDirectoryCoverage(input);
         for (const selection of input.postPushCommands ?? []) names[selection.commandId] = this.requirePostPushCommand(request.params.projectId, selection).title;
         const taskId = input.scope.kind === 'task' ? input.scope.taskId : this.options.conversations.getRecordById(input.scope.conversationId)?.workItemId;
-        const task = taskId ? this.options.tasks.getById(taskId) : null;
-        if (input.settings.finalTaskStatus && (!task || task.projectId !== request.params.projectId)) throw deliveryError('当前会话未关联本项目任务，不能变更任务状态。', undefined, 400);
-        if (input.settings.archiveConversation && taskId) throw deliveryError('关联任务的会话应使用任务状态收尾。', undefined, 400);
-        if (input.settings.finalTaskStatus && !this.options.statusOptions(request.params.projectId).some((status) => status.id === input.settings.finalTaskStatus)) throw deliveryError('所选任务状态已不存在，请重新设置。');
+        if (input.settings.archiveConversation && taskId) throw deliveryError('关联任务的会话请在任务详情独立处理生命周期或归档。', undefined, 400);
         const result = mutations.execute({ method: 'POST', url: request.url, body: input, key }, () => ({
           statusCode: 202,
-          body: this.repository.view(this.repository.create(stableId, request.params.projectId, input, names, task?.managementStatus ?? null, taskId)),
+          body: this.repository.view(this.repository.create(stableId, request.params.projectId, input, names, null)),
         }));
         const run = result.body as GitDeliveryRun;
         this.authorized.add(run.id);
@@ -546,8 +546,12 @@ export class GitDeliveryExecution {
     ))
       this.options.conversations.attachDeliveryConflictTask(row.id);
     for (const run of this.repository.unfinished()) {
-      for (const step of run.steps) if (step.state === 'running') this.repository.updateStep(step, { state: 'unknown', message: '宿主已重启，请继续以核对原命令结果。' });
-      this.repository.updateState(run.id, 'attention');
+      for (const step of run.steps) {
+        if (step.action === 'task_status') this.retireLegacyTaskStatus(run, step);
+        else if (step.state === 'running') this.repository.updateStep(step, { state: 'unknown', message: '宿主已重启，请继续以核对原命令结果。' });
+      }
+      const verified = this.repository.get(run.id)!;
+      this.repository.updateState(run.id, verified.steps.every((step) => step.state === 'succeeded') ? 'succeeded' : 'attention');
     }
     // 事件遗漏时只核对已授权运行的 AI 和命令状态，不扫描 Git 或重复推进仍在等待的运行。
     this.timer ??= setInterval(() => this.wakeWaiting(), 30_000);
@@ -734,6 +738,14 @@ export class GitDeliveryExecution {
   /** 每仓依次推进，失败仓库不阻塞其他仓库。 */
   private async advance(run: GitDeliveryRunRecord): Promise<void> {
     this.assertMergeDirection(run);
+    if (run.input.settings.finalTaskStatus) {
+      // 未升级的历史组合不再派发任何新写入；只核对已有命令账本。
+      for (const step of run.steps) if (step.action === 'task_status') this.retireLegacyTaskStatus(run, step);
+      const verified = this.repository.get(run.id)!;
+      this.repository.updateState(run.id, verified.steps.every((step) => step.state === 'succeeded') ? 'succeeded' : 'attention');
+      this.authorized.delete(run.id);
+      return;
+    }
     this.repository.updateState(run.id, 'running');
     this.changed(run.id);
     await Promise.all(
@@ -789,7 +801,7 @@ export class GitDeliveryExecution {
       if (status && status.state !== 'succeeded' && status.state !== 'attention') {
         try {
           if (status.action === 'conversation_archive') await this.archiveConversation(current, status);
-          else await this.changeTaskStatus(current, status);
+          else this.retireLegacyTaskStatus(current, status);
         } catch (error) {
           const latest = this.step(status);
           const details = (error as { details?: Record<string, unknown> }).details;
@@ -1436,37 +1448,22 @@ export class GitDeliveryExecution {
     }
   }
 
-  /** 管理状态只在全部仓库完成后使用现有业务命令更新。 */
-  private async changeTaskStatus(run: GitDeliveryRunRecord, step: GitDeliveryStepRecord): Promise<void> {
+  /** 旧交付状态只读核对真实回执，绝不再发 PATCH、推测当前标签或自动清理资源。 */
+  private retireLegacyTaskStatus(run: GitDeliveryRunRecord, original: GitDeliveryStepRecord): void {
+    const step = this.step(original);
+    if (step.state === 'succeeded') return;
     const taskId = run.scope.kind === 'task' ? run.scope.taskId : this.options.conversations.getRecordById(run.scope.conversationId)?.workItemId;
-    if (!taskId || !run.input.settings.finalTaskStatus) throw deliveryError('任务状态步骤归属无效。');
-    if (step.state === 'unknown') {
-      await this.reconcile(step);
-      step = this.step(step);
-      if (step.state === 'unknown') return;
-    }
-    const task = this.options.tasks.getById(taskId);
-    if (!task || task.projectId !== run.projectId) throw deliveryError('任务已不存在或已不属于当前项目。');
-    if (task.managementStatus === run.input.settings.finalTaskStatus) {
-      this.succeed(step);
+    const snapshot = step.commandId ? this.options.commands.inspectOutcome(step.commandId) : undefined;
+    if (taskId && run.input.settings.finalTaskStatus && legacyGitTaskStatusReceiptAccepted(step, snapshot, taskId, run.projectId, run.input.settings.finalTaskStatus)) {
+      this.repository.updateStep(step, { state: 'succeeded', message: '历史命令成功回执已核对，未重新写入。' });
       return;
     }
-    const latestStatusEvent = this.options.db.get<{ id: string }>("SELECT id FROM task_events WHERE task_id=? AND event_type='task.management_status.changed' ORDER BY rowid DESC LIMIT 1", [task.id])?.id ?? null;
-    if ((step.result?.phases as Record<string, unknown> | undefined)?.status || latestStatusEvent !== run.initialTaskStatusEventId || task.managementStatus !== run.initialTaskStatus)
-      throw deliveryError('运行期间任务状态已被修改，请核对后手动处理。');
-    this.repository.updateStep(step, { state: 'running' });
-    await this.command(
-      run,
-      step,
-      'status',
-      `/api/tasks/${task.id}/management-status`,
-      'work_management.task.management_status.update',
-      'task',
-      task.id,
-      { status: run.input.settings.finalTaskStatus, expectedUpdatedAt: task.updatedAt, ...(step.result?.confirmWorktreeCleanup === true ? { confirmWorktreeCleanup: true } : {}) },
-      'PATCH',
-    );
-    this.succeed(this.step(step));
+    const uncertain = step.state === 'running' || step.state === 'unknown' || Boolean(step.commandId && snapshot?.inbox.lastOutcome !== 'failed_before_write' && snapshot?.inbox.lastOutcome !== 'explicitly_rejected');
+    this.repository.updateStep(step, {
+      state: uncertain ? 'unknown' : 'attention',
+      message: uncertain ? '旧手工状态的原命令结果待核对，禁止重放。请在任务详情核对实际生命周期。' : '旧手工状态步骤已停用，未执行。请在任务详情独立处理生命周期。',
+      result: { ...step.result, legacyStatusReviewRequired: true },
+    });
   }
 
   /** 归档复用公共会话命令及 worktree 清理确认，不直接写归档标记。 */

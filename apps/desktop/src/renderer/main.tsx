@@ -278,6 +278,7 @@ async function renderWithClient(
             onClearExternalApiKey={() => client.clearExternalApiKey()}
             onResetSecurity={() => client.resetSecurity()}
             onLoadTaskEvents={(taskId) => client.tasks.loadTaskEvents(taskId)}
+            onTransitionTaskLifecycle={async (taskId, input) => changed({ tasks: [await client.tasks.transitionTaskLifecycle(taskId, input)] })}
             onUpdateTaskManagementStatus={async (taskId, status, expectedUpdatedAt, confirmWorktreeCleanup, reopenConversationId) => {
               return changed({ tasks: [await client.tasks.updateTaskManagementStatus(taskId, status, expectedUpdatedAt, confirmWorktreeCleanup, reopenConversationId)] });
             }}

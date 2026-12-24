@@ -22,7 +22,7 @@ import type { UpdateAppShellSettingsRequest } from '../settings/settingsContract
 import type { ProjectSourceContentMatch, SidebarConversationFilters } from '@astra/shared';
 import { reportApplicationError, setApplicationErrorContext, VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { RuntimeXtermPane } from '../runtime/RuntimeXtermPane.js';
-import { handleInlineRailKeyboardNavigation } from './workspaceSupport.js';
+import { handleInlineRailKeyboardNavigation, resolveTaskManagementStatusConfig } from './workspaceSupport.js';
 import { useModelSetup } from '../../settings/useModelSetup.js';
 import { ModelProviderOverviewCards } from '../../settings/ModelProviderOverview.js';
 import type { ModelProviderSummaries, ModelProviderSummary, ModelProviderSummaryId } from '../../settings/modelProviderSummary.js';
@@ -71,7 +71,6 @@ import {
   controlBusyProps,
   executionHostSupportsConversationSource,
   formatArchivedConversationDate,
-  formatConfiguredTaskManagementStatus,
   formatReleaseArtifactKind,
   formatReleaseAutoUpdateLabel,
   formatReleasePresenceStatus,
@@ -111,6 +110,7 @@ const MessageAssistantWorkspace = lazy(() => import('../message-assistant/Messag
 const PersonalScheduleWorkspace = lazy(() => import('../schedule/PersonalScheduleWorkspace.js').then((module) => ({ default: module.PersonalScheduleWorkspace })));
 const KnowledgeWorkspace = lazy(() => import('../knowledge/KnowledgeWorkspace.js').then((module) => ({ default: module.KnowledgeWorkspace })));
 /** 抖音管理界面仅在对应页面打开时加载。 */
+const FileManagerWorkspace = lazy(() => import('../file-manager/FileManagerWorkspace.js').then((module) => ({ default: module.FileManagerWorkspace })));
 const DouyinWorkspace = lazy(() => import('../douyin/DouyinWorkspace.js').then((module) => ({ default: module.DouyinWorkspace })));
 const KnowledgeReferenceDialog = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceDialog })));
 const KnowledgeReferenceViewer = lazy(() => import('../knowledge/KnowledgeReferenceDialog.js').then((module) => ({ default: module.KnowledgeReferenceViewer })));
@@ -167,7 +167,6 @@ const CodexConfigImportSettings = lazy(() => import('../../settings/CodexConfigI
 /** CodexRemoteControlSettings 仅在对应页面打开时加载。 */
 const CodexRemoteControlSettings = lazy(() => import('../../settings/CodexRemoteControlSettings.js').then((module) => ({ default: module.CodexRemoteControlSettings })));
 /** TaskManagementStatusEditor 仅在对应页面打开时加载。 */
-const TaskManagementStatusEditor = lazy(() => import('../../settings/TaskManagementStatusEditor.js').then((module) => ({ default: module.TaskManagementStatusEditor })));
 /** StorageAnalysisPane 只在缓存与数据页打开时加载，避免启动时扫描数据根。 */
 const StorageAnalysisPane = lazy(() => import('../../settings/StorageAnalysisPane.js').then((module) => ({ default: module.StorageAnalysisPane })));
 /** EvolutionInsightsPane 只在打开自进化洞察页时加载。 */
@@ -314,6 +313,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     nativeConversationGroups,
     nativeConversationRuntimeStates,
     nativeConversationStatusSyncState,
+    nativeConversationBackgroundStale,
     nativeConversationTaskRunStatuses,
     orderedProjects,
     projectCodeWorkspaceMode,
@@ -492,14 +492,11 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     submitTaskCreateModal,
     taskDetailPaneTask,
     taskPriorityLabels,
-    taskStatusSettingsConfig,
-    taskStatusSettingsUsageCounts,
     taskTableEnumSortOrders,
     updateTaskContent,
     updateTaskCreateForm,
     updateTaskCreatePriority,
     updateTaskCreateType,
-    updateTaskManagementStatus,
   } = domainActions;
   const {
     activateCodexConfig,
@@ -559,7 +556,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     resizeRuntimeSession,
     restoreRuntimeSession,
     runBulkTaskDelete,
-    runBulkTaskStatusChange,
     saveSourceWorkspaceAndLeave,
     saveTaskPageViewMode,
     saveTaskStatusFilter,
@@ -575,19 +571,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     updateTaskBoardSettings,
     workspaceDrawerPortalStyle,
   } = operations;
-  /** 任务完成后从已保存的状态更新侧栏和归档目录。 */
-  async function completeSidebarTask(taskId: string): Promise<void> {
-    const result = await updateTaskManagementStatus(taskId, activeTaskManagementStatusConfig.roles.completedStatusId, { feedbackInConversationRow: true });
-    if (result?.kind === 'conflict') {
-      throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '任务已在其他位置更新，请核对当前状态后重试。' : 'The task changed elsewhere. Review its current status and try again.');
-    }
-    if (result?.kind === 'updated') {
-      void refreshArchivedConversations();
-      await refreshNativeConversationChoices(taskId).catch(() => undefined);
-    }
-  }
 
-  // 页面还在读取清单时，原生窗口仍能立即显示检查或下载进度。
   const updateButtonBusy = !automaticUpdateIndicator && releaseUpdateBusy;
   /** 任务详情各展示形态统一用任务编码作为顶栏身份，避免重复展示泛化标题。 */
   const taskDetailPresentationLabel = taskDetailPaneTask
@@ -1388,9 +1372,17 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         {activeNavTarget === 'settings' && isStandaloneSettingsWindow() ? (appShellSettings.appLanguage === 'zh-CN' ? '设置' : 'Settings') : null}
       </div>
       {/* 常规连接和同步不占用全局提示；只有列表可能过期时说明数据新鲜度。 */}
-      {nativeConversationStatusSyncState === 'stale' || nativeConversationStatusSyncState === 'reconnecting' ? (
-        <output className="conversation-status-sync-indicator" data-state={nativeConversationStatusSyncState} role="status" aria-live="polite" aria-atomic="true">
-          <span>{appShellSettings.appLanguage === 'zh-CN' ? '会话列表可能不是最新状态，正在自动恢复' : 'The conversation list may be outdated. Recovering automatically.'}</span>
+      {nativeConversationStatusSyncState === 'stale' || nativeConversationStatusSyncState === 'reconnecting' || nativeConversationBackgroundStale ? (
+        <output className="conversation-status-sync-indicator" data-state={nativeConversationStatusSyncState === 'connected' ? 'stale' : nativeConversationStatusSyncState} role="status" aria-live="polite" aria-atomic="true">
+          <span>
+            {nativeConversationBackgroundStale && nativeConversationStatusSyncState === 'connected'
+              ? appShellSettings.appLanguage === 'zh-CN'
+                ? '部分后台项目会话状态可能过期，正在自动恢复'
+                : 'Some background project conversations may be outdated. Recovering automatically.'
+              : appShellSettings.appLanguage === 'zh-CN'
+                ? '会话列表可能不是最新状态，正在自动恢复'
+                : 'The conversation list may be outdated. Recovering automatically.'}
+          </span>
         </output>
       ) : null}
       {storageRecoveryFault ? (
@@ -1621,7 +1613,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           onBatchConversations={props.nativeConversationClient ? changeConversations : undefined}
           onArchiveConversation={props.nativeConversationClient ? archiveConversation : undefined}
           onStartWorkItemConversation={(workItemId) => startWorkItemConversation(workItemId, { keepCurrentProject: true })}
-          onCompleteTask={props.onUpdateTaskManagementStatus ? completeSidebarTask : undefined}
+
           onRenameConversation={props.nativeConversationClient ? renameConversation : undefined}
           onAssignWorkItem={props.nativeConversationClient ? assignConversationWorkItem : undefined}
           onMoveConversationToProject={props.nativeConversationClient ? moveConversationToProject : undefined}
@@ -1637,7 +1629,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       ) : null}
       {projectSessionSourceListVisible ? (
         <div
-          className="project-sidebar-resizer"
+          className="project-sidebar-resizer astra-pane-divider"
           role="separator"
           aria-label={appShellSettings.appLanguage === 'zh-CN' ? '调整项目侧边栏宽度' : 'Resize project sidebar'}
           aria-orientation="vertical"
@@ -1881,6 +1873,11 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   />
                 </Suspense>
               ) : null}
+              {activeNavTarget === 'file-manager' ? (
+                <Suspense fallback={null}>
+                  <FileManagerWorkspace language={appShellSettings.appLanguage} />
+                </Suspense>
+              ) : null}
               {activeNavTarget === 'douyin' ? (
                 <Suspense fallback={null}>
                   <DouyinWorkspace client={props.commandClient ?? null} language={appShellSettings.appLanguage} />
@@ -1947,8 +1944,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       activeProjectId={activeProjectId}
                       knownTasks={snapshot.tasks}
                       loadProjectTasks={props.onLoadTasks}
-                      statusDefinitions={activeTaskManagementStatusConfig.statuses}
-                      completedStatusId={activeTaskManagementStatusConfig.roles.completedStatusId}
+                      statusDefinitions={resolveTaskManagementStatusConfig(appShellSettings).statuses}
+                      completedStatusId={resolveTaskManagementStatusConfig(appShellSettings).roles.completedStatusId}
                       language={appShellSettings.appLanguage}
                       appearance={appShellSettings.appearance}
                       zentaoInstances={zentaoInstances}
@@ -1970,7 +1967,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onDeleteTask={(taskId) => deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
                       onUpdateContent={updateTaskContent}
                       onUpdateCellContent={(taskId, input) => updateTaskContent(taskId, input, { strictExpectedVersion: true })}
-                      onUpdateCellStatus={(taskId, status, expectedUpdatedAt, original) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt, strictExpectedVersion: true, verifiedBaseTask: original })}
                       onUpdateRelationship={domainActions.updateTaskRelationships}
                       conversationsByTask={planConversationsByTask}
                       onOpenConversation={(conversation) => void domainActions.selectNativeConversation(conversation)}
@@ -2102,9 +2098,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                             onToggleTaskSelection={toggleTaskSelection}
                             onToggleAllVisibleTaskSelection={toggleAllVisibleTaskSelection}
                             onClearTaskSelection={clearTaskSelection}
-                            onTaskStatusChange={(taskId, targetStatus) => updateTaskManagementStatus(taskId, targetStatus).catch(() => undefined)}
                             onTaskPriorityChange={updateTaskContent}
-                            onBulkTaskStatusChange={(targetStatus, taskIds) => runBulkTaskStatusChange(targetStatus, taskIds)}
                             onBulkTaskDelete={(taskIds) => runBulkTaskDelete(taskIds)}
                             onRetryTaskList={activeProjectId ? () => void loadTaskPage(activeProjectId, true, taskSearchQuery.trim().toLowerCase(), state.taskDeadlineFilter) : undefined}
                             onOpenProjectCode={selectedProject && sourceEntry ? () => openProjectSection(selectedProject, 'code') : undefined}
@@ -2760,25 +2754,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                                   <section className="settings-product-section" aria-labelledby="task-status-config-title">
                                     <header className="settings-section-heading">
                                       <strong id="task-status-config-title">{appShellSettings.appLanguage === 'zh-CN' ? '任务状态' : 'Task statuses'}</strong>
-                                      <span>{appShellSettings.appLanguage === 'zh-CN' ? '所有项目统一使用这些状态。删除使用中的状态时，先迁移任务再删除。' : 'All projects use these statuses. In-use statuses migrate before deletion.'}</span>
+                                      <span>{appShellSettings.appLanguage === 'zh-CN' ? '所有项目统一使用真实生命周期。' : 'All projects share the same lifecycle.'}</span>
                                     </header>
-                                    <TaskManagementStatusEditor
-                                      language={appShellSettings.appLanguage}
-                                      config={taskStatusSettingsConfig}
-                                      usageCounts={taskStatusSettingsUsageCounts}
-                                      labelForStatus={(status) => formatConfiguredTaskManagementStatus(status, taskStatusSettingsConfig, appShellSettings.appLanguage)}
-                                      onChange={(config, deletion) => {
-                                        /** 迁移关系与状态配置在同一笔本地事务提交。 */
-                                        const replacements = deletion?.replacementStatusId
-                                          ? { ...state.taskManagementStatusReplacements, __global__: { ...state.taskManagementStatusReplacements.__global__, [deletion.removedStatusId]: deletion.replacementStatusId } }
-                                          : state.taskManagementStatusReplacements;
-                                        state.setTaskManagementStatusReplacements(replacements);
-                                        saveTaskFields({
-                                          taskManagementStatusTemplate: config,
-                                          taskManagementStatusReplacements: replacements,
-                                        });
-                                      }}
-                                    />
+                                    <div className="settings-section-heading">
+                                      <strong>{appShellSettings.appLanguage === 'zh-CN' ? '生命周期由真实操作决定' : 'Lifecycle follows verified actions'}</strong>
+                                      <span>
+                                        {appShellSettings.appLanguage === 'zh-CN'
+                                          ? '不再维护手工状态。事项的未完成、已完成、已取消及历史状态待核对通过明确操作处理；运行状态从实际执行获取。完成不等于清理工作树或自动关闭会话。'
+                                          : 'Manual statuses are no longer editable. Open, completed, cancelled and historical review follow explicit actions; execution shows actual activity. Completion does not clean worktrees or close conversations.'}
+                                      </span>
+                                    </div>
                                   </section>
                                 </>
                               ) : (

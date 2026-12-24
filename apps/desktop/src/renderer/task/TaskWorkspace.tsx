@@ -3,7 +3,7 @@ import './task-deadline.css';
 import { Segmented } from '@skylight-f/tl-design';
 import type { AppShellSettings } from '../features/settings/settingsContracts.js';
 import { TLDesignScope } from '../ui/TLDesignScope.js';
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useRef, useState } from 'react';
 import { GearSixIcon as GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
 import { ColumnsIcon } from '@phosphor-icons/react/dist/csr/Columns';
 import { DotsThreeIcon } from '@phosphor-icons/react/dist/csr/DotsThree';
@@ -238,7 +238,6 @@ function arrayShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean 
 
 export function TaskWorkspace(props: TaskWorkspaceProps) {
   const [boardSettingsSection, setBoardSettingsSection] = useState<TaskBoardSettingsSection | null>(null);
-  const [bulkTargetStatus, setBulkTargetStatus] = useState<TaskManagementStatus>(() => props.statusDefinitions[0]?.id ?? 'todo');
   /** 原生弹出层使用独立身份，浏览器负责顶层显示、外部点击和 Escape 关闭。 */
   const fieldSettingsId = useId();
   /** 更多动作与列设置分别关联各自的触发按钮。 */
@@ -326,7 +325,6 @@ export function TaskWorkspace(props: TaskWorkspaceProps) {
   const statusColorById = new Map(statusDefinitions.map((status) => [status.id, status.color]));
   const statusLabel = (status: TaskStatusFilter) =>
     status === 'unfinished' ? props.copy.unfinishedStatusFilter : status === '' ? props.statusLabels[''] || (props.copy.taskCountPrefix === 'Tasks' ? 'All' : '全部') : props.statusLabels[status] || formatTaskManagementStatus(status);
-  const bulkTargetEligibility = model.bulkStatusEligibility[bulkTargetStatus] ?? { targetStatus: bulkTargetStatus, eligibleTaskIds: [], skippedTaskIds: [] };
   const selectedVisibleCount = model.selectedVisibleTaskIds.length;
   const bulkActionBusy = Boolean(props.bulkActionBusy);
   const bulkActionStatus = props.bulkActionStatus ?? { kind: 'idle' as const };
@@ -376,10 +374,6 @@ export function TaskWorkspace(props: TaskWorkspaceProps) {
     props.onTaskTableColumnsChange(normalizeTaskTableColumnPreferences());
     moreSettingsPopoverRef.current?.hidePopover();
   };
-  useEffect(() => {
-    if (bulkStatusOptions.length === 0 || bulkStatusOptions.includes(bulkTargetStatus)) return;
-    setBulkTargetStatus(bulkStatusOptions[0]);
-  }, [bulkStatusOptions, bulkTargetStatus]);
 
   const workspace = (
     <section
@@ -643,34 +637,6 @@ export function TaskWorkspace(props: TaskWorkspaceProps) {
                 </Button>
                 <Button unstyled type="button" className="task-table-bulk-secondary-button" disabled={bulkActionBusy} onClick={() => props.onClearTaskSelection?.()}>
                   {props.copy.clearTaskSelection}
-                </Button>
-                <label className="task-table-bulk-status-control" aria-label={props.copy.bulkStatusTargetTitle}>
-                  <span className="sr-only">{props.copy.bulkStatusTargetTitle}</span>
-                  <AstraSelect
-                    size="compact"
-                    ariaLabel={props.copy.bulkStatusTargetAria}
-                    value={bulkTargetStatus}
-                    onChange={setBulkTargetStatus}
-                    searchPlaceholder={props.copy.selectSearchPlaceholder}
-                    emptyLabel={props.copy.selectNoResults}
-                    searchable={false}
-                    options={bulkStatusOptions.map((status) => ({
-                      value: status,
-                      label: statusLabel(status),
-                      color: statusColorById.get(status),
-                    }))}
-                  />
-                </label>
-                <span className="task-table-bulk-hint">{props.copy.bulkStatusSkippedHint(bulkTargetEligibility.eligibleTaskIds.length, bulkTargetEligibility.skippedTaskIds.length)}</span>
-                <Button
-                  unstyled
-                  type="button"
-                  className="task-table-bulk-apply-button"
-                  disabled={bulkActionBusy || bulkTargetEligibility.eligibleTaskIds.length === 0}
-                  onClick={() => props.onBulkTaskStatusChange?.(bulkTargetStatus, model.selectedVisibleTaskIds)}
-                  {...props.controlBusyProps(bulkActionBusy)}
-                >
-                  {props.copy.bulkApplyStatus}
                 </Button>
                 <Button
                   unstyled

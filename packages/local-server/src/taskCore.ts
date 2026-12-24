@@ -9,7 +9,8 @@ const allowedTransitions: Record<TaskStatus, readonly TaskStatus[]> = {
   running: ['paused', 'waiting_confirmation', 'completed', 'failed', 'cancelled'],
   paused: ['running', 'cancelled'],
   waiting_confirmation: ['running', 'cancelled', 'failed'],
-  completed: [],
+  // 新的真实运行可在开放的任务上重新进入 ready；业务生命周期由独立门禁控制。
+  completed: ['ready'],
   failed: ['ready'],
   cancelled: ['ready'],
 };

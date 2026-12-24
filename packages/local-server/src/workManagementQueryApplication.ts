@@ -1,4 +1,4 @@
-import { isTaskDeadlineFilter, type TaskDeadlineFilter } from '@astra/shared';
+import { isTaskDeadlineFilter, type TaskDeadlineFilter, type TaskLifecycleState } from '@astra/shared';
 import type { TaskStatus } from '@astra/shared';
 import type { ProjectRepository, TaskBoardRepository, TaskEventRepository, TaskManagementStatus, TaskRepository, TaskTemplateRepository, AstraTaskRecord } from '@astra/storage';
 
@@ -9,8 +9,9 @@ export interface ListWorkManagementTasksQuery {
   query?: string;
   status?: TaskStatus;
   managementStatus?: TaskManagementStatus;
+  lifecycleState?: TaskLifecycleState;
   tag?: string;
-  sortBy?: 'createdAt' | 'updatedAt' | 'title' | 'taskType' | 'status' | 'managementStatus';
+  sortBy?: 'createdAt' | 'updatedAt' | 'title' | 'taskType' | 'status' | 'managementStatus' | 'lifecycleState';
   sortDirection?: 'asc' | 'desc';
 }
 
@@ -48,7 +49,9 @@ export class WorkManagementQueryApplication {
     const projectId = query.projectId;
     if (!projectId) throw queryError('ASTRA_PROJECT_REQUIRED', 'projectId is required', 400);
     if (query.deadlineFilter !== undefined && !isTaskDeadlineFilter(query.deadlineFilter)) throw queryError('ASTRA_TASK_DEADLINE_FILTER_INVALID', '截止时间筛选无效。', 400);
+    if (query.lifecycleState !== undefined && !isLifecycleState(query.lifecycleState)) throw queryError('ASTRA_TASK_LIFECYCLE_FILTER_INVALID', '任务生命周期筛选无效。', 400);
     return this.ports.tasks.listByProject(projectId, {
+      lifecycleState: query.lifecycleState,
       deadlineFilter: query.deadlineFilter,
       terminalStatuses: this.ports.terminalStatuses?.(projectId),
       query: query.query,
@@ -61,9 +64,10 @@ export class WorkManagementQueryApplication {
   }
 
   /** 分页参数在 HTTP 边界显式校验，完整任务查询不被摘要替代。 */
-  listTaskSummaries(query: { projectId?: string; cursor?: string; limit?: string; query?: string; deadlineFilter?: TaskDeadlineFilter }) {
+  listTaskSummaries(query: { projectId?: string; cursor?: string; limit?: string; query?: string; deadlineFilter?: TaskDeadlineFilter; lifecycleState?: TaskLifecycleState }) {
     if (
       (query.deadlineFilter !== undefined && !isTaskDeadlineFilter(query.deadlineFilter)) ||
+      (query.lifecycleState !== undefined && !isLifecycleState(query.lifecycleState)) ||
       typeof query.projectId !== 'string' ||
       !query.projectId ||
       query.projectId.length > 512 ||
@@ -74,6 +78,7 @@ export class WorkManagementQueryApplication {
     if (!this.ports.projects.getById(query.projectId)) throw queryError('ASTRA_PROJECT_NOT_FOUND', 'Project not found', 404);
     return this.ports.tasks.listSummaryPage(query.projectId, {
       cursor: query.cursor,
+      lifecycleState: query.lifecycleState,
       query: query.query,
       deadlineFilter: query.deadlineFilter,
       terminalStatuses: this.ports.terminalStatuses?.(query.projectId),
@@ -93,4 +98,8 @@ export class WorkManagementQueryApplication {
 
 function queryError(code: string, message: string, statusCode: number): Error & { code: string; statusCode: number } {
   return Object.assign(new Error(message), { code, statusCode });
+}
+
+function isLifecycleState(value: unknown): value is TaskLifecycleState {
+  return typeof value === 'string' && ['open', 'completed', 'cancelled', 'legacy_review'].includes(value);
 }

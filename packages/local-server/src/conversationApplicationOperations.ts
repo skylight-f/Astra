@@ -1632,13 +1632,13 @@ export function createConversationApplicationOperations(dependencies: Conversati
     if (!project) throw Object.assign(nativeApiError('ASTRA_PROJECT_NOT_FOUND', 'Project not found'), { statusCode: 404 });
     const conversation = conversations.getById(input.params.conversationId);
     if (!conversation || conversation.projectId !== project.id) throw Object.assign(nativeApiError('ASTRA_CONVERSATION_NOT_FOUND', 'Conversation not found'), { statusCode: 404 });
-    if (conversation.archived && conversation.workItemId) {
+    if (conversation.workItemId) {
       const task = tasks.getById(conversation.workItemId);
-      if (task && taskManagementStatusIsTerminal(task)) {
-        throw Object.assign(nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', 'This task is completed or cancelled. Reopen the task and restore one archived conversation before continuing.'), { statusCode: 409 });
+      if (!task || taskManagementStatusIsTerminal(task)) {
+        throw Object.assign(nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', '关联任务已关闭或需核对历史，请先处理任务生命周期再发送。'), { statusCode: 409 });
       }
     }
-    // 未归档会话可继续；任务完成或交付不另行封住发送入口。
+    // 只读历史会话不受影响；关闭任务不会归档会话，也不会自动重新打开。
     if (conversation.archived) throw Object.assign(nativeApiError('ASTRA_NATIVE_QUEUE_PROVIDER_ARCHIVED', '会话已归档，请先恢复会话再继续。'), { statusCode: 409 });
     assertRequestedAgentKind(input.body);
     if (conversation.agentKind === 'claude') throw Object.assign(nativeApiError('ASTRA_AGENT_NOT_AVAILABLE', 'Claude Agent 当前尚未开放。'), { statusCode: 409 });
@@ -3811,6 +3811,9 @@ export function createConversationApplicationOperations(dependencies: Conversati
     reservation: TaskConversationAcceptanceReservation,
     providerWriteLifecycle: { markPrepared(resourceId: string): Promise<void>; markRpcStarted(resourceId: string): void },
   ) {
+    // 接纳新轮次前重新核对任务，而非依赖请求准备阶段的旧标签。
+    const latestTask = tasks.getById(task.id);
+    if (!latestTask || taskManagementStatusIsTerminal(latestTask)) throw Object.assign(nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', '任务已关闭或需核对历史，请先处理任务生命周期。'), { statusCode: 409 });
     if (isNativeApiRecord(body) && body.mode !== 'resume') await validateNewConversationCapacity(project, body, reservation.contextCapacityTokens);
     const history = conversationChoiceQueries.listTaskHistory(task.id, project.id);
     if (!isNativeApiRecord(body) || typeof body.mode !== 'string') {
@@ -3947,6 +3950,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         const allowDigitalTeamCodeChanges = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowCodeChanges && task.allowCodeChanges);
         const allowDigitalTeamTests = Boolean((digitalTeamWriteNode || digitalTeamVerificationNode) && digitalTeamPolicy?.allowTests && task.allowTests);
         const allowDigitalTeamGitCommit = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowGitCommit && task.allowGitCommit);
+        // 原手工状态推进已退役；这里只核对当前仍允许派发，真实模型接纳后才记录执行事实。
         moveTaskToPushedManagementStatus(task.id);
         await db.save();
         nativeOperation = await startTaskStageConversation(

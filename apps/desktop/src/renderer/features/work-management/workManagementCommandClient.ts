@@ -13,6 +13,7 @@ export const workManagementClientCommandTypes = {
   taskCreate: 'work_management.task.create',
   taskStatusUpdate: 'work_management.task.status.update',
   taskManagementStatusUpdate: 'work_management.task.management_status.update',
+  taskLifecycleTransition: 'work_management.task.lifecycle.transition',
   taskBoardUpdate: 'work_management.task_board.update',
   taskBoardMove: 'work_management.task_board.move',
   taskRun: 'work_management.task.run',

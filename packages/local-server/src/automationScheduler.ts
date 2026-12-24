@@ -4,7 +4,6 @@ import type {
   AstraConversationRecord,
   AstraConversationSubmissionRecord,
   AutomationDefinitionSnapshot,
-  AutomationRevisionRecord,
   AutomationRunRecord,
   AutomationRunRepository,
   AutomationTaskRecord,
@@ -14,7 +13,8 @@ import type {
   AstraProjectRecord,
 } from '@astra/storage';
 import {
-  automationEventStatusId,
+  automationNeedsLifecycleReview,
+  automationLifecycleMigrationCode,
   automationInteractionRequiredCode,
   localParts,
   parseAutomationOnceAt,
@@ -123,6 +123,12 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
 
   async function tick(): Promise<void> {
     options.migrateLegacy?.();
+    for (const task of options.tasks.list()) {
+      if (automationNeedsLifecycleReview(task) && (!task.migrationIssue || task.status === 'active')) {
+        options.tasks.setMigrationIssue(task.id, [task.migrationIssue, 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧任务状态条件需要人工核对并重新保存。'].filter(Boolean).join('\n'));
+      }
+    }
+    options.runs.blockLegacyLifecycleQueue();
     if (!recovered) {
       recoverInterruptedDispatches();
       reconcileRruleSchedules();
@@ -174,38 +180,19 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
             const aliases: Record<string, string[]> = {
               task_created: ['task.created'],
               task_updated: ['task.updated', 'task.tags.updated', 'task.relationships.updated'],
-              task_status_changed: ['task.status.changed', 'task.management_status.changed'],
+              task_lifecycle_changed: ['task.lifecycle.changed'],
             };
             if (kinds.length > 0 && !kinds.some((kind) => kind === event.eventType || aliases[kind]?.includes(event.eventType))) return;
-            /** 原事件与原规则分别投影；新全局事件、后来保存的规则不再套旧映射。 */
-            const resolveEventStatus = (statusId: string | null): string | null => (statusId ? (options.resolveLegacyTaskStatus?.(target.projectId, statusId, { eventSequence: event.sequence }) ?? statusId) : null);
-            const before = resolveEventStatus(automationEventStatusId(event.payload, true));
-            const after = resolveEventStatus(automationEventStatusId(event.payload, false));
-            /** 原作者修订在本项目要求的发生前状态。 */
-            const expectedBefore = resolveRevisionTaskStatus(revision, target.projectId, task.triggerConfig.beforeStatusId);
-            /** 原作者修订在本项目要求的发生后状态。 */
-            const expectedAfter = resolveRevisionTaskStatus(revision, target.projectId, task.triggerConfig.afterStatusId);
-            if (expectedBefore && before !== expectedBefore) return;
-            if (expectedAfter && after !== expectedAfter) return;
+            if (event.eventType === 'task.lifecycle.changed' && !kinds.some((kind) => kind === 'task_lifecycle_changed' || kind === event.eventType)) return;
+            const expectedBefore = task.triggerConfig.beforeLifecycleState;
+            const expectedAfter = task.triggerConfig.afterLifecycleState;
+            if (expectedBefore && (event.eventType !== 'task.lifecycle.changed' || event.payload.from !== expectedBefore)) return;
+            if (expectedAfter && (event.eventType !== 'task.lifecycle.changed' || event.payload.to !== expectedAfter)) return;
             options.runs.enqueue({ automationId: task.id, projectIds: [target.projectId], triggerKind: 'event', triggerIdentity: event.identity, scheduledAt: event.occurredAt, sourceEvent: event });
           });
         }
       }
     }
-  }
-
-  /** 同名旧状态按规则修订和当前目标项目解析，不能合并其他项目映射。 */
-  function resolveRevisionTaskStatus(revision: AutomationRevisionRecord, projectId: string, statusId: string | undefined): string | undefined {
-    return statusId ? (options.resolveLegacyTaskStatus?.(projectId, statusId, { revisionId: revision.id }) ?? statusId) : undefined;
-  }
-
-  /** 历史运行只生成目标项目的执行视图，冻结修订保持原文。 */
-  function snapshotForProject(revision: AutomationRevisionRecord, projectId: string): AutomationDefinitionSnapshot {
-    if (!options.resolveLegacyTaskStatus || !revision.snapshot.action.taskFilter?.managementStatuses?.length) return revision.snapshot;
-    /** 仅修改本次交给任务领取边界的状态条件。 */
-    const snapshot = structuredClone(revision.snapshot);
-    snapshot.action.taskFilter!.managementStatuses = snapshot.action.taskFilter!.managementStatuses.map((statusId) => resolveRevisionTaskStatus(revision, projectId, statusId)!);
-    return snapshot;
   }
 
   /** 重算旧 RRULE 缓存，截止或周期修正必须在首次接纳之前生效。 */
@@ -290,19 +277,19 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
     if (run.status === 'outcome_unknown') return;
     // 结果未知时暂停后续调度，避免旧操作仍在执行而新队列继续产生副作用。
     if (options.tasks.getById(run.automationId)) options.tasks.setStatus(run.automationId, 'paused');
-    options.runs.setTerminal(run.id, 'outcome_unknown', code, message);
+    options.runs.setTerminal(run.id, 'outcome_unknown', run.errorCode === automationLifecycleMigrationCode ? automationLifecycleMigrationCode : code, message);
     options.publish('automation.run.terminal', { automationId: run.automationId, runId: run.id, projectId: run.projectId, status: 'outcome_unknown', unread: true });
   }
 
   /** 删除后只核对原接纳账本，不再派发剩余目标，也不提前结束已接纳工作。 */
-  function reconcileDeletedDispatch(candidate: AutomationRunRecord): AutomationRunRecord {
+  function reconcileDeletedDispatch(candidate: AutomationRunRecord, reason = deletedTargetReason): AutomationRunRecord {
     const run = options.runs.ensureDispatchTargets(candidate.id);
     for (const target of run.dispatchTargets) {
       if (target.status === 'accepted' || target.status === 'skipped') continue;
       try {
         /** accepting 可能已接纳但尚未保存引用，先沿原来源身份补齐事实。 */
         const accepted = target.status === 'accepting' ? options.runs.findAcceptedExecution(target) : null;
-        options.runs.updateDispatchTarget(run.id, { ...target, status: accepted ? 'accepted' : 'skipped', reference: accepted || null, reason: accepted ? null : deletedTargetReason });
+        options.runs.updateDispatchTarget(run.id, { ...target, status: accepted ? 'accepted' : 'skipped', reference: accepted || null, reason: accepted ? null : reason });
       } catch (error) {
         /** 冲突回执保留未决目标，已知工作停止后才能结算结果未知。 */
         options.runs.updateDispatchTarget(run.id, { ...target, reason: error instanceof Error ? error.message : String(error) });
@@ -317,7 +304,16 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
     for (const candidate of options.runs.listInFlight(true)) {
       /** 删除不撤销既有接纳事实；遗留派发也在每轮对账中收口。 */
       const deletedDispatch = candidate.status === 'dispatching' && !options.tasks.getById(candidate.automationId);
-      const run = deletedDispatch ? reconcileDeletedDispatch(candidate) : candidate;
+      const frozen = options.tasks.getRevision(candidate.automationRevisionId)?.snapshot;
+      if (candidate.status === 'dispatching' && frozen?.action.kind === 'conversation' && (candidate.errorCode === automationLifecycleMigrationCode || automationNeedsLifecycleReview(frozen))) {
+        const accepted = options.runs.findAcceptedSubmission(candidate);
+        if (accepted) options.runs.markRunning(candidate.id, accepted.conversationId, accepted.submissionId);
+        else markOutcomeUnknown(candidate, '旧规则没有准确接纳回执，不再重派。', automationLifecycleMigrationCode);
+        continue;
+      }
+      const legacyDispatch = candidate.status === 'dispatching' && frozen && frozen.action.kind !== 'conversation' && (candidate.errorCode === automationLifecycleMigrationCode || automationNeedsLifecycleReview(frozen));
+      const run = deletedDispatch || legacyDispatch ? reconcileDeletedDispatch(candidate, legacyDispatch ? 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧规则未接纳目标不得重派。' : deletedTargetReason) : candidate;
+      const skippedByMigration = run.dispatchTargets.some((target) => target.status === 'skipped' && target.reason?.startsWith('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED:'));
       /** 持久化原因按错误码识别，文案调整不改变旧运行的取消语义。 */
       const cancelledByDeletion = run.dispatchTargets.some((target) => target.status === 'skipped' && target.reason?.startsWith('ASTRA_AUTOMATION_DELETED:'));
       /** 未决回执不能当作取消成功；仍有工作时继续等其真实结果。 */
@@ -331,6 +327,7 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
       }
       if (run.status === 'running' && run.dispatchCompletedAt && run.executionReferences.length === 0) {
         if (cancelledByDeletion) settle(run, 'cancelled', 'ASTRA_AUTOMATION_DELETED', '自动化已删除，尚未接纳的工作已取消。');
+        else if (skippedByMigration) settle(run, 'blocked', 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED', '旧规则未接纳目标未执行。');
         else settle(run, 'blocked', 'ASTRA_AUTOMATION_NO_ELIGIBLE_TASK', '全部目标均无可领取任务，本次没有执行工作。');
         continue;
       }
@@ -360,7 +357,8 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
           /** 全部工作停止执行后，独立员工工作可排下一轮；项目流程继续等待验收。 */
           const updated = options.runs.markAwaitingReview(run.id);
           if (updated.status !== run.status) options.publish('automation.run.awaiting_review', { automationId: run.automationId, runId: run.id, unread: true });
-        } else settle(run, 'succeeded');
+        } else if (skippedByMigration) settle(run, 'blocked', 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED', '已接纳工作真实结算；原规则剩余目标未执行。');
+        else settle(run, 'succeeded');
         continue;
       }
       if (run.status !== 'running' || !run.conversationId) continue;
@@ -408,6 +406,14 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
     const revision = options.tasks.getRevision(running.automationRevisionId);
     if (!revision) {
       options.runs.setTerminal(running.id, 'blocked', 'ASTRA_AUTOMATION_CONFIG_TARGET_UNAVAILABLE', '运行修订已不可用。');
+      return;
+    }
+    if (running.errorCode === automationLifecycleMigrationCode || automationNeedsLifecycleReview(revision.snapshot)) {
+      if (revision.snapshot.action.kind === 'conversation') {
+        const accepted = options.runs.findAcceptedSubmission(running);
+        if (accepted) options.runs.markRunning(running.id, accepted.conversationId, accepted.submissionId);
+        else markOutcomeUnknown(running, '旧规则没有准确接纳回执，不再重派。', automationLifecycleMigrationCode);
+      } else reconcileDeletedDispatch(running, 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧规则未接纳目标不得重派。');
       return;
     }
     /** 身份迁移后旧运行不借用当前规则映射；原接纳工作终结后才释放串行占位。 */
@@ -509,7 +515,7 @@ export function createAutomationScheduler(options: AutomationSchedulerOptions): 
         const project = options.getProject(target.projectId) ?? (running.projectIds.length === 0 ? options.ensureTemporaryWorkspace(running.id) : undefined);
         if (!project) throw new Error('ASTRA_AUTOMATION_CONFIG_TARGET_UNAVAILABLE: 目标项目已不可用。');
         /** 多项目领取按各自原状态语义核对，不能共享合并后的筛选列表。 */
-        const snapshot = snapshotForProject(revision, project.id);
+        const snapshot = revision.snapshot;
         if (!options.prepareAction || !options.dispatchAction) throw new Error('ASTRA_AUTOMATION_ACTION_UNAVAILABLE: 员工工作入口不可用。');
         if (!target.taskId || !target.employeeId) {
           /** 尚未接纳的目标只解析一次，跳过也须耐久记账。 */

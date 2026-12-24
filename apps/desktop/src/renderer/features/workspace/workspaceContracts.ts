@@ -1,3 +1,4 @@
+import type { TaskLifecycleCommandInput } from '@astra/shared';
 import { type ThirdPartyTaskExtract } from '@astra/shared';
 import type { NativeConversationAttachment, NativeConversationChoicesSnapshot, NativeProjectConversationChoicesSnapshot } from '../../session/sessionTypes.js';
 import { type TaskResourceAuthorizationResult, type TaskResourcePayload } from '../../task/taskAttachments.js';
@@ -172,6 +173,7 @@ export type WorkspacePageProps = {
   onResetSecurity?: () => Promise<SecurityResetResult>;
   onLoadTaskTemplates?: (projectId?: string) => Promise<TaskTemplateRecord[]>;
   onLoadTaskEvents?: (taskId: string) => Promise<TaskEventRecord[]>;
+  onTransitionTaskLifecycle?: (taskId: string, input: TaskLifecycleCommandInput) => Promise<WorkspaceSnapshot>;
   onUpdateTaskManagementStatus?: (taskId: string, status: TaskManagementStatus, expectedUpdatedAt: string, confirmWorktreeCleanup?: boolean, reopenConversationId?: string) => Promise<WorkspaceSnapshot>;
   onCreateGitConfirmation?: (operation: HighRiskGitOperation, message?: string) => Promise<GitOperationConfirmation>;
   onConfirmGitOperation?: (confirmationId: string) => Promise<GitOperationConfirmation>;

@@ -3966,13 +3966,71 @@ a {
   min-height: 0;
   min-width: 0;
 }
-/* 主工作台和独立差异窗口共用分隔条，结构样式不依赖主窗口主题。 */
+/* 所有可调整工作区分界：视觉仅一条居中的 1px 线，独立于透明命中区。
+ * 原生网页边缘等特殊布局可设置轴位置，避免覆盖 WebContentsView；
+ * 同时支持常驻细线或只在交互时显示，不重复绘制侧栏边框。 */
+.astra-pane-divider {
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.astra-pane-divider::before,
+.astra-pane-divider::after {
+  position: absolute;
+  content: '';
+}
+.astra-pane-divider::after {
+  background: var(--astra-pane-divider-ink, var(--astra-pane-divider-rest, transparent));
+  pointer-events: none;
+  transition: background-color 120ms ease-out;
+}
+.astra-pane-divider[aria-orientation='vertical']::before,
+.astra-pane-divider[data-pane-orientation='vertical']::before {
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--astra-pane-hit-overhang, 0px));
+}
+.astra-pane-divider[aria-orientation='vertical']::after,
+.astra-pane-divider[data-pane-orientation='vertical']::after {
+  inset-block: 0;
+  inset-inline-start: calc(var(--astra-pane-axis, 50%) - 0.5px);
+  inline-size: 1px;
+}
+.astra-pane-divider[aria-orientation='horizontal']::before {
+  inset-inline: 0;
+  inset-block: calc(-1 * var(--astra-pane-hit-overhang, 0px));
+}
+.astra-pane-divider[aria-orientation='horizontal']::after {
+  inset-inline: 0;
+  inset-block-start: calc(var(--astra-pane-axis, 50%) - 0.5px);
+  block-size: 1px;
+}
+.astra-pane-divider:not([aria-disabled='true']):is(:hover, :active, :focus-visible, [data-dragging='true']) {
+  --astra-pane-divider-ink: var(--astra-product-accent, var(--astra-control-accent));
+}
+.astra-pane-divider[aria-disabled='true']::before {
+  pointer-events: none;
+}
+.astra-pane-divider:focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .astra-pane-divider:not([aria-disabled='true']):is(:hover, :active, :focus-visible, [data-dragging='true'])::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .astra-pane-divider::after {
+    transition: none;
+  }
+}
+
+/* 主工作台和独立差异窗口共用分隔条；不扩大原布局轨道。 */
 .git-pane-separator {
   position: relative;
   z-index: 2;
   background: var(--astra-page-background, #f7f8fa);
-  touch-action: none;
-  user-select: none;
+  --astra-pane-hit-overhang: 3px;
   outline: none;
 }
 .git-pane-separator.is-x {
@@ -3986,24 +4044,6 @@ a {
   height: 100%;
   min-width: 0;
   cursor: row-resize;
-}
-.git-pane-separator::after {
-  content: '';
-  position: absolute;
-  border-radius: 3px;
-  background: transparent;
-  transition: background 120ms;
-}
-.git-pane-separator.is-x::after {
-  inset: 0 2px;
-}
-.git-pane-separator.is-y::after {
-  inset: 2px 0;
-}
-.git-pane-separator:hover:not(:disabled):not([aria-disabled='true'])::after,
-.git-pane-separator:focus-visible::after,
-.git-pane-separator[data-dragging]::after {
-  background: var(--astra-product-accent, var(--astra-brand-primary));
 }
 .project-git-diff-side-head {
   background: var(--astra-product-panel-muted);
@@ -18680,7 +18720,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   border: 0;
   cursor: col-resize;
   inline-size: 24px;
-  margin-inline: -12px;
+  margin-inline: -11.5px;
   min-block-size: 100vh;
   outline: 0;
   position: relative;
@@ -18690,22 +18730,12 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   -webkit-app-region: no-drag;
 }
 
-/* 静止时以页面底色填满调宽轨道，避免透明缝隙透出系统亮色；交互时显示提示。 */
-.macos-ai-app .project-sidebar-resizer::after {
-  background: var(--astra-page-background);
-  content: '';
-  inline-size: 1px;
-  inset-block: 0;
-  inset-inline-start: 50%;
-  pointer-events: none;
-  position: absolute;
+/* 静止时以页面底色填满调宽轨道；交互只点亮相同的一像素轴线。 */
+.macos-ai-app .project-sidebar-resizer {
+  --astra-pane-divider-rest: var(--astra-page-background);
 }
-
-.macos-ai-app .project-sidebar-resizer:hover:not(:disabled):not([aria-disabled='true'])::after,
-.macos-ai-app .project-sidebar-resizer:focus-visible::after,
-.macos-ai-app.astra-shell[data-project-sidebar-resizing='true'] .project-sidebar-resizer::after {
-  background: var(--astra-product-accent);
-  inline-size: 2px;
+.macos-ai-app.astra-shell[data-project-sidebar-resizing='true'] .project-sidebar-resizer {
+  --astra-pane-divider-ink: var(--astra-product-accent);
 }
 
 .macos-ai-app.astra-shell[data-project-sidebar-resizing='true'] {
@@ -20385,10 +20415,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 .project-code-mode-host[data-git-open='true'] {
   grid-template-rows: minmax(0, var(--git-code-editor, 55%)) 6px minmax(0, 1fr);
 }
-.project-code-mode-host > .git-separator-code-editor:is(:hover, :focus-visible, [data-dragging])::after {
-  background: var(--astra-product-accent, var(--astra-brand-primary));
-}
-
 .project-code-mode-pane[hidden] {
   display: none;
 }
@@ -22636,20 +22662,19 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   block-size: 0;
 }
 
-/* 终端面板调整手柄 */
+/* 底部工具分界在两块卡片的原有 6px 间隙正中，
+ * 12px 透明热区跨过分界，不占下方工具栏高度、不被面板 overflow 裁掉。 */
 .macos-ai-app .project-panel-resizer {
-  block-size: 6px;
-  cursor: ns-resize;
-  background: transparent;
-  transition: background-color 100ms ease-out;
-}
-
-.macos-ai-app .project-panel-resizer:hover {
-  background: var(--astra-product-accent, #3977db);
-}
-
-.macos-ai-app .project-panel-resizer:active {
-  background: color-mix(in oklch, var(--astra-product-accent, #3977db) 80%, black);
+  grid-row: 2;
+  grid-column: 1;
+  align-self: start;
+  position: relative;
+  block-size: 12px;
+  margin-block-start: -9px;
+  margin-inline: 6px;
+  cursor: row-resize;
+  pointer-events: auto;
+  z-index: 3;
 }
 
 /* 终端工具栏 */
@@ -26567,7 +26592,9 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
 
   .macos-ai-app > .project-panel-dock > .project-bottom-panel {
+    /* 与叠放的分隔条共用同一网格单元；避免自动布局增加隐式侧列。 */
     grid-row: 2;
+    grid-column: 1;
     display: flex;
     flex-direction: column;
     position: relative;
@@ -27228,15 +27255,9 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
     box-shadow: none !important;
   }
 
-  /* 两张大卡片之间由底层沟槽分隔；拖拽线仅在交互时出现。 */
-  .macos-ai-app.astra-shell.project-navigation-rail-shell .project-sidebar-resizer::after {
-    background: transparent;
-  }
-
-  .macos-ai-app.astra-shell.project-navigation-rail-shell .project-sidebar-resizer:hover:not(:disabled):not([aria-disabled='true'])::after,
-  .macos-ai-app.astra-shell.project-navigation-rail-shell .project-sidebar-resizer:focus-visible::after,
-  .macos-ai-app.astra-shell.project-navigation-rail-shell[data-project-sidebar-resizing='true'] .project-sidebar-resizer::after {
-    background: var(--astra-product-accent);
+  /* 两张工作区之间保留原沟槽，常态不叠加边框。 */
+  .macos-ai-app.astra-shell.project-navigation-rail-shell .project-sidebar-resizer {
+    --astra-pane-divider-rest: transparent;
   }
 
   .macos-ai-app.astra-shell .project-workspace-mode-rail > button {

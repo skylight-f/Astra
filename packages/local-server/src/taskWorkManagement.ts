@@ -1047,7 +1047,7 @@ export function registerTaskWorkManagement(options: TaskWorkManagementOptions): 
     if (closed || options.readOnlyValidation) return;
     const conversation = options.conversations.getRecordById(submission.conversationId);
     const task = conversation?.workItemId ? options.tasks.getById(conversation.workItemId) : undefined;
-    if (!conversation || conversation.archived || !task || task.projectId !== conversation.projectId || options.isTaskTerminal(task) || task.status === 'completed' || task.status === 'cancelled') return;
+    if (!conversation || conversation.archived || !task || task.projectId !== conversation.projectId || options.isTaskTerminal(task)) return;
     const run = options.runs.listByTask(task.id).find((candidate) => candidate.conversationId === conversation.id && candidate.entrypointKind === 'agent' && candidate.status === 'failed' && !candidate.runtimeCompletedAt);
     const item = run ? options.items.getById(run.workItemId) : undefined;
     if (!run || !item || item.currentRunId !== run.id || !['failed', 'blocked'].includes(item.status)) return;
@@ -1606,7 +1606,7 @@ async function resolvePreview(
   const blockers: TaskWorkPreview['blockers'] = [];
   const employee = employeeSnapshot ?? options.employees.previewProjectEmployee(task.projectId, selection.employeeId);
   if (!employee || employee.projectId !== task.projectId) throw new TaskWorkStoreError('ASTRA_DIGITAL_EMPLOYEE_NOT_FOUND', '数字员工不存在。', 404);
-  if (options.isTaskTerminal(task) || task.status === 'completed' || task.status === 'cancelled') blockers.push({ code: 'ASTRA_TASK_WORK_TASK_TERMINAL', message: '终态任务不能创建新工作项。' });
+  if (options.isTaskTerminal(task)) blockers.push({ code: 'ASTRA_TASK_WORK_TASK_TERMINAL', message: '终态任务不能创建新工作项。' });
   if (!employee.enabled) blockers.push({ code: 'ASTRA_DIGITAL_EMPLOYEE_DISABLED', message: '数字员工已停用。' });
   if (employee.entrypoint?.kind !== 'agent' || employee.entrypointMigrationState !== 'ready') {
     blockers.push({ code: 'ASTRA_DIGITAL_EMPLOYEE_AGENT_ENTRYPOINT_REQUIRED', message: '该记录不是可执行的 Agent 数字员工，请先在员工设置中保存为当前配置。' });
@@ -3338,7 +3338,7 @@ function requireTaskOrThrow(options: TaskWorkManagementOptions, taskId: string):
 /** 新尝试和派发必须使用未结束的任务，重试不能绕过重新打开流程。 */
 function requireRunnableTask(options: TaskWorkManagementOptions, taskId: string): AstraTaskRecord {
   const task = requireTaskOrThrow(options, taskId);
-  if (options.isTaskTerminal(task) || task.status === 'completed' || task.status === 'cancelled') throw new TaskWorkStoreError('ASTRA_TASK_WORK_TASK_TERMINAL', '重新打开任务后才能启动或重试工作。');
+  if (options.isTaskTerminal(task)) throw new TaskWorkStoreError('ASTRA_TASK_WORK_TASK_TERMINAL', '重新打开任务后才能启动或重试工作。');
   return task;
 }
 function requireEmployeeOrThrow(options: TaskWorkManagementOptions, projectId: string, employeeId: string): DigitalEmployeeRecord {

@@ -32,14 +32,12 @@
 }
 .workspace-browser-resizer {
   position: absolute;
-  inset: 0 auto 0 -7px;
-  width: 7px;
+  inset: 0 auto 0 -8px;
+  width: 8px;
   cursor: col-resize;
-  touch-action: none;
-  z-index: 1;
-}
-.workspace-browser-resizer:is(:hover, :active, :focus-visible) {
-  background: var(--astra-control-accent);
+  z-index: 2;
+  /* 工作区与浏览器之间原有 6px 沟槽，热区只在原生网页外侧。 */
+  --astra-pane-axis: calc(100% - 3px);
 }
 .macos-ai-app.astra-shell > .workspace-browser-panel[data-expanded='true'] {
   grid-column: 2 / -1;

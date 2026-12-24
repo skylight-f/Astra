@@ -511,7 +511,7 @@ export function TurnDiffWorkspace(props: {
           <TurnDiffDirectory files={directoryFiles} prefix="" depth={0} activeFileId={activeFile?.id} language={props.language} onSelect={setActiveFileId} />
         </nav>
         <div
-          className="session-turn-diff-resizer"
+          className="session-turn-diff-resizer astra-pane-divider"
           hidden={!filesOpen}
           role="separator"
           aria-orientation="vertical"

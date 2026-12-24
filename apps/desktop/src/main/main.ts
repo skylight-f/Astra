@@ -4,6 +4,7 @@ import { findMissingSourceRoots, listProjectSourceWorktrees } from './projectSou
 import { registerOfficialWorkbench } from './officialWorkbench.js';
 import { registerOfficialNetworkExtension } from './officialNetworkExtension.js';
 import { registerFilePreview } from './filePreview.js';
+import { registerFileManager } from './fileManager/register.js';
 import { startInputSuggestionNetworkBridge } from './inputSuggestionNetworkBridge.js';
 import { getApplicationIcon } from './applicationIcon.js';
 import {
@@ -151,6 +152,7 @@ let settingsWindow: BrowserWindow | undefined;
 let settingsWindowLoad: Promise<void> | undefined;
 const windows = new Set<BrowserWindow>();
 let officialNetworkExtension: ReturnType<typeof registerOfficialNetworkExtension> | undefined;
+let fileManagerHost: ReturnType<typeof registerFileManager> | undefined;
 /** 独立故障监控不依赖任何业务窗口的 Renderer。 */
 let desktopFaultMonitor: ReturnType<typeof startFaultMonitor> | undefined;
 let tray: Tray | undefined;
@@ -4397,6 +4399,12 @@ async function initializeApplication(): Promise<void> {
     readOnly: () => Boolean(readOnlyValidationDescriptor),
     keychain: () => createPlatformSecretStore({ service: activeDesktopKeychainService(), dataRootPath: activeAstraDataLayout().root }),
   });
+  fileManagerHost = registerFileManager({
+    isTrusted: (window) => windows.has(window),
+    readOnly: () => Boolean(readOnlyValidationDescriptor) || dataRootPreparationError !== undefined || desktopShutdown.signal.aborted,
+    dataRoot: () => activeAstraDataLayout().root,
+    zh: () => appShellSettings.appLanguage === 'zh-CN',
+  });
   registerFilePreview({
     commandLedger: activeMainCommandLedger,
     openSource: openFileSourceWorkspace,
@@ -5111,6 +5119,7 @@ app.on(
       });
       await attemptCleanup('外部浏览器初始化', () => externalBrowserReady.catch(() => undefined));
       await attemptCleanup('网络管理插件进程', () => officialNetworkExtension?.close(), 12_000);
+      await attemptCleanup('文件管理传输任务', () => fileManagerHost?.close(), 12_000);
       await attemptCleanup('自动更新调度器', () => {
         automaticUpdateScheduler?.stop();
         automaticUpdateScheduler = undefined;

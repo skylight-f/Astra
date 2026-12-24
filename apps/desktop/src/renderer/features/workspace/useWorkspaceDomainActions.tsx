@@ -1,3 +1,5 @@
+import { backgroundConversationProjects, mergeTaskConversationProjectScope } from './conversationProjectScope.js';
+import type { TaskLifecycleCommandInput } from '@astra/shared';
 import { transitionConversation } from '../../session/conversationTransition.js';
 import { trackEvolutionEvent } from '../evolution/evolutionTelemetry.js';
 import { beginConversationNavigationTrace } from '../../performanceTraceContext.js';
@@ -117,7 +119,6 @@ import {
   defaultProjectNameFromLocalPath,
   executionHostSupportsConversationSource,
   failNativeConversationChoiceTaskLoad,
-  formatConfiguredTaskManagementStatus,
   formatRuntimeAdapterDisplayName,
   getLanguageCopy,
   isDefinitiveNativeConversationStartRejection,
@@ -180,7 +181,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   /** 同一草稿保存期间只接纳一次提交意图。 */
   const taskCreateSubmittingRef = useRef(false);
   /** 仅禅道直建按内容签名复用写入身份，避免重复提交产生多个远端任务。 */
-  const zentaoCreateIdentityRef = useRef<{ signature: string; requestId: string } | null>(null);
+  const zentaoCreateIdentityRef = useRef<{
+    signature: string;
+    requestId: string;
+  } | null>(null);
   /** 后台发现与当前推送弹窗的仓库更新共用独立生命周期。 */
   const refreshTaskModelPushRepositories = useProjectRepositoryDiscovery(state);
   const {
@@ -254,13 +258,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setNativeConversationRuntimeStates,
     setNativeConversationStartState,
     setNativeConversationStatusSyncState,
+    setNativeConversationBackgroundStale,
     setNativeLegacyConversationDetails,
     setNativeLegacyMessageError,
     setNativeLegacyMessageLoadState,
     setNewConversationFocusRequest,
     setNewConversationWorkItemId,
-    setOptimisticTerminalTaskStatuses,
-    setPendingTaskStatuses,
     setPendingProjectDeleteId,
     setProjectConfig,
     setProjectConfigForm,
@@ -374,8 +377,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   /** 会话归属变化后只保留新位置的快照与创建回执，避免在旧分组或未分组列表里重复展示。 */
   function syncConversationChoiceOwnership(projectId: string, conversationId: string, workItemId: string | null): void {
     for (const [taskId, snapshot] of Object.entries(nativeConversationChoicesByTaskRef.current)) {
-      if (taskId === workItemId || !snapshot.choices.some((choice) => choice.id === conversationId)) continue;
-      nativeConversationChoiceLoadCoordinator.forget(taskId, conversationId);
+      const known = snapshot.choices.find((choice) => choice.id === conversationId);
+      if (!known) continue;
+      if (known.projectId !== projectId) nativeProjectConversationChoiceLoadCoordinator.forget(known.projectId, conversationId);
+      if (taskId !== workItemId) nativeConversationChoiceLoadCoordinator.forget(taskId, conversationId);
     }
     nativeConversationChoiceLoadCoordinator.discardAccepted(conversationId, workItemId);
     setNativeConversationChoicesByTask((current) => {
@@ -384,39 +389,61 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       for (const [taskId, snapshot] of Object.entries(current)) {
         if (taskId === workItemId || !snapshot.choices.some((choice) => choice.id === conversationId)) continue;
         const choices = snapshot.choices.filter((choice) => choice.id !== conversationId);
-        next[taskId] = { ...snapshot, hasHistory: choices.length > 0, requiresChoice: choices.length > 0, choices, items: choices };
+        next[taskId] = {
+          ...snapshot,
+          hasHistory: choices.length > 0,
+          requiresChoice: choices.length > 0,
+          choices,
+          items: choices,
+        };
         changed = true;
       }
       if (!changed) return current;
       nativeConversationChoicesByTaskRef.current = next;
       return next;
     });
-    if (workItemId) {
-      nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
-      setNativeConversationChoicesByProject((current) => {
-        const snapshot = current[projectId];
-        if (!snapshot?.choices.some((choice) => choice.id === conversationId)) return current;
-        const choices = snapshot.choices.filter((choice) => choice.id !== conversationId);
-        const next = { ...current, [projectId]: { ...snapshot, choices, items: choices } };
-        nativeConversationChoicesByProjectRef.current = next;
-        return next;
-      });
+    for (const [knownProjectId, entry] of Object.entries(nativeConversationChoicesByProjectRef.current)) {
+      if ((knownProjectId !== projectId || workItemId) && entry.choices.some((choice) => choice.id === conversationId)) nativeProjectConversationChoiceLoadCoordinator.forget(knownProjectId, conversationId);
     }
+    if (workItemId) nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
+    setNativeConversationChoicesByProject((current) => {
+      const next = { ...current };
+      let changed = false;
+      for (const [knownProjectId, entry] of Object.entries(current)) {
+        if (knownProjectId === projectId && !workItemId) continue;
+        const choices = entry.choices.filter((choice) => choice.id !== conversationId);
+        if (choices.length === entry.choices.length) continue;
+        next[knownProjectId] = { ...entry, choices, items: choices };
+        changed = true;
+      }
+      if (!changed) return current;
+      nativeConversationChoicesByProjectRef.current = next;
+      return next;
+    });
   }
   /** 模型目录晚于本地仓库就绪时，各提交入口使用与界面一致的真实模型来源。 */
   const taskModelPushCapabilities =
     loadedTaskModelPushCapabilities && loadedTaskModelPushCapabilities.models.length === 0 && taskModelPushRuntimeCapabilities?.projectId === loadedTaskModelPushCapabilities.projectId
-      ? { ...loadedTaskModelPushCapabilities, models: taskModelPushRuntimeCapabilities.models, preferredModel: taskModelPushRuntimeCapabilities.preferredModel }
+      ? {
+          ...loadedTaskModelPushCapabilities,
+          models: taskModelPushRuntimeCapabilities.models,
+          preferredModel: taskModelPushRuntimeCapabilities.preferredModel,
+        }
       : loadedTaskModelPushCapabilities;
   const persistCodeWorkspacePreference = useCallback(
     (projectId: string, preference: ProjectCodeWorkspacePreference) => {
-      const normalizedPreference = normalizeCodeWorkspaceByProject({ [projectId]: preference })[projectId];
+      const normalizedPreference = normalizeCodeWorkspaceByProject({
+        [projectId]: preference,
+      })[projectId];
       if (!normalizedPreference) return;
       const current = appShellSettingsRef.current;
       if (JSON.stringify(current.codeWorkspaceByProject?.[projectId]) === JSON.stringify(normalizedPreference)) return;
       const next = normalizeRendererAppShellSettings({
         ...current,
-        codeWorkspaceByProject: { ...(current.codeWorkspaceByProject ?? {}), [projectId]: normalizedPreference },
+        codeWorkspaceByProject: {
+          ...(current.codeWorkspaceByProject ?? {}),
+          [projectId]: normalizedPreference,
+        },
       });
       appShellSettingsRef.current = next;
       setAppShellSettings(next);
@@ -478,7 +505,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               /** 保留当前选择与运行元数据，只更新仍在列表中的提醒。 */
               const choice = prior?.choices.find((candidate) => candidate.id === conversationId);
               if (!choice) return current;
-              return { ...current, [conversation.workItemId!]: upsertTaskConversationChoiceSnapshot(conversation.workItemId!, prior, mergeAttention(choice)) };
+              return {
+                ...current,
+                [conversation.workItemId!]: upsertTaskConversationChoiceSnapshot(conversation.workItemId!, prior, mergeAttention(choice)),
+              };
             });
           } else {
             setNativeConversationChoicesByProject((current) => {
@@ -487,7 +517,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               /** 会话已移除时，不由后台确认重新插入。 */
               const choice = prior?.choices.find((candidate) => candidate.id === conversationId);
               if (!choice) return current;
-              return { ...current, [projectId]: upsertProjectConversationChoiceSnapshot(prior, mergeAttention(choice)) };
+              return {
+                ...current,
+                [projectId]: upsertProjectConversationChoiceSnapshot(prior, mergeAttention(choice)),
+              };
             });
           }
         })
@@ -515,8 +548,21 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   );
 
   /** 后台建议复用工作台全局事件，无需等待对应会话显示。 */
-  const observeInputSuggestion = useBackgroundInputSuggestions({ client: props.nativeConversationClient, settings: appShellSettings.inputSuggestions });
+  const observeInputSuggestion = useBackgroundInputSuggestions({
+    client: props.nativeConversationClient,
+    settings: appShellSettings.inputSuggestions,
+  });
 
+  const failedBackgroundConversationProjectsRef = useRef(new Set<string>());
+  const latestRealtimeConversationScopeRef = useRef(new Map<string, string>());
+  const backgroundConversationStatusRef = useRef({
+    choices: nativeConversationChoices,
+    states: nativeConversationRuntimeStates,
+  });
+  backgroundConversationStatusRef.current = {
+    choices: nativeConversationChoices,
+    states: nativeConversationRuntimeStates,
+  };
   useEffect(() => {
     const subscribeRealtimeEvents = props.onSubscribeRealtimeEvents;
     if (!subscribeRealtimeEvents) return;
@@ -544,6 +590,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const refreshNativeConversationList = (projectId: string, conversationId: string): void => {
       const client = props.nativeConversationClient;
       if (!client) return;
+      latestRealtimeConversationScopeRef.current.set(conversationId, projectId);
       if (pendingRealtimeNativeConversationRefreshIdsRef.current.has(conversationId)) {
         repeatRealtimeNativeConversationRefreshIdsRef.current.add(conversationId);
         return;
@@ -552,7 +599,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       void client
         .loadNativeConversationChoice(projectId, conversationId)
         .then((metadata) => {
-          if (metadata.id !== conversationId || metadata.projectId !== projectId || isInternalConversationChoice(metadata)) return;
+          if (latestRealtimeConversationScopeRef.current.get(conversationId) !== projectId || metadata.id !== conversationId || metadata.projectId !== projectId || isInternalConversationChoice(metadata)) return;
           /** 归属变化先清掉旧位置的列表快照，再写入最新归属。 */
           syncConversationChoiceOwnership(metadata.projectId, metadata.id, metadata.workItemId ?? null);
           if (metadata.workItemId) {
@@ -560,19 +607,31 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
             // 使更早发出的批量快照失效，避免旧状态覆盖实时轻量投影。
             nativeConversationChoiceLoadCoordinator.begin(taskId);
             setNativeConversationChoicesByTask((current) => {
-              const next = { ...current, [taskId]: upsertTaskConversationChoiceSnapshot(taskId, current[taskId], metadata) };
+              const next = {
+                ...current,
+                [taskId]: upsertTaskConversationChoiceSnapshot(taskId, current[taskId], metadata),
+              };
               nativeConversationChoicesByTaskRef.current = next;
               return next;
             });
-            setNativeConversationChoiceTaskStates((current) => ({ ...current, [taskId]: completeNativeConversationChoiceTaskLoad(current[taskId]) }));
+            setNativeConversationChoiceTaskStates((current) => ({
+              ...current,
+              [taskId]: completeNativeConversationChoiceTaskLoad(current[taskId]),
+            }));
           } else {
             nativeProjectConversationChoiceLoadCoordinator.begin(projectId);
             setNativeConversationChoicesByProject((current) => {
-              const next = { ...current, [projectId]: upsertProjectConversationChoiceSnapshot(current[projectId], metadata) };
+              const next = {
+                ...current,
+                [projectId]: upsertProjectConversationChoiceSnapshot(current[projectId], metadata),
+              };
               nativeConversationChoicesByProjectRef.current = next;
               return next;
             });
-            setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]) }));
+            setNativeConversationChoiceProjectStates((current) => ({
+              ...current,
+              [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]),
+            }));
           }
           // 轻量元数据是全部列表投影的权威收口；当前打开会话也必须覆盖旧缓存，避免控制器与任务表长期分裂。
           reconcileNativeConversationProjectionStates([metadata]);
@@ -580,8 +639,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         .catch((error: unknown) => recordRealtimeSynchronizationError('conversation-list-realtime-refresh', error))
         .finally(() => {
           pendingRealtimeNativeConversationRefreshIdsRef.current.delete(conversationId);
+          const latestProject = latestRealtimeConversationScopeRef.current.get(conversationId);
+          latestRealtimeConversationScopeRef.current.delete(conversationId);
           if (!repeatRealtimeNativeConversationRefreshIdsRef.current.delete(conversationId)) return;
-          refreshNativeConversationList(projectId, conversationId);
+          if (latestProject) refreshNativeConversationList(latestProject, conversationId);
         });
     };
     let connectionState: AstraRealtimeConnectionState = 'connecting';
@@ -590,6 +651,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     let statusSyncRetryTimer: number | undefined;
     let statusSnapshotTimer: number | undefined;
     let statusSnapshotRunning = false;
+    let backgroundStatusCursor = 0;
     const clearStatusSyncRetry = (): void => {
       if (statusSyncRetryTimer !== undefined) window.clearTimeout(statusSyncRetryTimer);
       statusSyncRetryTimer = undefined;
@@ -601,18 +663,48 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const quietlyReconcileActiveProjectConversationStatus = (): void => {
       if (connectionState !== 'connected' || statusSnapshotRunning) return;
       const projectId = activeProjectIdRef.current;
-      if (!projectId) return;
-      /** 断线或订阅替换后的迟到读取，不放行新的后台确认。 */
+      const { states } = backgroundConversationStatusRef.current;
+      const choices = [
+        ...Object.values(nativeConversationChoicesByProjectRef.current).flatMap((entry) => entry.choices),
+        ...Object.values(nativeConversationChoicesByTaskRef.current).flatMap((entry) => entry.choices),
+        ...backgroundConversationStatusRef.current.choices,
+      ];
+      const failedBackground = failedBackgroundConversationProjectsRef.current;
+      const background = [...new Set([...backgroundConversationProjects(choices, states, projectId), ...failedBackground])].filter((id) => id !== projectId).sort();
+      const nextBackground = background.length ? background[backgroundStatusCursor++ % background.length] : undefined;
+      const targets = [projectId, nextBackground].filter((id): id is string => Boolean(id));
+      if (!targets.length) return;
       const generation = statusSyncGeneration;
       statusSnapshotRunning = true;
-      void reconcileNativeConversationProjectSnapshot(projectId)
-        .then(() => {
-          if (connectionState === 'connected' && generation === statusSyncGeneration) resumeNativeConversationAttentionAcknowledgements();
-        })
-        .catch((error: unknown) => recordRealtimeSynchronizationError('conversation-status-periodic-reconciliation', error))
-        .finally(() => {
-          statusSnapshotRunning = false;
-        });
+      // 同一工作项可能横跨两个项目；顺序校准，避免两个并发批次互相作废请求序号。
+      void (async () => {
+        for (const id of targets) {
+          if (connectionState !== 'connected' || generation !== statusSyncGeneration) break;
+          try {
+            const committed = await reconcileNativeConversationProjectSnapshot(id);
+            if (connectionState !== 'connected' || generation !== statusSyncGeneration) break;
+            if (!committed) continue;
+            failedBackground.delete(id);
+            if (id === activeProjectIdRef.current) {
+              setNativeConversationStatusSyncState('connected');
+              resumeNativeConversationAttentionAcknowledgements();
+            }
+          } catch (error) {
+            if (connectionState !== 'connected' || generation !== statusSyncGeneration) break;
+            if (id === activeProjectIdRef.current) {
+              recordRealtimeSynchronizationError('conversation-status-periodic-reconciliation', error);
+              setNativeConversationStatusSyncState('stale');
+            } else {
+              // 后台项目只记录脱敏诊断并显示状态过期提示，不弹出阻塞当前项目的错误对话框。
+              recordBackgroundSynchronizationError('conversation-status-background-reconciliation', error);
+              failedBackground.add(id);
+            }
+          }
+          setNativeConversationBackgroundStale(failedBackground.size > 0);
+        }
+      })().finally(() => {
+        statusSnapshotRunning = false;
+      });
     };
     const synchronizeActiveProjectConversationStatus = (): void => {
       clearStatusSyncRetry();
@@ -625,8 +717,14 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const generation = ++statusSyncGeneration;
       if (statusSyncAttempt === 0) setNativeConversationStatusSyncState('syncing');
       void reconcileNativeConversationProjectSnapshot(projectId).then(
-        () => {
+        (committed) => {
           if (connectionState !== 'connected' || generation !== statusSyncGeneration) return;
+          if (!committed) {
+            statusSyncRetryTimer = window.setTimeout(synchronizeActiveProjectConversationStatus, 1_000);
+            return;
+          }
+          failedBackgroundConversationProjectsRef.current.delete(projectId);
+          setNativeConversationBackgroundStale(failedBackgroundConversationProjectsRef.current.size > 0);
           statusSyncAttempt = 0;
           setNativeConversationStatusSyncState('connected');
           resumeNativeConversationAttentionAcknowledgements();
@@ -660,7 +758,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           return;
         }
         if (event.type === 'codex.update.checked') {
-          window.dispatchEvent(new CustomEvent(codexRuntimeUpdateCheckedEvent, { detail: event.payload }));
+          window.dispatchEvent(
+            new CustomEvent(codexRuntimeUpdateCheckedEvent, {
+              detail: event.payload,
+            }),
+          );
           return;
         }
         if (event.type === 'codex.update.progress') {
@@ -670,7 +772,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           /** 当前比例必须是 Core 上报的有限值。 */
           const progress = event.payload.progress;
           if (isCodexRuntimeUpdateStage(stage) && (progress === null || (typeof progress === 'number' && Number.isFinite(progress) && progress >= 0 && progress <= 1))) {
-            window.dispatchEvent(new CustomEvent(codexRuntimeUpdateProgressEvent, { detail: { stage, progress } }));
+            window.dispatchEvent(
+              new CustomEvent(codexRuntimeUpdateProgressEvent, {
+                detail: { stage, progress },
+              }),
+            );
           }
           return;
         }
@@ -686,7 +792,17 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
                 Object.entries(current).map(([taskId, pending]) => {
                   if (pending.operationIdentity !== operationIdentity || pending.status !== 'submitting') return [taskId, pending];
                   changed = true;
-                  return [taskId, { ...updateTaskModelPushRetryProgress(pending, { method, retryAttempt, maxRetries }), origin: pending.origin }];
+                  return [
+                    taskId,
+                    {
+                      ...updateTaskModelPushRetryProgress(pending, {
+                        method,
+                        retryAttempt,
+                        maxRetries,
+                      }),
+                      origin: pending.origin,
+                    },
+                  ];
                 }),
               );
               return changed ? next : current;
@@ -764,6 +880,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           const previousWorkItemId = typeof event.payload.previousWorkItemId === 'string' ? event.payload.previousWorkItemId : null;
           if (previousProjectId && conversationId) nativeProjectConversationChoiceLoadCoordinator.forget(previousProjectId, conversationId);
           if (previousWorkItemId && conversationId) nativeConversationChoiceLoadCoordinator.forget(previousWorkItemId, conversationId);
+          // 项目直属目录不包含关联工作项的会话；迁移事件必须按新物理项目读取该会话。
+          if (projectId && conversationId) refreshNativeConversationList(projectId, conversationId);
           if (previousProjectId) void refreshNativeProjectConversationChoices(previousProjectId).catch((error: unknown) => recordRealtimeSynchronizationError('conversation-project-realtime-refresh', error));
           if (projectId) void refreshNativeProjectConversationChoices(projectId).catch((error: unknown) => recordRealtimeSynchronizationError('conversation-project-realtime-refresh', error));
           if (previousWorkItemId) void refreshNativeConversationChoices(previousWorkItemId).catch((error: unknown) => recordRealtimeSynchronizationError('conversation-project-realtime-refresh', error));
@@ -791,9 +909,25 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
             // 任务事件已经是服务端确认事实，先收口终态成员资格，再用完整任务读取补齐其余字段。
             setSnapshot((current) => ({
               ...current,
-              tasks: current.tasks.map((task) => (task.id === taskId ? { ...task, managementStatus: incomingManagementStatus, ...(updatedAt ? { updatedAt } : {}) } : task)),
+              tasks: current.tasks.map((task) =>
+                task.id === taskId
+                  ? {
+                      ...task,
+                      managementStatus: incomingManagementStatus,
+                      ...(updatedAt ? { updatedAt } : {}),
+                    }
+                  : task,
+              ),
             }));
-            setTaskDetail((current) => (current?.id === taskId ? { ...current, managementStatus: incomingManagementStatus, ...(updatedAt ? { updatedAt } : {}) } : current));
+            setTaskDetail((current) =>
+              current?.id === taskId
+                ? {
+                    ...current,
+                    managementStatus: incomingManagementStatus,
+                    ...(updatedAt ? { updatedAt } : {}),
+                  }
+                : current,
+            );
             void refreshNativeConversationChoices(taskId).catch((error: unknown) => recordRealtimeSynchronizationError('task-conversation-realtime-refresh', error));
           }
           if (!pendingRealtimeTaskRefreshIdsRef.current.has(taskId)) {
@@ -877,7 +1011,15 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         .then((capabilities) => {
           if (disposed || sequence !== requestSequence || request !== taskModelPushCapabilityRequestRef.current) return;
           setTaskModelPushRuntimeCapabilities(capabilities);
-          setTaskModelPushCapabilities((current) => (current?.taskId === taskModelPushTaskId && current.projectId === projectId ? { ...current, models: capabilities.models, preferredModel: capabilities.preferredModel } : current));
+          setTaskModelPushCapabilities((current) =>
+            current?.taskId === taskModelPushTaskId && current.projectId === projectId
+              ? {
+                  ...current,
+                  models: capabilities.models,
+                  preferredModel: capabilities.preferredModel,
+                }
+              : current,
+          );
         })
         .catch((error: unknown) => {
           if (!disposed && sequence === requestSequence) recordLocalError('task-model-catalog-refresh', error, true);
@@ -893,7 +1035,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   const taskDetailPaneTaskSource = taskDetailPaneTaskId ? (taskDetail?.id === taskDetailPaneTaskId ? taskDetail : snapshot.tasks.find((task) => task.id === taskDetailPaneTaskId)) : undefined;
   const taskDetailPaneTask = taskDetailPaneTaskSource ? projectTaskModelPushManagementStatus(taskDetailPaneTaskSource) : undefined;
   const currentRuntimeAdapterDisplayName = formatRuntimeAdapterDisplayName(runtimeSettings.defaultAdapterId, runtimeAdapters, settingsWorkspaceCopy.runtime);
-  const taskTableEnumSortOrders = normalizeTaskTableEnumSortOrders({ ...appShellSettings.taskTableEnumSortOrders, managementStatus: activeTaskManagementStatusIds }, activeTaskManagementStatusIds);
+  const taskTableEnumSortOrders = normalizeTaskTableEnumSortOrders(
+    {
+      ...appShellSettings.taskTableEnumSortOrders,
+      managementStatus: activeTaskManagementStatusIds,
+    },
+    activeTaskManagementStatusIds,
+  );
   const taskPriorityLabels = Object.fromEntries(taskWorkspaceCopy.taskCreatePriorityOptions.map((option) => [option.value, option.label])) as Record<TaskPriority, string>;
   /** 状态配置与使用统计统一覆盖当前已载入的全部任务。 */
   const taskStatusSettingsConfig = resolveTaskManagementStatusConfig(appShellSettings);
@@ -1016,7 +1164,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const expectedUpdatedAt = options.strictExpectedVersion ? input.expectedUpdatedAt : resolveTaskMutationVersion(taskId, input.expectedUpdatedAt);
       setActionState('updating-task');
       try {
-        const nextSnapshot = await props.onUpdateTask?.(taskId, { ...input, expectedUpdatedAt });
+        const nextSnapshot = await props.onUpdateTask?.(taskId, {
+          ...input,
+          expectedUpdatedAt,
+        });
         if (!nextSnapshot) throw new Error('Task update handler returned no dashboard snapshot.');
         const updatedTask = applyTaskMutationSnapshot(nextSnapshot, taskId);
         if (input.projectId && updatedTask.projectId === input.projectId) {
@@ -1049,7 +1200,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const expectedUpdatedAt = resolveTaskMutationVersion(taskId, input.expectedUpdatedAt);
       setActionState('updating-task');
       try {
-        const nextSnapshot = await props.onUpdateTaskRelationships?.(taskId, { ...input, expectedUpdatedAt });
+        const nextSnapshot = await props.onUpdateTaskRelationships?.(taskId, {
+          ...input,
+          expectedUpdatedAt,
+        });
         if (!nextSnapshot) throw new Error('Task relationship update handler returned no dashboard snapshot.');
         const updatedTask = applyTaskMutationSnapshot(nextSnapshot, taskId);
         recordTaskMutationVersion(taskId, expectedUpdatedAt, updatedTask.updatedAt);
@@ -1388,7 +1542,16 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         description: uiCopy.sidebar.selectedRepositoryDescription,
       });
       const selectedCreatedProject = nextSnapshot.projects.find((project) => normalizeProjectLocalPath(project.localPath) === localPath);
-      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'success', durationMs: Date.now() - startedAt, ...(selectedCreatedProject ? { projectId: selectedCreatedProject.id } : {}) });
+      trackEvolutionEvent(
+        'project.create',
+        {},
+        {
+          category: 'projects',
+          outcome: 'success',
+          durationMs: Date.now() - startedAt,
+          ...(selectedCreatedProject ? { projectId: selectedCreatedProject.id } : {}),
+        },
+      );
       setSnapshot(nextSnapshot);
       setActionState('idle');
       resetProjectCreateDialog();
@@ -1400,7 +1563,15 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         setActiveProjectSection('sessions');
       }
     } catch (error) {
-      trackEvolutionEvent('project.create', {}, { category: 'projects', outcome: 'failed', durationMs: Date.now() - startedAt });
+      trackEvolutionEvent(
+        'project.create',
+        {},
+        {
+          category: 'projects',
+          outcome: 'failed',
+          durationMs: Date.now() - startedAt,
+        },
+      );
       setProjectCreateError(errorToLocalUiMessage(error, appShellSettings.appLanguage));
       setActionState('failed');
     }
@@ -1460,7 +1631,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (originNavTarget === 'projects' || originNavTarget === 'conversations') setActiveProjectSection('sessions');
         if (taskCreateTeamId && !pushAfterCreate) {
           setDigitalTeamTask(createdTask);
-          setDigitalTeamEntrySelection({ kind: 'template', templateId: taskCreateTeamId });
+          setDigitalTeamEntrySelection({
+            kind: 'template',
+            templateId: taskCreateTeamId,
+          });
           setActiveNavTarget('digital-teams');
         }
         if (props.onLoadTaskEvents) {
@@ -1500,7 +1674,15 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   }
 
   /** 跨项目入口允许选择目标，其余入口沿用当前项目。 */
-  function openTaskCreateModal(parentTaskId: string | null = null, preset?: { projectId?: string; taskType?: TaskType; chooseProject?: boolean; allowZentaoOnly?: boolean }): void {
+  function openTaskCreateModal(
+    parentTaskId: string | null = null,
+    preset?: {
+      projectId?: string;
+      taskType?: TaskType;
+      chooseProject?: boolean;
+      allowZentaoOnly?: boolean;
+    },
+  ): void {
     taskCopyRevisionRef.current += 1;
     setTaskCopyLoading(false);
     setTaskCreateTeamId(null);
@@ -1660,7 +1842,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
   }
 
-  async function readTaskCreateClipboardResources(): Promise<{ resources: TaskCreateAttachmentCandidate[]; text: string }> {
+  async function readTaskCreateClipboardResources(): Promise<{
+    resources: TaskCreateAttachmentCandidate[];
+    text: string;
+  }> {
     if (!props.onReadTaskClipboardResources) return { resources: [], text: '' };
     try {
       const result = await props.onReadTaskClipboardResources();
@@ -1770,21 +1955,39 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const client = props.nativeConversationClient;
     if (!client) return null;
     const requestVersion = nativeConversationChoiceLoadCoordinator.begin(taskId);
-    setNativeConversationChoiceTaskStates((current) => ({ ...current, [taskId]: beginNativeConversationChoiceTaskLoad(current[taskId]) }));
+    setNativeConversationChoiceTaskStates((current) => ({
+      ...current,
+      [taskId]: beginNativeConversationChoiceTaskLoad(current[taskId]),
+    }));
     try {
       const choices = await client.loadTaskConversationChoices(taskId);
+      if (choices.taskId !== taskId || choices.choices.some((choice) => choice.projectId !== choices.projectId || choice.workItemId !== taskId)) throw new Error('会话目录返回的任务归属不一致。');
       const merged = nativeConversationChoiceLoadCoordinator.commit(taskId, requestVersion, choices);
-      if (!merged) return choices;
-      setNativeConversationChoicesByTask((current) => ({ ...current, [taskId]: merged }));
-      reconcileNativeConversationProjectionStates(merged.choices);
-      setNativeConversationChoiceTaskStates((current) => ({ ...current, [taskId]: completeNativeConversationChoiceTaskLoad(current[taskId]) }));
-      return merged;
+      if (!merged) return nativeConversationChoicesByTaskRef.current[taskId] ?? null;
+      for (const choice of choices.choices) nativeConversationChoiceLoadCoordinator.discardAccepted(choice.id);
+      setNativeConversationChoicesByTask((current) => {
+        const next = {
+          ...current,
+          [taskId]: mergeTaskConversationProjectScope(current[taskId], merged, choices.projectId),
+        };
+        nativeConversationChoicesByTaskRef.current = next;
+        return next;
+      });
+      reconcileNativeConversationProjectionStates(choices.choices.filter((choice) => choice.projectId === choices.projectId && choice.workItemId === taskId));
+      setNativeConversationChoiceTaskStates((current) => ({
+        ...current,
+        [taskId]: completeNativeConversationChoiceTaskLoad(current[taskId]),
+      }));
+      return nativeConversationChoicesByTaskRef.current[taskId] ?? merged;
     } catch (error) {
       if (nativeConversationChoiceLoadCoordinator.isCurrent(taskId, requestVersion)) {
         const message = errorToLocalUiMessage(error, appShellSettings.appLanguage);
         /** 分类发生在错误本地化前，草稿后续打开也能识别此结果。 */
         const offline = isLocalNetworkOffline(error);
-        setNativeConversationChoiceTaskStates((current) => ({ ...current, [taskId]: failNativeConversationChoiceTaskLoad(current[taskId], message, offline) }));
+        setNativeConversationChoiceTaskStates((current) => ({
+          ...current,
+          [taskId]: failNativeConversationChoiceTaskLoad(current[taskId], message, offline),
+        }));
       }
       throw error;
     }
@@ -1794,20 +1997,34 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const client = props.nativeConversationClient;
     if (!client) return null;
     const requestVersion = nativeProjectConversationChoiceLoadCoordinator.begin(projectId);
-    setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]) }));
+    setNativeConversationChoiceProjectStates((current) => ({
+      ...current,
+      [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]),
+    }));
     try {
       const choices = await client.loadProjectConversationChoices(projectId);
       const merged = nativeProjectConversationChoiceLoadCoordinator.commit(projectId, requestVersion, choices);
-      if (!merged) return choices;
-      setNativeConversationChoicesByProject((current) => ({ ...current, [projectId]: merged }));
-      reconcileNativeConversationProjectionStates(merged.choices);
-      setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]) }));
+      if (!merged) return nativeConversationChoicesByProjectRef.current[projectId] ?? null;
+      for (const choice of choices.choices) nativeProjectConversationChoiceLoadCoordinator.discardAccepted(choice.id);
+      setNativeConversationChoicesByProject((current) => {
+        const next = { ...current, [projectId]: merged };
+        nativeConversationChoicesByProjectRef.current = next;
+        return next;
+      });
+      reconcileNativeConversationProjectionStates(choices.choices.filter((choice) => choice.projectId === projectId && choice.workItemId === null));
+      setNativeConversationChoiceProjectStates((current) => ({
+        ...current,
+        [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]),
+      }));
       return merged;
     } catch (error) {
       if (nativeProjectConversationChoiceLoadCoordinator.isCurrent(projectId, requestVersion)) {
         /** 分类发生在读取失败时，联网后不重新解释旧错误。 */
         const offline = isLocalNetworkOffline(error);
-        setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: failNativeConversationChoiceTaskLoad(current[projectId], errorToLocalUiMessage(error, appShellSettings.appLanguage), offline) }));
+        setNativeConversationChoiceProjectStates((current) => ({
+          ...current,
+          [projectId]: failNativeConversationChoiceTaskLoad(current[projectId], errorToLocalUiMessage(error, appShellSettings.appLanguage), offline),
+        }));
       }
       throw error;
     }
@@ -1845,11 +2062,20 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
 
   /** HTTP 回执与实时通知共用已确认归档的移除逻辑，不依赖下一次列表读取成功。 */
   function removeConfirmedArchivedConversation(conversationId: string, projectId: string | null, taskId: string | null, navigationId = conversationId): void {
+    latestRealtimeConversationScopeRef.current.delete(conversationId);
+    repeatRealtimeNativeConversationRefreshIdsRef.current.delete(conversationId);
     if (taskId) nativeConversationChoiceLoadCoordinator.forget(taskId, conversationId);
-    else if (projectId) nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
+    if (projectId) nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
     setNativeConversationChoicesByProject((current) =>
       Object.fromEntries(
-        Object.entries(current).map(([id, choices]) => [id, { ...choices, choices: choices.choices.filter((choice) => choice.id !== conversationId), items: choices.items.filter((choice) => choice.id !== conversationId) }]),
+        Object.entries(current).map(([id, choices]) => [
+          id,
+          {
+            ...choices,
+            choices: choices.choices.filter((choice) => choice.id !== conversationId),
+            items: choices.items.filter((choice) => choice.id !== conversationId),
+          },
+        ]),
       ),
     );
     setNativeConversationChoicesByTask((current) =>
@@ -1857,7 +2083,16 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         Object.entries(current).map(([id, choices]) => {
           // 归档最后一条会话后同步清除历史选择标记。
           const remainingChoices = choices.choices.filter((choice) => choice.id !== conversationId);
-          return [id, { ...choices, hasHistory: remainingChoices.length > 0, requiresChoice: remainingChoices.length > 0, choices: remainingChoices, items: remainingChoices }];
+          return [
+            id,
+            {
+              ...choices,
+              hasHistory: remainingChoices.length > 0,
+              requiresChoice: remainingChoices.length > 0,
+              choices: remainingChoices,
+              items: remainingChoices,
+            },
+          ];
         }),
       ),
     );
@@ -1893,7 +2128,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     changingConversationIds.current = new Set(conversations.map(({ id }) => id));
     const tasks = new Set<string>();
     const projects = new Set<string>();
-    const failures: { conversation: NativeConversationChoice; error: unknown }[] = [];
+    const failures: {
+      conversation: NativeConversationChoice;
+      error: unknown;
+    }[] = [];
     let changedCount = 0;
     const zh = appShellSettings.appLanguage === 'zh-CN';
     try {
@@ -1906,11 +2144,22 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           if (error instanceof AstraApiError && error.error === 'ASTRA_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED') {
             // 清理授权只针对当前工作树，取消时保留该条，继续处理其余会话。
             const confirmed = await new Promise<boolean>((resolve) =>
-              setTaskTerminalCleanupConfirmation({ statusLabel: '', conversation: { title: conversation.title || conversation.id, deleting: action !== 'archive', batch: conversations.length > 1 }, resolve }),
+              setTaskTerminalCleanupConfirmation({
+                statusLabel: '',
+                conversation: {
+                  title: conversation.title || conversation.id,
+                  deleting: action !== 'archive',
+                  batch: conversations.length > 1,
+                },
+                resolve,
+              }),
             );
             if (!confirmed) {
               if (conversations.length === 1) return;
-              failures.push({ conversation, error: new Error(zh ? '已取消工作树清理' : 'Worktree cleanup canceled') });
+              failures.push({
+                conversation,
+                error: new Error(zh ? '已取消工作树清理' : 'Worktree cleanup canceled'),
+              });
               continue;
             }
             try {
@@ -1983,13 +2232,19 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     syncConversationChoiceOwnership(conversation.projectId, conversation.id, workItemId);
     if (workItemId) {
       setNativeConversationChoicesByTask((current) => {
-        const next = { ...current, [workItemId]: upsertTaskConversationChoiceSnapshot(workItemId, current[workItemId], updated) };
+        const next = {
+          ...current,
+          [workItemId]: upsertTaskConversationChoiceSnapshot(workItemId, current[workItemId], updated),
+        };
         nativeConversationChoicesByTaskRef.current = next;
         return next;
       });
     } else {
       setNativeConversationChoicesByProject((current) => {
-        const next = { ...current, [conversation.projectId]: upsertProjectConversationChoiceSnapshot(current[conversation.projectId], updated) };
+        const next = {
+          ...current,
+          [conversation.projectId]: upsertProjectConversationChoiceSnapshot(current[conversation.projectId], updated),
+        };
         nativeConversationChoicesByProjectRef.current = next;
         return next;
       });
@@ -2029,7 +2284,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         const choices = snapshot.choices.filter((choice) => choice.id !== conversation.id);
         const next = {
           ...current,
-          [previousWorkItemId]: { ...snapshot, hasHistory: choices.length > 0, requiresChoice: choices.length > 0, choices, items: choices },
+          [previousWorkItemId]: {
+            ...snapshot,
+            hasHistory: choices.length > 0,
+            requiresChoice: choices.length > 0,
+            choices,
+            items: choices,
+          },
         };
         nativeConversationChoicesByTaskRef.current = next;
         return next;
@@ -2108,11 +2369,17 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (conversation.workItemId) {
           // 已读取的持久会话不能被迟到的列表快照移除。
           nativeConversationChoiceLoadCoordinator.preserveAccepted(conversation);
-          setNativeConversationChoicesByTask((current) => ({ ...current, [conversation.workItemId!]: upsertTaskConversationChoiceSnapshot(conversation.workItemId!, current[conversation.workItemId!], conversation) }));
+          setNativeConversationChoicesByTask((current) => ({
+            ...current,
+            [conversation.workItemId!]: upsertTaskConversationChoiceSnapshot(conversation.workItemId!, current[conversation.workItemId!], conversation),
+          }));
         } else {
           // 项目会话复用已有的快照保护，切换页面后的目录刷新也保留本次选择。
           nativeProjectConversationChoiceLoadCoordinator.preserveAccepted(conversation);
-          setNativeConversationChoicesByProject((current) => ({ ...current, [conversation.projectId]: upsertProjectConversationChoiceSnapshot(current[conversation.projectId], conversation) }));
+          setNativeConversationChoicesByProject((current) => ({
+            ...current,
+            [conversation.projectId]: upsertProjectConversationChoiceSnapshot(current[conversation.projectId], conversation),
+          }));
         }
       }
       const resolvedPresentation =
@@ -2152,7 +2419,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     try {
       const loaded = await loadLegacyConversationDetail(conversation, props.onLoadLegacyConversation);
       const detail = loaded.detail;
-      setNativeLegacyConversationDetails((current) => ({ ...current, [loaded.sourceConversationId]: detail }));
+      setNativeLegacyConversationDetails((current) => ({
+        ...current,
+        [loaded.sourceConversationId]: detail,
+      }));
       if (detail.messages.length === 0) {
         setNativeLegacyMessageLoadState('error');
         setNativeLegacyMessageError('The legacy conversation contains no messages that can be referenced.');
@@ -2287,7 +2557,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     /** 抽屉按稳定导航身份等待正文，兼容普通会话和归档快照。 */
     const navigationId = resolveConversationNavigationId(resolveSelectedNativeConversationForProject(state.nativeConversationChoices, conversation.id, conversation.projectId) ?? conversation);
     setConversationDrawer(undefined);
-    setSessionDrawerTarget({ projectId: conversation.projectId, taskId: conversation.workItemId ?? undefined, conversationId: conversation.id, navigationId, status: 'opening' });
+    setSessionDrawerTarget({
+      projectId: conversation.projectId,
+      taskId: conversation.workItemId ?? undefined,
+      conversationId: conversation.id,
+      navigationId,
+      status: 'opening',
+    });
     if (state.selectedNativeConversation && resolveConversationNavigationId(state.selectedNativeConversation) === navigationId) return;
     await selectNativeConversation(conversation, 'preserve');
   }
@@ -2299,7 +2575,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     if (!task || task.projectId !== activeProjectId) return;
     if (!conversationId) {
       setConversationDrawer(undefined);
-      setSessionDrawerTarget({ projectId: task.projectId, taskId, status: 'empty' });
+      setSessionDrawerTarget({
+        projectId: task.projectId,
+        taskId,
+        status: 'empty',
+      });
       return;
     }
     /** 列表投影包含归档会话的稳定导航身份。 */
@@ -2308,7 +2588,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       /** 缺失会话的错误仍限制在原任务所在项目。 */
       const projectId = snapshot.tasks.find((task) => task.id === taskId)?.projectId ?? activeProjectId;
       if (!projectId) return;
-      setSessionDrawerTarget({ projectId, taskId, conversationId, navigationId: conversationId, status: 'error' });
+      setSessionDrawerTarget({
+        projectId,
+        taskId,
+        conversationId,
+        navigationId: conversationId,
+        status: 'error',
+      });
       recordLocalError('task-conversation-drawer-open', new Error(`Task conversation ${conversationId} is no longer available in task ${taskId}.`));
       return;
     }
@@ -2323,7 +2609,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   async function adoptConversationBrowser(input: SessionWorkspaceStartInput | ProjectSessionWorkspaceStartInput, choice: NativeConversationChoice): Promise<void> {
     if (!input.browserDraft || !window.astra?.adoptBrowserDraft) return;
     try {
-      await window.astra.adoptBrowserDraft({ sourceConversationId: input.browserDraft.conversationId, conversationId: choice.id, commentIds: input.browserDraft.submission?.commentIds ?? [] });
+      await window.astra.adoptBrowserDraft({
+        sourceConversationId: input.browserDraft.conversationId,
+        conversationId: choice.id,
+        commentIds: input.browserDraft.submission?.commentIds ?? [],
+      });
     } catch (error) {
       recordLocalError('conversation-browser-adopt', error);
     }
@@ -2350,7 +2640,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const message = 'Codex native app-server client is unavailable.';
       return { state: 'failed', message };
     }
-    setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: beginNativeConversationChoiceTaskLoad(current[input.task.id]) }));
+    setNativeConversationChoiceTaskStates((current) => ({
+      ...current,
+      [input.task.id]: beginNativeConversationChoiceTaskLoad(current[input.task.id]),
+    }));
     if (input.source === 'code_review' && !executionHostSupportsConversationSource(props.executionHostTransition, 'code_review')) {
       try {
         const request = nativeConversationStartEnvelopeManager.prepare(input);
@@ -2358,11 +2651,17 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           state: 'preparing',
           cancel: () => {
             nativeConversationStartEnvelopeManager.discardPending(input.task, request);
-            setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
+            setNativeConversationChoiceTaskStates((current) => ({
+              ...current,
+              [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]),
+            }));
           },
         };
       } catch (error) {
-        setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
+        setNativeConversationChoiceTaskStates((current) => ({
+          ...current,
+          [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]),
+        }));
         return conversationStartFailure(error);
       }
     }
@@ -2394,7 +2693,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               },
             };
           });
-          setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
+          setNativeConversationChoiceTaskStates((current) => ({
+            ...current,
+            [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]),
+          }));
           if (activeProjectIdRef.current !== input.task.projectId || selectionRevision !== nativeConversationSelectionRevision.current) return;
           beginConversationNavigationTrace(choice.projectId, choice.id);
           setSelectedNativeConversationId(choice.id);
@@ -2408,7 +2710,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       refreshError = result.refreshError;
     } catch (error) {
       if (input.source === 'code_review') {
-        setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
+        setNativeConversationChoiceTaskStates((current) => ({
+          ...current,
+          [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]),
+        }));
         return conversationStartFailure(error);
       }
       if (isDefinitiveNativeConversationStartRejection(error)) {
@@ -2437,9 +2742,15 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const client = props.nativeConversationClient;
     const projectId = input.owner.projectId;
     if (!client) {
-      return { state: 'failed', message: 'Project conversation client is unavailable.' };
+      return {
+        state: 'failed',
+        message: 'Project conversation client is unavailable.',
+      };
     }
-    setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]) }));
+    setNativeConversationChoiceProjectStates((current) => ({
+      ...current,
+      [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]),
+    }));
     let refreshError: unknown | null = null;
     /** 回执中的真实归属决定列表写入和后续刷新。 */
     let acceptedTaskId: string | null = null;
@@ -2455,16 +2766,25 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           acceptedTaskId = choice.workItemId;
           if (choice.workItemId) {
             nativeConversationChoiceLoadCoordinator.preserveAccepted(choice);
-            setNativeConversationChoicesByTask((current) => ({ ...current, [choice.workItemId!]: upsertTaskConversationChoiceSnapshot(choice.workItemId!, current[choice.workItemId!], choice) }));
+            setNativeConversationChoicesByTask((current) => ({
+              ...current,
+              [choice.workItemId!]: upsertTaskConversationChoiceSnapshot(choice.workItemId!, current[choice.workItemId!], choice),
+            }));
             void props
               .onLoadTask?.(choice.workItemId)
               .then(mergeTaskRecord)
               .catch((error: unknown) => recordRealtimeSynchronizationError('new-conversation-task-refresh', error));
           } else {
             nativeProjectConversationChoiceLoadCoordinator.preserveAccepted(choice);
-            setNativeConversationChoicesByProject((current) => ({ ...current, [projectId]: upsertProjectConversationChoiceSnapshot(current[projectId], choice) }));
+            setNativeConversationChoicesByProject((current) => ({
+              ...current,
+              [projectId]: upsertProjectConversationChoiceSnapshot(current[projectId], choice),
+            }));
           }
-          setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]) }));
+          setNativeConversationChoiceProjectStates((current) => ({
+            ...current,
+            [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]),
+          }));
           // 迟到回执继续更新目录，但不覆盖用户之后选择的项目、会话或新草稿。
           if (activeProjectIdRef.current !== projectId || selectionRevision !== nativeConversationSelectionRevision.current) return;
           beginConversationNavigationTrace(choice.projectId, choice.id);
@@ -2505,7 +2825,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const create = props.onCreateCurrentProject;
     if (!create) throw new Error('当前无法启动临时会话。');
     setActionState('creating-project');
-    const pending = create({ name: '临时会话', localPath: '', temporary: true }).then((nextSnapshot) => {
+    const pending = create({
+      name: '临时会话',
+      localPath: '',
+      temporary: true,
+    }).then((nextSnapshot) => {
       const workspace = nextSnapshot.projects.find((project) => project.id === temporaryWorkspaceId);
       if (!workspace) throw new Error('临时会话目录未能创建。');
       setSnapshot(nextSnapshot);
@@ -2694,146 +3018,58 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     pending.resolve(confirmed);
   }
 
-  /** 状态加载反馈覆盖排队、终态确认与保存刷新，并在所有退出路径释放。 */
-  async function updateTaskManagementStatus(
-    taskId: string,
-    status: TaskManagementStatus,
-    options: {
-      expectedUpdatedAt?: string;
-      /** 计划表等按单字段编辑的入口不使用任务队列的较新版本覆盖旧草稿。 */
-      strictExpectedVersion?: boolean;
-      /** 计划页可能持有其他项目已读取的事项，不需要先切换主项目。 */
-      verifiedBaseTask?: TaskRecord;
-      reopenConversationId?: string;
-      /** 本次批量操作已经取得清理确认。 */
-      confirmWorktreeCleanup?: boolean;
-      /** 会话行保留到归档回执，并在原处显示等待和失败。 */
-      feedbackInConversationRow?: boolean;
-    } = {},
-  ): Promise<TaskEditResult | undefined> {
-    /** 会话和列表的状态下拉以目录快照为准，详情编辑以传入的版本为准。 */
-    const snapshotTask = snapshot.tasks.find((task) => task.id === taskId);
-    const planned = options.verifiedBaseTask;
-    const verifiedBase = options.strictExpectedVersion && planned?.id === taskId && planned.updatedAt === options.expectedUpdatedAt ? planned : undefined;
-    const currentTask = verifiedBase ?? (options.expectedUpdatedAt === undefined ? snapshotTask : undefined) ?? (taskDetail?.id === taskId ? taskDetail : undefined) ?? snapshotTask;
-    // 前一次写入未结束时，改回原状态也必须排队，不能当作无变化丢弃。
-    if (!props.onUpdateTaskManagementStatus || !currentTask || (resolveTaskManagementStatus(currentTask) === status && !options.reopenConversationId && !taskMutationQueuesRef.current.has(taskId))) return;
-    /** 每次选择持有独立身份，较早的请求结束不能清除较晚选择的加载反馈。 */
-    const pending = { status };
-    setPendingTaskStatuses((current) => ({ ...current, [taskId]: pending }));
-    const updateManagementStatus = props.onUpdateTaskManagementStatus;
-    const projectStatusConfig = resolveTaskManagementStatusConfig(appShellSettings);
-    const statusLabel = formatConfiguredTaskManagementStatus(status, projectStatusConfig, appShellSettings.appLanguage);
-    const terminalStatus = status === projectStatusConfig.roles.completedStatusId || status === projectStatusConfig.roles.cancelledStatusId;
-    /** 只有使用乐观状态的入口负责清理该状态。 */
-    const clearOptimisticTerminalStatus = (): void => {
-      if (options.feedbackInConversationRow) return;
-      setOptimisticTerminalTaskStatuses((current) => {
-        if (!(taskId in current)) return current;
-        const next = { ...current };
-        delete next[taskId];
-        return next;
-      });
-    };
-    if (terminalStatus && !options.feedbackInConversationRow) setOptimisticTerminalTaskStatuses((current) => (current[taskId] === status ? current : { ...current, [taskId]: status }));
-    return enqueueTaskMutation<TaskEditResult | undefined>(taskId, async () => {
-      /** 保存和终态清理确认使用提交前核对的同一任务版本。 */
-      let expectedUpdatedAt = options.strictExpectedVersion && options.expectedUpdatedAt !== undefined ? options.expectedUpdatedAt : resolveTaskMutationVersion(taskId, options.expectedUpdatedAt ?? currentTask.updatedAt ?? '');
+  /** 生命周期命令使用用户确认时冻结的真实修订，不静默升级版本，不触发工作树清理。 */
+  async function transitionTaskLifecycle(taskId: string, input: TaskLifecycleCommandInput): Promise<boolean> {
+    const transition = props.onTransitionTaskLifecycle;
+    if (!transition) return false;
+    return enqueueTaskMutation(taskId, async () => {
       setActionState('updating-task');
       try {
-        /** 状态下拉直接提交，先补齐后台启动可能已更新的执行状态版本。 */
-        if (options.expectedUpdatedAt === undefined && props.onLoadTask) {
-          /** Core 已保存的最新任务和版本。 */
-          const latest = await props.onLoadTask(taskId);
-          if (latest.updatedAt && latest.updatedAt !== expectedUpdatedAt) {
-            mergeTaskRecord(latest);
-            if (latest.projectId !== currentTask.projectId || latest.status === currentTask.status || resolveTaskManagementStatus(latest) !== resolveTaskManagementStatus(currentTask)) {
-              clearOptimisticTerminalStatus();
-              setActionState('idle');
-              return { kind: 'conflict', latest };
-            }
-            expectedUpdatedAt = latest.updatedAt;
-          }
-        }
-        let nextSnapshot: WorkspaceSnapshot;
-        try {
-          nextSnapshot = await updateManagementStatus(taskId, status, expectedUpdatedAt, options.confirmWorktreeCleanup, options.reopenConversationId);
-        } catch (error) {
-          if (!(terminalStatus && options.confirmWorktreeCleanup !== true && error instanceof AstraApiError && error.error === 'ASTRA_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED')) throw error;
-          const confirmed = await requestTaskTerminalCleanupConfirmation(statusLabel);
-          if (!confirmed) {
-            clearOptimisticTerminalStatus();
-            setActionState('idle');
-            return undefined;
-          }
-          nextSnapshot = await updateManagementStatus(taskId, status, expectedUpdatedAt, true, options.reopenConversationId);
-        }
-        const updatedTask = applyTaskMutationSnapshot(nextSnapshot, taskId);
-        recordTaskMutationVersion(taskId, expectedUpdatedAt, updatedTask.updatedAt);
+        const next = await transition(taskId, input);
+        const updated = applyTaskMutationSnapshot(next, taskId);
+        recordTaskMutationVersion(taskId, input.expectedUpdatedAt, updated.updatedAt);
         refreshOpenTaskEvents(taskId);
-        const reopeningTask =
-          (resolveTaskManagementStatus(currentTask) === projectStatusConfig.roles.completedStatusId || resolveTaskManagementStatus(currentTask) === projectStatusConfig.roles.cancelledStatusId) &&
-          status !== projectStatusConfig.roles.completedStatusId &&
-          status !== projectStatusConfig.roles.cancelledStatusId;
-        if (reopeningTask || options.reopenConversationId) {
-          await Promise.all([refreshNativeConversationChoices(taskId), refreshArchivedConversations()]);
-          setFocusedArchivedConversation(null);
-        }
-        clearOptimisticTerminalStatus();
-        setActionState('idle');
-        return { kind: 'updated', task: updatedTask };
+        return true;
       } catch (error) {
-        if (options.feedbackInConversationRow) setActionState('idle');
-        if (error instanceof AstraApiError && error.error === 'ASTRA_TASK_EDIT_CONFLICT') {
-          const latest = await loadLatestTaskAfterConflict(taskId);
-          if (latest) {
-            clearOptimisticTerminalStatus();
-            setActionState('idle');
-            return { kind: 'conflict', latest };
-          }
-        }
-        clearOptimisticTerminalStatus();
-        if (!options.feedbackInConversationRow) recordLocalError('task-management-status-update', error);
-        throw error;
+        if (error instanceof AstraApiError && ['ASTRA_TASK_EDIT_CONFLICT', 'ASTRA_TASK_LIFECYCLE_CONFLICT'].includes(error.error ?? '')) await loadLatestTaskAfterConflict(taskId);
+        recordLocalError('task-lifecycle-transition', error);
+        return false;
+      } finally {
+        setActionState('idle');
       }
-    }).finally(() => {
-      setPendingTaskStatuses((current) => {
-        if (current[taskId] !== pending) return current;
-        /** 只移除当前请求，保留其他任务和后续选择的反馈。 */
-        const next = { ...current };
-        delete next[taskId];
-        return next;
-      });
     });
   }
 
-  /** 终态任务与指定会话一起恢复；已打开的任务保留当前状态，只恢复会话。 */
+  /** 兼容旧显示调用口，但不允许通过旧任意状态写入通道。 */
+  async function updateTaskManagementStatus(_taskId: string, _status: TaskManagementStatus, _options: Record<string, unknown> = {}): Promise<TaskEditResult | undefined> {
+    void _options;
+    return undefined;
+  }
+
+  /** 恢复会话与重新打开事项分开；已结束或历史待核对事项先在生命周期面板明确处理。 */
   async function reopenTaskFromConversation(taskId: string, conversationId: string): Promise<void> {
     const task = (taskDetail?.id === taskId ? taskDetail : undefined) ?? snapshot.tasks.find((candidate) => candidate.id === taskId);
-    if (!task) return;
-    const statusConfig = resolveTaskManagementStatusConfig(appShellSettings);
+    const conversation = nativeConversationChoices.find((candidate) => candidate.id === conversationId);
+    if (!task || !conversation) return;
+    if (task.lifecycle?.state !== 'open') {
+      setTaskConversationReopenState({
+        conversationId,
+        status: 'error',
+        error: appShellSettings.appLanguage === 'zh-CN' ? '请先在事项详情明确重新打开或核对历史状态，再单独恢复此会话。' : 'Reopen or review the item first, then restore this conversation separately.',
+      });
+      return;
+    }
     setTaskConversationReopenState({ conversationId, status: 'busy' });
     try {
-      /** 已在开发中的任务恢复会话时不重置管理状态。 */
-      const currentStatus = resolveTaskManagementStatus(task);
-      /** 只有终态需要重新打开任务。 */
-      const terminal = currentStatus === statusConfig.roles.completedStatusId || currentStatus === statusConfig.roles.cancelledStatusId;
-      const result = await updateTaskManagementStatus(taskId, terminal ? statusConfig.roles.defaultStatusId : currentStatus, {
-        expectedUpdatedAt: task.updatedAt,
-        reopenConversationId: conversationId,
-      });
-      if (!result || result.kind === 'conflict') {
-        setTaskConversationReopenState({
-          conversationId,
-          status: 'error',
-          error: appShellSettings.appLanguage === 'zh-CN' ? '任务已在其他位置更新，请刷新详情后重试。' : 'The task changed elsewhere. Refresh its details and try again.',
-        });
-        return;
-      }
+      await restoreTaskConversation(conversation);
       setTaskConversationReopenState(undefined);
       setFocusedArchivedConversation(null);
     } catch (error) {
-      setTaskConversationReopenState({ conversationId, status: 'error', error: redactLocalUiErrorMessage(errorToLocalUiMessage(error, appShellSettings.appLanguage)) });
+      setTaskConversationReopenState({
+        conversationId,
+        status: 'error',
+        error: redactLocalUiErrorMessage(errorToLocalUiMessage(error, appShellSettings.appLanguage)),
+      });
     }
   }
 
@@ -2847,7 +3083,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     if (!task || taskModelPushPendingByTaskRef.current[task.id]?.status === 'submitting') return;
     if (taskModelPushEntryRef.current?.taskId === taskId && taskModelPushEntryRef.current.pending && isTaskModelPushOriginCurrent(taskModelPushEntryRef.current.origin, taskModelPushNavigationRef.current)) return;
     /** 同步登记请求，覆盖同一事件周期内的重复点击。 */
-    const entry = { taskId, stage, origin: taskModelPushNavigationRef.current, pending: true };
+    const entry = {
+      taskId,
+      stage,
+      origin: taskModelPushNavigationRef.current,
+      pending: true,
+    };
     taskModelPushEntryRef.current = entry;
     const request = ++taskModelPushCapabilityRequestRef.current;
     setTaskModelPushEntry('checking');
@@ -2913,7 +3154,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           if (current.stageId) return current;
           /** 只补齐模型配置，不覆盖用户正在填写的补充内容、附件或仓库选择。 */
           const normalized = resolveTaskModelPushInitialForm(runtimeCapabilities, current, current.skillId);
-          return { ...current, model: normalized.model, effort: normalized.effort, serviceTier: normalized.serviceTier, serviceTierDowngraded: normalized.serviceTierDowngraded };
+          return {
+            ...current,
+            model: normalized.model,
+            effort: normalized.effort,
+            serviceTier: normalized.serviceTier,
+            serviceTierDowngraded: normalized.serviceTierDowngraded,
+          };
         });
       })
       .catch((error: unknown) => {
@@ -2925,7 +3172,15 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     /** 仓库查询可能比账号恢复慢，仅在目录已更新时补读模型和首选项。 */
     const updatedCatalog = catalogGeneration !== modelCatalogGeneration() ? await refreshCodexConversationCapabilities(client, task.projectId) : null;
     if (!isTaskModelPushRequestCurrent(request, origin)) return;
-    const capabilities = normalizeTaskModelPushCapabilities(updatedCatalog ? { ...rawCapabilities, models: updatedCatalog.models, preferredModel: updatedCatalog.preferredModel } : rawCapabilities);
+    const capabilities = normalizeTaskModelPushCapabilities(
+      updatedCatalog
+        ? {
+            ...rawCapabilities,
+            models: updatedCatalog.models,
+            preferredModel: updatedCatalog.preferredModel,
+          }
+        : rawCapabilities,
+    );
     if (!updatedCatalog) cacheCodexConversationCapabilities(client, capabilities, catalogGeneration);
     setTaskModelPushRuntimeCapabilities(capabilities);
     /** 首次加载只根据同一份完整快照选择下一工作面，不再发起独立模型预检。 */
@@ -3062,7 +3317,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           repositorySelectionNeedsReview: true,
           repositorySelections: {
             ...current.repositorySelections,
-            [repository.id]: { ...selection, sourceRef: '', includeLocalChanges: false },
+            [repository.id]: {
+              ...selection,
+              sourceRef: '',
+              includeLocalChanges: false,
+            },
           },
         };
       });
@@ -3146,7 +3405,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               ...workflowSkillSelectionRequest(normalizedForm.skillId),
               workspace:
                 form.workspaceMode === 'direct'
-                  ? { mode: 'direct', confirmConcurrentWrites: form.directConcurrencyConfirmed }
+                  ? {
+                      mode: 'direct',
+                      confirmConcurrentWrites: form.directConcurrencyConfirmed,
+                    }
                   : form.taskBranchMode === 'existing'
                     ? { mode: 'existing', environmentId: form.environmentId }
                     : {
@@ -3160,18 +3422,38 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
                         })),
                       },
               ...(form.supplementalInfo.trim() ? { supplementalInfo: form.supplementalInfo.trim() } : {}),
-              ...(form.supplementalAttachments.length > 0 ? { supplementalAttachments: taskPushSupplementalRequestAttachments(form.supplementalAttachments) } : {}),
+              ...(form.supplementalAttachments.length > 0
+                ? {
+                    supplementalAttachments: taskPushSupplementalRequestAttachments(form.supplementalAttachments),
+                  }
+                : {}),
               taskContext: {
                 revision: capabilities.taskContextRevision,
                 ...(selectedNote ? { noteRevision: selectedNote.revision } : {}),
                 currentConversationIds: form.currentConversationIds,
                 parentSelections: capabilities.parentContextOptions.flatMap((option) => {
                   const selection = form.parentContextSelections[option.taskId];
-                  return selection?.selected ? [{ taskId: option.taskId, conversationIds: selection.conversationIds, attachmentKeys: selection.attachmentKeys }] : [];
+                  return selection?.selected
+                    ? [
+                        {
+                          taskId: option.taskId,
+                          conversationIds: selection.conversationIds,
+                          attachmentKeys: selection.attachmentKeys,
+                        },
+                      ]
+                    : [];
                 }),
                 relatedSelections: capabilities.relatedContextOptions.flatMap((option) => {
                   const selection = form.relatedContextSelections[option.taskId];
-                  return selection?.selected ? [{ taskId: option.taskId, conversationIds: selection.conversationIds, attachmentKeys: selection.attachmentKeys }] : [];
+                  return selection?.selected
+                    ? [
+                        {
+                          taskId: option.taskId,
+                          conversationIds: selection.conversationIds,
+                          attachmentKeys: selection.attachmentKeys,
+                        },
+                      ]
+                    : [];
                 }),
               },
               idempotencyKey: createSessionOperationId(),
@@ -3205,7 +3487,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       taskModelPushDispatchingTaskIdsRef.current.add(task.id);
       setTaskModelPushStatus('submitting');
       setTaskModelPushError(null);
-      updateTaskModelPushPendingByTask((current) => ({ ...current, [task.id]: pending }));
+      updateTaskModelPushPendingByTask((current) => ({
+        ...current,
+        [task.id]: pending,
+      }));
       prepared = { pending };
     } catch (error) {
       taskModelPushEnvelopeRef.current.delete(task.id);
@@ -3264,7 +3549,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           updateTaskModelPushPendingByTask((current) => {
             const active = current[pending.task.id];
             if (!active || active.request.idempotencyKey !== pending.request.idempotencyKey) return current;
-            return { ...current, [pending.task.id]: { ...identifyTaskModelPushPendingOperation(active, operationIdentity), origin: active.origin } };
+            return {
+              ...current,
+              [pending.task.id]: {
+                ...identifyTaskModelPushPendingOperation(active, operationIdentity),
+                origin: active.origin,
+              },
+            };
           });
         },
       });
@@ -3308,7 +3599,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const attachedStates = updateTaskModelPushPendingByTask((current) => {
         const currentOperation = current[pending.task.id];
         if (!currentOperation || currentOperation.request.idempotencyKey !== pending.request.idempotencyKey) return current;
-        return { ...current, [pending.task.id]: { ...attachTaskModelPushChoice(currentOperation, choice), origin: currentOperation.origin } };
+        return {
+          ...current,
+          [pending.task.id]: {
+            ...attachTaskModelPushChoice(currentOperation, choice),
+            origin: currentOperation.origin,
+          },
+        };
       });
       const attached = attachedStates[pending.task.id];
       if (!attached || !taskModelPushHasRealChoice(attached)) throw new Error('Real task-push conversation was not attached atomically.');
@@ -3420,8 +3717,14 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (!taskModelPushHasRealChoice(current) || current.choice.id !== pending.choice.id) return;
         const message = current.deferredMessages.find((entry) => entry.status === 'queued');
         if (!message) {
-          const completed: TrackedTaskModelPushState = { ...acceptTaskModelPushPendingState(current), origin: current.origin };
-          updateTaskModelPushPendingByTask((states) => ({ ...states, [pending.task.id]: completed }));
+          const completed: TrackedTaskModelPushState = {
+            ...acceptTaskModelPushPendingState(current),
+            origin: current.origin,
+          };
+          updateTaskModelPushPendingByTask((states) => ({
+            ...states,
+            [pending.task.id]: completed,
+          }));
           return;
         }
         updateTaskModelPushPendingByTask((states) => {
@@ -3455,7 +3758,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
             const active = states[pending.task.id];
             if (!active) return states;
             const failedWithMessage = updateTaskModelPushDeferredMessages(active, (messages) => messages.map((entry) => (entry.id === message.id ? { ...entry, status: 'failed', error: messageText } : entry)));
-            return { ...states, [pending.task.id]: { ...failTaskModelPushPendingState(failedWithMessage, messageText, error), origin: active.origin } };
+            return {
+              ...states,
+              [pending.task.id]: {
+                ...failTaskModelPushPendingState(failedWithMessage, messageText, error),
+                origin: active.origin,
+              },
+            };
           });
           return;
         }
@@ -3472,7 +3781,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     taskModelPushEnvelopeRef.current.delete(pending.task.id);
     /** 刷新回执只属于当前工作面及原失败请求。 */
     const origin = taskModelPushNavigationRef.current;
-    taskModelPushEntryRef.current = { taskId: pending.task.id, origin, pending: false, recoveryRequestId: pending.request.idempotencyKey };
+    taskModelPushEntryRef.current = {
+      taskId: pending.task.id,
+      origin,
+      pending: false,
+      recoveryRequestId: pending.request.idempotencyKey,
+    };
     setTaskModelPushEntry('confirmation');
     setTaskModelPushTaskId(pending.task.id);
     setTaskModelPushCapabilities(null);
@@ -3527,7 +3841,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         }),
       );
       setTaskModelPushCapabilities(capabilities);
-      setTaskModelPushForm({ ...pending.form, includeNote: Boolean(pending.form.includeNote && capabilities.currentNote), currentConversationIds, parentContextSelections, relatedContextSelections });
+      setTaskModelPushForm({
+        ...pending.form,
+        includeNote: Boolean(pending.form.includeNote && capabilities.currentNote),
+        currentConversationIds,
+        parentContextSelections,
+        relatedContextSelections,
+      });
       setTaskModelPushStatus('ready');
       setTaskModelPushError(
         appShellSettings.appLanguage === 'zh-CN'
@@ -3548,7 +3868,13 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     updateTaskModelPushPendingByTask((current) => {
       const active = current[pending.task.id];
       if (active?.request.idempotencyKey !== pending.request.idempotencyKey) return current;
-      return { ...current, [pending.task.id]: { ...failTaskModelPushPendingState(active, message, error), origin: active.origin } };
+      return {
+        ...current,
+        [pending.task.id]: {
+          ...failTaskModelPushPendingState(active, message, error),
+          origin: active.origin,
+        },
+      };
     });
     setTaskModelPushAnnouncement(message);
   }
@@ -3567,7 +3893,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       }),
       origin: pending.origin,
     };
-    updateTaskModelPushPendingByTask((current) => ({ ...current, [taskId]: retrying }));
+    updateTaskModelPushPendingByTask((current) => ({
+      ...current,
+      [taskId]: retrying,
+    }));
     if (taskModelPushHasRealChoice(retrying)) {
       void flushTaskModelPushDeferredMessages(retrying);
       return;
@@ -3582,7 +3911,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     updateTaskModelPushPendingByTask((current) => {
       const pending = current[taskId];
       if (!pending) return current;
-      return { ...current, [taskId]: { ...update(pending), origin: pending.origin } };
+      return {
+        ...current,
+        [taskId]: { ...update(pending), origin: pending.origin },
+      };
     });
   }
 
@@ -3631,7 +3963,18 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
 
   function steerTaskModelPushPendingMessage(taskId: string, messageId: string): void {
     mutateTaskModelPushPending(taskId, (pending) =>
-      updateTaskModelPushDeferredMessages(pending, (messages) => messages.map((message) => (message.id === messageId ? { ...message, delivery: 'steer_now', status: 'queued', error: null } : message))),
+      updateTaskModelPushDeferredMessages(pending, (messages) =>
+        messages.map((message) =>
+          message.id === messageId
+            ? {
+                ...message,
+                delivery: 'steer_now',
+                status: 'queued',
+                error: null,
+              }
+            : message,
+        ),
+      ),
     );
     queueMicrotask(() => {
       const current = taskModelPushPendingByTaskRef.current[taskId];
@@ -3758,6 +4101,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     updateTaskCreatePriority,
     updateTaskCreateType,
     updateTaskManagementStatus,
+    transitionTaskLifecycle,
     updateTaskRelationships,
   };
 }

@@ -1,4 +1,4 @@
-import { userFacingErrorCause, type TaskDeadline, type TaskSchedule } from '@astra/shared';
+import { userFacingErrorCause, type TaskDeadline, type TaskSchedule, type TaskLifecycleCommandInput } from '@astra/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { CommandActor, TaskAttachmentReference, TaskBoardMoveRequest } from '@astra/shared';
 import type { CommandDeliveryOutcome, TaskPriority, TaskType, AstraTaskRecord } from '@astra/storage';
@@ -117,6 +117,7 @@ export function registerWorkManagementTaskCommandRoutes<TStatusPlan, TStatusResu
   mutateRuntimeAction(action: TaskRuntimeCommandAction, plan: TRuntimePlan, effect: TRuntimeEffect, context: WorkManagementTaskCommandContext): TRuntimeResult;
   mutateRuntimeActionFailure?(action: TaskRuntimeCommandAction, plan: TRuntimePlan, outcome: FailureOutcome, error: unknown, context: WorkManagementTaskCommandContext): void;
   runtimeSuccessStatusCode?(action: TaskRuntimeCommandAction, result: TRuntimeResult): number;
+  transitionLifecycle(taskId: string, input: TaskLifecycleCommandInput, context: WorkManagementTaskCommandContext): AstraTaskRecord;
   archiveTask(taskId: string, context: WorkManagementTaskCommandContext): AstraTaskRecord;
   restoreTask(taskId: string, context: WorkManagementTaskCommandContext): AstraTaskRecord;
   updateTask(taskId: string, input: UpdateTaskContentCommandInput, context: WorkManagementTaskCommandContext): AstraTaskRecord;
@@ -141,18 +142,7 @@ export function registerWorkManagementTaskCommandRoutes<TStatusPlan, TStatusResu
         resourceId: request.params.taskId,
       });
       if (replay) return replay.result;
-      const plan = options.prepareStatus(request.params.taskId, parsed.input);
-      const mutation = options.application.executeCore({
-        parsed,
-        destinationId: taskStatusDestinationId,
-        resourceId: request.params.taskId,
-        mutateBusinessState: () => {
-          const changed = options.mutateStatus(plan, contextOf(parsed));
-          options.bindStatusPostCommit?.(changed.result);
-          return changed.result;
-        },
-      });
-      return mutation.result;
+      throw new WorkManagementRouteError(409, { error: 'ASTRA_TASK_RUNTIME_STATUS_READ_ONLY', message: '运行状态由真实运行事件维护，请使用运行、暂停或停止操作。' });
     } catch (error) {
       return sendError(reply, error, options.mapDomainError);
     }
@@ -173,29 +163,34 @@ export function registerWorkManagementTaskCommandRoutes<TStatusPlan, TStatusResu
         resourceId: request.params.taskId,
       });
       if (replay) return replay.result;
-      const prepared = await options.prepareManagementStatus(request.params.taskId, parsed.input);
-      if (!prepared.requiresExternal) {
-        return options.application.executeCore({
-          parsed,
-          destinationId: taskManagementStatusCoreDestinationId,
-          resourceId: prepared.resourceId,
-          mutateBusinessState: () => options.mutateManagementStatus(prepared.state, null, contextOf(parsed)),
-        }).result;
+      throw new WorkManagementRouteError(409, { error: 'ASTRA_TASK_MANUAL_STATUS_RETIRED', message: '手工状态已退役，请使用任务生命周期操作。' });
+    } catch (error) {
+      return sendError(reply, error, options.mapDomainError);
+    }
+  });
+
+  options.server.post('/api/tasks/:taskId/lifecycle', async (request: FastifyRequest<{ Params: { taskId: string }; Body: WorkManagementMutationRequest<TaskLifecycleCommandInput> }>, reply) => {
+    try {
+      const parsed = options.application.parse<TaskLifecycleCommandInput>({
+        value: request.body,
+        commandType: workManagementCommandTypes.taskLifecycleTransition,
+        scopeKind: 'task',
+        expectedScopeId: () => request.params.taskId,
+      });
+      if (parsed.command.actor.kind !== 'user' || !parsed.command.actor.id) throw new WorkManagementRouteError(403, { error: 'ASTRA_TASK_LIFECYCLE_OWNER_REQUIRED', message: '需要用户主动确认任务生命周期。' });
+      if (
+        parsed.command.expectedRevision !== parsed.input.expectedRevision ||
+        parsed.input.confirmed !== true ||
+        Object.keys(parsed.input).some((key) => !['action', 'expectedRevision', 'expectedUpdatedAt', 'confirmed', 'resolution'].includes(key))
+      ) {
+        throw new WorkManagementRouteError(409, { error: 'ASTRA_TASK_LIFECYCLE_CONFLICT', message: '生命周期修订或确认无效。' });
       }
-      return (
-        await options.application.executeExternal({
-          parsed,
-          destinationId: taskManagementStatusExternalDestinationId,
-          resourceId: prepared.resourceId,
-          externalOperationId: `task-management-status:${parsed.operationIdentity}`,
-          beforeWrite: () => options.beforeManagementStatusWrite?.(prepared.state) ?? Promise.resolve(),
-          manualExternalWriteStart: true,
-          invoke: (beforeExternalWrite) => options.invokeManagementStatus(prepared.state, beforeExternalWrite),
-          mutateAcceptedBusinessState: (effect) => options.mutateManagementStatus(prepared.state, effect, contextOf(parsed)),
-          mutateFailureBusinessState: (outcome, error) => options.mutateManagementStatusFailure?.(prepared.state, outcome, error, contextOf(parsed)),
-          isExplicitRejection: options.isExplicitRejection,
-        })
-      ).result;
+      return options.application.executeCore({
+        parsed,
+        destinationId: 'work-management-task-lifecycle-application',
+        resourceId: request.params.taskId,
+        mutateBusinessState: () => options.transitionLifecycle(request.params.taskId, parsed.input, contextOf(parsed)),
+      }).result;
     } catch (error) {
       return sendError(reply, error, options.mapDomainError);
     }

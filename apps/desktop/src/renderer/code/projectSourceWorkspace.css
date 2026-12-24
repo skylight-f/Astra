@@ -271,26 +271,15 @@
   line-height: 1.5;
 }
 
-/* 竖线属于拖拽手柄，目录区域不绘制外围边框；保留完整点击范围。 */
+/* 目录与正文共用居中线；原网格宽度不变。 */
 .project-source-tree-resizer {
   position: relative;
   cursor: col-resize;
-  touch-action: none;
   background: transparent;
   outline: none;
-}
-.project-source-tree-resizer::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 1px;
-  background: var(--astra-product-line);
-  transition: background-color var(--astra-button-motion);
-}
-.project-source-tree-resizer:hover:not(:disabled):not([aria-disabled='true'])::after,
-.project-source-tree-resizer:focus-visible::after,
-.project-source-tree-resizer[data-dragging='true']::after {
-  background: var(--astra-product-accent);
+  --astra-pane-divider-rest: var(--astra-product-line);
+  --astra-pane-hit-overhang: 3px;
+  z-index: 2;
 }
 
 .project-source-editor-pane {

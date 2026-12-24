@@ -59,7 +59,7 @@ export class WorkflowPrimitiveRuntime {
   constructor(private readonly options: WorkflowPrimitiveRuntimeOptions) {}
 
   /** 恢复等待、核对在途结果，然后交由 LangGraph 推进已满足依赖的节点。 */
-  async advance(runId: string): Promise<void> {
+  async advance(runId: string, reconcileOnly = false): Promise<void> {
     const initial = this.run(runId);
     if (['completed', 'failed', 'cancelled'].includes(initial.status)) return;
     for (const attempt of this.current(runId)) {
@@ -76,7 +76,8 @@ export class WorkflowPrimitiveRuntime {
       if (attempt.status !== 'waiting') continue;
       if (attempt.execution?.childRunId) {
         const child = this.options.runs.getById(attempt.execution.childRunId);
-        if (child && child.controlState !== initial.controlState && !['completed', 'failed', 'cancelled'].includes(child.status)) this.options.runs.update(child.id, { expectedRevision: child.revision, controlState: initial.controlState });
+        if (!reconcileOnly && child && child.controlState !== initial.controlState && !['completed', 'failed', 'cancelled'].includes(child.status))
+          this.options.runs.update(child.id, { expectedRevision: child.revision, controlState: initial.controlState });
         if (!child) this.fail(attempt, '子流程记录丢失，不能猜测执行结果。');
         else if (child.status === 'completed')
           this.finish(
@@ -97,6 +98,7 @@ export class WorkflowPrimitiveRuntime {
         continue;
       }
       if (attempt.execution?.wait?.kind === 'tool_approval' && attempt.execution.wait.respondedBy && node?.type === 'invoke') {
+        if (reconcileOnly) continue;
         if (attempt.execution.output && typeof attempt.execution.output === 'object' && !Array.isArray(attempt.execution.output) && attempt.execution.output.approved === true) await this.callTool(initial, node, attempt, true);
         else this.fail(attempt, '工具调用未获批准。');
       } else if (node?.type === 'await' && attempt.execution?.wait && Date.parse(attempt.execution.wait.deadline) <= this.options.now().getTime()) {
@@ -110,7 +112,7 @@ export class WorkflowPrimitiveRuntime {
       if (run.status !== 'outcome_unknown') this.options.runs.update(run.id, { expectedRevision: run.revision, status: 'outcome_unknown', error: { code: 'ASTRA_WORKFLOW_OUTCOME_UNKNOWN', message: '存在结果未知的动作，已停止派发。' } });
       return;
     }
-    if (run.controlState !== 'running') return;
+    if (reconcileOnly || run.controlState !== 'running') return;
     if (attempts.some((attempt) => attempt.status === 'failed')) {
       if (!attempts.some((attempt) => ['active', 'dispatching'].includes(attempt.status)))
         this.options.runs.update(run.id, {

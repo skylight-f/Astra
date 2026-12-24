@@ -4,7 +4,16 @@ import { temporaryWorkspaceId } from '../toolPageHost.js';
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { PaneSeparator, SourceListRow, WorkspaceHeaderActions, WorkspaceHeaderTabs, useWorkspaceTab, CommandCenterPanel, allowAutomationWorkspaceLeave, registerAutomationDraftGuard } from '../toolPageHost.js';
 import './automationWorkspace.css';
-import { ClockTimeInput, automationEventTaskMissing, formatAutomationOnceInput, formatAstraDateTime, hasValidAutomationWeekdays, parseAutomationOnceInput } from '../toolPageHost.js';
+import {
+  ClockTimeInput,
+  automationHasExplicitEvents,
+  automationNeedsLifecycleReview,
+  automationEventTaskMissing,
+  formatAutomationOnceInput,
+  formatAstraDateTime,
+  hasValidAutomationWeekdays,
+  parseAutomationOnceInput,
+} from '../toolPageHost.js';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ClockCountdownIcon as Clock } from '@phosphor-icons/react/dist/csr/ClockCountdown';
 import { PauseIcon as Pause } from '@phosphor-icons/react/dist/csr/Pause';
@@ -165,7 +174,7 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
   /** 一次性输入按规则时区解析，未改动的已保存时间保留原精度。 */
   const onceAt = draft.triggerKind === 'once' ? resolveDraftOnceAt(draft) : null;
   /** 表单和提交入口共用校验，单次需要执行时间，每周需要执行日。 */
-  const triggerValid = (draft.triggerKind !== 'once' || onceAt !== null) && !weeklyScheduleNeedsDays(draft);
+  const triggerValid = (draft.triggerKind !== 'once' || onceAt !== null) && !weeklyScheduleNeedsDays(draft) && (draft.triggerKind !== 'event' || automationHasExplicitEvents(draft.triggerConfig ?? {}));
   /** 删除前保留任务，只有确认成功才关闭弹窗。 */
   const [pendingDelete, setPendingDelete] = useState<AutomationTaskRecord | null>(null);
   /** 新建时可通过一句自然语言让默认对话模型直接生成表单字段。 */
@@ -307,7 +316,7 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
     void props.client
       .loadTasks({ projectId: taskProjectId })
       .then((items) => {
-        if (active) setProjectTasks(items);
+        if (active) setProjectTasks(items.filter((item) => item.lifecycle?.state === 'open'));
       })
       .catch((cause: unknown) => {
         if (active) setProjectTasksError(formatVisibleApplicationError(cause, zh ? 'zh-CN' : 'en'));
@@ -341,14 +350,16 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
           ? `已选择 ${selectedProjectNames.length} 个项目`
           : `${selectedProjectNames.length} projects selected`;
   /** 员工动作必须有员工，项目任务必须有业务项目。 */
+  const lifecycleMigrationPending = !draft.confirmLifecycleMigration && Boolean(editingTask && (editingTask.migrationIssue || automationNeedsLifecycleReview(editingTask)));
   const actionValid =
-    draft.action?.kind === 'conversation' ||
-    (Boolean(draft.action?.employeeId) &&
-      (draft.action?.kind !== 'project_task' ||
-        (draft.projectIds.length > 0 &&
-          taskSelectionConfirmed &&
-          (taskSelection !== 'specified' || (Boolean(taskProjectId) && !projectTasksLoading && projectTasks.some((task) => task.id === draft.action?.taskId))) &&
-          (taskSelection !== 'event' || draft.triggerKind === 'event'))));
+    !lifecycleMigrationPending &&
+    (draft.action?.kind === 'conversation' ||
+      (Boolean(draft.action?.employeeId) &&
+        (draft.action?.kind !== 'project_task' ||
+          (draft.projectIds.length > 0 &&
+            taskSelectionConfirmed &&
+            (taskSelection !== 'specified' || (Boolean(taskProjectId) && !projectTasksLoading && projectTasks.some((task) => task.id === draft.action?.taskId))) &&
+            (taskSelection !== 'event' || draft.triggerKind === 'event')))));
 
   function resetTransient(): void {
     discardOnLeaveRef.current = false;
@@ -591,7 +602,7 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
 
   /** 手动执行始终调用已保存的规则 ID，不隐式保存草稿，也不因会话跳转失败误报运行失败。 */
   function runRule(task: AutomationTaskRecord): void {
-    if (!props.client || busyRef.current || editMode || pendingDelete || task.status !== 'active' || automationEventTaskMissing(task.action)) return;
+    if (!props.client || busyRef.current || editMode || pendingDelete || task.status !== 'active' || Boolean(task.migrationIssue) || automationEventTaskMissing(task.action)) return;
     const client = props.client;
     void mutate('run:' + task.id, task.name, async () => {
       await client.runAutomation(task.id);
@@ -705,7 +716,7 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
                       data-icon-tooltip={zh ? '立即运行已保存配置' : 'Run saved configuration now'}
                       aria-label={(zh ? '立即运行 ' : 'Run ') + task.name}
                       busy={busyId === 'run:' + task.id}
-                      disabled={Boolean(busyId) || editMode || Boolean(pendingDelete) || task.status !== 'active' || automationEventTaskMissing(task.action)}
+                      disabled={Boolean(busyId) || editMode || Boolean(pendingDelete) || task.status !== 'active' || Boolean(task.migrationIssue) || automationEventTaskMissing(task.action)}
                       onClick={() => runRule(task)}
                     >
                       <Play aria-hidden="true" />
@@ -926,6 +937,31 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
                 <div className="automation-editor-settings">
                   <fieldset className="automation-form-section">
                     <legend>{zh ? '执行动作' : 'Action'}</legend>
+                    {lifecycleMigrationPending ? (
+                      <section className="automation-warning" role="status">
+                        <p>{zh ? '此规则使用旧手工状态条件，必须核对后才可保存。现有执行记录不会改变。' : 'Review the old manual-status conditions before saving. Existing runs are unchanged.'}</p>
+                        <p>{[draft.taskStatusesText, draft.triggerConfig?.beforeStatusId, draft.triggerConfig?.afterStatusId].filter(Boolean).join(' · ')}</p>
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                zh ? '将旧状态条件移除；任务只允许未完成，状态变化事件改为生命周期变化并需重新选择条件。确认？' : 'Remove the legacy conditions, allow open items only, and review any lifecycle event conditions. Continue?',
+                              )
+                            )
+                              return;
+                            const triggerConfig = { ...draft.triggerConfig };
+                            delete triggerConfig.beforeStatusId;
+                            delete triggerConfig.afterStatusId;
+                            // Never auto-convert an old event or wildcard to a new rule; require explicit choice.
+                            const eventKinds = triggerConfig.eventKinds?.filter((event) => automationHasExplicitEvents({ eventKinds: [event] })) ?? [];
+                            setDraft({ ...draft, confirmLifecycleMigration: true, taskStatusesText: '', triggerConfig: { ...triggerConfig, eventKinds } });
+                          }}
+                        >
+                          {zh ? '核对并替换旧状态条件' : 'Review and replace old conditions'}
+                        </Button>
+                      </section>
+                    ) : null}
                     {tasks.find((task) => task.id === editingId)?.migrationIssue ? <p role="status">{tasks.find((task) => task.id === editingId)!.migrationIssue}</p> : null}
                     <SelectField
                       label={zh ? '动作' : 'Action'}
@@ -1008,7 +1044,6 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
                           <div className="automation-form-grid">
                             {(
                               [
-                                ['taskStatusesText', zh ? '任务状态（逗号分隔，空为不限）' : 'Task statuses (comma separated)'],
                                 ['taskTypesText', zh ? '任务类型（逗号分隔，空为不限）' : 'Task types (comma separated)'],
                                 ['requiredTagsText', zh ? '必须包含的标签（逗号分隔）' : 'Required tags (comma separated)'],
                               ] as const
@@ -1020,6 +1055,7 @@ function AutomationRulesPane(props: AutomationWorkspaceProps) {
                             ))}
                           </div>
                         ) : null}
+                        <small>{zh ? '仅处理未完成的事项。运行状态不作为事项完成依据。' : 'Only open items are eligible. Execution state is not item completion.'}</small>
                         {taskSelection === 'pool' ? <small>{zh ? '没有符合规则筛选的任务时跳过该项目，不创建替代任务。' : 'Skip a project with no eligible tasks; no substitute task is created.'}</small> : null}
                         {taskSelection === 'event' ? <small>{zh ? '只处理本次事件所属的任务，需要使用事件触发。' : 'Process the task belonging to the source event; requires an event trigger.'}</small> : null}
                       </>
@@ -1158,7 +1194,8 @@ function AutomationReadOnly({
   const kinds: Record<string, string> = {
     task_created: zh ? '任务创建' : 'Task created',
     task_updated: zh ? '任务更新' : 'Task updated',
-    task_status_changed: zh ? '任务状态改变' : 'Task status changed',
+    task_status_changed: zh ? '旧手工状态变化（待核对）' : 'Legacy status change (review required)',
+    task_lifecycle_changed: zh ? '事项生命周期变化' : 'Item lifecycle changed',
     code_changed: zh ? '代码变化' : 'Code changed',
   };
   const trigger = triggerOptions(zh).find(([value]) => value === task.triggerKind)?.[1] ?? task.triggerKind;
@@ -1222,7 +1259,10 @@ function AutomationReadOnly({
               : []),
             ...(action.kind === 'project_task' && taskSelection !== 'create'
               ? ([
-                  [zh ? '任务状态' : 'Task statuses', action.taskFilter?.managementStatuses?.join(', ') || unlimited],
+                  [
+                    zh ? '事项生命周期' : 'Item lifecycle',
+                    action.taskFilter?.managementStatuses?.length ? (zh ? '旧条件待核对 · ' : 'Legacy conditions · ') + action.taskFilter.managementStatuses.join(', ') : zh ? '仅未完成' : 'Open items only',
+                  ],
                   [zh ? '任务类型' : 'Task types', action.taskFilter?.taskTypes?.join(', ') || unlimited],
                   [zh ? '必须包含的标签' : 'Required tags', action.taskFilter?.requiredTags?.join(', ') || unlimited],
                 ] as Array<[string, string]>)
@@ -1250,7 +1290,7 @@ function AutomationReadOnly({
                 ]
               : []),
             ...(task.triggerKind === 'rrule' ? [['RFC 5545 RRULE', config.rrule || none] as [string, string]] : []),
-            ...(task.triggerKind === 'event' ? [[zh ? '触发事件' : 'Trigger events', config.eventKinds?.map((k) => kinds[k] ?? k).join(zh ? '、' : ', ') || (zh ? '全部任务事件' : 'All task events')] as [string, string]] : []),
+            ...(task.triggerKind === 'event' ? [[zh ? '触发事件' : 'Trigger events', config.eventKinds?.map((k) => kinds[k] ?? k).join(zh ? '、' : ', ') || (zh ? '待核对事件' : 'Event review required')] as [string, string]] : []),
           ])}
           {weeklyScheduleNeedsDays(task) ? <p className="automation-warning">{zh ? '请补选执行日后继续。' : 'Select run days before resuming.'}</p> : null}
         </section>
@@ -1375,7 +1415,7 @@ function TriggerFields(props: { draft: Draft; setDraft(value: Draft): void; trig
     const eventOptions = [
       { value: 'task_created', label: props.zh ? '任务创建' : 'Task created' },
       { value: 'task_updated', label: props.zh ? '任务更新' : 'Task updated' },
-      { value: 'task_status_changed', label: props.zh ? '任务状态改变' : 'Task status changed' },
+      { value: 'task_lifecycle_changed', label: props.zh ? '事项生命周期变化' : 'Item lifecycle changed' },
       { value: 'code_changed', label: props.zh ? '代码变化' : 'Code changed' },
     ];
     /** 保存过的精确筛选不能在简化界面时被丢弃。 */
@@ -1388,15 +1428,32 @@ function TriggerFields(props: { draft: Draft; setDraft(value: Draft): void; trig
           ariaLabel={props.zh ? '选择触发事件' : 'Choose trigger events'}
           value=""
           selectedValues={selected}
-          options={[{ value: '', label: props.zh ? '全部任务事件' : 'All task events' }, ...eventOptions, ...selected.filter((value) => !eventOptions.some((option) => option.value === value)).map((value) => ({ value, label: value }))]}
-          triggerLabel={selected.length ? selected.map((value) => eventOptions.find((option) => option.value === value)?.label ?? value).join('、') : props.zh ? '全部任务事件' : 'All task events'}
+          options={[...eventOptions, ...selected.filter((value) => !eventOptions.some((option) => option.value === value)).map((value) => ({ value, label: value }))]}
+          triggerLabel={selected.length ? selected.map((value) => eventOptions.find((option) => option.value === value)?.label ?? value).join('、') : props.zh ? '请选择事件' : 'Select an event'}
           onChange={(value) => {
             /** 只改用户明确选择的筛选，不改变任务选择策略。 */
             const taskEvents = selected.filter((kind) => kind !== 'code_changed');
             const eventKinds = !value ? [] : value === 'code_changed' ? ['code_changed'] : taskEvents.includes(value) ? taskEvents.filter((kind) => kind !== value) : [...taskEvents, value];
-            props.setDraft({ ...draft, triggerConfig: { ...draft.triggerConfig, eventKinds } });
+            props.setDraft({ ...draft, triggerConfig: { ...draft.triggerConfig, eventKinds, ...(!eventKinds.includes('task_lifecycle_changed') ? { beforeLifecycleState: undefined, afterLifecycleState: undefined } : {}) } });
           }}
         />
+        {selected.includes('task_lifecycle_changed')
+          ? (['beforeLifecycleState', 'afterLifecycleState'] as const).map((key) => (
+              <SelectField
+                key={key}
+                label={key === 'beforeLifecycleState' ? (props.zh ? '变化前生命周期' : 'Previous lifecycle') : props.zh ? '变化后生命周期' : 'Next lifecycle'}
+                value={draft.triggerConfig?.[key] ?? ''}
+                options={[
+                  ['', props.zh ? '不限' : 'Any'],
+                  ['open', props.zh ? '未完成' : 'Open'],
+                  ['completed', props.zh ? '已完成' : 'Completed'],
+                  ['cancelled', props.zh ? '已取消' : 'Cancelled'],
+                  ['legacy_review', props.zh ? '历史状态待核对' : 'Review required'],
+                ]}
+                onChange={(value) => props.setDraft({ ...draft, triggerConfig: { ...draft.triggerConfig, [key]: value || undefined } })}
+              />
+            ))
+          : null}
       </label>
     );
   }
@@ -1442,6 +1499,7 @@ function emptyDraft(): Draft {
 /** 只提交业务触发配置，执行参数由统一默认决定。 */
 function normalizeDraft(draft: Draft, onceAt: string | null): AutomationTaskInput {
   return {
+    ...(draft.confirmLifecycleMigration ? { confirmLifecycleMigration: true as const } : {}),
     name: draft.name,
     description: draft.description,
     prompt: draft.prompt,
@@ -1451,7 +1509,7 @@ function normalizeDraft(draft: Draft, onceAt: string | null): AutomationTaskInpu
         ? {
             ...draft.action,
             taskSelection: draft.action.taskSelection ?? (draft.action.taskId ? 'specified' : draft.action.useEventTask ? 'event' : 'create'),
-            taskFilter: { managementStatuses: splitFilterValues(draft.taskStatusesText), taskTypes: splitFilterValues(draft.taskTypesText), requiredTags: splitFilterValues(draft.requiredTagsText) },
+            taskFilter: { managementStatuses: [], lifecycleStates: ['open'], taskTypes: splitFilterValues(draft.taskTypesText), requiredTags: splitFilterValues(draft.requiredTagsText) },
           }
         : draft.action,
     triggerKind: draft.triggerKind,

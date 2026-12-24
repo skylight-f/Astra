@@ -1,3 +1,5 @@
+import { mergeTaskConversationProjectScope, taskIdsInConversationProject } from './conversationProjectScope.js';
+import { taskLifecycleConfig, taskLifecycleIsClosed, taskLifecycleState } from '../../task/taskLifecycleUi.js';
 import { applyAccentColor, subscribeAccentColor } from '../../ui/accentColor.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
@@ -126,7 +128,6 @@ import {
   resolveConversationNavigationId,
   resolveNativeConversationSelectionPresentation,
   resolveSelectedNativeConversationForProject,
-  resolveTaskManagementStatusConfig,
   resolveTaskStatusFilter,
   resolveTaskTableColumns,
   type RuntimeConfirmationStatusState,
@@ -175,14 +176,31 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   });
   /** 显式重试只刷新附属摘要，不重读项目和完整任务。 */
   const [homeRefreshRevision, setHomeRefreshRevision] = useState(0);
-  const { snapshot: projectQuery, replace: replaceProjectQuery, load: reloadProjects } = useProjectFeatureController({ client: props.nativeConversationClient?.projects ?? null, initialItems: dashboardSnapshot.projects });
+  const {
+    snapshot: projectQuery,
+    replace: replaceProjectQuery,
+    load: reloadProjects,
+  } = useProjectFeatureController({
+    client: props.nativeConversationClient?.projects ?? null,
+    initialItems: dashboardSnapshot.projects,
+  });
   const {
     snapshot: taskQuery,
     replace: replaceTaskQuery,
     loadPage: loadTaskPage,
     mergeSummaries: mergeTaskSummaries,
-  } = useTaskFeatureController({ client: props.nativeConversationClient?.tasks ?? null, initialItems: dashboardSnapshot.tasks });
-  const snapshot = useMemo<WorkspaceSnapshot>(() => ({ ...dashboardSnapshot, projects: [...projectQuery.items], tasks: [...taskQuery.items] }), [dashboardSnapshot, projectQuery.items, taskQuery.items]);
+  } = useTaskFeatureController({
+    client: props.nativeConversationClient?.tasks ?? null,
+    initialItems: dashboardSnapshot.tasks,
+  });
+  const snapshot = useMemo<WorkspaceSnapshot>(
+    () => ({
+      ...dashboardSnapshot,
+      projects: [...projectQuery.items],
+      tasks: [...taskQuery.items],
+    }),
+    [dashboardSnapshot, projectQuery.items, taskQuery.items],
+  );
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const setSnapshot = useCallback(
@@ -267,7 +285,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const selectedNativeConversationIdRef = useRef<string | null>(props.initialSelectedNativeConversationId ?? null);
   const [selectedNativeConversationPresentation, setSelectedNativeConversationPresentation] = useState<'history' | 'interactive'>(() => (props.initialSelectedNativeConversationId ? 'history' : 'interactive'));
   /** 同一工作面的主栏和侧栏各自记录阅读事实，切换后不继承旧工作面的状态。 */
-  const [latestConversationContentVisibility, setLatestConversationContentVisibility] = useState<{ ownerIdentity: string | null; turnsByIdentity: Record<string, string | null> }>({
+  const [latestConversationContentVisibility, setLatestConversationContentVisibility] = useState<{
+    ownerIdentity: string | null;
+    turnsByIdentity: Record<string, string | null>;
+  }>({
     ownerIdentity: null,
     turnsByIdentity: {},
   });
@@ -276,7 +297,12 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const [optimisticTerminalTaskStatuses, setOptimisticTerminalTaskStatuses] = useState<Record<string, TaskManagementStatus>>({});
   /** 按任务保留最后一次状态选择的请求身份，列表卸载和连续保存都不丢失加载反馈。 */
   const [pendingTaskStatuses, setPendingTaskStatuses] = useState<Record<string, { status: TaskManagementStatus }>>({});
-  const [taskTerminalCleanupConfirmation, setTaskTerminalCleanupConfirmation] = useState<(TerminalCleanupConfirmation & { resolve: (confirmed: boolean) => void }) | null>(null);
+  const [taskTerminalCleanupConfirmation, setTaskTerminalCleanupConfirmation] = useState<
+    | (TerminalCleanupConfirmation & {
+        resolve: (confirmed: boolean) => void;
+      })
+    | null
+  >(null);
   const archivedConversations = conversationQuery.archived;
   const archivedConversationLoadState = conversationQuery.archivedLoadState;
   const archivedConversationError = conversationQuery.errorCause ?? conversationQuery.error;
@@ -287,6 +313,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const [newConversationWorkItemId, setNewConversationWorkItemId] = useState<string | undefined>();
   const [nativeConversationRuntimeStates, setNativeConversationRuntimeStates] = useState<Record<string, ConversationTreeRuntimeState>>({});
   const [nativeConversationTaskRunStatuses, setNativeConversationTaskRunStatuses] = useState<Record<string, TaskAgentRunStatus>>({});
+  const [nativeConversationBackgroundStale, setNativeConversationBackgroundStale] = useState(false);
   const [nativeConversationStatusSyncState, setNativeConversationStatusSyncState] = useState<AstraRealtimeConnectionState | 'syncing' | 'stale'>(() => (props.onSubscribeRealtimeEvents ? 'connecting' : 'connected'));
   const [initialNativeConversationHotCache] = useState<SessionHotCache>(initialSessionHotCache);
   const nativeConversationHotCacheRef = useRef<SessionHotCache>(initialNativeConversationHotCache);
@@ -317,7 +344,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   );
   const recoveringNativeConversationStartsRef = useRef<Set<string>>(new Set());
   const recoveringConflictAiStartsRef = useRef<Set<string>>(new Set());
-  const taskCreationIdentityRef = useRef<{ signature: string; idempotencyKey: string } | null>(null);
+  const taskCreationIdentityRef = useRef<{
+    signature: string;
+    idempotencyKey: string;
+  } | null>(null);
   const templateTaskIdentityRef = useRef<Map<string, string>>(new Map());
   const runtimeTaskIdentityRef = useRef<Map<string, string>>(new Map());
   const projectConversationStartEnvelopeManager = useMemo(
@@ -377,15 +407,27 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     async (projectId: string): Promise<TaskBoardViewSnapshot | null> => {
       const client = props.nativeConversationClient;
       if (!client) return null;
-      setTaskBoardLoadState((current) => ({ ...current, [projectId]: { loading: true, error: null } }));
+      setTaskBoardLoadState((current) => ({
+        ...current,
+        [projectId]: { loading: true, error: null },
+      }));
       try {
         const board = await client.loadTaskBoard(projectId);
-        setTaskBoardSnapshots((current) => ({ ...current, [projectId]: board }));
-        setTaskBoardLoadState((current) => ({ ...current, [projectId]: { loading: false, error: null } }));
+        setTaskBoardSnapshots((current) => ({
+          ...current,
+          [projectId]: board,
+        }));
+        setTaskBoardLoadState((current) => ({
+          ...current,
+          [projectId]: { loading: false, error: null },
+        }));
         return board;
       } catch (error) {
         const message = errorToLocalUiMessage(error, errorLanguageRef.current);
-        setTaskBoardLoadState((current) => ({ ...current, [projectId]: { loading: false, error: message } }));
+        setTaskBoardLoadState((current) => ({
+          ...current,
+          [projectId]: { loading: false, error: message },
+        }));
         return null;
       }
     },
@@ -448,7 +490,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setSnapshot((current) => {
       if (current === incoming) return current;
       const knownTasks = new Map(current.tasks.map((task) => [task.id, task]));
-      return { ...incoming, tasks: incoming.tasks.map((task) => mergeTaskProjection(knownTasks.get(task.id), task)) };
+      return {
+        ...incoming,
+        tasks: incoming.tasks.map((task) => mergeTaskProjection(knownTasks.get(task.id), task)),
+      };
     });
     /** 无项目工作的技术归属可能不进入公开目录，保留已经明确加载的身份。 */
     const nextProject = projectDetail && isManagedWorkspaceId(projectDetail.id) ? (incoming.projects.find((item) => item.id === projectDetail.id) ?? projectDetail) : syncRecordFromSnapshot(projectDetail, incoming.projects);
@@ -525,7 +570,14 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       },
     },
   );
-  const { snapshot: settingsQuery, update: setAppShellSettings, load: reloadAppShellSettings } = useSettingsFeatureController({ client: props.nativeConversationClient?.settings ?? null, initialValue: initialAppShellSettings });
+  const {
+    snapshot: settingsQuery,
+    update: setAppShellSettings,
+    load: reloadAppShellSettings,
+  } = useSettingsFeatureController({
+    client: props.nativeConversationClient?.settings ?? null,
+    initialValue: initialAppShellSettings,
+  });
   const appShellSettings = settingsQuery.value;
   const appShellSettingsRef = useRef(appShellSettings);
   const codeWorkspacePreferenceTimerRef = useRef<number | null>(null);
@@ -978,7 +1030,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   /** 所有项目共享一份已保存任务表格布局。 */
   const persistedTaskTableColumns = useMemo(() => resolveTaskTableColumns(appShellSettings), [appShellSettings.taskTableColumns]);
   /** 全局布局草稿不再在切换项目时被重置。 */
-  const [taskTableLayoutDraft, setTaskTableLayoutDraft] = useState<{ preferences: TaskTableColumnPreferences }>(() => ({ preferences: persistedTaskTableColumns }));
+  const [taskTableLayoutDraft, setTaskTableLayoutDraft] = useState<{
+    preferences: TaskTableColumnPreferences;
+  }>(() => ({ preferences: persistedTaskTableColumns }));
   /** 保存回执只确认当时提交的草稿，后续编辑仍保留为未保存内容。 */
   const taskTableLayoutDraftRef = useRef(taskTableLayoutDraft);
   taskTableLayoutDraftRef.current = taskTableLayoutDraft;
@@ -1058,16 +1112,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
-  const projectTaskModelPushManagementStatus = useCallback(
-    (task: TaskRecord): TaskRecord => {
-      const pending = taskModelPushPendingByTask[task.id];
-      if (!pending || pending.status === 'failed') return task;
-      const statusConfig = resolveTaskManagementStatusConfig(appShellSettings);
-      return resolveTaskManagementStatus(task) === statusConfig.roles.defaultStatusId ? { ...task, managementStatus: statusConfig.roles.pushedStatusId } : task;
-    },
-    [appShellSettings, taskModelPushPendingByTask],
-  );
-  const activeTaskManagementStatusConfig = resolveTaskManagementStatusConfig(appShellSettings);
+  // 执行进度由真实会话投影，推送不再乐观变更事项生命周期。
+  const projectTaskModelPushManagementStatus = useCallback((task: TaskRecord): TaskRecord => task, []);
+  const activeTaskManagementStatusConfig = useMemo(() => taskLifecycleConfig(appShellSettings.appLanguage), [appShellSettings.appLanguage]);
   const currentProjectTasks = useMemo(
     () =>
       (activeProjectId ? snapshot.tasks.filter((task) => task.projectId === activeProjectId) : snapshot.tasks)
@@ -1097,7 +1144,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
           (taskStatusFilter && taskStatusFilter !== 'unfinished') ||
           taskPageViewMode === 'board' ||
           Boolean(activeTaskTableColumns.sort?.direction) ||
-          filterVisibleTasks(currentProjectTasks, '', taskStatusFilter, '', { completed: activeTaskManagementStatusConfig.roles.completedStatusId, cancelled: activeTaskManagementStatusConfig.roles.cancelledStatusId }).length < 50)
+          filterVisibleTasks(currentProjectTasks, '', taskStatusFilter, '', {
+            completed: activeTaskManagementStatusConfig.roles.completedStatusId,
+            cancelled: activeTaskManagementStatusConfig.roles.cancelledStatusId,
+          }).length < 50)
       )
         void loadTaskPage(projectId, false, query, deadlineFilter);
     }
@@ -1129,36 +1179,62 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     let active = true;
     /** 请求期间到达的实时状态优先，迟到摘要只更新没有变化的项目。 */
     const attentionAtRequest = snapshotRef.current;
-    setHomeSectionStates((current) => ({ ...current, attention: { state: 'loading' }, runtime: { state: 'loading' } }));
+    setHomeSectionStates((current) => ({
+      ...current,
+      attention: { state: 'loading' },
+      runtime: { state: 'loading' },
+    }));
     void client
       .loadHomeAttention()
       .then((attention) => {
         if (!active) return;
         setWorkspaceSnapshot((current) => {
-          const conversationAttentionByProject = { ...attention.conversationAttentionByProject };
-          const conversationUnreadCountByProject = { ...attention.conversationUnreadCountByProject };
+          const conversationAttentionByProject = {
+            ...attention.conversationAttentionByProject,
+          };
+          const conversationUnreadCountByProject = {
+            ...attention.conversationUnreadCountByProject,
+          };
           for (const [projectId, value] of Object.entries(current.conversationAttentionByProject)) {
             if (value !== attentionAtRequest.conversationAttentionByProject[projectId]) conversationAttentionByProject[projectId] = value;
           }
           for (const [projectId, value] of Object.entries(current.conversationUnreadCountByProject)) {
             if (value !== attentionAtRequest.conversationUnreadCountByProject[projectId]) conversationUnreadCountByProject[projectId] = value;
           }
-          return { ...current, conversationAttentionByProject, conversationUnreadCountByProject };
+          return {
+            ...current,
+            conversationAttentionByProject,
+            conversationUnreadCountByProject,
+          };
         });
-        setHomeSectionStates((current) => ({ ...current, attention: { state: 'ready' } }));
+        setHomeSectionStates((current) => ({
+          ...current,
+          attention: { state: 'ready' },
+        }));
       })
       .catch((error: unknown) => {
-        if (active) setHomeSectionStates((current) => ({ ...current, attention: { state: 'error', error } }));
+        if (active)
+          setHomeSectionStates((current) => ({
+            ...current,
+            attention: { state: 'error', error },
+          }));
       });
     void client
       .loadHomeRuntime()
       .then((runtime) => {
         if (!active) return;
         setWorkspaceSnapshot((current) => ({ ...current, runtime }));
-        setHomeSectionStates((current) => ({ ...current, runtime: { state: 'ready' } }));
+        setHomeSectionStates((current) => ({
+          ...current,
+          runtime: { state: 'ready' },
+        }));
       })
       .catch((error: unknown) => {
-        if (active) setHomeSectionStates((current) => ({ ...current, runtime: { state: 'error', error } }));
+        if (active)
+          setHomeSectionStates((current) => ({
+            ...current,
+            runtime: { state: 'error', error },
+          }));
       });
     return () => {
       active = false;
@@ -1174,19 +1250,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     });
     return () => cancelAnimationFrame(frame);
   }, [activeProjectId, taskQuery.pages]);
-  const terminalTaskIds = useMemo(
-    () =>
-      new Set(
-        snapshot.tasks
-          .filter((task) => {
-            const config = resolveTaskManagementStatusConfig(appShellSettings);
-            const status = resolveTaskManagementStatus(task);
-            return status === config.roles.completedStatusId || status === config.roles.cancelledStatusId;
-          })
-          .map((task) => task.id),
-      ),
-    [appShellSettings, snapshot.tasks],
-  );
+  const terminalTaskIds = useMemo(() => new Set(snapshot.tasks.filter(taskLifecycleIsClosed).map((task) => task.id)), [snapshot.tasks]);
   /** 任务状态不能隐藏仍未归档的会话；正在结束任务的本次操作仍保持界面锁定。 */
   const conversationTreeHiddenTaskIds = useMemo(
     () => new Set([...terminalTaskIds].filter((taskId) => !nativeConversationChoicesByTask[taskId]?.choices.some((choice) => !choice.archived)).concat(Object.keys(optimisticTerminalTaskStatuses))),
@@ -1252,7 +1316,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const visibleConversationIdentity = selectedNativeConversation ? JSON.stringify([selectedNativeConversation.projectId, selectedNativeConversation.id]) : null;
   // 切换工作面即丢弃旧阅读事实，返回同一会话也必须等待正文重新报告。
   if (latestConversationContentVisibility.ownerIdentity !== visibleConversationIdentity) {
-    setLatestConversationContentVisibility({ ownerIdentity: visibleConversationIdentity, turnsByIdentity: {} });
+    setLatestConversationContentVisibility({
+      ownerIdentity: visibleConversationIdentity,
+      turnsByIdentity: {},
+    });
   }
   /** 拒绝已经卸载会话的迟到可见回调。 */
   const currentVisibleConversationIdentity = useRef(visibleConversationIdentity);
@@ -1286,7 +1353,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         const next = { ...turns };
         if (visible) next[identity] = turnId;
         else delete next[identity];
-        return { ownerIdentity: visibleConversationIdentity, turnsByIdentity: next };
+        return {
+          ownerIdentity: visibleConversationIdentity,
+          turnsByIdentity: next,
+        };
       });
     },
     [visibleConversationIdentity],
@@ -1344,7 +1414,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       }
     }
     return orderedProjects.map((project) => {
-      const statusConfig = resolveTaskManagementStatusConfig(appShellSettings);
+      const statusConfig = activeTaskManagementStatusConfig;
       const projectConversations = new Map<string, NativeConversationChoice>();
       for (const conversation of nativeConversationChoicesByProject[project.id]?.choices ?? []) projectConversations.set(conversation.id, conversation);
       for (const conversation of crossProjectConversationsByProject.get(project.id)?.values() ?? []) projectConversations.set(conversation.id, conversation);
@@ -1367,14 +1437,14 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
             taskType: task.taskType,
             parentTaskId: task.parentTaskId ?? null,
             updatedAt: task.updatedAt,
-            canComplete: !terminalTaskIds.has(task.id),
+            canComplete: taskLifecycleState(task) === 'open',
             conversations: conversationTreeHiddenTaskIds.has(task.id)
               ? []
               : [...(projectedTaskConversationChoices[task.id] ?? [])].filter((conversation) => !conversation.archived && conversation.projectId === task.projectId).sort(compareConversationWorkStartedDesc),
           })),
       };
     });
-  }, [appShellSettings, conversationTreeHiddenTaskIds, nativeConversationChoicesByProject, orderedProjects, projectTaskModelPushManagementStatus, projectedTaskConversationChoices, snapshot.tasks, terminalTaskIds]);
+  }, [activeTaskManagementStatusConfig, appShellSettings, conversationTreeHiddenTaskIds, nativeConversationChoicesByProject, orderedProjects, projectTaskModelPushManagementStatus, projectedTaskConversationChoices, snapshot.tasks]);
   /** 会话投影只更新状态，项目顺序由独立的小时统计决定。 */
   const reconcileNativeConversationProjectionStates = useCallback((choices: readonly NativeConversationChoice[]): void => {
     if (choices.length === 0) return;
@@ -1399,7 +1469,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         const id = pending.shift()!;
         const entry = cache.get(id);
         if (!entry || !needsSessionHotStateMeasurement(entry)) continue;
-        rememberSessionHotState(cache, id, entry.state, { cachedAt: entry.cachedAt });
+        rememberSessionHotState(cache, id, entry.state, {
+          cachedAt: entry.cachedAt,
+        });
         if (pending.length) handle = window.requestIdleCallback(measureNext, { timeout: 1_000 });
         break;
       }
@@ -1472,6 +1544,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         dirtySessionViewCacheRef.current.add(conversationId);
         scheduleNativeConversationViewCachePersistence();
       }
+      // 断线/缓存内容只用于会话自身回显，不能覆盖已取得的权威列表终态。
+      if (state.transportState !== 'ready' || state.snapshot?.id !== conversationId || state.snapshot.projectId !== state.projectId) return;
       const runtimeState = conversationTreeRuntimeStateFromSession(state);
       setNativeConversationRuntimeStates((current) => (current[conversationId] === runtimeState ? current : { ...current, [conversationId]: runtimeState }));
       const taskRunStatus = taskRunStatusFromConversationTreeState(runtimeState);
@@ -1487,143 +1561,122 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     [observeConversationPreload, scheduleNativeConversationViewCachePersistence],
   );
 
-  useEffect(() => {
-    /** 各项目独立接收列表结果，沿用请求序号保护，切换项目不会丢掉其他项目的任务入口。 */
-    const client = props.nativeConversationClient;
-    if (!client) return;
-    /** 范围变化后忽略旧响应，避免删除项目或任务后又写回过期列表。 */
-    let cancelled = false;
-    for (const projectId of JSON.parse(conversationChoiceScopeSignature) as string[]) {
-      const taskIds = snapshotRef.current.tasks.filter((task) => task.projectId === projectId).map((task) => task.id);
-      const projectRequestVersion = nativeProjectConversationChoiceLoadCoordinator.begin(projectId);
-      /** 已知与响应中新发现的任务共用请求发出时的顺序。 */
-      const taskSnapshotVersion = nativeConversationChoiceLoadCoordinator.beginSnapshot(taskIds);
-      const taskLoads = taskIds.map((taskId) => ({ taskId, requestVersion: taskSnapshotVersion }));
-      setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]) }));
-      setNativeConversationChoiceTaskStates((current) => ({
-        ...current,
-        ...Object.fromEntries(taskLoads.map(({ taskId }) => [taskId, beginNativeConversationChoiceTaskLoad(current[taskId])])),
-      }));
-
-      void client.loadProjectConversationChoiceGroups(projectId).then(
-        (snapshot) => {
-          if (cancelled) return;
-          const mergedProjectChoices = nativeProjectConversationChoiceLoadCoordinator.isCurrent(projectId, projectRequestVersion)
-            ? nativeProjectConversationChoiceLoadCoordinator.commit(projectId, projectRequestVersion, snapshot.projectChoices)
-            : null;
-          mergeTaskSummaries(snapshot.tasks);
-          for (const taskId of Object.keys(snapshot.taskChoicesByTaskId)) {
-            if (!taskLoads.some((entry) => entry.taskId === taskId))
-              taskLoads.push({
-                taskId,
-                requestVersion: taskSnapshotVersion,
-              });
-          }
-          const mergedTaskChoices = taskLoads.flatMap(({ taskId, requestVersion }) => {
-            const loaded = snapshot.taskChoicesByTaskId[taskId] ?? {
-              taskId,
-              projectId,
-              hasHistory: false,
-              requiresChoice: false,
-              choices: [],
-              items: [],
-            };
-            const merged = nativeConversationChoiceLoadCoordinator.commitSnapshot(taskId, requestVersion, loaded);
-            return merged ? ([[taskId, merged]] as const) : [];
-          });
-          if (mergedProjectChoices) setNativeConversationChoicesByProject((current) => ({ ...current, [projectId]: mergedProjectChoices }));
-          if (mergedTaskChoices.length > 0) setNativeConversationChoicesByTask((current) => ({ ...current, ...Object.fromEntries(mergedTaskChoices) }));
-          reconcileNativeConversationProjectionStates([...(mergedProjectChoices?.choices ?? []), ...mergedTaskChoices.flatMap(([, choices]) => choices.choices)]);
-          if (mergedProjectChoices) setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]) }));
-          if (mergedTaskChoices.length > 0) {
-            setNativeConversationChoiceTaskStates((current) => ({
-              ...current,
-              ...Object.fromEntries(mergedTaskChoices.map(([taskId]) => [taskId, completeNativeConversationChoiceTaskLoad(current[taskId])])),
-            }));
-          }
-        },
-        (error) => {
-          if (cancelled) return;
-          /** 同次后台请求失败时，项目和任务草稿共享离线判断。 */
-          const offline = isLocalNetworkOffline(error);
-          const message = errorToLocalUiMessage(error, errorLanguageRef.current);
-          if (nativeProjectConversationChoiceLoadCoordinator.isCurrent(projectId, projectRequestVersion)) {
-            setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: failNativeConversationChoiceTaskLoad(current[projectId], message, offline) }));
-          }
-          setNativeConversationChoiceTaskStates((current) => ({
-            ...current,
-            ...Object.fromEntries(
-              taskLoads
-                .filter(({ taskId, requestVersion }) => nativeConversationChoiceLoadCoordinator.isCurrent(taskId, requestVersion))
-                .map(({ taskId }) => [taskId, failNativeConversationChoiceTaskLoad(current[taskId], message, offline)]),
-            ),
-          }));
-        },
-      );
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [conversationChoiceScopeSignature, mergeTaskSummaries, nativeConversationChoiceLoadCoordinator, nativeProjectConversationChoiceLoadCoordinator, props.nativeConversationClient, reconcileNativeConversationProjectionStates]);
-
   const reconcileNativeConversationProjectSnapshot = useCallback(
-    async (projectId: string): Promise<void> => {
+    async (projectId: string, showLoading = false): Promise<boolean> => {
       const client = props.nativeConversationClient;
-      if (!client) return;
+      if (!client) return false;
       const projectRequestVersion = nativeProjectConversationChoiceLoadCoordinator.begin(projectId);
-      /** 校准请求返回前到达的实时结果必须保留，不能在返回后重新分配顺序。 */
-      const taskSnapshotVersion = nativeConversationChoiceLoadCoordinator.beginSnapshot(snapshotRef.current.tasks.filter((task) => task.projectId === projectId).map((task) => task.id));
-      const loaded = await client.loadProjectConversationChoiceGroups(projectId);
-      const loadedTaskChoices = Object.entries(loaded.taskChoicesByTaskId);
-      /** 本次目录确认的全部会话归属：任务会话归其任务，其余归项目未分组。 */
-      const choiceTaskTargets = new Map<string, string | null>();
-      for (const [taskId, choices] of loadedTaskChoices) {
-        for (const choice of choices.choices) {
-          choiceTaskTargets.set(choice.id, taskId);
-          /** 清掉其他任务遗留的创建回执，防止旧任务快照重新补回已移走的会话。 */
-          nativeConversationChoiceLoadCoordinator.discardAccepted(choice.id, taskId);
+      const taskIds = taskIdsInConversationProject(
+        nativeConversationChoicesByTaskRef.current,
+        projectId,
+        snapshotRef.current.tasks.filter((task) => task.projectId === projectId).map((task) => task.id),
+      );
+      const taskSnapshotVersion = nativeConversationChoiceLoadCoordinator.beginSnapshot(taskIds);
+      if (showLoading) {
+        setNativeConversationChoiceProjectStates((current) => ({
+          ...current,
+          [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]),
+        }));
+        setNativeConversationChoiceTaskStates((current) => ({
+          ...current,
+          ...Object.fromEntries(taskIds.map((taskId) => [taskId, beginNativeConversationChoiceTaskLoad(current[taskId])])),
+        }));
+      }
+      try {
+        const loaded = await client.loadProjectConversationChoiceGroups(projectId);
+        if (loaded.projectId !== projectId || loaded.projectChoices.projectId !== projectId || !nativeProjectConversationChoiceLoadCoordinator.isCurrent(projectId, projectRequestVersion)) return false;
+        mergeTaskSummaries(loaded.tasks);
+        const taskIdsToCommit = new Set([...taskIds, ...Object.keys(loaded.taskChoicesByTaskId)]);
+        const taskChoices = [...taskIdsToCommit].flatMap((taskId) => {
+          const existing = nativeConversationChoicesByTaskRef.current[taskId];
+          const incoming = loaded.taskChoicesByTaskId[taskId] ?? {
+            taskId,
+            projectId: existing?.projectId ?? snapshotRef.current.tasks.find((task) => task.id === taskId)?.projectId ?? projectId,
+            hasHistory: false,
+            requiresChoice: false,
+            choices: [],
+            items: [],
+          };
+          if (incoming.taskId !== taskId || incoming.choices.some((choice) => choice.projectId !== projectId || choice.workItemId !== taskId)) return [];
+          const committed = nativeConversationChoiceLoadCoordinator.commitSnapshot(taskId, taskSnapshotVersion, incoming);
+          return committed ? [{ taskId, incoming, committed }] : [];
+        });
+        // 仅已通过当前请求序号的真实成员可以确认归属；不使用旧创建回执或其他项目缓存做判定。
+        const targets = new Map<string, string | null>();
+        for (const { taskId, incoming } of taskChoices) for (const choice of incoming.choices) targets.set(choice.id, taskId);
+        for (const choice of loaded.projectChoices.choices) if (choice.projectId === projectId && choice.workItemId === null && !targets.has(choice.id)) targets.set(choice.id, null);
+        const assignedIds = new Set([...targets].filter(([, taskId]) => taskId !== null).map(([id]) => id));
+        const projectChoices = nativeProjectConversationChoiceLoadCoordinator.commit(projectId, projectRequestVersion, loaded.projectChoices, { excludeConversationIds: assignedIds });
+        if (!projectChoices) return false;
+        for (const id of targets.keys()) {
+          nativeConversationChoiceLoadCoordinator.discardAccepted(id);
+          nativeProjectConversationChoiceLoadCoordinator.discardAccepted(id);
         }
-      }
-      for (const choice of loaded.projectChoices.choices) {
-        if (!choiceTaskTargets.has(choice.id)) choiceTaskTargets.set(choice.id, null);
-        nativeConversationChoiceLoadCoordinator.discardAccepted(choice.id, null);
-      }
-      const assignedIds = new Set([...choiceTaskTargets].filter(([, taskId]) => taskId !== null).map(([conversationId]) => conversationId));
-      const projectChoices = nativeProjectConversationChoiceLoadCoordinator.commit(projectId, projectRequestVersion, loaded.projectChoices, { excludeConversationIds: assignedIds });
-      const taskChoices = loadedTaskChoices.flatMap(([taskId, choices]) => {
-        const merged = nativeConversationChoiceLoadCoordinator.commitSnapshot(taskId, taskSnapshotVersion, choices);
-        return merged ? ([[taskId, merged]] as const) : [];
-      });
-
-      if (projectChoices) {
         setNativeConversationChoicesByProject((current) => {
           const next = { ...current, [projectId]: projectChoices };
           nativeConversationChoicesByProjectRef.current = next;
           return next;
         });
-        setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]) }));
-      }
-      if (taskChoices.length > 0 || choiceTaskTargets.size > 0) {
-        setNativeConversationChoicesByTask((current) => {
-          const next = { ...current, ...Object.fromEntries(taskChoices) };
-          /** 目录确认已归属其他任务或项目的会话，不再留在原任务快照里重复展示。 */
-          for (const [taskId, snapshot] of Object.entries(next)) {
-            const choices = snapshot.choices.filter((choice) => !choiceTaskTargets.has(choice.id) || choiceTaskTargets.get(choice.id) === taskId);
-            if (choices.length === snapshot.choices.length) continue;
-            next[taskId] = { ...snapshot, hasHistory: choices.length > 0, requiresChoice: choices.length > 0, choices, items: choices };
-          }
-          nativeConversationChoicesByTaskRef.current = next;
-          return next;
-        });
-        setNativeConversationChoiceTaskStates((current) => ({
+        setNativeConversationChoiceProjectStates((current) => ({
           ...current,
-          ...Object.fromEntries(taskChoices.map(([taskId]) => [taskId, completeNativeConversationChoiceTaskLoad(current[taskId])])),
+          [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]),
         }));
+        if (taskChoices.length || targets.size) {
+          setNativeConversationChoicesByTask((current) => {
+            const next = { ...current };
+            for (const { taskId, committed } of taskChoices) next[taskId] = mergeTaskConversationProjectScope(current[taskId], committed, projectId);
+            for (const [taskId, entry] of Object.entries(next)) {
+              const choices = entry.choices.filter((choice) => choice.projectId !== projectId || !targets.has(choice.id) || targets.get(choice.id) === taskId);
+              if (choices.length !== entry.choices.length)
+                next[taskId] = {
+                  ...entry,
+                  choices,
+                  items: choices,
+                  hasHistory: choices.length > 0,
+                  requiresChoice: choices.length > 0,
+                };
+            }
+            nativeConversationChoicesByTaskRef.current = next;
+            return next;
+          });
+          setNativeConversationChoiceTaskStates((current) => ({
+            ...current,
+            ...Object.fromEntries(taskChoices.map(({ taskId }) => [taskId, completeNativeConversationChoiceTaskLoad(current[taskId])])),
+          }));
+        }
+        // 列表缓存的保留成员不是本次权威运行态，不能覆盖更新的实时终态。
+        reconcileNativeConversationProjectionStates([
+          ...loaded.projectChoices.choices.filter((choice) => choice.projectId === projectId && choice.workItemId === null && !assignedIds.has(choice.id)),
+          ...taskChoices.flatMap(({ incoming }) => incoming.choices),
+        ]);
+        return taskChoices.length === taskIdsToCommit.size;
+      } catch (error) {
+        if (nativeProjectConversationChoiceLoadCoordinator.isCurrent(projectId, projectRequestVersion)) {
+          const offline = isLocalNetworkOffline(error);
+          const message = errorToLocalUiMessage(error, errorLanguageRef.current);
+          if (showLoading) {
+            setNativeConversationChoiceProjectStates((current) => ({
+              ...current,
+              [projectId]: failNativeConversationChoiceTaskLoad(current[projectId], message, offline),
+            }));
+            setNativeConversationChoiceTaskStates((current) => ({
+              ...current,
+              ...Object.fromEntries(
+                taskIds.filter((taskId) => nativeConversationChoiceLoadCoordinator.isCurrent(taskId, taskSnapshotVersion)).map((taskId) => [taskId, failNativeConversationChoiceTaskLoad(current[taskId], message, offline)]),
+              ),
+            }));
+          }
+        }
+        throw error;
       }
-      reconcileNativeConversationProjectionStates([...(projectChoices?.choices ?? []), ...taskChoices.flatMap(([, choices]) => choices.choices)]);
     },
-    [nativeConversationChoiceLoadCoordinator, nativeProjectConversationChoiceLoadCoordinator, props.nativeConversationClient, reconcileNativeConversationProjectionStates],
+    [mergeTaskSummaries, nativeConversationChoiceLoadCoordinator, nativeProjectConversationChoiceLoadCoordinator, props.nativeConversationClient, reconcileNativeConversationProjectionStates],
   );
+
+  useEffect(() => {
+    /** 项目切换只读取该物理目录；响应由请求序号保护，不再替换其他项目的同一工作项。 */
+    for (const projectId of JSON.parse(conversationChoiceScopeSignature) as string[]) void reconcileNativeConversationProjectSnapshot(projectId, true).catch(() => undefined);
+  }, [conversationChoiceScopeSignature, reconcileNativeConversationProjectSnapshot]);
 
   const nativeSessionTaskRecordSource = selectedNativeConversation?.workItemId
     ? snapshot.tasks.find((task) => task.id === selectedNativeConversation.workItemId)
@@ -1631,17 +1684,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       ? taskDetail
       : undefined;
   const nativeSessionTaskRecord = nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined;
-  const optimisticNativeSessionTaskStatus = nativeSessionTaskRecord ? optimisticTerminalTaskStatuses[nativeSessionTaskRecord.id] : undefined;
-  const effectiveNativeSessionTaskRecord = nativeSessionTaskRecord && optimisticNativeSessionTaskStatus ? { ...nativeSessionTaskRecord, managementStatus: optimisticNativeSessionTaskStatus } : nativeSessionTaskRecord;
-  const nativeSessionTaskStatusConfig = effectiveNativeSessionTaskRecord ? resolveTaskManagementStatusConfig(appShellSettings) : null;
-  /** 已归档会话、新建会话和任务结束中的操作沿用重新打开入口；未归档原会话可以继续。 */
-  const nativeSessionTaskReadOnly = Boolean(
-    (selectedNativeConversation?.archived !== false || optimisticNativeSessionTaskStatus) &&
-    effectiveNativeSessionTaskRecord &&
-    nativeSessionTaskStatusConfig &&
-    (resolveTaskManagementStatus(effectiveNativeSessionTaskRecord) === nativeSessionTaskStatusConfig.roles.completedStatusId ||
-      resolveTaskManagementStatus(effectiveNativeSessionTaskRecord) === nativeSessionTaskStatusConfig.roles.cancelledStatusId),
-  );
+  const effectiveNativeSessionTaskRecord = nativeSessionTaskRecord;
+  // 关闭/待核对的事项不再接受新执行，现有历史和实际运行状态仍显示。
+  const nativeSessionTaskReadOnly = Boolean(effectiveNativeSessionTaskRecord && taskLifecycleState(effectiveNativeSessionTaskRecord) !== 'open');
   const nativeSessionTask: SessionWorkspaceTask | null = effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
   const newConversationWorkItemRecord = newConversationWorkItemId ? snapshot.tasks.find((task) => task.id === newConversationWorkItemId) : undefined;
   /** 新建项目会话预选的工作项（可来自其他项目），供需求选择器展示。 */
@@ -1668,14 +1713,25 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         workItemTitle: nativeSessionTask.title,
       }
     : nativeSessionProject
-      ? { kind: 'project', projectId: nativeSessionProject.id, projectName: nativeSessionProject.name }
+      ? {
+          kind: 'project',
+          projectId: nativeSessionProject.id,
+          projectName: nativeSessionProject.name,
+        }
       : undefined;
   const nativeSessionChoices = nativeSessionTask ? (projectedTaskConversationChoices[nativeSessionTask.id] ?? []) : nativeSessionProject ? (nativeConversationChoicesByProject[nativeSessionProject.id]?.choices ?? []) : [];
   const nativeSessionChoiceTaskState = nativeSessionTask ? nativeConversationChoiceTaskStates[nativeSessionTask.id] : nativeSessionProject ? nativeConversationChoiceProjectStates[nativeSessionProject.id] : undefined;
   const nativeLegacyMessages = useMemo(() => {
     const entries: Array<[string, Array<{ id: string; role: string; content: string }>]> = [];
     for (const [sourceConversationId, conversation] of Object.entries(nativeLegacyConversationDetails)) {
-      entries.push([sourceConversationId, conversation.messages.map((message) => ({ id: message.id, role: message.role, content: message.content }))]);
+      entries.push([
+        sourceConversationId,
+        conversation.messages.map((message) => ({
+          id: message.id,
+          role: message.role,
+          content: message.content,
+        })),
+      ]);
     }
     return Object.fromEntries(entries);
   }, [nativeLegacyConversationDetails]);
@@ -1801,6 +1857,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     nativeConversationRuntimeStates,
     nativeConversationStartEnvelopeManager,
     nativeConversationStatusSyncState,
+    nativeConversationBackgroundStale,
     nativeConversationTaskRunStatuses,
     nativeLegacyMessageError,
     nativeLegacyMessageLoadState,
@@ -1953,6 +2010,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setNativeConversationChoicesByTask,
     setNativeConversationRuntimeStates,
     setNativeConversationStatusSyncState,
+    setNativeConversationBackgroundStale,
     setNativeLegacyConversationDetails,
     setNativeLegacyMessageError,
     setNativeLegacyMessageLoadState,

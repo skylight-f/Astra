@@ -327,6 +327,9 @@ function savePersonalSchedule(next: ScheduleData, expected?: ScheduleData): bool
   publishScheduleStore();
   return true;
 }
+function savePersonalScheduleResult(next: ScheduleData, expected?: ScheduleData): { ok: true } | { ok: false; issue: ScheduleIssue } {
+  return savePersonalSchedule(next, expected) ? { ok: true } : { ok: false, issue: ensureScheduleStore().issue };
+}
 function undoPersonalSchedule(expected?: ScheduleData): boolean {
   const store = ensureScheduleStore();
   if (!checkScheduleBase(store, expected) || store.history.length <= 1) return false;
@@ -354,7 +357,16 @@ export function usePersonalSchedule() {
     () => ensureScheduleStore().snapshot,
     () => ensureScheduleStore().snapshot,
   );
-  return { data: snapshot.data, save: savePersonalSchedule, failed: snapshot.failed, issue: snapshot.issue, canUndo: snapshot.canUndo, undo: undoPersonalSchedule, retry: () => refreshPersonalSchedule() };
+  return {
+    data: snapshot.data,
+    save: savePersonalSchedule,
+    saveResult: savePersonalScheduleResult,
+    failed: snapshot.failed,
+    issue: snapshot.issue,
+    canUndo: snapshot.canUndo,
+    undo: undoPersonalSchedule,
+    retry: () => refreshPersonalSchedule(),
+  };
 }
 export type ScheduleState = ReturnType<typeof usePersonalSchedule>;
 
@@ -430,7 +442,7 @@ export function scheduleItemForTask(task: PlanItem['task'], identity: Identity, 
     codeProject: task.projectId,
     start: day(task.schedule?.startDate),
     end: day(task.schedule?.endDate),
-    complete: task.status === 'completed',
+    complete: task.lifecycle?.state === 'completed' || task.lifecycle?.state === 'cancelled',
   };
 }
 /** 会话只提供默认拆分，打开页面不写入本地数据，手动选择后以用户决定为准。 */
@@ -529,6 +541,8 @@ export function buildScheduleItems(
   zh: boolean,
   confirmedKinds: Readonly<Record<ZentaoLinkKind, boolean>>,
 ) {
+  // 保留旧计划签名；原任务完成由真实生命周期确认，来源计划仍独立。
+  void completed;
   const result = new Map<string, ScheduleItem>();
   const day = (date?: string) => (date ? (taskScheduleDay(date) ?? undefined) : undefined);
   const unknown = zh ? '未关联禅道项目' : 'No linked ZenTao project';
@@ -558,7 +572,7 @@ export function buildScheduleItems(
       sourceSchedule: i.schedule,
       start: day(i.schedule?.startDate),
       end: day(i.schedule?.endDate),
-      complete: (previous?.complete ?? true) && task.managementStatus === completed,
+      complete: (previous?.complete ?? true) && (task.lifecycle?.state === 'completed' || task.lifecycle?.state === 'cancelled'),
     });
   }
   const stories = new Map(remote.filter((i) => i.kind === 'story').map((i) => [i.objectId, i]));

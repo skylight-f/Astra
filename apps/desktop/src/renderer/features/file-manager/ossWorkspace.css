@@ -1,0 +1,89 @@
+.oss-action-form,
+.oss-batch-dialog {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.oss-action-form label,
+.oss-batch-dialog label {
+  display: grid;
+  gap: 4px;
+  font-size: var(--astra-text-ui);
+}
+.oss-batch-summary,
+.oss-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.oss-batch-summary {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.oss-batch-items {
+  max-height: 260px;
+  overflow: auto;
+  display: grid;
+  min-height: 0;
+  border-top: 1px solid var(--astra-product-line-soft);
+}
+.oss-batch-items > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.oss-batch-items small {
+  color: var(--astra-product-muted);
+}
+.oss-properties {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr);
+  margin: 0;
+  gap: 6px 10px;
+}
+.oss-properties dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.oss-property-pair {
+  display: contents;
+}
+.oss-action-form h3 {
+  font-size: var(--astra-text-ui);
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--astra-product-line-soft);
+}
+.oss-secret textarea {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+}
+.oss-management-dialog {
+  --astra-dialog-inline-size: min(680px, calc(100vw - 32px));
+}
+.oss-selection-toolbar {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.oss-text-dialog {
+  --astra-dialog-inline-size: min(940px, calc(100vw - 32px));
+}
+.oss-text-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+.oss-text-columns textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  font-family: monospace;
+  white-space: pre;
+  overflow: auto;
+}

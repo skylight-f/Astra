@@ -707,7 +707,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
         merge: true,
         push: false,
         resolveConflicts: selectedSettings?.resolveConflicts ?? true,
-        finalTaskStatus: selectedSettings?.finalTaskStatus ?? null,
+        finalTaskStatus: null,
         archiveConversation: false,
         ...(permissionMode ? { permissionMode, skillId: skillId ?? null } : {}),
       },

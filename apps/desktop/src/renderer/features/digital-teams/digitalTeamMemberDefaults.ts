@@ -55,10 +55,11 @@ const standardMemberDefaults = new Map<string, DigitalTeamMemberDefaults>([
 ]);
 
 /** 新增分工按明确标准岗位预填要求，自定义岗位继续只读，不推断连接顺序。 */
-export function digitalTeamMemberDefaults(role: string | undefined, completedStatusId?: string): DigitalTeamMemberDefaults {
+export function digitalTeamMemberDefaults(role: string | undefined, _completedStatusId?: string): DigitalTeamMemberDefaults {
   /** 测试的完成映射来自实际全局完成角色，其他岗位不自动设置任务状态。 */
   const defaults = standardMemberDefaults.get(role?.trim() ?? '') ?? genericMemberDefaults;
-  return structuredClone({ ...defaults, ...(role?.trim() === '测试' && completedStatusId ? { completionStatusId: completedStatusId } : {}) });
+  void _completedStatusId;
+  return structuredClone(defaults);
 }
 
 /** 仅为显式草稿动作补唯一标准开发负责人，保留已配置负责人和修复轮数，不授予任务权限。 */
@@ -94,7 +95,6 @@ export function buildDigitalTeamDevelopmentDraft(definition: DigitalTeamWorkflow
             ...node.data,
             purpose: defaults.purpose,
             executionMode: defaults.executionMode,
-            ...(node.data.completionStatusId === undefined && defaults.completionStatusId ? { completionStatusId: defaults.completionStatusId } : {}),
             instructions: !node.data.instructions.trim() || node.data.instructions === genericMemberDefaults.instructions ? defaults.instructions : node.data.instructions,
             acceptanceCriteria: defaults.acceptanceCriteria,
             expectedDeliverables: defaults.expectedDeliverables,

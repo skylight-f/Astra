@@ -46,16 +46,18 @@ export function ProjectBottomPanel(props: {
   onClose: () => void;
 }) {
   const dock = useRef<HTMLDivElement>(null);
+  const resizeStart = useRef<{ pointer: number; y: number; share: number; height: number } | null>(null);
   const { active, zh } = props;
   const open = !!active;
   const [heightShare, setHeightShare] = useState(() => readPanelState(props.projectId).heightShare);
   useEffect(() => {
     savePanelState(props.projectId, { heightShare });
   }, [props.projectId, heightShare]);
-  /** 根据工作区高度调整分屏比例，保留上方页面的操作空间。 */
-  function resize(clientY: number): void {
-    const rect = dock.current?.getBoundingClientRect();
-    if (rect?.height) setHeightShare(Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, ((rect.bottom - clientY) / rect.height) * 100)));
+  /** 从起点按差值拖动，按下透明热区任意位置都不会让分界跳动。 */
+  function resize(pointer: number, clientY: number): void {
+    const start = resizeStart.current;
+    if (start?.pointer !== pointer) return;
+    setHeightShare(Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, start.share - ((clientY - start.y) / start.height) * 100)));
   }
 
   // 仅由打开面板的工具决定初始尺寸，切换标签沿用当前尺寸。
@@ -81,40 +83,46 @@ export function ProjectBottomPanel(props: {
   const resizeLabel = zh ? '调整底部面板高度' : 'Resize panel';
   return (
     <div className="project-panel-dock" ref={dock}>
+      <div
+        hidden={!open || maximized}
+        className="project-panel-resizer astra-pane-divider"
+        role="separator"
+        aria-label={resizeLabel}
+        aria-orientation="horizontal"
+        aria-valuemin={minimumPanelHeightShare}
+        aria-valuemax={maximumPanelHeightShare}
+        aria-valuenow={Math.round(heightShare)}
+        tabIndex={0}
+        onDoubleClick={() => setHeightShare(defaultPanelHeightShare)}
+        onPointerDown={(event) => {
+          const bounds = dock.current?.getBoundingClientRect();
+          if (event.button !== 0 || !bounds?.height) return;
+          event.preventDefault();
+          event.currentTarget.focus();
+          resizeStart.current = { pointer: event.pointerId, y: event.clientY, share: heightShare, height: bounds.height };
+          event.currentTarget.setPointerCapture(event.pointerId);
+          event.currentTarget.dataset.dragging = 'true';
+        }}
+        onPointerMove={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.pointerId, event.clientY);
+        }}
+        onLostPointerCapture={(event) => {
+          resizeStart.current = null;
+          delete event.currentTarget.dataset.dragging;
+        }}
+        onPointerUp={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onPointerCancel={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onKeyDown={(event) => {
+          if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          event.preventDefault();
+          setHeightShare((current) => Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, current + (event.key === 'ArrowUp' ? 2 : -2))));
+        }}
+      />
       <section className="project-bottom-panel" data-open={open} data-maximized={maximized} aria-label={zh ? '项目工具' : 'Project tools'} hidden={!open} inert={!open}>
-        <div
-          hidden={maximized}
-          className="project-panel-resizer"
-          role="separator"
-          aria-label={resizeLabel}
-          aria-orientation="horizontal"
-          aria-valuemin={minimumPanelHeightShare}
-          aria-valuemax={maximumPanelHeightShare}
-          aria-valuenow={Math.round(heightShare)}
-          tabIndex={0}
-          onDoubleClick={() => setHeightShare(defaultPanelHeightShare)}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            resize(event.clientY);
-          }}
-          onPointerMove={(event) => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientY);
-          }}
-          onPointerUp={(event) => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-          }}
-          onPointerCancel={(event) => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-          }}
-          onKeyDown={(event) => {
-            if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-            event.preventDefault();
-            setHeightShare((current) => Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, current + (event.key === 'ArrowUp' ? 2 : -2))));
-          }}
-        />
-
         <header className="project-tools-header">
           {props.gitAvailable && (
             <Button unstyled type="button" aria-pressed={active === 'git'} aria-controls="project-tool-panel" onClick={() => props.onSelect('git')}>

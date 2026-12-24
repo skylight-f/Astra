@@ -1,8 +1,8 @@
-import { isTaskNote, normalizeTaskDeadline, normalizeTaskSchedule, taskDeadlineTimes, type TaskDeadline, type TaskSchedule } from '@astra/shared';
+import { isTaskNote, normalizeTaskDeadline, normalizeTaskSchedule, taskDeadlineTimes, type TaskDeadline, type TaskSchedule, type TaskLifecycleSnapshot } from '@astra/shared';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { type CommandDefinition, isTaskAttachmentField, type TaskAttachmentField, validateCommandDefinitionInput } from '@astra/shared';
-import { CommandDefinitionRepository, isTaskManagementStatus, isTaskType, type TaskManagementStatus, type TaskType, type AstraDatabase } from '@astra/storage';
+import { CommandDefinitionRepository, TaskLifecycleRepository, isTaskManagementStatus, isTaskType, type TaskManagementStatus, type TaskType, type AstraDatabase } from '@astra/storage';
 
 export interface LocalDataExportSnapshot {
   app: 'Astra';
@@ -62,6 +62,8 @@ export interface PortableTaskRecord {
   optimizationCurrentState?: string;
   optimizationExpectedOutcome?: string;
   managementStatus?: TaskManagementStatus;
+  /** 可移植清单中的生命周期仅供核对，完整耐久证据仍由数据库备份保存。 */
+  lifecycle?: TaskLifecycleSnapshot;
   status: string;
   tags: string[];
   templateId: string | null;
@@ -134,6 +136,8 @@ export function exportLocalBusinessData(db: AstraDatabase, exportedAt: string): 
     )
     .map(mapPortableTaskRow)
     .filter((task) => projectIds.has(task.projectId));
+  const lifecycles = new TaskLifecycleRepository(db).getMany(tasks.map((task) => task.id));
+  for (const task of tasks) task.lifecycle = lifecycles.get(task.id);
   const taskIds = new Set(tasks.map((task) => task.id));
   const taskEvents = db
     .select<PortableTaskEventDbRow>(
@@ -238,6 +242,8 @@ export function importLocalBusinessData(db: AstraDatabase, snapshot: LocalDataEx
     const deadline = normalizeTaskDeadline(task.deadline);
     /** 无截止时间不生成提醒。 */
     const deadlineTimes = deadline ? taskDeadlineTimes(deadline) : null;
+    const existing = db.get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id=?', [task.id]);
+    if (existing && existing.project_id !== task.projectId) throw Object.assign(new Error('导入任务身份与现有项目不一致。'), { code: 'ASTRA_TASK_LIFECYCLE_CONFLICT', statusCode: 409 });
     const taskType = isTaskType(task.taskType) ? task.taskType : 'requirement';
     db.execute(
       `INSERT OR REPLACE INTO tasks (id, project_id, title, task_type, description, note, defect_current_state, defect_expected_outcome, defect_reproduction_steps,
@@ -272,6 +278,13 @@ export function importLocalBusinessData(db: AstraDatabase, snapshot: LocalDataEx
         task.schedule ? JSON.stringify(normalizeTaskSchedule(task.schedule)) : null,
       ],
     );
+    // 可移植 JSON 不包含可信命令账本；新导入任务须由用户核对，已存在的耐久生命周期不被导入覆盖。
+    db.execute("INSERT OR IGNORE INTO task_lifecycle(task_id,state,revision,changed_at,legacy_status,legacy_review_reason) VALUES(?,'legacy_review',1,?,?,?)", [
+      task.id,
+      task.updatedAt,
+      task.managementStatus ?? 'todo',
+      'unknown_legacy_status',
+    ]);
   }
   for (const event of taskEvents) {
     db.execute(

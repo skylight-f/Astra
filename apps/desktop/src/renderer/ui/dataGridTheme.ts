@@ -25,4 +25,5 @@ export const dataGridTheme = themeQuartz.withParams({
   headerRowBorder: false,
   columnBorder: false,
   headerColumnResizeHandleColor: 'var(--astra-control-accent)',
+  headerColumnResizeHandleWidth: 1,
 });

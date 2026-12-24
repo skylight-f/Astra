@@ -1,3 +1,4 @@
+import type { TaskExecutionProgress, TaskLifecycleSnapshot } from '@astra/shared';
 import type { TaskDeadline, TaskDeadlineFilter, TaskSchedule } from '@astra/shared';
 import type { ConversationHistoryItem } from '../conversations/conversationContracts.js';
 import type { TaskAttachmentReference, TaskManagementStatus, TaskPriority, TaskType } from '@astra/shared';
@@ -57,6 +58,9 @@ export interface TaskRecord {
   optimizationCurrentState?: string;
   optimizationExpectedOutcome?: string;
   managementStatus?: TaskManagementStatus;
+  /** Core 业务生命周期，旧手工状态仅做历史兼容。 */
+  lifecycle?: TaskLifecycleSnapshot;
+  progress?: TaskExecutionProgress;
   status: TaskStatus;
   priority?: string;
   templateId?: string | null;

@@ -19,7 +19,16 @@ import { resolveConversationGitRepository, resolveConversationGitWorkspace, reso
 import { parseJsonObject, resolveInteractiveRuntimeShell } from './localServerPlatformSupport.js';
 import { missingTaskRepositories } from './taskRepositoryMembership.js';
 import type { AutomationExecutionState, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@astra/shared';
-import { DefectWorkflowRepository, EmployeeMemoryProposalRepository, InputSuggestionJobRepository, KnowledgeRepository, KnowledgeTeamRepository, migrateEmployeeAutomationsToUnified, WorkArtifactRepository } from '@astra/storage';
+import {
+  DefectWorkflowRepository,
+  EmployeeMemoryProposalRepository,
+  IdempotencyRequestRepository,
+  InputSuggestionJobRepository,
+  KnowledgeRepository,
+  KnowledgeTeamRepository,
+  migrateEmployeeAutomationsToUnified,
+  WorkArtifactRepository,
+} from '@astra/storage';
 import { registerKnowledgeRoutes } from './knowledgeRoutes.js';
 import { codeBuddyDirectTextModels, createDirectTextCatalog, registerDirectTextPurposeRoutes, generateCodeBuddyDirectText, generateDirectText, resolveConfiguredDirectTextModel } from './directTextModels.js';
 import { WorkArtifactDelivery } from './workArtifactDelivery.js';
@@ -105,7 +114,6 @@ import {
   SettingRepository,
   TaskBoardRepository,
   TaskEventRepository,
-  type TaskManagementStatus,
   TaskRepository,
   TaskStageRepository,
   TaskWorkDecisionRepository,
@@ -1358,7 +1366,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   };
   const workManagementQueries = new WorkManagementQueryApplication({ projects, tasks, taskBoards, taskEvents, taskTemplates, terminalStatuses: deadlineTerminalStatuses });
   /** 统一通知复用这一服务，避免重复创建任务提醒定时器。 */
-  const taskReminders = registerTaskReminderService({ server, db, terminalStatuses: deadlineTerminalStatuses, readOnly: readOnlyValidation, publish: publishRealtimeEvent, now });
+  const taskReminders = registerTaskReminderService({ server, db, readOnly: readOnlyValidation, publish: publishRealtimeEvent, now });
   registerWorkManagementQueryRoutes({ server, application: workManagementQueries });
 
   const taskStageApplication = new TaskStageApplication({
@@ -3641,6 +3649,30 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       workManagementRuntimePreflights.delete(context.operationIdentity);
     },
     runtimeSuccessStatusCode: (action, result) => (action === 'run' || action === 'continue' ? (isNativeApiRecord(result) && Reflect.get(result, 'queued') === true ? 202 : 201) : 200),
+    transitionLifecycle: (taskId, input, context) => {
+      const before = tasks.getById(taskId);
+      if (!before || !context.actor.id) throw nativeApiError('ASTRA_TASK_NOT_FOUND', '任务不存在。');
+      const lifecycle = tasks.transitionLifecycle({ ...input, taskId, commandId: context.commandId, actorId: context.actor.id });
+      const result = tasks.getById(taskId)!;
+      recordTaskEvent({
+        taskId,
+        eventType: 'task.lifecycle.changed',
+        title: '任务生命周期已变更',
+        payload: { from: before.lifecycle?.state, to: lifecycle.state, revision: lifecycle.revision, commandId: context.commandId, source: 'user_confirmation' },
+      });
+      appendAuditLog({
+        actorType: context.actor.kind,
+        actorRef: context.actor.id,
+        action: 'task.lifecycle.changed',
+        resourceType: 'task',
+        resourceId: taskId,
+        payload: { taskId, projectId: result.projectId, from: before.lifecycle?.state, to: lifecycle.state, revision: lifecycle.revision, commandId: context.commandId },
+      });
+      db.afterCommit(() => {
+        publishRealtimeEvent('task.updated', { taskId, projectId: result.projectId, lifecycle, changedFields: ['lifecycle'], updatedAt: result.updatedAt });
+      });
+      return result;
+    },
     archiveTask: (taskId, context) => workManagementTaskOperations.archiveTask(taskId, context),
     restoreTask: (taskId, context) => workManagementTaskOperations.restoreTask(taskId, context),
     updateTask: (taskId, input, context) => workManagementTaskOperations.updateTask(taskId, input, context),
@@ -4603,29 +4635,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     isCompletedTaskStatus: (projectId, statusId) => resolveTaskManagementStatusConfigForProject(projectId).roles.completedStatusId === statusId,
     validateTaskStatus: (projectId, statusId) => resolveTaskManagementStatusConfigForProject(projectId).statuses.some((status: import('@astra/shared').TaskManagementStatusDefinition) => status.id === statusId),
     resolveLegacyTaskStatus: (projectId, statusId, runId) => resolveArchivedTaskStatus(projectId, statusId, { runId }),
-    advanceTaskStatus: (taskId, statusId, source) => {
-      /** 流程产生的状态事件保留发生前后身份并阻止自触发。 */
-      const before = tasks.getById(taskId);
-      if (!before || before.managementStatus === statusId) return;
-      if (statusId === resolveTaskManagementStatusConfigForProject(before.projectId).roles.completedStatusId) tasks.assertCanComplete(taskId);
-      /** 状态与来源事件在当前 Core 事务内统一更新。 */
-      const updated = tasks.updateManagementStatus(taskId, statusId, before.updatedAt);
-      taskEvents.create({
-        taskId,
-        eventType: 'task.management_status.changed',
-        title: '项目流程推进任务状态',
-        payload: { before: before.managementStatus, after: updated.managementStatus, source: 'digital_team_workflow', suppressAutomation: true, digitalTeamRunId: source.runId, nodeId: source.nodeId, phase: source.phase },
-      });
-      publishRealtimeEvent('task.management_status.changed', { taskId, projectId: before.projectId, before: before.managementStatus, after: updated.managementStatus, source: 'digital_team_workflow' });
-    },
-    finishAcceptedDefect: (taskId, runId) => {
-      /** 父流程确已接纳复验后，缺陷任务才允许完成。 */
-      const defectTask = tasks.getById(taskId);
-      if (!defectTask) return;
-      tasks.assertCanComplete(taskId);
-      tasks.updateManagementStatus(taskId, resolveTaskManagementStatusConfigForProject(defectTask.projectId).roles.completedStatusId);
-      taskEvents.create({ taskId, eventType: 'task.defect.accepted', title: '缺陷复验通过', payload: { source: 'digital_team_workflow', suppressAutomation: true, digitalTeamRunId: runId } });
-    },
     isTaskTerminal: taskManagementStatusIsTerminal,
     templates: new DigitalTeamWorkflowTemplateRepository(db, () => now().toISOString()),
     runs: new DigitalTeamWorkflowRunRepository(db, () => now().toISOString()),
@@ -4776,6 +4785,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         /** 预检返回后在各接纳写入前复核人工控制和当前预算。 */
         const assertCanAccept = (): void => {
           if (automationRuns.getById(run.id)?.status !== 'dispatching' || automationTasks.getById(run.automationId)?.status !== 'active') throw new Error('ASTRA_AUTOMATION_DISPATCH_INTERRUPTED: 自动化已暂停、删除或不再允许派发新工作。');
+          const currentTask = tasks.getById(taskId);
+          if (!currentTask || currentTask.projectId !== project.id || taskManagementStatusIsTerminal(currentTask)) throw nativeApiError('ASTRA_AUTOMATION_TASK_TERMINAL', '目标任务不能再接纳工作。');
           automationRuns.assertDailyTokenBudget(run.automationId, automationNow());
         };
         assertCanAccept();
@@ -4858,9 +4869,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       migrateAutomations: () => migrateEmployeeAutomationsToUnified(db),
       acceptProjectWorkflowAssignment,
       isAutomationMigrated: (automationId) => Boolean(automationTasks.getById(automationId)),
-      readProjectWorkflowRun: (runId) => {
-        /** 员工入口同样读取完整流程终态，而非初始会话。 */
+      readLegacyAcceptance: (scope, key) => new IdempotencyRequestRepository(db).get(scope, key),
+      readProjectWorkflowRun: (runId, execution) => {
+        /** 历史执行只读取确切归属的原流程，不重复接纳。 */
         const run = (digitalTeamWorkflowCoordinator?.getRunProjection(runId) as { run: import('@astra/shared').DigitalTeamWorkflowRunRecord } | undefined)?.run;
+        if (execution && (run?.taskId !== execution.taskId || run.projectId !== execution.projectId)) return undefined;
         return run
           ? {
               status: run.status === 'completed' ? 'completed' : run.status === 'failed' ? 'failed' : run.status === 'cancelled' ? 'cancelled' : run.status === 'outcome_unknown' ? 'outcome_unknown' : 'running',
@@ -5304,47 +5317,19 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       }
       const previousSettings = platformMutableState.appShellSettings;
       const nextSettings = patchAppShellSettings(previousSettings, parsed.input, settingsIdentityCatalog);
-      const migrationOperations: Array<{ projectId: string; fromStatus: TaskManagementStatus; toStatus: TaskManagementStatus }> = [];
-      if (Object.prototype.hasOwnProperty.call(parsed.input, 'taskManagementStatusTemplate')) {
-        for (const project of [...projects.list(), ...projects.listArchived()]) {
-          const previousConfig = previousSettings.taskManagementStatusTemplate;
-          const nextConfig = nextSettings.taskManagementStatusTemplate;
-          const nextStatusIds = new Set(nextConfig.statuses.map((status) => status.id));
-          const removedStatusIds = previousConfig.statuses.map((status) => status.id).filter((statusId) => !nextStatusIds.has(statusId));
-          for (const removedStatusId of removedStatusIds) {
-            if (nextSettings.taskStatusFilter === removedStatusId) nextSettings.taskStatusFilter = 'unfinished';
-            const replacementStatusId = parsed.input.taskManagementStatusReplacements?.__global__?.[removedStatusId] ?? parsed.input.taskManagementStatusReplacements?.[project.id]?.[removedStatusId];
-            const taskCount = tasks.listByProject(project.id, { managementStatus: removedStatusId }).length + tasks.listArchivedByProject(project.id, { managementStatus: removedStatusId }).length;
-            const carriesSystemBehavior = Object.values(previousConfig.roles).includes(removedStatusId);
-            if ((taskCount > 0 || carriesSystemBehavior) && (!replacementStatusId || !nextStatusIds.has(replacementStatusId))) {
-              return reply.code(409).send({
-                error: 'ASTRA_TASK_MANAGEMENT_STATUS_REPLACEMENT_REQUIRED',
-                message: 'A replacement status is required before deleting a status that is in use.',
-                projectId: project.id,
-                statusId: removedStatusId,
-                taskCount,
-              });
-            }
-            if (replacementStatusId && nextStatusIds.has(replacementStatusId)) {
-              migrationOperations.push({ projectId: project.id, fromStatus: removedStatusId, toStatus: replacementStatusId });
-              for (const roleName of Object.keys(nextConfig.roles) as Array<keyof typeof nextConfig.roles>) {
-                if (previousConfig.roles[roleName] === removedStatusId) nextConfig.roles[roleName] = replacementStatusId;
-              }
-            }
-          }
-        }
+      // 历史管理状态配置只读保留；旧客户端保存同一配置及其它设置仍兼容。
+      if (
+        JSON.stringify(previousSettings.taskManagementStatusTemplate) !== JSON.stringify(nextSettings.taskManagementStatusTemplate) ||
+        (parsed.input.taskManagementStatusReplacements && Object.keys(parsed.input.taskManagementStatusReplacements).length > 0)
+      ) {
+        return reply.code(409).send({ error: 'ASTRA_TASK_MANUAL_STATUS_RETIRED', message: '手工状态配置已退役，原历史状态保留只读。' });
       }
       const mutation = settingsCommands.executeCore({
         parsed,
         destinationId: 'app_shell_settings',
         resourceId: appShellSettingsKey,
         mutateBusinessState: () => {
-          const migratedTasks = migrationOperations.flatMap((operation) => tasks.replaceManagementStatusForProject(operation.projectId, operation.fromStatus, operation.toStatus).map((task) => ({ task, operation })));
           settings.setJson(appShellSettingsKey, nextSettings);
-          for (const { task, operation } of migratedTasks) {
-            recordTaskEvent({ taskId: task.id, eventType: 'task.management_status.migrated', title: '任务管理状态配置迁移', payload: { from: operation.fromStatus, to: task.managementStatus } });
-            publishRealtimeEvent('task.updated', { taskId: task.id, projectId: task.projectId, changedFields: ['managementStatus'], updatedAt: task.updatedAt });
-          }
           appendAuditLog({
             actorType: 'local_api',
             action: 'settings.app_shell.updated',
@@ -5370,7 +5355,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
               taskTableEnumSortOrders: nextSettings.taskTableEnumSortOrders,
               taskManagementStatusTemplate: nextSettings.taskManagementStatusTemplate,
               taskManagementStatusCount: nextSettings.taskManagementStatusTemplate.statuses.length,
-              migratedTaskManagementStatusCount: migratedTasks.length,
+              migratedTaskManagementStatusCount: 0,
               taskStatusFilter: nextSettings.taskStatusFilter,
               taskViewMode: nextSettings.taskViewMode,
               taskPageView: nextSettings.taskPageView,
@@ -5485,24 +5470,12 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
             })
           : null;
         if (imported.settings.runtime && !plannedRuntime) return reply.code(400).send({ error: 'ASTRA_INVALID_SETTINGS_IMPORT', message: 'runtime settings are invalid or unsafe' });
-        if (plannedAppShell && Object.prototype.hasOwnProperty.call(imported.settings.appShell, 'taskManagementStatusTemplate')) {
-          for (const project of [...projects.list(), ...projects.listArchived()]) {
-            const previousConfig = platformMutableState.appShellSettings.taskManagementStatusTemplate;
-            const nextConfig = plannedAppShell.taskManagementStatusTemplate;
-            const nextStatusIds = new Set(nextConfig.statuses.map((status) => status.id));
-            for (const removedStatusId of previousConfig.statuses.map((status) => status.id).filter((statusId) => !nextStatusIds.has(statusId))) {
-              const taskCount = tasks.listByProject(project.id, { managementStatus: removedStatusId }).length + tasks.listArchivedByProject(project.id, { managementStatus: removedStatusId }).length;
-              if (taskCount > 0 || Object.values(previousConfig.roles).includes(removedStatusId)) {
-                return reply.code(409).send({
-                  error: 'ASTRA_SETTINGS_IMPORT_STATUS_IN_USE',
-                  message: 'Settings import cannot remove an in-use task management status without an explicit replacement.',
-                  projectId: project.id,
-                  statusId: removedStatusId,
-                  taskCount,
-                });
-              }
-            }
-          }
+        if (
+          plannedAppShell &&
+          Object.prototype.hasOwnProperty.call(imported.settings.appShell, 'taskManagementStatusTemplate') &&
+          JSON.stringify(platformMutableState.appShellSettings.taskManagementStatusTemplate) !== JSON.stringify(plannedAppShell.taskManagementStatusTemplate)
+        ) {
+          return reply.code(409).send({ error: 'ASTRA_TASK_MANUAL_STATUS_RETIRED', message: '导入不能修改已退役的手工状态配置，历史资料仍保留。' });
         }
         let configuration: ReturnType<typeof planConfigurationImport> | undefined;
         if (imported.settings.configuration !== undefined) {

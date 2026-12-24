@@ -1,4 +1,4 @@
-import type { CommandDefinition, CommandDefinitionInput, CommandDefinitionUpdateInput, CommandRun, CommandRunHistoryPage } from '@astra/shared';
+import type { CommandDefinition, CommandDefinitionInput, CommandDefinitionUpdateInput, CommandRun, CommandRunHistoryPage, ProjectPackageScriptCatalog } from '@astra/shared';
 import type { CommandConfirmationResponse, CommandRunDetail, CommandRunTerminalOutput, CreateCommandConfirmationRequest, LoadCommandRunOptions, StartCommandRunRequest } from '../runtime/runtimeContracts.js';
 import { buildCommandCenterCommandRequest, commandCenterClientCommandTypes } from './commandCenterCommandClient.js';
 import type { LocalApiTransport } from '../../transport/localApiTransport.js';
@@ -9,6 +9,7 @@ export interface CommandCenterApiClient {
   createGlobalCommand: (input: CommandDefinitionInput) => Promise<CommandDefinition>;
   updateGlobalCommand: (commandId: string, input: CommandDefinitionUpdateInput, expectedRevision: number) => Promise<CommandDefinition>;
   deleteGlobalCommand: (commandId: string, expectedRevision: number) => Promise<CommandDefinition>;
+  loadProjectPackageScripts: (projectId: string) => Promise<ProjectPackageScriptCatalog>;
   loadProjectCommands: (projectId: string) => Promise<CommandDefinition[]>;
   createProjectCommand: (projectId: string, input: CommandDefinitionInput) => Promise<CommandDefinition>;
   updateProjectCommand: (projectId: string, commandId: string, input: CommandDefinitionUpdateInput, expectedRevision: number) => Promise<CommandDefinition>;
@@ -60,6 +61,7 @@ export function createCommandCenterApiClient(transport: LocalApiTransport): Comm
       });
       return transport.request<CommandDefinition>(`/api/commands/global/${encodeURIComponent(commandId)}`, { method: 'DELETE', body: JSON.stringify(body) });
     },
+    loadProjectPackageScripts: (projectId) => transport.request<ProjectPackageScriptCatalog>(`/api/projects/${encodeURIComponent(projectId)}/package-scripts`),
     loadProjectCommands: (projectId) => transport.request<CommandDefinition[]>(`/api/projects/${encodeURIComponent(projectId)}/commands`),
     createProjectCommand: async (projectId, input) => {
       const body = await buildCommandCenterCommandRequest({

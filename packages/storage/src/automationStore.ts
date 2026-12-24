@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
   automationEventTaskMissing,
+  automationNeedsLifecycleReview,
+  automationLifecycleMigrationCode,
+  type TaskLifecycleState,
   automationInteractionRequiredCode,
   automationWorkspaceId,
   localParts,
@@ -48,6 +51,8 @@ export interface AutomationTriggerConfig {
   beforeStatusId?: string;
   /** 项目状态事件的发生后状态条件。 */
   afterStatusId?: string;
+  beforeLifecycleState?: TaskLifecycleState;
+  afterLifecycleState?: TaskLifecycleState;
 }
 
 export interface AutomationNotificationConfig {
@@ -165,7 +170,7 @@ export interface CreateAutomationTaskInput extends Partial<Omit<AutomationDefini
   projectIds: string[];
 }
 
-export type UpdateAutomationTaskInput = Partial<CreateAutomationTaskInput> & { expectedRevision: number };
+export type UpdateAutomationTaskInput = Partial<CreateAutomationTaskInput> & { expectedRevision: number; confirmLifecycleMigration?: true };
 
 export interface EnqueueAutomationRunInput {
   /** 项目事件原始事实。 */
@@ -332,7 +337,14 @@ export function normalizeAutomationDefinition(input: CreateAutomationTaskInput |
   const triggerKind = enumValue(input.triggerKind ?? 'manual', automationTriggerKinds, '触发方式');
   // 创建和编辑在写入配置前拒绝缺失或无效的一次性执行时间。
   if (triggerKind === 'once') parseAutomationOnceAt(input.triggerConfig?.at);
-  if (input.triggerConfig?.eventKinds?.includes('code_changed') && input.triggerConfig.eventKinds.length > 1) throw new Error('ASTRA_AUTOMATION_EVENT_STREAM_INVALID: 代码变化与任务状态使用不同事件流，请分别创建规则。');
+  if (Array.isArray(input.triggerConfig?.eventKinds) && input.triggerConfig.eventKinds.includes('code_changed') && input.triggerConfig.eventKinds.length > 1)
+    throw new Error('ASTRA_AUTOMATION_EVENT_STREAM_INVALID: 代码变化与任务状态使用不同事件流，请分别创建规则。');
+  const lifecycleStates = action.taskFilter?.lifecycleStates;
+  const validLifecycleStates = ['open', 'completed', 'cancelled', 'legacy_review'];
+  if (lifecycleStates !== undefined && (!Array.isArray(lifecycleStates) || !lifecycleStates.every((state) => validLifecycleStates.includes(state)))) throw new Error('ASTRA_AUTOMATION_TASK_FILTER_INVALID: 任务生命周期无效。');
+  for (const state of [input.triggerConfig?.beforeLifecycleState, input.triggerConfig?.afterLifecycleState]) {
+    if (state !== undefined && !validLifecycleStates.includes(state)) throw new Error('ASTRA_AUTOMATION_TASK_FILTER_INVALID: 任务生命周期无效。');
+  }
   const timezone = requiredText(input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC', '时区', 128);
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date());
@@ -347,6 +359,7 @@ export function normalizeAutomationDefinition(input: CreateAutomationTaskInput |
         ? {
             taskFilter: {
               managementStatuses: stringArray(action.taskFilter?.managementStatuses ?? [], '任务状态'),
+              ...(lifecycleStates !== undefined ? { lifecycleStates } : {}),
               taskTypes: stringArray(action.taskFilter?.taskTypes ?? [], '任务类型'),
               requiredTags: stringArray(action.taskFilter?.requiredTags ?? [], '任务标签'),
             },
@@ -759,6 +772,7 @@ export class AutomationTaskRepository {
       this.insertRevision(revisionId, id, 0, snapshot, projectIds, timestamp);
       this.replaceTargets(id, projectIds, timestamp);
       this.initializeEventCursors(id);
+      if (automationNeedsLifecycleReview(snapshot)) this.setMigrationIssue(id, 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧任务状态条件需要人工核对并重新保存。');
       return this.getById(id)!;
     });
   }
@@ -776,6 +790,37 @@ export class AutomationTaskRepository {
         ? Object.fromEntries(Object.entries(existing.action.projectEmployeeIds ?? {}).filter(([projectId]) => requestedProjectIds.includes(projectId)))
         : undefined;
     const snapshot = normalizeAutomationDefinition({ ...existing, ...input, projectIds: requestedProjectIds }, projectEmployeeIds);
+    const lifecyclePending = automationNeedsLifecycleReview(existing) || Boolean(existing.migrationIssue);
+    const confirmed = input.confirmLifecycleMigration === true;
+    if (lifecyclePending && !confirmed) {
+      // A normal edit may retain the original predicates, but cannot drop or reinterpret them.
+      if (
+        JSON.stringify(existing.action) !== JSON.stringify(input.action ?? existing.action) ||
+        existing.triggerKind !== snapshot.triggerKind ||
+        JSON.stringify(existing.triggerConfig) !== JSON.stringify(snapshot.triggerConfig) ||
+        JSON.stringify(previousProjectIds) !== JSON.stringify(requestedProjectIds)
+      ) {
+        throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 修改旧规则条件前必须明确确认迁移。');
+      }
+      snapshot.action = existing.action;
+    }
+    if (
+      confirmed &&
+      (automationNeedsLifecycleReview(snapshot) ||
+        (snapshot.action.kind === 'project_task' && (!input.action?.taskSelection || snapshot.action.taskFilter?.lifecycleStates?.length !== 1 || snapshot.action.taskFilter.lifecycleStates[0] !== 'open')))
+    ) {
+      throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 请明确选择新的触发条件、目标方式和未完成事项筛选。');
+    }
+    if (!lifecyclePending && automationNeedsLifecycleReview(snapshot)) throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 不支持新增旧任务状态条件或全部事件触发。');
+    const migrationIssue =
+      lifecyclePending && !confirmed
+        ? existing.migrationIssue?.includes(automationLifecycleMigrationCode)
+          ? existing.migrationIssue
+          : [existing.migrationIssue, automationLifecycleMigrationCode].filter(Boolean).join('\n')
+        : confirmed
+          ? null
+          : existing.migrationIssue;
+
     /** 自动化会话始终不绑定项目。 */
     const projectIds = snapshot.action.kind === 'conversation' ? [] : requestedProjectIds;
     validateConversationProjects(snapshot, projectIds);
@@ -783,6 +828,7 @@ export class AutomationTaskRepository {
     const revisionId = `automation_revision_${randomId(12)}`;
     const timestamp = nowIso();
     return this.db.transaction(() => {
+      if (lifecyclePending && confirmed) new AutomationRunRepository(this.db).quarantineLifecycleMigration(id);
       this.db.execute(
         `UPDATE automation_tasks SET name = ?, description = ?, prompt = ?, current_revision_id = ?, revision = ?, trigger_kind = ?, trigger_config_json = ?, timezone = ?,
           conversation_mode = ?, original_conversation_id = ?, permission_mode = ?, model_source_id = ?, model_id = ?, reasoning_effort = ?, service_tier = ?, fast_mode = ?, skill_id = ?, plugin_ids_json = ?,
@@ -819,16 +865,13 @@ export class AutomationTaskRepository {
         ],
       );
       if ((this.db.get<{ count: number }>(`SELECT changes() AS count`)?.count ?? 0) !== 1) throw new Error('ASTRA_AUTOMATION_CONFIG_REVISION_CONFLICT: 配置已被更新。');
-      this.db.execute('UPDATE automation_tasks SET action_json = ?, migration_issue = ? WHERE id = ?', [
-        JSON.stringify(snapshot.action),
-        input.action && (input.action.kind !== 'project_task' || input.action.taskSelection) ? null : existing.migrationIssue,
-        id,
-      ]);
+      this.db.execute('UPDATE automation_tasks SET action_json = ?, migration_issue = ? WHERE id = ?', [JSON.stringify(snapshot.action), migrationIssue, id]);
       this.insertRevision(revisionId, id, revision, snapshot, projectIds, timestamp);
       this.replaceTargets(id, projectIds, timestamp);
       /** 筛选生效边界变化时以新事件流当前边界替换，不能比较独立流的序号。 */
-      const eventBoundaryChanged = existing.triggerKind !== snapshot.triggerKind || JSON.stringify(existing.triggerConfig) !== JSON.stringify(snapshot.triggerConfig);
+      const eventBoundaryChanged = confirmed || existing.triggerKind !== snapshot.triggerKind || JSON.stringify(existing.triggerConfig) !== JSON.stringify(snapshot.triggerConfig);
       this.initializeEventCursors(id, eventBoundaryChanged ? projectIds : projectIds.filter((projectId) => !previousProjectIds.includes(projectId)));
+      if (lifecyclePending || migrationIssue || automationNeedsLifecycleReview(snapshot)) this.setStatus(id, 'paused');
       if (snapshot.permissionMode !== 'full-access') this.db.execute(`DELETE FROM automation_full_access_grants WHERE automation_id = ?`, [id]);
       return this.getById(id)!;
     });
@@ -837,7 +880,10 @@ export class AutomationTaskRepository {
   /** 旧规则需要核对目标或重新授权时暂停，不覆盖用户配置。 */
   setMigrationIssue(id: string, reason: string | null): void {
     this.db.execute('UPDATE automation_tasks SET migration_issue = ?, updated_at = ? WHERE id = ?', [reason, nowIso(), id]);
-    if (reason) this.setStatus(id, 'paused');
+    if (reason) {
+      this.setStatus(id, 'paused');
+      if (reason.includes(automationLifecycleMigrationCode)) new AutomationRunRepository(this.db).quarantineLifecycleMigration(id);
+    }
   }
 
   getById(id: string): AutomationTaskRecord | undefined {
@@ -886,14 +932,15 @@ export class AutomationTaskRepository {
     if (status === 'active') {
       /** 重新启用也校验存量规则，不能绕过创建和编辑时的检查。 */
       const task = this.getById(id);
-      if (task?.migrationIssue) throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 请先核对旧规则目标选择并保存。');
+      if (task && (task.migrationIssue || automationNeedsLifecycleReview(task))) throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 请先核对旧规则目标选择并保存。');
       if (task?.triggerKind === 'once') parseAutomationOnceAt(task.triggerConfig.at);
       if (task?.triggerKind === 'weekly') parseAutomationWeekdays(task.triggerConfig.weekdays);
     }
     const timestamp = nowIso();
     this.db.execute(`UPDATE automation_tasks SET status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, [status, timestamp, id]);
     /** 从规则列表继续时同步清除旧派发异常，新的失败再产生独立通知修订。 */
-    if (status === 'active') this.db.execute("UPDATE automation_runs SET error_code = NULL, error_message = NULL WHERE automation_id = ? AND status = 'dispatching'", [id]);
+    if (status === 'active')
+      this.db.execute("UPDATE automation_runs SET error_code = NULL, error_message = NULL WHERE automation_id = ? AND status = 'dispatching' AND COALESCE(error_code, '') <> 'ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED'", [id]);
     const updated = this.getById(id);
     if (!updated) throw new Error('ASTRA_AUTOMATION_CONFIG_NOT_FOUND: 自动化任务不存在。');
     return updated;
@@ -937,7 +984,7 @@ export class AutomationTaskRepository {
   listTriggerEvents(projectId: string, afterSequence: number, limit = 50): Array<AutomationSourceEvent & { sequence: number; identity: string }> {
     return this.db
       .select<{ sequence: number; id: string; task_id: string; event_type: string; payload_json: string; created_at: string }>(
-        "SELECT event.rowid AS sequence, event.id, event.task_id, event.event_type, event.payload_json, event.created_at FROM task_events event JOIN tasks task ON task.id = event.task_id WHERE task.project_id = ? AND event.rowid > ? AND event.event_type IN ('task.created', 'task.updated', 'task.tags.updated', 'task.relationships.updated', 'task.status.changed', 'task.management_status.changed') ORDER BY event.rowid LIMIT ?",
+        "SELECT event.rowid AS sequence, event.id, event.task_id, event.event_type, event.payload_json, event.created_at FROM task_events event JOIN tasks task ON task.id = event.task_id WHERE task.project_id = ? AND event.rowid > ? AND event.event_type IN ('task.created', 'task.updated', 'task.tags.updated', 'task.relationships.updated', 'task.lifecycle.changed') ORDER BY event.rowid LIMIT ?",
         [projectId, afterSequence, Math.min(100, Math.max(1, limit))],
       )
       .map((row) => ({ projectId, taskId: row.task_id, eventType: row.event_type, occurredAt: row.created_at, payload: parseJson<Record<string, unknown>>(row.payload_json, {}), sequence: row.sequence, identity: `task_event:${row.id}` }));
@@ -1129,6 +1176,7 @@ export class AutomationRunRepository {
   /** 在同一事务内核对每日次数与串行容量，持久化触发的接纳结果。 */
   enqueue(input: EnqueueAutomationRunInput): AutomationRunRecord {
     const task = new AutomationTaskRepository(this.db).getById(input.automationId);
+    if (task && automationNeedsLifecycleReview(task)) throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 旧任务状态条件需要人工核对。');
     if (!task || task.status !== 'active') throw new Error('ASTRA_AUTOMATION_TRIGGER_INACTIVE: 自动化任务未启用。');
     /** 运行项目列表去重并保留选择顺序。 */
     const projectIds = stringArray(input.projectIds, '运行项目');
@@ -1213,6 +1261,40 @@ export class AutomationRunRepository {
     /** 只有派发结束后的未知结果才能沿原引用重新结算。 */
     const unknown = includeDispatchedUnknown ? "OR (status = 'outcome_unknown' AND dispatch_completed_at IS NOT NULL AND execution_references_json <> '[]')" : '';
     return this.db.select<DbAutomationRunRow>(`SELECT ${runSelect} FROM automation_runs WHERE status IN ('dispatching', 'running', 'awaiting_review') ${unknown} ORDER BY accepted_at, id`).map(mapRun);
+  }
+
+  /** Preserve frozen revisions and durably quarantine unaccepted work before permitting a new configuration. */
+  quarantineLifecycleMigration(automationId: string): void {
+    for (const row of this.db.select<DbAutomationRunRow>(`SELECT ${runSelect} FROM automation_runs WHERE automation_id = ? AND status IN ('queued','dispatching','blocked','outcome_unknown')`, [automationId])) {
+      const run = mapRun(row);
+      if (run.dispatchCompletedAt || run.errorCode === automationLifecycleMigrationCode) continue;
+      this.quarantineLegacyRun(run);
+    }
+  }
+
+  private quarantineLegacyRun(run: AutomationRunRecord): void {
+    const reason = [run.errorCode, run.errorMessage, '旧规则未接纳目标不得重派，须核对原始回执。'].filter(Boolean).join('\n');
+    const hasReceipt = run.executionReferences.length || run.submissionId || run.dispatchTargets.some((target) => target.status === 'accepted' || target.status === 'accepting');
+    if (run.status === 'queued' && !hasReceipt) {
+      this.setTerminal(run.id, 'blocked', automationLifecycleMigrationCode, reason);
+      return;
+    }
+    this.db.execute("UPDATE automation_runs SET status = CASE WHEN status = 'queued' THEN 'dispatching' ELSE status END, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?", [
+      automationLifecycleMigrationCode,
+      reason,
+      nowIso(),
+      run.id,
+    ]);
+  }
+
+  /** Read all queued frozen revisions; do not redispatch rules edited after the migration. */
+  blockLegacyLifecycleQueue(): void {
+    const tasks = new AutomationTaskRepository(this.db);
+    for (const row of this.db.select<DbAutomationRunRow>(`SELECT ${runSelect} FROM automation_runs WHERE status = 'queued'`)) {
+      const run = mapRun(row);
+      const revision = tasks.getRevision(run.automationRevisionId);
+      if (revision && automationNeedsLifecycleReview(revision.snapshot)) this.quarantineLegacyRun(run);
+    }
   }
 
   /** 删除规则后的未派发队列按取消收口，也覆盖删除前遗留的记录。 */
@@ -1465,12 +1547,14 @@ export class AutomationRunRepository {
     /** 派发中的运行仅在规则暂停时提供人工恢复，日额度等待仍由调度器处理。 */
     const tasks = new AutomationTaskRepository(this.db);
     const task = tasks.getById(run.automationId);
-    if (!task || run.dispatchCompletedAt || !(['blocked', 'outcome_unknown'].includes(run.status) || (run.status === 'dispatching' && task.status === 'paused'))) return false;
+    if (run.errorCode === automationLifecycleMigrationCode || !task || run.dispatchCompletedAt || !(['blocked', 'outcome_unknown'].includes(run.status) || (run.status === 'dispatching' && task.status === 'paused'))) return false;
     if (run.dispatchTargets.some((target) => target.reason?.startsWith('ASTRA_AUTOMATION_EMPLOYEE_IDENTITY_MIGRATED:'))) return false;
     /** 恢复沿用原规则修订和事件，当前编辑无法补充旧运行的目标。 */
     const pending = run.dispatchTargets.filter((target) => target.status === 'pending' || target.status === 'accepting');
     if (!pending.length) return false;
-    const action = tasks.getRevision(run.automationRevisionId)?.snapshot.action;
+    const snapshot = tasks.getRevision(run.automationRevisionId)?.snapshot;
+    if (!snapshot || automationNeedsLifecycleReview(snapshot)) return false;
+    const action = snapshot.action;
     return Boolean(action && pending.every((target) => !automationEventTaskMissing(action, run.sourceEvent, target.projectId)));
   }
 

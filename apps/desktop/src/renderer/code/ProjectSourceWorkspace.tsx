@@ -983,7 +983,7 @@ export const ProjectSourceWorkspace = forwardRef<ProjectSourceWorkspaceHandle, P
           </div>
         </aside>
         <div
-          className="project-source-tree-resizer"
+          className="project-source-tree-resizer astra-pane-divider"
           role="separator"
           aria-orientation="vertical"
           aria-label={zh ? '调整代码目录宽度' : 'Resize source tree'}

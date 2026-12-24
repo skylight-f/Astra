@@ -5,7 +5,6 @@ import {
   digitalTeamExecutionDefinition,
   digitalTeamWorkflowSchemaGeneration,
   defaultTaskManagementStatusConfig,
-  defaultTaskManagementStatusLabels,
   normalizeTaskManagementStatusConfig,
   normalizeDigitalTeamWorkflowDefinition,
   validateDigitalTeamWorkflowDefinition,
@@ -1717,18 +1716,26 @@ function EmployeeNodeFields(props: {
             <input type="checkbox" checked={props.node.data.assignmentEntry ?? false} onChange={(event) => update({ assignmentEntry: event.currentTarget.checked })} />
             <span>作为该员工的指派入口</span>
           </label>
-          {(['triggerStatusId', 'startStatusId', 'completionStatusId'] as const).map((key, index) => (
-            <label key={key}>
-              <span>{['状态触发', '开始状态', '完成状态'][index]}</span>
-              <AstraSelect
-                size="regular"
-                ariaLabel={['状态触发', '开始状态', '完成状态'][index]!}
-                value={props.node.data[key] ?? ''}
-                options={[{ value: '', label: '不配置' }, ...props.statuses.map((status) => ({ value: status.id, label: status.label ?? defaultTaskManagementStatusLabels[props.language][status.id] ?? status.id }))]}
-                onChange={(value) => update({ [key]: value || undefined })}
-              />
-            </label>
-          ))}
+          <p>员工的执行进度来自实际工作，任务完成必须由用户确认。</p>
+          {(['triggerStatusId', 'startStatusId', 'completionStatusId'] as const).some((key) => props.node.data[key]) ? (
+            <>
+              {(['triggerStatusId', 'startStatusId', 'completionStatusId'] as const).map((key, index) =>
+                props.node.data[key] ? (
+                  <p key={key}>
+                    {['旧触发状态', '旧开始状态', '旧完成状态'][index]}：{props.node.data[key]}
+                  </p>
+                ) : null,
+              )}
+              <Button
+                type="button"
+                onClick={() => {
+                  if (window.confirm('移除本模板节点的旧手工状态联动？历史执行记录不变。')) update({ triggerStatusId: undefined, startStatusId: undefined, completionStatusId: undefined });
+                }}
+              >
+                移除旧状态联动
+              </Button>
+            </>
+          ) : null}
         </section>
       )}
       {!props.employee ? (

@@ -62,6 +62,7 @@ import { repairGeneratedTaskManagementStatuses, type ArchivedProjectTaskStatuses
 import {
   migrateTaskBoardStatusPositions,
   migrateUnifiedDigitalTeamTemplates,
+  backfillTaskLifecycles,
   AgentCapabilitySnapshotRepository,
   type AppendAuditLogInput,
   ArtifactStore,
@@ -1156,6 +1157,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     );
     if (migrateUnifiedDigitalTeamTemplates(db, replacements)) await db.save();
   }
+  if (!readOnlyValidation && backfillTaskLifecycles(db, appShellSettings.taskManagementStatusTemplate, settings.getJson<ArchivedProjectTaskStatuses>('archive.project-task-status-settings'))) await db.save();
   traceStartup('settings_ready');
   /** 正常实例统一全局状态；只读验收保留旧冻结历史的状态含义。 */
   function resolveTaskManagementStatusConfigForProject(projectId: string): TaskManagementStatusConfig {
@@ -4697,6 +4699,7 @@ function mapWorkManagementTaskDomainError(error: unknown): { statusCode: number;
         code.includes('NOT_AVAILABLE') ||
         code.includes('MISMATCH') ||
         code.includes('BLOCKING_DEFECT') ||
+        code.includes('LIFECYCLE_ACTIVE_WORK') ||
         code.includes('STALE')
       ? 409
       : code.startsWith('ASTRA_INVALID_') || code.endsWith('_INVALID') || code.endsWith('_REQUIRED') || code.includes('_UNSUPPORTED')

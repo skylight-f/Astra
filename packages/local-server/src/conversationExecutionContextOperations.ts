@@ -1,6 +1,6 @@
 import { buildTaskEnvironmentRootPath, cleanupPreparedTaskWorktree, getGitRepositoryContext, managedWorktreeContainer, prepareTaskWorktree } from '@astra/git-core';
 import { restoreConversationWorktrees } from './conversationWorktreeLifecycle.js';
-import { automationWorkspaceId } from '@astra/shared';
+import { automationWorkspaceId, lifecycleAllowsDispatch } from '@astra/shared';
 import {
   AutomationRunRepository,
   automationSessionId,
@@ -75,7 +75,6 @@ export function createConversationExecutionContextOperations(dependencies: Conve
     projectSharedPaths,
     projects,
     recordTaskEvent,
-    resolveTaskManagementStatusConfigForProject,
     taskConflictAiOperations,
     taskConversationExecutionContextPromises,
     taskConversationReopenInProgressIds,
@@ -85,9 +84,9 @@ export function createConversationExecutionContextOperations(dependencies: Conve
     taskWorkspaces,
     tasks,
   } = dependencies;
-  function taskManagementStatusIsTerminal(task: Pick<AstraTaskRecord, 'projectId' | 'managementStatus'>): boolean {
-    const config = resolveTaskManagementStatusConfigForProject(task.projectId);
-    return task.managementStatus === config.roles.completedStatusId || task.managementStatus === config.roles.cancelledStatusId;
+  /** 兼容旧调用点名称，实际只依据独立生命周期；不把运行或历史标签当作关单。 */
+  function taskManagementStatusIsTerminal(task: Pick<AstraTaskRecord, 'lifecycle'>): boolean {
+    return !lifecycleAllowsDispatch(task.lifecycle);
   }
 
   /** 未绑定任务的会话使用项目自有目录；任务会话走任务工作区恢复链路。 */
@@ -254,6 +253,11 @@ export function createConversationExecutionContextOperations(dependencies: Conve
     if (!lockConversation) return null;
     /** 恢复线程和准备目录之前，重新核对冻结预算所依赖的引擎身份。 */
     if (lockConversation.contextCapacityTokens != null && input.mode !== 'dispatch' && input.mode !== 'submit') dependencies.validateContextCapacity(lockConversation);
+    // 已持久接纳的执行仍可对账；新提交或尚未派发的排队执行须核对任务生命周期。
+    const linkedTask = lockConversation.workItemId ? tasks.getById(lockConversation.workItemId) : undefined;
+    if (lockConversation.workItemId && (!linkedTask || taskManagementStatusIsTerminal(linkedTask)) && ['submit', 'dispatch', 'recover_queue'].includes(input.mode)) {
+      throw nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', '关联任务已关闭或需核对历史，请先处理任务生命周期再发送。');
+    }
     // 共用目录准备可以合并，但各会话自己的归档边界不能被另一条会话的并发恢复绕过。
     if (lockConversation.archived) {
       if (input.mode !== 'restore') throw nativeApiError('ASTRA_NATIVE_QUEUE_PROVIDER_ARCHIVED', '会话已归档，请先恢复会话再继续。');

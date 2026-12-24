@@ -71,7 +71,7 @@ export function TerminalPanes(props: {
           <Fragment key={session.id}>
             {index > 0 && (
               <div
-                className="astra-terminal-divider"
+                className="astra-terminal-divider astra-pane-divider"
                 role="separator"
                 tabIndex={0}
                 aria-label={props.language === 'zh-CN' ? '调整终端分屏比例' : 'Resize terminal panes'}
@@ -86,12 +86,14 @@ export function TerminalPanes(props: {
                   event.stopPropagation();
                   dragPointer.current = event.pointerId;
                   event.currentTarget.setPointerCapture(event.pointerId);
+                  event.currentTarget.dataset.dragging = 'true';
                 }}
                 onPointerMove={(event) => resizeFromPointer(event, index)}
                 onPointerUp={(event) => {
                   if (dragPointer.current === event.pointerId) props.onFocusTerminal();
                 }}
-                onLostPointerCapture={() => {
+                onLostPointerCapture={(event) => {
+                  delete event.currentTarget.dataset.dragging;
                   dragPointer.current = null;
                 }}
                 onKeyDown={(event) => {

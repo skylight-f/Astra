@@ -370,3 +370,28 @@
   block-size: auto;
   min-block-size: 0;
 }
+
+.plan-workbook-candidates {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--astra-product-border, var(--astra-separator));
+  border-radius: 8px;
+}
+.plan-workbook-candidate-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  max-block-size: 240px;
+  overflow: auto;
+  gap: 4px 12px;
+}
+.plan-workbook-candidate-list label {
+  min-inline-size: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.plan-workbook-preview li span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

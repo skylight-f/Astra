@@ -128,6 +128,7 @@ export interface LoadCommandRunOptions {
 }
 
 export interface CreateCommandConfirmationRequest {
+  expectedManifestIdentity?: string;
   parameters: Record<string, string | number | boolean>;
   trigger?: 'desktop';
 }

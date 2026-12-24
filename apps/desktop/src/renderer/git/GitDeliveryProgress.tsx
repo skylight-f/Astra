@@ -20,7 +20,7 @@ export function gitDeliveryActionLabel(action: GitDeliveryStep['action'], zh: bo
     merge: 'Merge',
     push: 'Push',
     command: zh ? '命令' : 'Command',
-    task_status: zh ? '任务状态' : 'Task status',
+    task_status: zh ? '历史手工状态' : 'Legacy manual status',
     conversation_archive: zh ? '归档会话' : 'Archive conversation',
   }[action];
 }

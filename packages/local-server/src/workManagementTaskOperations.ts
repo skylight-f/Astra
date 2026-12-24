@@ -341,19 +341,11 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
     ].sort((left, right) => Number(right.property === 'managementStatus') - Number(left.property === 'managementStatus'));
     for (const mutation of mutations) this.validateBoardPropertyMutation(existing, mutation);
     const managementMutation = mutations.find((mutation) => mutation.property === 'managementStatus' && mutation.sourceId !== mutation.targetId);
-    const managementStatusPlan = managementMutation
-      ? (
-          await this.prepareManagementStatus(existing.id, {
-            status: managementMutation.targetId,
-            expectedUpdatedAt: existing.updatedAt,
-            ...(input.confirmWorktreeCleanup === true ? { confirmWorktreeCleanup: true } : {}),
-          })
-        ).state
-      : null;
+    if (managementMutation) throw new WorkManagementRouteError(409, { error: 'ASTRA_TASK_MANUAL_STATUS_RETIRED', message: '手工状态已退役，请使用任务生命周期操作。' });
     const removeTagOccurrenceOnly = existing.tags.length > 0 && ((groupBy === 'tags' && input.target.groupId === taskBoardEmptyGroupId) || (subgroupBy === 'tags' && targetSubgroupId === taskBoardEmptyGroupId));
     return {
       resourceId: existing.id,
-      requiresExternal: managementStatusPlan !== null && (managementStatusPlan.cleanup !== null || managementStatusPlan.reopenTargets.length > 0),
+      requiresExternal: false,
       state: {
         projectId: project.id,
         taskId: existing.id,
@@ -367,7 +359,7 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
         targetLaneTaskIds,
         insertionIndex,
         removeTagOccurrenceOnly,
-        managementStatusPlan,
+        managementStatusPlan: null,
       },
     };
   }

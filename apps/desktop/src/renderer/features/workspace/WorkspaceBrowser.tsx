@@ -145,7 +145,7 @@ export function WorkspaceBrowserPanel({ language }: { language: 'zh-CN' | 'en-US
     <aside ref={ref} className="workspace-browser-panel session-codex-parity-v1" data-expanded={full} aria-label={language === 'zh-CN' ? '浏览器面板' : 'Browser panel'} onFocusCapture={focus} onPointerDownCapture={focus}>
       {!full && (
         <div
-          className="workspace-browser-resizer"
+          className="workspace-browser-resizer astra-pane-divider"
           role="separator"
           aria-label={language === 'zh-CN' ? '调整浏览器宽度' : 'Resize browser'}
           aria-orientation="vertical"
@@ -158,10 +158,14 @@ export function WorkspaceBrowserPanel({ language }: { language: 'zh-CN' | 'en-US
             if (e.button === 0) {
               e.preventDefault();
               e.currentTarget.setPointerCapture(e.pointerId);
+              e.currentTarget.dataset.dragging = 'true';
             }
           }}
           onPointerMove={(e) => {
             if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(clamp(((window.innerWidth - e.clientX) * 100) / window.innerWidth));
+          }}
+          onLostPointerCapture={(e) => {
+            delete e.currentTarget.dataset.dragging;
           }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {

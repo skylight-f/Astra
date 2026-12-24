@@ -1,6 +1,6 @@
 import { automationSessionId } from '@astra/storage';
 import type { AutomationRunRepository, AutomationTaskRepository, CreateAutomationTaskInput, UpdateAutomationTaskInput, AstraDatabasePort } from '@astra/storage';
-import { automationEventTaskMissing, parseAutomationWeekdays } from '@astra/shared';
+import { automationEventTaskMissing, automationNeedsLifecycleReview, parseAutomationWeekdays } from '@astra/shared';
 import type { AutomationDraftGenerationInput, AutomationDraftGenerationResult } from '@astra/shared';
 import type { AutomationNotificationService } from './automationNotificationService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -112,6 +112,8 @@ export function registerAutomationRoutes(options: RegisterAutomationRoutesOption
   server.post('/api/automations', async (request: FastifyRequest<{ Body: CreateAutomationTaskInput }>, reply) => {
     return mutate(request, reply, () => {
       if (request.body.triggerKind === 'weekly') parseAutomationWeekdays(request.body.triggerConfig?.weekdays);
+      if (automationNeedsLifecycleReview({ action: request.body.action ?? { kind: 'conversation', employeeId: null }, triggerKind: request.body.triggerKind, triggerConfig: request.body.triggerConfig ?? {} }))
+        throw new Error('ASTRA_AUTOMATION_MIGRATION_REVIEW_REQUIRED: 新规则必须明确选择触发事件和生命周期筛选。');
       const created = tasks.create(request.body);
       tasks.setNextRun(created.id, computeNextRun(created, new Date(options.now())));
       options.ensureConversation(created.id);

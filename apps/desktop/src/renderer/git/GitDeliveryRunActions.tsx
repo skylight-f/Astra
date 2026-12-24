@@ -10,8 +10,12 @@ export function GitDeliveryCleanupConfirmation(props: { run: GitDeliveryRun; zh:
   return (
     <FormDialog
       danger
-      title={props.zh ? '确认任务结束清理' : 'Confirm task cleanup'}
-      description={props.zh ? '该状态变更需要停止并归档任务会话，并永久移除任务工作树。未提交的修改会被删除。' : 'This status change stops and archives task sessions and permanently removes task worktrees, including uncommitted changes.'}
+      title={props.zh ? '确认会话归档和资源回收' : 'Confirm conversation archive and cleanup'}
+      description={
+        props.zh
+          ? '这是用户单独授权的会话归档和资源回收，不会把关联事项标为完成。确认前请核对活动会话及未提交的工作区修改。'
+          : 'This is a separately authorized conversation archive and cleanup, not task completion. Verify active sessions and uncommitted worktree changes before confirming.'
+      }
       zh={props.zh}
       busy={props.busy}
       submitLabel={props.zh ? '确认清理并继续' : 'Confirm cleanup and continue'}
@@ -50,9 +54,10 @@ export function GitDeliveryRunActions(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const legacyStatusRun = Boolean(props.run.input.settings.finalTaskStatus);
   /** 继续只作用于当前运行，后端核对最新身份并重新排队。 */
   async function control(action: 'stop' | 'resume', confirm = false): Promise<void> {
-    if (pending.current || props.disabled || props.run.stopping) return;
+    if (pending.current || props.disabled || props.run.stopping || (action === 'resume' && legacyStatusRun)) return;
     if (action === 'resume' && !props.onResume && !confirm && props.run.steps.some((step) => step.state === 'attention' && step.cleanupConfirmation)) {
       setConfirmCleanup(true);
       return;
@@ -83,7 +88,8 @@ export function GitDeliveryRunActions(props: {
           {props.run.stopping ? (props.zh ? '正在终止…' : 'Stopping…') : props.zh ? '终止' : 'Stop'}
         </Button>
       ) : null}
-      {props.run.state === 'attention' && !props.run.stopping ? (
+      {legacyStatusRun ? <span role="status">{props.zh ? '旧手工状态交付仅保留历史，请核对现有结果并重新制定交付。' : 'Legacy status delivery retained for review. Verify the results and start a new delivery if needed.'}</span> : null}
+      {props.run.state === 'attention' && !props.run.stopping && !legacyStatusRun ? (
         <Button size="compact" disabled={busy || props.disabled} onClick={() => control('resume')}>
           {props.zh ? '继续交付' : 'Continue delivery'}
         </Button>
@@ -93,7 +99,7 @@ export function GitDeliveryRunActions(props: {
           <VisibleApplicationError error={error} language={props.zh ? 'zh-CN' : 'en'} />
         </span>
       ) : null}
-      {confirmCleanup ? <GitDeliveryCleanupConfirmation run={props.run} zh={props.zh} busy={busy} error={error} onClose={() => setConfirmCleanup(false)} onConfirm={() => control('resume', true)} /> : null}
+      {confirmCleanup && !legacyStatusRun ? <GitDeliveryCleanupConfirmation run={props.run} zh={props.zh} busy={busy} error={error} onClose={() => setConfirmCleanup(false)} onConfirm={() => control('resume', true)} /> : null}
     </div>
   );
 }

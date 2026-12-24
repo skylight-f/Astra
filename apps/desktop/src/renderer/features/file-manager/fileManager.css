@@ -1,0 +1,606 @@
+.macos-ai-app .file-manager-workspace {
+  display: grid;
+  grid-template-columns: var(--git-file-manager-sidebar, 248px) auto minmax(0, 1fr);
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+  background: var(--astra-card-background, var(--astra-product-panel));
+  color: var(--astra-product-text);
+}
+.file-manager-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+  border-inline-end: var(--workspace-edge, 1px solid var(--astra-product-line-soft));
+}
+.file-manager-sidebar-head,
+.file-manager-source-group > header,
+.file-manager-toolbar,
+.file-manager-navigation,
+.file-manager-actions,
+.file-manager-list-meta,
+.file-manager-copy-notice,
+.file-manager-preview > header,
+.file-manager-transfers > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.file-manager-sidebar-head,
+.file-manager-source-group > header,
+.file-manager-preview > header,
+.file-manager-transfers > header,
+.file-manager-list-meta,
+.file-manager-copy-notice {
+  justify-content: space-between;
+}
+.file-manager-sidebar-head h2 {
+  margin: 0;
+  font-size: var(--astra-text-small);
+  font-weight: 600;
+  color: var(--astra-product-muted);
+}
+.file-manager-sources {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.file-manager-source-group {
+  display: grid;
+  gap: 4px;
+}
+.file-manager-source-group > header {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.file-manager-source-group > header strong {
+  font-weight: 600;
+}
+.file-manager-source-row {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.file-manager-source-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+}
+.file-manager-source-copy strong,
+.file-manager-source-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-manager-source-copy small {
+  font-size: var(--astra-text-micro);
+  color: var(--astra-product-muted);
+}
+.file-manager-source-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.file-manager-source-actions .astra-button {
+  font-size: var(--astra-text-micro);
+  min-height: 22px;
+  padding: 2px 5px;
+}
+.file-manager-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.file-manager-toolbar {
+  flex: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-navigation {
+  flex: 1 1 250px;
+}
+.file-manager-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.file-manager-location {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--astra-text-ui);
+}
+.file-manager-list-meta,
+.file-manager-copy-notice {
+  padding: 7px 14px;
+  flex-wrap: wrap;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.file-manager-list-meta input,
+.file-manager-form input,
+.file-manager-form textarea,
+.file-manager-name-input input {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control);
+  background: var(--astra-product-panel);
+  color: var(--astra-product-text);
+  font: inherit;
+  padding: 6px 8px;
+}
+.file-manager-list-meta input {
+  width: min(240px, 100%);
+}
+.file-manager-content {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.file-manager-table-scroll {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.file-manager-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--astra-text-small);
+  white-space: nowrap;
+}
+.file-manager-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--astra-product-panel-muted);
+  color: var(--astra-product-muted);
+  font-weight: 600;
+  text-align: start;
+}
+.file-manager-table th,
+.file-manager-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-table th button,
+.file-manager-file-name {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.file-manager-file-name {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: clamp(140px, 30vw, 400px);
+  min-width: 0;
+  font-weight: 550;
+}
+.file-manager-file-name svg {
+  flex: none;
+  color: var(--astra-product-muted);
+}
+.file-manager-file-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-manager-table tr[data-selected] {
+  background: var(--astra-accent-soft);
+}
+.file-manager-row-actions {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
+.file-manager-row-actions .astra-button {
+  font-size: var(--astra-text-micro);
+  min-height: 24px;
+  padding: 2px 5px;
+}
+.file-manager-preview {
+  flex: 0 0 clamp(200px, 24vw, 320px);
+  min-width: 0;
+  overflow: auto;
+  padding: 12px;
+  border-inline-start: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-preview header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.file-manager-preview dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  font-size: var(--astra-text-small);
+}
+.file-manager-preview dt {
+  color: var(--astra-product-muted);
+}
+.file-manager-preview dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.file-manager-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--astra-text-small);
+}
+.file-manager-preview img {
+  max-width: 100%;
+  object-fit: contain;
+}
+.file-manager-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 30px 16px;
+  color: var(--astra-product-muted);
+}
+.file-manager-welcome {
+  flex: 1 1 0;
+  align-content: center;
+}
+.file-manager-more {
+  padding: 10px;
+  text-align: center;
+}
+.file-manager-banner {
+  margin: 4px 14px;
+}
+.file-manager-muted {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  margin: 4px 0;
+}
+.file-manager-error {
+  color: var(--astra-danger-text);
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+.file-manager-transfers {
+  flex: 0 1 auto;
+  max-height: 32%;
+  overflow: auto;
+  border-top: 1px solid var(--astra-product-line-soft);
+  padding: 8px 14px;
+}
+.file-manager-transfers > header {
+  flex-wrap: wrap;
+}
+.file-manager-transfer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.file-manager-job-ack {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.file-manager-job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+  padding: 5px 0;
+}
+.file-manager-job > span:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.file-manager-job small {
+  font-size: var(--astra-text-micro);
+  color: var(--astra-product-muted);
+}
+.file-manager-job progress {
+  width: min(100px, 20%);
+}
+.file-manager-form {
+  display: grid;
+  gap: 12px;
+}
+.file-manager-form label,
+.file-manager-name-input {
+  display: grid;
+  gap: 4px;
+  font-size: var(--astra-text-ui);
+}
+.file-manager-profile-dialog {
+  --astra-dialog-inline-size: min(540px, calc(100vw - 32px));
+}
+@container (max-width:650px) {
+  .macos-ai-app .file-manager-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .file-manager-workspace > .git-pane-separator {
+    display: none;
+  }
+  .file-manager-sidebar {
+    max-height: 180px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--astra-product-line-soft);
+  }
+  .file-manager-sources {
+    flex-direction: row;
+  }
+  .file-manager-source-group {
+    min-width: 170px;
+  }
+  .file-manager-content {
+    flex-direction: column;
+  }
+  .file-manager-preview {
+    flex: 0 1 40%;
+    border-inline-start: 0;
+    border-top: 1px solid var(--astra-product-line-soft);
+  }
+}
+
+.file-manager-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+  font-size: var(--astra-text-small);
+  flex: none;
+}
+.file-manager-breadcrumbs button {
+  background: none;
+  border: 0;
+  color: var(--astra-product-muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.file-manager-breadcrumbs button + button::before {
+  content: '›';
+  margin-inline-end: 5px;
+  color: var(--astra-product-muted);
+}
+.file-manager-breadcrumbs button[aria-current] {
+  color: var(--astra-product-text);
+  font-weight: 600;
+  cursor: default;
+}
+.file-manager-checkbox {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+}
+
+.file-manager-favorites {
+  padding-bottom: 8px;
+}
+.file-manager-favorite-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.file-manager-favorite-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 5px 4px;
+  cursor: pointer;
+}
+.file-manager-favorite-row > button:first-child:focus-visible {
+  outline: 1px solid currentColor;
+}
+.file-manager-thumbnail {
+  display: inline-flex;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+}
+.file-manager-thumbnail img {
+  width: 28px;
+  height: 24px;
+  object-fit: contain;
+}
+.file-manager-document-preview,
+.file-manager-media-preview {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.file-manager-preview-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.file-manager-document-preview canvas {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 4px;
+  background: #fff;
+}
+.file-manager-media-preview video,
+.file-manager-media-preview audio {
+  max-width: 100%;
+  width: 100%;
+}
+
+.file-manager-browse-history {
+  max-height: 220px;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+}
+.file-manager-browse-history button[aria-current='location'] {
+  color: var(--astra-accent, currentColor);
+  font-weight: 600;
+}
+
+.file-manager-view-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control);
+  background: var(--astra-product-panel-muted);
+}
+.file-manager-view-controls .astra-button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.file-manager-view-controls .astra-button[aria-pressed='true'] {
+  background: var(--astra-accent-soft);
+  color: var(--astra-product-text);
+}
+.file-manager-tiles-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--astra-product-panel-muted);
+  color: var(--astra-product-muted);
+  border-bottom: 1px solid var(--astra-product-line-soft);
+  font-size: var(--astra-text-small);
+}
+.file-manager-tiles-select-all,
+.file-manager-tiles-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.file-manager-tiles-sort select {
+  padding: 3px 7px;
+  min-width: 0;
+  color: var(--astra-product-text);
+  background: var(--astra-product-panel);
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control);
+  font: inherit;
+}
+.file-manager-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(255px, 100%), 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 0;
+  list-style: none;
+  align-content: start;
+}
+.file-manager-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control);
+  background: var(--astra-product-panel);
+  color: var(--astra-product-text);
+}
+.file-manager-tile[data-selected] {
+  background: var(--astra-accent-soft);
+  border-color: var(--astra-accent, var(--astra-product-line-soft));
+}
+.file-manager-tile-header {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.file-manager-tile .file-manager-file-name {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  font-size: var(--astra-text-ui);
+}
+.file-manager-tile .file-manager-file-name > span:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.file-manager-tile .file-manager-file-name > svg,
+.file-manager-tile .file-manager-thumbnail {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+}
+.file-manager-tile .file-manager-thumbnail img {
+  width: 30px;
+  height: 30px;
+}
+.file-manager-tile-metadata {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0;
+  gap: 4px 9px;
+  font-size: var(--astra-text-small);
+}
+.file-manager-tile-metadata dt {
+  color: var(--astra-product-muted);
+}
+.file-manager-tile-metadata dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.file-manager-tile .file-manager-row-actions {
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-tile .file-manager-row-actions > .astra-button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}

@@ -1,3 +1,4 @@
+import { taskLifecycleState } from './taskLifecycleUi.js';
 import { formatTaskDeadline, matchesTaskDeadline } from '@astra/shared';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { Collapsible } from '../ui/Collapsible.js';
@@ -192,7 +193,7 @@ function taskBoardPropertyLabel(property: TaskBoardCardProperty, task: TaskRecor
 /** 卡片属性胶囊的语义配色：任务状态跟随用户自定义主色，其余属性复用全应用统一的语义色调，保持与任务列表一致。 */
 function taskBoardPropertyAccent(property: TaskBoardCardProperty, task: TaskRecord, context: TaskBoardProjectionContext): { tone: TaskSemanticTone; color?: string } {
   if (property === 'managementStatus') {
-    const color = context.statusDefinitions.find((status) => status.id === (task.managementStatus ?? 'todo'))?.color;
+    const color = context.statusDefinitions.find((status) => status.id === taskLifecycleState(task))?.color;
     return { tone: 'neutral', color };
   }
   if (property === 'deadline' && matchesTaskDeadline(task, 'overdue', context.now, context.terminalStatuses)) return { tone: 'neutral', color: '#c94545' };
@@ -1071,7 +1072,7 @@ function TaskBoardSettingsDialog(props: {
 
 function optimisticTaskForMove(task: TaskRecord, property: TaskBoardGroupProperty, sourceId: string, targetId: string): TaskRecord {
   if (sourceId === targetId) return task;
-  if (property === 'managementStatus') return { ...task, managementStatus: targetId };
+  if (property === 'managementStatus') return task;
   if (property === 'priority') return { ...task, priority: targetId };
   if (property === 'taskType' && isTaskType(targetId)) return { ...task, taskType: targetId };
   if (property === 'parentTask') return { ...task, parentTaskId: targetId === taskBoardEmptyGroupId ? null : targetId };
@@ -1265,6 +1266,10 @@ export function TaskBoardView(props: TaskBoardViewProps) {
 
   const moveCard = async (card: TaskBoardCardModel, targetGroupId: string, targetSubgroupId: string, anchors: { beforeTaskId?: string; afterTaskId?: string } = {}) => {
     if (moving) return;
+    if ((settings.groupBy === 'managementStatus' && targetGroupId !== card.groupId) || (settings.subgroupBy === 'managementStatus' && targetSubgroupId !== card.subgroupId)) {
+      setFeedback({ kind: 'error', message: props.language === 'zh-CN' ? '生命周期不能通过拖动更改，请打开事项使用明确操作。' : 'Lifecycle cannot be changed by dragging. Open the item and use an explicit action.' });
+      return;
+    }
     setMoving(true);
     const previousTasks = localTasks;
     const previousSnapshot = localSnapshot;

@@ -9785,22 +9785,9 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 .session-codex-parity-v1 .session-turn-diff-resizer {
   position: relative;
   cursor: col-resize;
-  touch-action: none;
-  -webkit-app-region: no-drag;
-}
-.session-codex-parity-v1 .session-turn-diff-resizer::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 50%;
-  inline-size: 1px;
-  background: var(--session-line);
-}
-.session-codex-parity-v1 .session-turn-diff-resizer:is(:hover, :focus-visible, [data-dragging='true'])::after {
-  background: var(--session-focus-outline);
-}
-.session-codex-parity-v1 .session-turn-diff-resizer:focus-visible {
-  outline: 2px solid var(--session-focus-outline);
-  outline-offset: -2px;
+  --astra-pane-divider-rest: var(--session-line);
+  --astra-pane-hit-overhang: 3px;
+  z-index: 2;
 }
 
 .session-codex-parity-v1 .session-turn-diff-content {
@@ -9996,36 +9983,18 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 }
 
 .session-codex-parity-v1 .session-browser-resizer {
-  align-items: stretch;
   cursor: col-resize;
-  display: flex;
   inline-size: 7px;
   inset-block: 0;
-  /* 拖动区完整留在会话侧，避免原生网页覆盖细线及指针命中区域。 */
+  /* 原生网页覆盖区域不可捕获鼠标，保留完整会话侧热区，线对齐真实网页边缘。 */
   inset-inline-start: -7px;
-  justify-content: flex-end;
-  min-block-size: 0;
-  outline: 0;
   position: absolute;
-  touch-action: none;
   z-index: 34;
+  --astra-pane-axis: calc(100% - 0.5px);
+  --astra-pane-divider-rest: var(--session-line);
 }
-
-.session-codex-parity-v1 .session-browser-resizer::before {
-  /* 常驻细线区分同色会话与浏览器；随主题调整明暗，不依赖悬停才显现。 */
-  background: var(--session-line);
-  content: '';
-  inline-size: 1px;
-  transition:
-    background-color 120ms ease-out,
-    inline-size 120ms ease-out;
-}
-
-.session-codex-parity-v1 .session-browser-resizer:hover:not(:disabled):not([aria-disabled='true'])::before,
-.session-codex-parity-v1 .session-browser-resizer:focus-visible::before,
-.session-codex-parity-v1 .session-conversation-browser-layout[data-browser-resizing='true'] .session-browser-resizer::before {
-  background: var(--astra-product-accent);
-  inline-size: 2px;
+.session-codex-parity-v1 .session-conversation-browser-layout[data-browser-resizing='true'] .session-browser-resizer {
+  --astra-pane-divider-ink: var(--astra-product-accent);
 }
 
 .session-codex-parity-v1 .session-conversation-browser-layout[data-browser-resizing='true'] {

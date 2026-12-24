@@ -34,11 +34,22 @@ const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 function personId(value: unknown): value is string {
   return typeof value === 'string' && personIdPattern.test(value);
 }
-function personName(value: unknown): string | null {
+export function normalizePlanStaffingPersonName(value: unknown): string | null {
   if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) return null;
   const name = value.trim().normalize('NFC');
   return name.length > 0 && name.length <= 120 ? name : null;
 }
+const personName = normalizePlanStaffingPersonName;
+export const planStaffingLimits = {
+  people: maximumPeople,
+  groups: maximumGroups,
+  groupChildren: maximumGroupChildren,
+  rows: maximumRows,
+  days: maximumDays,
+  peoplePerDay: maximumPeoplePerDay,
+  assignments: maximumAssignments,
+  receipts: maximumReceipts,
+} as const;
 function columnId(value: unknown): value is string {
   return typeof value === 'string' && value !== 'role' && !['constructor', 'prototype', '__proto__'].includes(value) && (/^[A-Za-z][A-Za-z0-9_-]{0,119}$/u.test(value) || customColumnPattern.test(value));
 }

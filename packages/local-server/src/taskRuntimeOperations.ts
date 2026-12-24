@@ -1,6 +1,7 @@
 import { type AiRuntimeLogEntry, type AiRuntimeSession, type CodexTransportState, isNonCodexAiCliAdapterId, parseModelRef } from '@astra/ai-runtime';
 import {
   buildTaskPushLayout,
+  lifecycleAllowsDispatch,
   isTaskAttachmentField,
   redactTaskPushConversationHistory,
   type TaskPushContextConversationOption,
@@ -94,7 +95,6 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     publishRealtimeEvent,
     recordTaskEvent,
     resolveCodexModel,
-    resolveTaskManagementStatusConfigForProject,
     runtimeSessions,
     taskAttachmentRoot,
     taskPushContentAttachmentFields,
@@ -992,7 +992,7 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     const found: AstraTaskRecord | undefined = tasks.getById(taskId);
     if (!found) throw new Error(`Task not found: ${taskId}`);
     let current: AstraTaskRecord = found;
-    if (current.status === 'completed') return current;
+    if (current.status === 'completed' && !lifecycleAllowsDispatch(current.lifecycle)) return current;
     if (current.status === 'running') return current;
     const path: Partial<Record<TaskStatus, TaskStatus[]>> = {
       draft: ['ready', 'running'],
@@ -1001,6 +1001,7 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
       waiting_confirmation: ['running'],
       failed: ['ready', 'running'],
       cancelled: ['ready', 'running'],
+      completed: ['ready', 'running'],
     };
     for (const target of path[current.status] ?? []) {
       const nextStatus = getNextTaskStatus(current.status, target);
@@ -1020,39 +1021,11 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     return current;
   }
 
+  /** 兼容既有内部端口名：推送前只确认生命周期，不修改历史手工状态。 */
   function moveTaskToPushedManagementStatus(taskId: string): AstraTaskRecord {
-    const current = tasks.getById(taskId);
-    if (!current) throw new Error(`Task not found: ${taskId}`);
-    const statusConfig = resolveTaskManagementStatusConfigForProject(current.projectId);
-    if (current.managementStatus !== statusConfig.roles.defaultStatusId || current.managementStatus === statusConfig.roles.pushedStatusId) return current;
-    const updated = tasks.updateManagementStatus(current.id, statusConfig.roles.pushedStatusId, current.updatedAt);
-    recordTaskEvent({
-      taskId: updated.id,
-      eventType: 'task.management_status.changed',
-      title: '任务已进入推送后状态',
-      payload: { from: current.managementStatus, to: updated.managementStatus, source: 'task_push' },
-    });
-    appendAuditLog({
-      actorType: 'local_api',
-      action: 'task.management_status.changed',
-      resourceType: 'task',
-      resourceId: updated.id,
-      payload: {
-        taskId: updated.id,
-        projectId: updated.projectId,
-        from: current.managementStatus,
-        to: updated.managementStatus,
-        source: 'task_push',
-      },
-    });
-    publishRealtimeEvent('task.updated', {
-      taskId: updated.id,
-      projectId: updated.projectId,
-      managementStatus: updated.managementStatus,
-      changedFields: ['managementStatus'],
-      updatedAt: updated.updatedAt,
-    });
-    return updated;
+    const task = tasks.getById(taskId);
+    if (!task || !lifecycleAllowsDispatch(task.lifecycle)) throw nativeApiError('ASTRA_TASK_REOPEN_REQUIRED', '任务已关闭或需核对历史，请先处理任务生命周期。');
+    return task;
   }
 
   function moveTaskToWaitingConfirmation(taskId: string): AstraTaskRecord {

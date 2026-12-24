@@ -3,6 +3,7 @@ import { Button } from '../ui/Button.js';
 import { FormDialog } from '../ui/FormDialog.js';
 import { PlanSelect } from './PlanOperationControls.js';
 import { mapPlanWorkbookSheet, readPlanWorkbook, type PlanWorkbook, type PlanWorkbookGroup, type PlanWorkbookMapping, type PlanWorkbookSheet } from './planWorkbookImport.js';
+import { normalizePlanStaffingPersonName, planStaffingLimits } from './planStaffingModel.js';
 import './planStaffing.css';
 
 export type WorkbookStaffingImport = { groups: PlanWorkbookGroup[]; projectId?: string; allowNewNames: boolean };
@@ -69,6 +70,9 @@ export function PlanWorkbookImportDialog({
   const [projectId, setProjectId] = useState(defaultProject ?? '');
   const [readConfirmed, setReadConfirmed] = useState(false);
   const [allowNewNames, setAllowNewNames] = useState(false);
+  const [excludedNames, setExcludedNames] = useState<string[]>([]);
+  const [candidateSearch, setCandidateSearch] = useState('');
+  const [candidateLimit, setCandidateLimit] = useState(60);
   const [operation, setOperation] = useState<'reading' | 'importing' | null>(null);
   const operationInFlight = useRef(false);
   // 旧渲染的确认处理器可能晚于重新选文件或调整映射；在事件发生时立即作废旧草稿版本。
@@ -88,12 +92,14 @@ export function PlanWorkbookImportDialog({
       }),
     [mapping.headerRow, sheet],
   );
-  const preview = useMemo(() => (sheet && mapping.titleColumn >= 0 ? mapPlanWorkbookSheet(sheet, mapping) : null), [sheet, mapping]);
+  const preview = useMemo(() => (sheet && mapping.titleColumn >= 0 ? mapPlanWorkbookSheet(sheet, mapping, excludedNames) : null), [sheet, mapping, excludedNames]);
   const roles = preview?.groups.reduce((count, group) => count + group.children.length, 0) ?? 0;
   const assignments = preview?.groups.reduce((count, group) => count + group.children.reduce((sum, role) => sum + role.assignments.length, 0), 0) ?? 0;
   const importedNames = [...new Set(preview?.groups.flatMap((group) => group.children.flatMap((role) => role.assignments.flatMap((entry) => entry.people.map((name) => name.normalize('NFC'))))) ?? [])];
   const rosterNames = new Set(roster.map((name) => name.normalize('NFC')));
   const newNames = importedNames.filter((name) => !rosterNames.has(name));
+  const candidates = (preview?.candidateNames ?? []).filter((name) => name.toLocaleLowerCase().includes(candidateSearch.trim().toLocaleLowerCase()));
+  const rosterCapacityExceeded = rosterNames.size + newNames.length > planStaffingLimits.people;
   const mappingErrors = preview?.errors.length ?? 0;
   const pendingConfirmations = [
     ...(preview?.warnings.length && !readConfirmed ? [t(`核对 ${preview.warnings.length} 项提示`, `review ${preview.warnings.length} notes`)] : []),
@@ -109,9 +115,11 @@ export function PlanWorkbookImportDialog({
         ? t(`请先修正 ${mappingErrors} 项映射问题。`, `Resolve ${mappingErrors} mapping issues first.`)
         : !preview.groups.length
           ? t('当前映射没有可导入的事项。', 'The current mapping has no importable items.')
-          : pendingConfirmations.length
-            ? t(`还需${pendingConfirmations.join('、')}。`, `Before importing, ${pendingConfirmations.join(' and ')}.`)
-            : null;
+          : rosterCapacityExceeded
+            ? t(`本机名单最多 ${planStaffingLimits.people} 人，请排除不需要导入的名字。`, `The local roster supports ${planStaffingLimits.people} people; exclude unwanted names.`)
+            : pendingConfirmations.length
+              ? t(`还需${pendingConfirmations.join('、')}。`, `Before importing, ${pendingConfirmations.join(' and ')}.`)
+              : null;
   const footerHint =
     operation === 'reading'
       ? t('正在读取工作簿，未写入计划。', 'Reading the workbook. Nothing has been saved.')
@@ -131,10 +139,24 @@ export function PlanWorkbookImportDialog({
     draftGeneration.current += 1;
     setVisibleGeneration(draftGeneration.current);
   }
+  function resetNameReview() {
+    setExcludedNames([]);
+    setCandidateSearch('');
+    setCandidateLimit(60);
+  }
+  function excludeName(name: string, excluded: boolean) {
+    if (operationInFlight.current) return;
+    markDraftChanged();
+    setExcludedNames((current) => (excluded ? [...new Set([...current, name])] : current.filter((candidate) => candidate !== name)));
+    setReadConfirmed(false);
+    setAllowNewNames(false);
+    setError('');
+  }
   function changeSheet(index: number) {
     const next = workbook?.sheets[index];
     if (!next) return;
     markDraftChanged();
+    resetNameReview();
     setSheetIndex(index);
     setMapping(defaultMapping(next, defaultHeader(next)));
     setReadConfirmed(false);
@@ -143,6 +165,7 @@ export function PlanWorkbookImportDialog({
   }
   function patchMapping(changes: Partial<PlanWorkbookMapping>) {
     markDraftChanged();
+    resetNameReview();
     setMapping((current) => ({ ...current, ...changes }));
     setReadConfirmed(false);
     setAllowNewNames(false);
@@ -154,6 +177,7 @@ export function PlanWorkbookImportDialog({
     markDraftChanged();
     setOperation('reading');
     setError('');
+    resetNameReview();
     setWorkbook(null);
     setFileName(file.name);
     setReadConfirmed(false);
@@ -177,7 +201,7 @@ export function PlanWorkbookImportDialog({
     setOperation('importing');
     setError('');
     try {
-      const message = await onCommit({ groups: preview.groups, projectId: projectId || undefined, allowNewNames });
+      const message = await onCommit({ groups: structuredClone(preview.groups), projectId: projectId || undefined, allowNewNames });
       if (message) setError(message);
       else {
         markDraftChanged();
@@ -265,6 +289,7 @@ export function PlanWorkbookImportDialog({
                     const header = Number(event.target.value) - 1;
                     if (Number.isInteger(header) && header >= 0 && header < sheet.rows.length) {
                       markDraftChanged();
+                      resetNameReview();
                       setMapping({ ...defaultMapping(sheet, header), year: mapping.year });
                       setReadConfirmed(false);
                       setAllowNewNames(false);
@@ -337,9 +362,65 @@ export function PlanWorkbookImportDialog({
                       .join(zh ? '、' : ', ') || t('未识别', 'None')}
                     {preview.resolvedDates.length > 9 ? t(`等 ${preview.resolvedDates.length} 列`, ` (${preview.resolvedDates.length} columns total)`) : null}
                   </small>
+                  {preview.candidateNames.length ? (
+                    <section className="plan-workbook-candidates" aria-label={t('核对日格人员', 'Review daily staffing names')}>
+                      <strong>{t('核对日格人员', 'Review daily staffing names')}</strong>
+                      <small>
+                        {t(
+                          '每个非空日格文本都可能是人员。勾选即从本次导入排除。休假、状态等标记请手动核对；只影响本次导入，不删除本机人员或修改 Excel。',
+                          'Every nonempty daily text value could be a person. Tick a name to exclude it. Review leave or status markers manually; this affects only this import, not the local roster or workbook.',
+                        )}
+                      </small>
+                      <small role="status">
+                        {t(
+                          `保留 ${importedNames.length} 人 · 排除 ${preview.excludedNames.length} 个名字（${preview.excludedOccurrences} 次）`,
+                          `${importedNames.length} retained · ${preview.excludedNames.length} excluded (${preview.excludedOccurrences} occurrences)`,
+                        )}
+                      </small>
+                      <input
+                        type="search"
+                        aria-label={t('搜索日格人员', 'Search daily staffing names')}
+                        placeholder={t('搜索名字或标记', 'Search names or markers')}
+                        value={candidateSearch}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setCandidateSearch(event.target.value);
+                          setCandidateLimit(60);
+                        }}
+                      />
+                      <div className="plan-workbook-candidate-list">
+                        {candidates.slice(0, candidateLimit).map((name) => (
+                          <label className="plan-staffing-check" key={name}>
+                            <input
+                              type="checkbox"
+                              checked={excludedNames.includes(name)}
+                              disabled={busy}
+                              onChange={(event) => excludeName(name, event.target.checked)}
+                              aria-label={t(`本次排除 ${name}`, `Exclude ${name} from this import`)}
+                            />
+                            <span>{name}</span>
+                            <small>
+                              {rosterNames.has(name)
+                                ? t('已在本机名单', 'In local roster')
+                                : !normalizePlanStaffingPersonName(name)
+                                  ? t('名字格式无效', 'Invalid name')
+                                  : /^(休|休假|请假|待定|—|-)$/u.test(name)
+                                    ? t('可能是状态文字，请核对', 'Possible status marker; review')
+                                    : t('新名字', 'New name')}
+                            </small>
+                          </label>
+                        ))}
+                      </div>
+                      {candidates.length > candidateLimit ? (
+                        <Button size="compact" disabled={busy} onClick={() => setCandidateLimit((current) => current + 60)}>
+                          {t('显示更多', 'Show more')}
+                        </Button>
+                      ) : null}
+                    </section>
+                  ) : null}
                   {preview.errors.length || preview.warnings.length ? (
                     <ul className="plan-workbook-issues">
-                      {[...preview.errors.map((issue) => ({ ...issue, error: true })), ...preview.warnings.map((issue) => ({ ...issue, error: false }))].slice(0, 12).map((issue, index) => (
+                      {[...preview.errors.map((issue) => ({ ...issue, error: true })), ...preview.warnings.map((issue) => ({ ...issue, error: false }))].map((issue, index) => (
                         <li key={index} data-error={issue.error || undefined}>
                           {t(`第 ${issue.row} 行`, `Row ${issue.row}`)}
                           {issue.column ? ` · ${excelColumn(issue.column - 1)}` : ''}: {issue.message}
@@ -378,14 +459,14 @@ export function PlanWorkbookImportDialog({
                     </label>
                   ) : null}
                   <ul className="plan-workbook-preview">
-                    {preview.groups.slice(0, 8).map((group, index) => (
+                    {preview.groups.map((group, index) => (
                       <li key={`${index}:${group.title}`}>
                         <strong>{group.title}</strong>
+                        <span>{[group.group, group.project, group.owner, group.risk].filter(Boolean).join(' · ')}</span>
                         <span>{group.children.map((role) => `${role.role || t('未命名岗位', 'Unnamed role')} (${role.assignments.length})`).join(' · ')}</span>
                       </li>
                     ))}
                   </ul>
-                  {preview.groups.length > 8 ? <small>{t('仅展开前 8 项预览。', 'Showing the first 8 items.')}</small> : null}
                 </>
               ) : (
                 <small>{t('请选择需求标题列以生成预览。', 'Choose the title column to generate the preview.')}</small>

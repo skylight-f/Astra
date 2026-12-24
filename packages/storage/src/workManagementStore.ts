@@ -1,3 +1,5 @@
+import { TaskLifecycleRepository, missingTaskLifecycle } from './taskLifecycleStore.js';
+import type { TaskLifecycleSnapshot, TaskLifecycleCommandInput, TaskLifecycleState, TaskExecutionProgress } from '@astra/shared';
 import { randomId } from './randomId.js';
 import {
   normalizeTaskDeadline,
@@ -94,6 +96,8 @@ export interface AstraTaskRecord {
   optimizationCurrentState: string;
   optimizationExpectedOutcome: string;
   managementStatus: TaskManagementStatus;
+  lifecycle?: TaskLifecycleSnapshot;
+  progress?: TaskExecutionProgress;
   status: 'draft' | 'ready' | 'running' | 'paused' | 'waiting_confirmation' | 'completed' | 'failed' | 'cancelled';
   priority: string;
   allowCodeChanges: boolean;
@@ -413,6 +417,8 @@ export type AstraTaskSummary = Pick<
   | 'title'
   | 'taskType'
   | 'managementStatus'
+  | 'lifecycle'
+  | 'progress'
   | 'status'
   | 'priority'
   | 'tags'
@@ -431,6 +437,7 @@ export interface TaskSummaryPage {
 }
 /** 摘要分页每页默认 50 条，详情查询含义保持不变。 */
 export interface TaskSummaryQuery {
+  lifecycleState?: TaskLifecycleState;
   /** 时间条件必须在分页前应用。 */
   deadlineFilter?: TaskDeadlineFilter;
   /** 项目配置指定的结束状态。 */
@@ -444,6 +451,7 @@ export interface TaskSummaryQuery {
 }
 
 export interface TaskListOptions {
+  lifecycleState?: TaskLifecycleState;
   /** 与搜索及状态取交集的时间条件。 */
   deadlineFilter?: TaskDeadlineFilter;
   /** 完成和取消角色使用项目配置。 */
@@ -454,7 +462,7 @@ export interface TaskListOptions {
   status?: AstraTaskRecord['status'];
   managementStatus?: TaskManagementStatus;
   tag?: string;
-  sortBy?: 'createdAt' | 'updatedAt' | 'title' | 'taskType' | 'status' | 'managementStatus';
+  sortBy?: 'createdAt' | 'updatedAt' | 'title' | 'taskType' | 'status' | 'managementStatus' | 'lifecycleState';
   sortDirection?: 'asc' | 'desc';
 }
 
@@ -663,13 +671,20 @@ function filterAndSortTasks(records: AstraTaskRecord[], options: TaskListOptions
     const matchesStatus = !options.status || record.status === options.status;
     const matchesManagementStatus = !options.managementStatus || record.managementStatus === options.managementStatus;
     const matchesTag = !tag || record.tags.includes(tag);
-    return matchesQuery && matchesStatus && matchesManagementStatus && matchesTag && matchesTaskDeadline(record, options.deadlineFilter ?? 'all', options.now, options.terminalStatuses);
+    return (
+      matchesQuery &&
+      matchesStatus &&
+      matchesManagementStatus &&
+      (!options.lifecycleState || record.lifecycle?.state === options.lifecycleState) &&
+      matchesTag &&
+      matchesTaskDeadline(record, options.deadlineFilter ?? 'all', options.now, options.terminalStatuses)
+    );
   });
   const sortBy = options.sortBy ?? 'createdAt';
   const direction = options.sortDirection === 'desc' ? -1 : 1;
   return [...filtered].sort((left, right) => {
-    const leftValue = String(left[sortBy]);
-    const rightValue = String(right[sortBy]);
+    const leftValue = String(sortBy === 'lifecycleState' ? left.lifecycle?.state : left[sortBy]);
+    const rightValue = String(sortBy === 'lifecycleState' ? right.lifecycle?.state : right[sortBy]);
     return (leftValue.localeCompare(rightValue) || left.id.localeCompare(right.id)) * direction;
   });
 }
@@ -1054,6 +1069,7 @@ export class TaskRepository {
         ],
       );
       // 截止配置与任务创建共用事务，提醒时刻只由共享规则计算。
+      record.lifecycle = new TaskLifecycleRepository(this.db).create(record.id, timestamp);
       this.writeDeadline(record.id, record.deadline ?? null);
       return record;
     });
@@ -1097,7 +1113,10 @@ export class TaskRepository {
        FROM tasks WHERE id = ? AND deleted_at IS NULL${includeArchived ? '' : ' AND archived = 0'}`,
       [taskId],
     );
-    return row ? this.withRelatedTaskIds(mapTaskRow(row)) : undefined;
+    if (!row) return undefined;
+    const task = this.withRelatedTaskIds(mapTaskRow(row));
+    this.attachLifecycles([task]);
+    return task;
   }
 
   archive(taskId: string): AstraTaskRecord {
@@ -1485,6 +1504,7 @@ export class TaskRepository {
       )
       .map(mapTaskRow);
     this.attachRelatedTaskIds(records);
+    this.attachLifecycles(records);
     return filterAndSortTasks(records, options);
   }
 
@@ -1497,6 +1517,7 @@ export class TaskRepository {
       )
       .map(mapTaskRow);
     this.attachRelatedTaskIds(records);
+    this.attachLifecycles(records);
     return filterAndSortTasks(records, options);
   }
 
@@ -1504,7 +1525,7 @@ export class TaskRepository {
   listSummaryPage(projectId: string, options: TaskSummaryQuery = {}): TaskSummaryPage {
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw Object.assign(new Error('任务摘要每页数量必须为 1 到 200。'), { statusCode: 400 });
-    let after: { projectId: string; createdAt: string; id: string; query?: string; deadlineFilter?: TaskDeadlineFilter } | undefined;
+    let after: { projectId: string; createdAt: string; id: string; query?: string; deadlineFilter?: TaskDeadlineFilter; lifecycleState?: TaskLifecycleState } | undefined;
     if (options.cursor) {
       try {
         if (options.cursor.length > 2048) throw new Error();
@@ -1512,6 +1533,7 @@ export class TaskRepository {
         if (
           !after ||
           after.projectId !== projectId ||
+          after.lifecycleState !== options.lifecycleState ||
           (after.deadlineFilter ?? 'all') !== (options.deadlineFilter ?? 'all') ||
           (after.query ?? '') !== (options.query?.trim().toLowerCase() ?? '') ||
           typeof after.createdAt !== 'string' ||
@@ -1525,9 +1547,9 @@ export class TaskRepository {
       }
     }
     const query = options.query?.trim().toLowerCase() ?? '';
-    if (query || (options.deadlineFilter && options.deadlineFilter !== 'all')) {
+    if (query || options.lifecycleState || (options.deadlineFilter && options.deadlineFilter !== 'all')) {
       // ponytail: 按需搜索沿用原有 Unicode 匹配；超大项目搜索慢时由存储层引入全文索引。
-      const matches = this.listByProject(projectId, { query, deadlineFilter: options.deadlineFilter, terminalStatuses: options.terminalStatuses, now: options.now }).filter(
+      const matches = this.listByProject(projectId, { query, lifecycleState: options.lifecycleState, deadlineFilter: options.deadlineFilter, terminalStatuses: options.terminalStatuses, now: options.now }).filter(
         (task) => !after || task.createdAt > after.createdAt || (task.createdAt === after.createdAt && task.id > after.id),
       );
       const selected = matches.slice(0, limit);
@@ -1540,7 +1562,11 @@ export class TaskRepository {
         .sort((left, right) => order.get(left.id)! - order.get(right.id)!);
       const last = items.at(-1);
       const hasMore = matches.length > limit;
-      return { items, hasMore, nextCursor: hasMore && last ? Buffer.from(JSON.stringify({ projectId, createdAt: last.createdAt, id: last.id, query, deadlineFilter: options.deadlineFilter })).toString('base64url') : null };
+      return {
+        items,
+        hasMore,
+        nextCursor: hasMore && last ? Buffer.from(JSON.stringify({ projectId, createdAt: last.createdAt, id: last.id, query, lifecycleState: options.lifecycleState, deadlineFilter: options.deadlineFilter })).toString('base64url') : null,
+      };
     }
     const rows = this.readSummaries(`project_id = ? AND archived = 0 AND deleted_at IS NULL${after ? ' AND (created_at > ? OR (created_at = ? AND id > ?))' : ''} ORDER BY created_at ASC, id ASC LIMIT ?`, [
       projectId,
@@ -1578,6 +1604,7 @@ export class TaskRepository {
       relatedTaskIds: [] as string[],
     }));
     this.attachRelatedTaskIds(summaries);
+    this.attachLifecycles(summaries);
     return summaries;
   }
 
@@ -1590,12 +1617,14 @@ export class TaskRepository {
       )
       .map(mapTaskRow);
     this.attachRelatedTaskIds(records);
+    this.attachLifecycles(records);
     return filterAndSortTasks(records, options);
   }
 
   private listDirectChildren(taskId: string): AstraTaskRecord[] {
     const rows = this.db.select<DbTaskRow>(`SELECT ${selectTaskFields} FROM tasks WHERE parent_task_id = ? AND deleted_at IS NULL ORDER BY created_at ASC`, [taskId]).map(mapTaskRow);
     this.attachRelatedTaskIds(rows);
+    this.attachLifecycles(rows);
     return rows;
   }
 
@@ -1646,6 +1675,22 @@ export class TaskRepository {
       const related = this.db.get<{ project_id: string }>(`SELECT project_id FROM tasks WHERE id = ? AND deleted_at IS NULL`, [relatedTaskId]);
       if (!related) throw Object.assign(new Error('Related task not found.'), { code: 'ASTRA_TASK_RELATED_NOT_FOUND' as const });
       if (related.project_id !== task.projectId) throw Object.assign(new Error('Related task must belong to the same project.'), { code: 'ASTRA_TASK_RELATION_PROJECT_MISMATCH' as const });
+    }
+  }
+
+  transitionLifecycle(input: TaskLifecycleCommandInput & { taskId: string; commandId: string; actorId: string }): TaskLifecycleSnapshot {
+    return new TaskLifecycleRepository(this.db).transition(input, () => this.assertCanComplete(input.taskId));
+  }
+
+  private attachLifecycles(tasks: Array<Pick<AstraTaskRecord, 'id' | 'managementStatus' | 'lifecycle' | 'progress'>>): void {
+    if (!tasks.length) return;
+    const repository = new TaskLifecycleRepository(this.db);
+    const ids = tasks.map((task) => task.id);
+    const snapshots = repository.getMany(ids);
+    const progress = repository.getProgress(ids, snapshots);
+    for (const task of tasks) {
+      task.lifecycle = snapshots.get(task.id) ?? missingTaskLifecycle(task.managementStatus);
+      task.progress = progress.get(task.id);
     }
   }
 

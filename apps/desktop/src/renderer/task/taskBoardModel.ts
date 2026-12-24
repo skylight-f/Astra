@@ -1,3 +1,4 @@
+import { taskLifecycleState } from './taskLifecycleUi.js';
 import { taskDeadlineTimes } from '@astra/shared';
 import {
   formatTaskManagementStatusLabel,
@@ -116,7 +117,7 @@ export function taskBoardGroupOptions(context: TaskBoardProjectionContext, prope
 }
 
 export function taskBoardGroupValues(task: TaskRecord, property: TaskBoardGroupProperty, context: TaskBoardProjectionContext): string[] {
-  if (property === 'managementStatus') return [task.managementStatus ?? 'todo'];
+  if (property === 'managementStatus') return [taskLifecycleState(task)];
   if (property === 'priority') return [task.priority ?? taskBoardEmptyGroupId];
   if (property === 'taskType') return [task.taskType];
   if (property === 'tags') return task.tags && task.tags.length > 0 ? task.tags : [taskBoardEmptyGroupId];

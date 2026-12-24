@@ -1,3 +1,4 @@
+import { taskLifecycleState, taskLifecycleLabel } from './taskLifecycleUi.js';
 import { defaultTaskManagementStatusLabels, formatTaskDeadline, matchesTaskDeadline, taskDeadlineTimes, taskManagementStatusOrder, taskTypeOrder } from '@astra/shared';
 import type {
   AiRuntimeSession,
@@ -733,17 +734,12 @@ export function resolveTaskAgentRunStatusConversation(conversations: NativeConve
 
 /** 优先显示当前配置的名称，缺少配置时使用内置中文名称。 */
 export function formatTaskManagementStatus(status: TaskManagementStatus, labels?: Partial<Record<TaskManagementStatus, string>>): string {
-  return labels?.[status] ?? defaultTaskManagementStatusLabels['zh-CN'][status] ?? status;
+  return labels?.[status] ?? (['open', 'completed', 'cancelled', 'legacy_review'].includes(status) ? taskLifecycleLabel(status, 'zh-CN') : defaultTaskManagementStatusLabels['zh-CN'][status]) ?? status;
 }
 
-export function resolveTaskManagementStatus(task: Pick<TaskRecord, 'managementStatus' | 'status'>): TaskManagementStatus {
-  if (task.managementStatus) return task.managementStatus;
-  if (task.status === 'completed') return 'completed';
-  if (task.status === 'cancelled') return 'cancelled';
-  if (task.status === 'running' || task.status === 'paused' || task.status === 'waiting_confirmation' || task.status === 'failed') return 'in_development';
-  return 'todo';
+export function resolveTaskManagementStatus(task: Pick<TaskRecord, 'managementStatus' | 'status' | 'lifecycle'>): TaskManagementStatus {
+  return taskLifecycleState(task);
 }
-
 export function formatTaskAgentRunStatus(status: TaskAgentRunStatus, labels?: Partial<Record<TaskAgentRunStatus, string>>): string {
   const defaultLabels: Record<TaskAgentRunStatus, string> = {
     not_started: '未启动',

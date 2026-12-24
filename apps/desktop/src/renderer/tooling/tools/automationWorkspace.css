@@ -30,21 +30,11 @@
   gap: var(--astra-space-8, 8px);
 }
 
-/* 复用共用分隔条的焦点、拖动和悬停色，仅补自动化单条静态细线；不重复侧栏边框。 */
+/* 和其他工作区的内部分界使用同一像素轴线。 */
 .macos-ai-app .automations-workspace > .git-separator-automation-list {
   background: transparent;
   min-inline-size: 0;
-  -webkit-app-region: no-drag;
-}
-
-.macos-ai-app .automations-workspace > .git-separator-automation-list::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: calc(50% - 0.5px);
-  inline-size: 1px;
-  background: var(--astra-card-border, var(--astra-product-line-soft));
-  pointer-events: none;
+  --astra-pane-divider-rest: var(--astra-card-border, var(--astra-product-line-soft));
 }
 
 .macos-ai-app .automation-list-pane .automation-list-heading {

@@ -1,3 +1,4 @@
+import { taskLifecycleColor, taskLifecycleLabel, taskLifecycleState } from '../../task/taskLifecycleUi.js';
 import {
   formatAstraDateTime,
   asyncMessageQuestions,
@@ -50,7 +51,7 @@ import {
   type TaskResourcePayload,
   toPersistedTaskAttachment,
 } from '../../task/taskAttachments.js';
-import { normalizeTaskTableColumnPreferences, normalizeTaskTableEnumSortOrders, resolveTaskManagementStatus, type TaskWorkspaceViewMode } from '../../task/taskWorkspaceModel.js';
+import { normalizeTaskTableColumnPreferences, normalizeTaskTableEnumSortOrders, type TaskWorkspaceViewMode } from '../../task/taskWorkspaceModel.js';
 import { AstraSelect } from '../../AstraSelect.js';
 import { Button, type ButtonVariant } from '../../ui/Button.js';
 import type { PlanDialogControls } from '../../task/PlanDialogs.js';
@@ -96,7 +97,7 @@ import { Form } from '../../ui/Form.js';
 import { ResourceLoading } from '../../ui/ResourceLoading.js';
 
 /** 全局数字员工与数字团队均从首页独立进入。 */
-export type MainNavTarget = 'projects' | 'conversations' | 'plan' | 'messages' | 'schedule' | 'knowledge' | 'douyin' | 'automations' | 'skills' | 'digital-collaboration' | 'digital-employees' | 'digital-teams' | 'settings';
+export type MainNavTarget = 'projects' | 'conversations' | 'plan' | 'messages' | 'schedule' | 'knowledge' | 'douyin' | 'file-manager' | 'automations' | 'skills' | 'digital-collaboration' | 'digital-employees' | 'digital-teams' | 'settings';
 export type LegacyMainNavTarget = MainNavTarget | 'dashboard' | 'tasks' | 'runtime' | 'git-diff' | 'telegram' | 'settings-data';
 /** 项目工作区仅保留任务、源码和会话，Git 归属源码内部。 */
 export type ProjectWorkspaceSection = 'tasks' | 'code' | 'sessions';
@@ -1014,30 +1015,21 @@ export function buildConfiguredTaskManagementStatusLabels(config: TaskManagement
   };
 }
 
-export function createSessionWorkspaceTask(task: TaskRecord, settings: AppShellSettings, language: AppLanguage): SessionWorkspaceTask {
-  const config = resolveTaskManagementStatusConfig(settings);
-  const managementStatusId = resolveTaskManagementStatus(task);
-  const definition = config.statuses.find((status) => status.id === managementStatusId);
+export function createSessionWorkspaceTask(task: TaskRecord, _settings: AppShellSettings, language: AppLanguage): SessionWorkspaceTask {
+  const state = taskLifecycleState(task);
   return {
     id: task.id,
     projectId: task.projectId,
     title: task.title,
     taskType: task.taskType,
     ...(task.taskCode?.trim() ? { taskCode: task.taskCode.trim() } : {}),
-    terminal: managementStatusId === config.roles.completedStatusId || managementStatusId === config.roles.cancelledStatusId,
-    managementStatus: {
-      id: managementStatusId,
-      label: formatConfiguredTaskManagementStatus(definition ?? managementStatusId, config, language),
-      color: definition?.color ?? '#6b7280',
-    },
-    managementStatusOptions: config.statuses.map((status) => ({
-      id: status.id,
-      label: formatConfiguredTaskManagementStatus(status, config, language),
-      color: status.color,
-    })),
+    terminal: state !== 'open',
+    lifecycle: task.lifecycle,
+    progress: task.progress,
+    updatedAt: task.updatedAt,
+    managementStatus: { id: state, label: taskLifecycleLabel(state, language), color: taskLifecycleColor(state) },
   };
 }
-
 /** 动作入口在真实提交、扫描、读取中时统一挂载 busy 属性，让 CSS 产品态接管而不是只靠 disabled 变灰。 */
 export function controlBusyProps(isBusy: boolean): ControlBusyProps {
   return isBusy ? { 'aria-busy': true, 'data-loading': 'true' } : {};
@@ -1164,7 +1156,7 @@ export function resolveTaskTableColumns(settings: AppShellSettings): TaskTableCo
 export function resolveTaskStatusFilter(settings: AppShellSettings): TaskStatusFilter {
   const filter = settings.taskStatusFilter;
   if (filter === '' || filter === 'unfinished') return filter;
-  return isTaskStatusFilter(filter) && resolveTaskManagementStatusConfig(settings).statuses.some((status) => status.id === filter) ? filter : 'unfinished';
+  return typeof filter === 'string' && ['open', 'completed', 'cancelled', 'legacy_review'].includes(filter) ? filter : 'unfinished';
 }
 
 export function taskTableColumnPreferencesEqual(left: TaskTableColumnPreferences, right: TaskTableColumnPreferences): boolean {
@@ -1425,6 +1417,7 @@ export function normalizeMainNavTarget(hash: string | undefined): MainNavTarget 
   if (target === 'schedule') return 'schedule';
   if (target === 'knowledge') return 'knowledge';
   if (target === 'douyin') return 'douyin';
+  if (target === 'file-manager') return 'file-manager';
   if (target === 'telegram' || target === 'settings' || target?.startsWith('settings-')) return 'settings';
   return 'conversations';
 }

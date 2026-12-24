@@ -1,4 +1,5 @@
-import { type Api, type AssistantMessage, type Context, type Model, type ProviderStreams, type SimpleStreamOptions, type ThinkingLevel, type Tool } from '@earendil-works/pi-ai';
+import { PI_ATTRIBUTION, type Api, type AssistantMessage, type Context, type Model, type ProviderStreams, type SimpleStreamOptions, type ThinkingLevel, type Tool } from '@earendil-works/pi-ai';
+import { randomUUID } from 'node:crypto';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
@@ -83,7 +84,7 @@ export async function probeConfiguredModel(input: ProbeConfiguredModelInput): Pr
   if (model.protocolFamily === 'openai_images') return { modelId: model.id, ok: false, servedModelId: null, capability: model.capability, message: '图片协议请通过实际图片请求核对，已跳过文本能力探测。' };
   const checkedAt = new Date().toISOString();
   const timeoutMs = input.timeoutMs ?? defaultProbeTimeoutMs;
-  const piModel = toPiModel(model, `astra-probe-${input.connection.id}`, input.connection.baseUrl);
+  const piModel = toPiModel(model, `astra-probe-${input.connection.id}`, input.connection.baseUrl, input.connection.templateId);
   const streams = streamApiFor(piModel);
 
   const textObservation = await runProbeRequest(streams, piModel, input, {
@@ -133,7 +134,7 @@ export async function probeConfiguredModel(input: ProbeConfiguredModelInput): Pr
 export async function probeConfiguredModelConnectivity(input: ProbeConfiguredModelInput): Promise<ModelConnectivityProbeResult> {
   if (input.model.protocolFamily === 'openai_images') return { ok: false, servedModelId: null, message: '图片协议请通过实际图片请求核对，已跳过文本连接检查。' };
   /** 连接探针与真实会话共用同一模型翻译和协议实现。 */
-  const piModel = toPiModel(input.model, `astra-connectivity-${input.connection.id}`, input.connection.baseUrl);
+  const piModel = toPiModel(input.model, `astra-connectivity-${input.connection.id}`, input.connection.baseUrl, input.connection.templateId);
   const observation = await runProbeRequest(streamApiFor(piModel), piModel, input, {
     context: {
       systemPrompt: '你是 Astra 的连接检查请求。不要调用工具，只回答 ok。',
@@ -179,7 +180,7 @@ export async function auditConfiguredModelReasoningLevels(input: ProbeConfigured
   const model = input.model;
   if (model.protocolFamily === 'openai_images') return { modelId: model.id, entries: [], verdict: '图片协议没有文本推理档位。' };
   const timeoutMs = input.timeoutMs ?? defaultProbeTimeoutMs;
-  const piModel = toPiModel(model, `astra-probe-${input.connection.id}`, input.connection.baseUrl);
+  const piModel = toPiModel(model, `astra-probe-${input.connection.id}`, input.connection.baseUrl, input.connection.templateId);
   const streams = streamApiFor(piModel);
   const entries: ReasoningLevelAuditEntry[] = [];
   // 串行执行：每个档位的结论都要独立可读，并发会互相掩盖失败原因，也更容易触发上游限流。
@@ -336,7 +337,7 @@ export async function generateConfiguredModelText(
   /** 未收到完成事件前不能记录成功。 */
   let outcome = 'incomplete';
   /** 沿用真实运行的协议与鉴权适配。 */
-  const model = toPiModel(input.model, `astra-text-${input.connection.id}`, input.connection.baseUrl);
+  const model = toPiModel(input.model, `astra-text-${input.connection.id}`, input.connection.baseUrl, input.connection.templateId);
   if (input.effort && !input.model.capability.reasoning.options.some((option) => option.id === input.effort)) throw new Error('所选模型不支持此推理深度。');
   /** 厂商档位经既有映射发送，不能把界面名称直接写入供应商请求。 */
   const level = input.effort ? resolvePiThinkingLevel(input.model.capability.reasoning, input.effort) : null;
@@ -353,7 +354,8 @@ export async function generateConfiguredModelText(
     ...(reasoning ? { reasoning } : {}),
   };
   /** 用户的密钥只发往原模型连接，不发往输入文本中的网址。 */
-  const authenticated = (applyModelAuthentication(options, input.model.authenticationScheme) ?? options) as SimpleStreamOptions;
+  const probeOptions = openCodeGoProbeOptions(input.connection, options);
+  const authenticated = (applyModelAuthentication(probeOptions, input.model.authenticationScheme) ?? probeOptions) as SimpleStreamOptions;
   if (input.images?.length && input.model.capability.imageInput.state !== 'supported') throw new Error('所选模型未声明支持图片');
   const content = input.images?.length ? [{ type: 'text' as const, text: input.text }, ...input.images.map((image) => ({ type: 'image' as const, ...image }))] : input.text;
   try {
@@ -387,6 +389,19 @@ export async function generateConfiguredModelText(
   }
 }
 
+/**
+ * OpenCode Go 要求客户端表明编程代理身份并发送会话 ID；
+ * 真实会话由 Pi 运行时自动补齐，独立探测与文本生成在这里按同一口径补上。
+ */
+function openCodeGoProbeOptions(connection: Pick<ModelConnectionRecord, 'templateId'>, options: SimpleStreamOptions): SimpleStreamOptions {
+  if (connection.templateId !== 'opencode-go') return options;
+  return {
+    ...options,
+    identity: { userAgent: 'detailed', attribution: PI_ATTRIBUTION },
+    headers: { ...(options.headers ?? {}), 'x-opencode-session': randomUUID() },
+  };
+}
+
 /** 执行一次真实请求并把观测结果收敛成纯数据；失败只返回原因，不抛出。 */
 async function runProbeRequest(
   streams: ProviderStreams,
@@ -409,7 +424,8 @@ async function runProbeRequest(
     ...(reasoning ? { reasoning } : {}),
   };
   /** 认证摆放由运行内核同一函数决定，避免探测与真实会话发不同的请求头。 */
-  const authenticated = (applyModelAuthentication(options, input.model.authenticationScheme) ?? options) as SimpleStreamOptions;
+  const probeOptions = openCodeGoProbeOptions(input.connection, options);
+  const authenticated = (applyModelAuthentication(probeOptions, input.model.authenticationScheme) ?? probeOptions) as SimpleStreamOptions;
   let final: AssistantMessage | null = null;
   try {
     for await (const event of streams.streamSimple(piModel, normalizeContext(request.context), authenticated)) {

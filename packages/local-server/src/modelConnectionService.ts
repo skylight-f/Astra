@@ -1,5 +1,6 @@
 import { createModelPricingService } from './modelPricingService.js';
 import { createKiloAccountUsageService } from './kiloAccountUsage.js';
+import { createOpenCodeGoUsageService } from './opencodeGoUsage.js';
 import { parseModelPricingProfile, userFacingErrorCause, type UserFacingErrorCause } from '@astra/shared';
 import { randomUUID } from 'node:crypto';
 import {
@@ -15,7 +16,9 @@ import {
   auditConfiguredModelReasoningLevels,
   probeConfiguredModel,
   probeConfiguredModelConnectivity,
+  parseOpenCodeGoModelsPayload,
   syncDiscoveredModels,
+  syncOpenCodeGoModels,
   isPiThinkingLevel,
   type CodexReasoningCatalogEntry,
   type ConfiguredModelDefinition,
@@ -78,6 +81,8 @@ export interface ModelConnectionDiagnostic {
 export interface ModelConnectionService {
   /** Kilo 官方账户余额和 Pass 周期额度，与本地费用账本分别维护。 */
   kiloUsage: ReturnType<typeof createKiloAccountUsageService>;
+  /** OpenCode Go 订阅的 5 小时/每周/每月额度，与本地费用账本分别维护。 */
+  opencodeGoUsage: ReturnType<typeof createOpenCodeGoUsageService>;
   /** 公开价格服务，与密钥和模型配置隔离。 */
   pricing: ReturnType<typeof createModelPricingService>;
   /** 手工读取价格后返回连接展示状态。 */
@@ -150,6 +155,7 @@ export function createModelConnectionService(options: {
 
   /** 账户查询只复用已保存的连接密钥，不通过前端的密钥查看接口。 */
   const kiloUsage = createKiloAccountUsageService({ connections: readStored, readApiKey: readConnectionKey, now, fetch: fetcher });
+  const opencodeGoUsage = createOpenCodeGoUsageService({ connections: readStored, readApiKey: readConnectionKey, now, fetch: fetcher });
 
   /** 按连接配置读取价格源，并从 SecretStore 获取独立价格凭据。 */
   const pricing = createModelPricingService({
@@ -268,7 +274,7 @@ export function createModelConnectionService(options: {
     return { ...record, apiKeyConfigured: Boolean(apiKey || existing?.apiKeyConfigured), pricingCatalog: pricing.read(record) };
   }
 
-  async function fetchModelIds(connection: ModelConnectionRecord): Promise<string[]> {
+  async function fetchModelsDocument(connection: ModelConnectionRecord): Promise<unknown> {
     const apiKey = await readConnectionKey(connection.id);
     if (!apiKey) throw serviceError('ASTRA_MODEL_API_KEY_REQUIRED', '请先为该连接配置 API Key。', 409);
     const controller = new AbortController();
@@ -287,9 +293,7 @@ export function createModelConnectionService(options: {
         if (controller.signal.aborted) throw error;
         throw serviceError('ASTRA_MODEL_CATALOG_RESPONSE_INVALID', '模型目录没有返回有效的 JSON。', 502);
       }
-      if (!isRecord(payload) || !Array.isArray(payload.data)) throw serviceError('ASTRA_MODEL_CATALOG_RESPONSE_INVALID', '模型目录没有返回兼容的 data 数组。', 502);
-      const ids = payload.data.flatMap((item) => (isRecord(item) && typeof item.id === 'string' && item.id.trim() ? [item.id.trim()] : []));
-      return [...new Set(ids)].slice(0, 200);
+      return payload;
     } catch (error) {
       if (isServiceError(error)) throw error;
       if (error instanceof Error && error.name === 'AbortError') throw serviceError('ASTRA_MODEL_CATALOG_TIMEOUT', '模型目录请求在 15 秒内没有完成。', 504);
@@ -299,8 +303,26 @@ export function createModelConnectionService(options: {
     }
   }
 
+  async function fetchModelIds(connection: ModelConnectionRecord): Promise<string[]> {
+    const payload = await fetchModelsDocument(connection);
+    if (!isRecord(payload) || !Array.isArray(payload.data)) throw serviceError('ASTRA_MODEL_CATALOG_RESPONSE_INVALID', '模型目录没有返回兼容的 data 数组。', 502);
+    const ids = payload.data.flatMap((item) => (isRecord(item) && typeof item.id === 'string' && item.id.trim() ? [item.id.trim()] : []));
+    return [...new Set(ids)].slice(0, 200);
+  }
+
+  /** OpenCode Go 的模型目录同时给出协议、上下文与能力；解析失败按目录响应无效处理。 */
+  async function fetchOpenCodeGoModels(connection: ModelConnectionRecord) {
+    const payload = await fetchModelsDocument(connection);
+    try {
+      return parseOpenCodeGoModelsPayload(payload);
+    } catch (error) {
+      throw Object.assign(serviceError('ASTRA_MODEL_CATALOG_RESPONSE_INVALID', error instanceof Error ? error.message : '模型目录没有返回兼容的 data 数组。', 502), { cause: error });
+    }
+  }
+
   return {
     kiloUsage,
+    opencodeGoUsage,
     pricing,
     async refreshPricing(id) {
       const connection = await requireConnection(id);
@@ -375,6 +397,24 @@ export function createModelConnectionService(options: {
     },
     async prepareModelRefresh(id) {
       const connection = await requireConnection(id);
+      /** OpenCode Go 的模型协议随模型变化，直接使用官方目录给出的完整元数据。 */
+      if (connection.templateId === 'opencode-go') {
+        const descriptors = await fetchOpenCodeGoModels(connection);
+        assertConnectionUnchanged(connection);
+        const sync = syncOpenCodeGoModels(connection.models, descriptors, { templateId: connection.templateId, baseUrl: connection.baseUrl });
+        const discoveredModelIds = descriptors.map((descriptor) => descriptor.id);
+        return async () => {
+          assertConnectionUnchanged(connection);
+          const updated = await saveConnection(connection.id, { ...connection, models: sync.models }, connection);
+          return {
+            connection: updated,
+            discoveredModelIds,
+            addedModelIds: sync.addedModelIds,
+            removedModelIds: sync.removedModelIds,
+            checkedAt: now(),
+          };
+        };
+      }
       const modelIds = await fetchModelIds(connection);
       assertConnectionUnchanged(connection);
       const thinkingFormat = connection.templateId === 'custom' ? 'openai' : modelConnectionTemplates[connection.templateId].thinkingFormat;
@@ -507,7 +547,8 @@ export function createModelConnectionService(options: {
 }
 
 function withTemplateDefaults(input: SaveModelConnectionRequest): SaveModelConnectionRequest {
-  const templateId: ModelConnectionTemplateId = input.templateId === 'deepseek' || input.templateId === 'bailian' || input.templateId === 'kimi' || input.templateId === 'zai' || input.templateId === 'kilo' ? input.templateId : 'custom';
+  const templateId: ModelConnectionTemplateId =
+    input.templateId === 'deepseek' || input.templateId === 'bailian' || input.templateId === 'kimi' || input.templateId === 'zai' || input.templateId === 'kilo' || input.templateId === 'opencode-go' ? input.templateId : 'custom';
   const template = templateId === 'custom' ? null : modelConnectionTemplates[templateId];
   return {
     ...input,

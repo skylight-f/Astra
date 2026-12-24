@@ -226,6 +226,32 @@ export interface KiloAccountUsage {
   error: string | null;
 }
 
+/** OpenCode Go 单个限额窗口；百分比是官方统计的已用比例。 */
+export interface OpenCodeGoUsageWindow {
+  /** ok 表示额度可用；rate-limited 表示该窗口已用尽；未知状态保留原值语义但不推断。 */
+  status: 'ok' | 'rate-limited' | 'unknown';
+  /** 已用额度百分比，0 到 100。 */
+  usedPercent: number;
+  /** 窗口重置时间；官方未提供时为空。 */
+  resetsAt: string | null;
+}
+
+/** OpenCode Go 订阅额度快照；查询失败保留已有数据并标明错误，不生成零额度。 */
+export interface OpenCodeGoAccountUsage {
+  /** 5 小时滚动窗口。 */
+  rolling: OpenCodeGoUsageWindow | null;
+  /** 每周窗口。 */
+  weekly: OpenCodeGoUsageWindow | null;
+  /** 每月窗口。 */
+  monthly: OpenCodeGoUsageWindow | null;
+  /** 最近一次查询结束时间；尚未查询时为空。 */
+  checkedAt: string | null;
+  /** 查询失败或超过刷新间隔时为真。 */
+  stale: boolean;
+  /** 查询失败的安全摘要，不含接口正文或凭据。 */
+  error: string | null;
+}
+
 /** 独立用量表格所需的供应商外观，按实际用量来源传递。 */
 export interface UsageModelProviderAppearance {
   sourceId: string;
@@ -248,6 +274,8 @@ export interface UsageProviderSummary {
   officialCreditsUnlimited: boolean;
   /** 仅 Kilo 官方连接提供，保持充值余额与 Pass 额度各自的计量口径。 */
   kiloAccount?: KiloAccountUsage;
+  /** 仅 OpenCode Go 订阅连接提供，保留 5 小时/每周/每月三个官方额度窗口。 */
+  opencodeGoAccount?: OpenCodeGoAccountUsage;
   accountTodayTokens: number | null;
   accountSevenDayTokens: number | null;
   dailyAccount: Array<{ date: string; totalTokens: number }> | null;

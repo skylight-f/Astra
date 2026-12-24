@@ -2,12 +2,13 @@ import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-work
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
 import { MOONSHOTAI_MODELS } from '@earendil-works/pi-ai/providers/moonshotai.models';
 import { OPENCODE_MODELS } from '@earendil-works/pi-ai/providers/opencode.models';
+import { OPENCODE_GO_MODELS } from '@earendil-works/pi-ai/providers/opencode-go.models';
 import { QWEN_TOKEN_PLAN_CN_MODELS } from '@earendil-works/pi-ai/providers/qwen-token-plan-cn.models';
 import { ZAI_MODELS } from '@earendil-works/pi-ai/providers/zai.models';
 import { readOfficialModelVersion } from './modelVersionNames.js';
 import { parseModelPricingProfile } from '@astra/shared';
 
-export type ModelConnectionTemplateId = 'custom' | 'deepseek' | 'bailian' | 'kimi' | 'zai' | 'kilo';
+export type ModelConnectionTemplateId = 'custom' | 'deepseek' | 'bailian' | 'kimi' | 'zai' | 'kilo' | 'opencode-go';
 
 export type ModelCapabilityState = 'supported' | 'unsupported' | 'unverified';
 
@@ -229,6 +230,19 @@ const capabilityStates = new Set<ModelCapabilityState>(['supported', 'unsupporte
 /** 档位清单来源的合法取值，非法值一律当未识别处理。 */
 const reasoningProfileBases = new Set<ReasoningProfileBasis>(['official_endpoint', 'vendor_docs', 'codex_catalog', 'catalog', 'catalog_default', 'model_name', 'user', 'unidentified']);
 const speedLabels = new Set<ConfiguredModelDefinition['speedLabel']>(['standard', 'high_speed', 'flash', 'turbo']);
+/** 把 Pi 目录里的协议名映射为 Astra 的协议族；Google 原生协议暂不由连接运行时支持。 */
+function modelProtocolFamilyForPiApi(api: string): ModelProtocolFamily | null {
+  if (api === 'openai-completions') return 'openai_completions';
+  if (api === 'openai-responses') return 'openai_responses';
+  if (api === 'anthropic-messages') return 'anthropic_messages';
+  return null;
+}
+
+/** OpenCode Go 的目录只保留 Astra 运行时能执行的对话模型，原生 Google 协议模型不冒充其他协议。 */
+const openCodeGoChatCatalog = normalizeModelCatalog({
+  ...Object.fromEntries(Object.entries(OPENCODE_GO_MODELS).filter(([, model]) => modelProtocolFamilyForPiApi(model.api) !== null)),
+});
+
 const automaticModelCatalogs: Record<ModelConnectionTemplateId, Readonly<Record<string, Model<Api>>>> = {
   custom: normalizeModelCatalog(OPENCODE_MODELS),
   deepseek: normalizeModelCatalog(DEEPSEEK_MODELS),
@@ -237,6 +251,7 @@ const automaticModelCatalogs: Record<ModelConnectionTemplateId, Readonly<Record<
   zai: normalizeModelCatalog(ZAI_MODELS),
   // Kilo 的可用模型由其在线目录决定，不借用其他渠道的容量声明。
   kilo: {},
+  'opencode-go': openCodeGoChatCatalog,
 };
 
 export const modelConnectionTemplates: Record<Exclude<ModelConnectionTemplateId, 'custom'>, { name: string; baseUrl: string; modelsPath: string; thinkingFormat: OpenAiThinkingFormat }> = {
@@ -245,6 +260,13 @@ export const modelConnectionTemplates: Record<Exclude<ModelConnectionTemplateId,
     baseUrl: 'https://ai-gateway.kilo.ai/api/v1',
     modelsPath: '/models',
     thinkingFormat: 'openrouter',
+  },
+  'opencode-go': {
+    name: 'OpenCode Go',
+    // 一条连接保存 Go 网关根地址；各模型按协议在运行时落到 /openai/v1 或 /anthropic。
+    baseUrl: 'https://opencode.ai/inference/go',
+    modelsPath: '/v1/models',
+    thinkingFormat: 'openai',
   },
   deepseek: {
     name: 'DeepSeek',
@@ -374,6 +396,13 @@ export function isOfficialBailianBeijingConnection(connection: Pick<ModelConnect
   return endpoint.protocol === 'https:' && !endpoint.port && (endpoint.hostname === 'dashscope.aliyuncs.com' || /^[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com$/u.test(endpoint.hostname));
 }
 
+/** 只有模板地址指向 OpenCode 官方 Go 网关时才把订阅密钥发送给额度接口。 */
+export function isOfficialOpenCodeGoConnection(connection: Pick<ModelConnectionRecord, 'templateId' | 'baseUrl'>): boolean {
+  if (connection.templateId !== 'opencode-go' || !URL.canParse(connection.baseUrl)) return false;
+  const endpoint = new URL(connection.baseUrl);
+  return endpoint.protocol === 'https:' && !endpoint.port && endpoint.hostname === 'opencode.ai' && endpoint.pathname.replace(/\/+$/u, '') === '/inference/go';
+}
+
 /** Agent 目录要求工具能力；纯文本场景只要求连接和模型可用。 */
 export function listSelectableConnectionModels(connections: readonly ModelConnectionRecord[], purpose: 'agent' | 'text' = 'agent'): SelectableConnectionModel[] {
   return connections.flatMap((connection) =>
@@ -491,6 +520,178 @@ export function syncDiscoveredModels(
   return { models, addedModelIds, removedModelIds };
 }
 
+/** OpenCode Go 模型目录中的一个可执行对话模型；字段全部来自官方 /v1/models 返回。 */
+export interface OpenCodeGoModelDescriptor {
+  id: string;
+  displayName: string;
+  protocolFamily: ModelProtocolFamily;
+  contextWindow: number;
+  reasoningSupported: boolean;
+  reasoningEfforts: PiThinkingLevel[];
+  supportsTools: boolean;
+  supportsImageInput: boolean;
+}
+
+const openCodeGoApiProtocols: Readonly<Record<string, ModelProtocolFamily>> = {
+  'chat-completions': 'openai_completions',
+  responses: 'openai_responses',
+  messages: 'anthropic_messages',
+};
+
+/** 内置 Pi 目录里已核对过的模型优先沿用其协议；新模型再按官方返回的 API 列表选择。 */
+function openCodeGoProtocolFamily(id: string, api: unknown): ModelProtocolFamily | null {
+  const known = openCodeGoChatCatalog[id.toLowerCase()];
+  if (known) {
+    const knownProtocol = modelProtocolFamilyForPiApi(known.api);
+    if (knownProtocol) return knownProtocol;
+  }
+  if (!isRecord(api)) return null;
+  for (const name of Object.keys(api)) {
+    const protocol = openCodeGoApiProtocols[name];
+    if (protocol) return protocol;
+  }
+  return null;
+}
+
+function boundedPositiveIntegerOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 10_000_000 ? value : fallback;
+}
+
+/** 解析 OpenCode Go 官方模型目录，跳过决策/向量模型和当前运行时不支持的原生协议。 */
+export function parseOpenCodeGoModelsPayload(value: unknown): OpenCodeGoModelDescriptor[] {
+  const data = isRecord(value) && Array.isArray(value.data) ? value.data : null;
+  if (!data) throw new Error('模型目录没有返回兼容的 data 数组。');
+  const descriptors: OpenCodeGoModelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const item of data) {
+    if (!isRecord(item) || typeof item.id !== 'string') continue;
+    const id = item.id.trim();
+    if (!id || id.length > 200 || seen.has(id) || item.type !== 'chat') continue;
+    const protocolFamily = openCodeGoProtocolFamily(id, item.api);
+    if (!protocolFamily) continue;
+    const limit = isRecord(item.limit) ? item.limit : {};
+    const contextWindow = boundedPositiveIntegerOr(limit.context, 256_000);
+    const capabilities = isRecord(item.capabilities) ? item.capabilities : {};
+    const tools = isRecord(capabilities.tools) ? capabilities.tools : {};
+    const reasoning = isRecord(capabilities.reasoning) ? capabilities.reasoning : {};
+    const effortValues = Array.isArray(reasoning.effort) ? reasoning.effort : [];
+    const reasoningEfforts = [...new Set(effortValues.filter((entry): entry is PiThinkingLevel => typeof entry === 'string' && entry !== 'off' && thinkingLevels.has(entry as PiThinkingLevel)))];
+    const modalities = isRecord(item.modalities) ? item.modalities : {};
+    const inputs = Array.isArray(modalities.input) ? modalities.input.filter((entry): entry is string => typeof entry === 'string') : [];
+    descriptors.push({
+      id,
+      displayName: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 200) : id,
+      protocolFamily,
+      contextWindow,
+      reasoningSupported: reasoning.supported === true,
+      reasoningEfforts,
+      supportsTools: tools.supported === true,
+      supportsImageInput: inputs.some((entry) => entry === 'image' || entry.startsWith('image/')),
+    });
+    seen.add(id);
+    if (descriptors.length >= 200) break;
+  }
+  return descriptors;
+}
+
+/** 以官方模型目录刷新 OpenCode Go 候选池：协议、窗口和档位以接口事实为准，保留启用状态和用户档位覆盖。 */
+export function syncOpenCodeGoModels(existing: readonly ConfiguredModelDefinition[], descriptors: readonly OpenCodeGoModelDescriptor[], route: Pick<ModelReasoningRoute, 'templateId' | 'baseUrl'>): DiscoveredModelSyncResult {
+  const previousById = new Map(existing.map((model) => [model.id, model]));
+  const nextIds = new Set(descriptors.map((descriptor) => descriptor.id));
+  const addedModelIds: string[] = [];
+  const catalogEvidence = (state: ModelCapabilityState, reason: string): ModelCapabilityEvidence => ({ source: 'catalog', state, checkedAt: null, reason });
+  const models = descriptors.map((descriptor) => {
+    const previous = previousById.get(descriptor.id);
+    if (!previous) addedModelIds.push(descriptor.id);
+    const base = previous ?? createConfiguredModelDefinition(descriptor.id, { enabled: false }, 'openai');
+    const enriched = applyAutomaticCapabilityProfile(base, { ...route, protocolFamily: descriptor.protocolFamily });
+    const reasoning = enriched.capability.reasoning.basis === 'user' ? enriched.capability.reasoning : openCodeGoReasoningProfile(descriptor, enriched.capability.reasoning);
+    return {
+      ...enriched,
+      displayName: descriptor.displayName,
+      contextWindow: descriptor.contextWindow,
+      contextWindowSource: 'catalog' as const,
+      maxTokens: Math.min(enriched.maxTokens, descriptor.contextWindow),
+      supports1MContext: descriptor.contextWindow >= 1_000_000,
+      protocolFamily: descriptor.protocolFamily,
+      authenticationScheme: 'bearer' as const,
+      capability: {
+        ...enriched.capability,
+        reasoning,
+        tools:
+          enriched.capability.tools.source === 'probe'
+            ? enriched.capability.tools
+            : catalogEvidence(descriptor.supportsTools ? 'supported' : 'unsupported', `模型目录声明${descriptor.supportsTools ? '支持' : '不支持'}工具调用；当前接入渠道待真实运行验证。`),
+        imageInput:
+          enriched.capability.imageInput.source === 'probe'
+            ? enriched.capability.imageInput
+            : catalogEvidence(descriptor.supportsImageInput ? 'supported' : 'unsupported', `模型目录声明${descriptor.supportsImageInput ? '支持' : '不支持'}图片输入；当前接入渠道待真实运行验证。`),
+      },
+    };
+  });
+  return { models, addedModelIds, removedModelIds: existing.filter((model) => !nextIds.has(model.id)).map((model) => model.id) };
+}
+
+/** OpenCode Go 模型需要的协议兼容参数；只保留 Pi 类型定义承认的字段。 */
+export interface OpenCodeGoPiCompat {
+  supportsStore?: boolean;
+  supportsStrictMode?: boolean;
+  maxTokensField?: 'max_completion_tokens' | 'max_tokens';
+  requiresReasoningContentOnAssistantMessages?: boolean;
+  thinkingFormat?: 'ant-ling' | 'baseten' | 'chat-template' | 'deepseek' | 'openai' | 'openrouter' | 'qwen' | 'qwen-chat-template' | 'string-thinking' | 'together' | 'zai';
+  supportsMidConvoSystemMessages?: boolean;
+  supportsMidConvoToolAdditions?: boolean;
+  supportsMidConvoEffort?: boolean;
+  supportsAdditionalTools?: boolean;
+  sessionAffinityFormat?: 'openai' | 'openai-nosession' | 'openrouter';
+  forceAdaptiveThinking?: boolean;
+  allowEmptySignature?: boolean;
+  supportsTemperature?: boolean;
+}
+
+/** Pi 目录中 OpenCode Go 模型的协议兼容参数；新模型按 Go 网关的通用口径补齐关键项。 */
+export function openCodeGoPiCompat(modelId: string): OpenCodeGoPiCompat {
+  const model = openCodeGoChatCatalog[modelId.toLowerCase()];
+  const known: Record<string, unknown> = model && isRecord(model.compat) ? model.compat : {};
+  const result: OpenCodeGoPiCompat = {};
+  if (typeof known.supportsStore === 'boolean') result.supportsStore = known.supportsStore;
+  if (typeof known.supportsStrictMode === 'boolean') result.supportsStrictMode = known.supportsStrictMode;
+  if (known.maxTokensField === 'max_tokens' || known.maxTokensField === 'max_completion_tokens') result.maxTokensField = known.maxTokensField;
+  if (typeof known.requiresReasoningContentOnAssistantMessages === 'boolean') result.requiresReasoningContentOnAssistantMessages = known.requiresReasoningContentOnAssistantMessages;
+  if (typeof known.thinkingFormat === 'string' && thinkingFormats.has(known.thinkingFormat as OpenAiThinkingFormat)) result.thinkingFormat = known.thinkingFormat as OpenCodeGoPiCompat['thinkingFormat'];
+  if (typeof known.supportsMidConvoSystemMessages === 'boolean') result.supportsMidConvoSystemMessages = known.supportsMidConvoSystemMessages;
+  if (typeof known.supportsMidConvoToolAdditions === 'boolean') result.supportsMidConvoToolAdditions = known.supportsMidConvoToolAdditions;
+  if (typeof known.supportsMidConvoEffort === 'boolean') result.supportsMidConvoEffort = known.supportsMidConvoEffort;
+  if (typeof known.supportsAdditionalTools === 'boolean') result.supportsAdditionalTools = known.supportsAdditionalTools;
+  if (known.sessionAffinityFormat === 'openai' || known.sessionAffinityFormat === 'openai-nosession' || known.sessionAffinityFormat === 'openrouter') result.sessionAffinityFormat = known.sessionAffinityFormat;
+  if (typeof known.forceAdaptiveThinking === 'boolean') result.forceAdaptiveThinking = known.forceAdaptiveThinking;
+  if (typeof known.allowEmptySignature === 'boolean') result.allowEmptySignature = known.allowEmptySignature;
+  if (typeof known.supportsTemperature === 'boolean') result.supportsTemperature = known.supportsTemperature;
+  if (modelId.toLowerCase().includes('deepseek')) {
+    result.maxTokensField ??= 'max_tokens';
+    result.supportsStore ??= false;
+    result.supportsStrictMode ??= true;
+    result.requiresReasoningContentOnAssistantMessages ??= true;
+    result.thinkingFormat ??= 'deepseek';
+  }
+  return result;
+}
+
+/** 官方返回的 effort 列表直接成为可选档位；没有列表时沿用目录或家族判定。 */
+function openCodeGoReasoningProfile(descriptor: OpenCodeGoModelDescriptor, fallback: ConfiguredReasoningProfile): ConfiguredReasoningProfile {
+  if (!descriptor.reasoningSupported) {
+    return { state: 'unsupported', options: [], defaultId: null, thinkingFormat: fallback.thinkingFormat, basis: 'catalog', checkedAt: fallback.checkedAt };
+  }
+  if (descriptor.reasoningEfforts.length === 0) return fallback;
+  const options: ConfiguredReasoningOption[] = descriptor.reasoningEfforts.map((level) => ({ id: level, label: null, piLevel: level, wire: level }));
+  const preferred = preferredCatalogReasoningLevel(
+    descriptor.id,
+    options.map((option) => option.piLevel),
+  );
+  const defaultId = options.find((option) => option.piLevel === preferred)?.id ?? options[0]!.id;
+  return { state: 'supported', options, defaultId, thinkingFormat: fallback.thinkingFormat, basis: 'catalog', checkedAt: fallback.checkedAt };
+}
+
 export function createTemplateConfiguredModelDefinition(id: string, route: ModelReasoningRoute): ConfiguredModelDefinition {
   const thinkingFormat = route.templateId === 'custom' ? 'openai' : modelConnectionTemplates[route.templateId].thinkingFormat;
   const created = createConfiguredModelDefinition(id, {}, thinkingFormat);
@@ -506,10 +707,17 @@ export function buildModelsUrl(connection: Pick<ModelConnectionRecord, 'baseUrl'
   return new URL(connection.modelsPath.replace(/^\/+/, ''), `${catalogBaseUrl.replace(/\/+$/u, '')}/`).toString();
 }
 
+/** OpenCode Go 的模型分散在多个原生协议前缀下，连接根地址按协议落到对应端点。 */
+function openCodeGoRuntimeBaseUrl(baseUrl: string, protocolFamily: ModelProtocolFamily): string {
+  const root = baseUrl.replace(/\/+$/u, '').replace(/\/(?:openai\/v1|anthropic|google\/v1beta|systemone\/v1|v1)$/u, '');
+  return protocolFamily === 'anthropic_messages' ? `${root}/anthropic` : `${root}/openai/v1`;
+}
+
 /**
  * Pi 的协议适配器负责追加最终请求路径；这里统一把用户可能填写的标准完整端点还原为适配器需要的 Base URL。
  */
-export function modelConnectionRuntimeBaseUrl(baseUrl: string, protocolFamily: ModelProtocolFamily): string {
+export function modelConnectionRuntimeBaseUrl(baseUrl: string, protocolFamily: ModelProtocolFamily, templateId?: ModelConnectionTemplateId): string {
+  if (templateId === 'opencode-go') return openCodeGoRuntimeBaseUrl(baseUrl, protocolFamily);
   const normalized = baseUrl.replace(/\/+$/u, '');
   if (protocolFamily === 'anthropic_messages') return normalized.replace(/\/v1\/messages$/u, '').replace(/\/v1$/u, '');
   if (protocolFamily === 'openai_completions') return normalized.replace(/\/chat\/completions$/u, '');
@@ -518,8 +726,8 @@ export function modelConnectionRuntimeBaseUrl(baseUrl: string, protocolFamily: M
 }
 
 /** 返回不含密钥的最终 HTTP 端点，供运行证据和诊断展示使用。 */
-export function modelConnectionRequestEndpoint(baseUrl: string, protocolFamily: ModelProtocolFamily): string {
-  const runtimeBaseUrl = modelConnectionRuntimeBaseUrl(baseUrl, protocolFamily);
+export function modelConnectionRequestEndpoint(baseUrl: string, protocolFamily: ModelProtocolFamily, templateId?: ModelConnectionTemplateId): string {
+  const runtimeBaseUrl = modelConnectionRuntimeBaseUrl(baseUrl, protocolFamily, templateId);
   const requestPath = protocolFamily === 'anthropic_messages' ? 'v1/messages' : protocolFamily === 'openai_responses' ? 'responses' : protocolFamily === 'openai_images' ? 'images/generations' : 'chat/completions';
   return new URL(requestPath, `${runtimeBaseUrl.replace(/\/+$/u, '')}/`).toString();
 }
@@ -561,7 +769,22 @@ function normalizeConfiguredModel(value: ConfiguredModelDefinition, fallbackThin
   const protocolFamily: ModelProtocolFamily = value.protocolFamily === 'openai_responses' || value.protocolFamily === 'openai_images' || value.protocolFamily === 'anthropic_messages' ? value.protocolFamily : 'openai_completions';
   /** 缺省或旧配置中的 protocol_default 统一使用 Bearer；仅 Anthropic 允许显式选择 x-api-key。 */
   const authenticationScheme: ModelAuthenticationScheme = protocolFamily === 'anthropic_messages' && value.authenticationScheme === 'x_api_key' ? 'x_api_key' : 'bearer';
-  return { id, displayName, servedModelId, officialVersion, enabled: value.enabled !== false, supports1MContext, contextWindow, maxTokens, speedLabel, protocolFamily, authenticationScheme, capability };
+  const contextWindowSource = value.contextWindowSource === 'catalog' ? ('catalog' as const) : undefined;
+  return {
+    id,
+    displayName,
+    servedModelId,
+    officialVersion,
+    enabled: value.enabled !== false,
+    supports1MContext,
+    contextWindow,
+    ...(contextWindowSource ? { contextWindowSource } : {}),
+    maxTokens,
+    speedLabel,
+    protocolFamily,
+    authenticationScheme,
+    capability,
+  };
 }
 
 /** 档位清单的判定入参：连接身份 + 模型 ID + 协议形态。 */
@@ -808,17 +1031,24 @@ function applyAutomaticCapabilityProfile(
   codexCatalog?: ReadonlyMap<string, CodexReasoningCatalogEntry>,
 ): ConfiguredModelDefinition {
   const baseModel = discardManualCapabilityClaims(model);
-  const protocolFamily = (isOfficialBailianBeijingConnection(route) ? officialBailianProtocols.get(baseModel.id) : undefined) ?? baseModel.protocolFamily;
+  const catalogModel = automaticModelCatalogs[route.templateId][baseModel.id.toLowerCase()];
+  const catalogProtocol = catalogModel && route.templateId === 'opencode-go' ? modelProtocolFamilyForPiApi(catalogModel.api) : null;
+  const protocolFamily = catalogProtocol ?? (isOfficialBailianBeijingConnection(route) ? officialBailianProtocols.get(baseModel.id) : undefined) ?? baseModel.protocolFamily;
   if (protocolFamily === 'openai_images') {
     const reasoning = normalizeReasoningProfile({ state: 'unsupported', checkedAt: baseModel.capability.reasoning.checkedAt }, baseModel.capability.reasoning.thinkingFormat);
     return { ...baseModel, protocolFamily, authenticationScheme: 'bearer', capability: { ...baseModel.capability, reasoning } };
   }
+  /** OpenCode Go 目录同步已写入官方 /v1/models 的窗口、协议与档位，保存时不让内置 Pi 目录覆盖更新的事实。 */
+  if (route.templateId === 'opencode-go' && baseModel.contextWindowSource === 'catalog' && (baseModel.capability.reasoning.basis === 'catalog' || baseModel.capability.reasoning.basis === 'user')) {
+    return { ...baseModel, protocolFamily, authenticationScheme: 'bearer' };
+  }
   const reasoning = resolveReasoningProfile(baseModel, { ...route, modelId: baseModel.id, thinkingFormat: baseModel.capability.reasoning.thinkingFormat }, codexCatalog);
-  const catalogModel = automaticModelCatalogs[route.templateId][baseModel.id.toLowerCase()];
-  if (!catalogModel) return { ...baseModel, capability: { ...baseModel.capability, reasoning } };
+  if (!catalogModel) return { ...baseModel, protocolFamily, capability: { ...baseModel.capability, reasoning } };
   const catalogEvidence = (state: ModelCapabilityState, reason: string): ModelCapabilityEvidence => ({ source: 'catalog', state, checkedAt: null, reason });
   return {
     ...baseModel,
+    protocolFamily,
+    ...(catalogProtocol ? { authenticationScheme: 'bearer' as const } : {}),
     displayName: catalogModel.name,
     // 已知模型采用 Pi 自带目录的窗口，清除旧界面统一生成的 256K 假定。
     contextWindow: catalogModel.contextWindow,
@@ -948,7 +1178,7 @@ function normalizeCapabilityState(value: unknown): ModelCapabilityState {
 }
 
 function normalizeTemplateId(value: unknown): ModelConnectionTemplateId {
-  return value === 'deepseek' || value === 'bailian' || value === 'kimi' || value === 'zai' || value === 'kilo' ? value : 'custom';
+  return value === 'deepseek' || value === 'bailian' || value === 'kimi' || value === 'zai' || value === 'kilo' || value === 'opencode-go' ? value : 'custom';
 }
 
 function normalizeModelBaseUrl(value: unknown): string {

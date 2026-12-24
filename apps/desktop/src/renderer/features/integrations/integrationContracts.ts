@@ -25,7 +25,7 @@ export interface SecuritySecretsSnapshot {
   externalApiKey: SecretPresence;
 }
 
-export type ModelConnectionTemplateId = 'custom' | 'deepseek' | 'bailian' | 'kimi' | 'zai' | 'kilo';
+export type ModelConnectionTemplateId = 'custom' | 'deepseek' | 'bailian' | 'kimi' | 'zai' | 'kilo' | 'opencode-go';
 
 export type ModelCapabilityState = 'supported' | 'unsupported' | 'unverified';
 

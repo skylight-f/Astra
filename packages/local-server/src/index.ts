@@ -2238,8 +2238,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   });
   // 关闭服务时等待补价任务退出，避免数据库关闭后继续后台写入。
   server.addHook('onClose', () => codexUsageService.dispose());
-  /** 关闭时取消 Kilo 账户查询，避免请求跨越宿主生命周期。 */
+  /** 关闭时取消 Kilo 与 OpenCode Go 账户查询，避免请求跨越宿主生命周期。 */
   server.addHook('onClose', () => modelConnections.kiloUsage.dispose());
+  server.addHook('onClose', () => modelConnections.opencodeGoUsage.dispose());
   /** 能力查询与本地用量共用运行时注册表，读取不会启动供应商进程。 */
   const agentRuntimeRegistry = createAgentCapabilityCatalog(
     {
@@ -2290,7 +2291,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   /** 每个来源独立去重，价格刷新不占用官方额度的刷新槽。 */
   const usageRefreshes = new Map<string, Promise<unknown>>();
   /** 只向额度面板公布业务数据来源的刷新状态。 */
-  const usageRefreshingSources = (): string[] => ['kilo', 'codex'].filter((source) => usageRefreshes.has(source));
+  const usageRefreshingSources = (): string[] => ['kilo', 'opencode-go', 'codex'].filter((source) => usageRefreshes.has(source));
   /** 服务持有后台读取，每个来源完成后立即发布快照变化。 */
   const scheduleOfficialUsageRefresh = (input?: { maxAgeMs: number; includePricing: boolean }): void => {
     const maxAgeMs = input?.maxAgeMs ?? 10 * 60_000;
@@ -2302,6 +2303,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           ] as Array<[string, () => Promise<unknown>]>)
         : []),
       ['kilo', () => modelConnections.kiloUsage.refreshDue(maxAgeMs)],
+      ['opencode-go', () => modelConnections.opencodeGoUsage.refreshDue(maxAgeMs)],
       ...(codexAppServerManager.getState().type === 'ready' ? ([['codex', () => codexUsageService.refreshOfficialUsage(maxAgeMs)]] as Array<[string, () => Promise<unknown>]>) : []),
     ];
     for (const [scope, read] of sources) {

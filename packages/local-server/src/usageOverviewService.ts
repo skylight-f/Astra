@@ -20,6 +20,9 @@ import {
   type UsageProviderAnalytics,
   type UsageProviderSummary,
   type KiloAccountUsage,
+  type OpenCodeGoAccountUsage,
+  type OpenCodeGoUsageWindow,
+  type CodexOfficialRateWindow,
 } from '@astra/shared';
 import {
   conversationModelRequestId,
@@ -87,6 +90,8 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
     const connections = listConnectionsByProviderId();
     /** 官方 Kilo 快照与本地账本一起参与缓存身份，余额变化无需等待新会话。 */
     const kiloAccounts = new Map([...connections].map(([providerId, connection]) => [providerId, options.modelConnections.kiloUsage.read(connection)]));
+    /** OpenCode Go 订阅额度同样参与缓存身份，5 小时窗口变化无需等待新会话。 */
+    const opencodeGoAccounts = new Map([...connections].map(([providerId, connection]) => [providerId, options.modelConnections.opencodeGoUsage.read(connection)]));
     const revision = options.ledger.readRevision();
     /** 写入失败没有账本修订，也要参与概览缓存。 */
     const usageFailures = listUsageFailuresByProvider();
@@ -95,7 +100,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
     const key =
       JSON.stringify([...connections.values()].map((connection) => options.modelConnections.pricing.read(connection))) +
       JSON.stringify(pricingStatus) +
-      JSON.stringify([revision, localDate(readAt), readAt.getTimezoneOffset(), [...connections], [...nativeProviders], [...kiloAccounts], outputMeasurements, [...usageFailures]]);
+      JSON.stringify([revision, localDate(readAt), readAt.getTimezoneOffset(), [...connections], [...nativeProviders], [...kiloAccounts], [...opencodeGoAccounts], outputMeasurements, [...usageFailures]]);
     if (revision !== null && overviewCache?.key === key) return { ...overviewCache.snapshot, updatedAt: readAt.toISOString() };
     const outputRateByTurn = indexOutputRateMeasurements(outputMeasurements);
     /** 快捷时间范围和价格周期都基于完整账本，返回值只包含轻量汇总。 */
@@ -109,6 +114,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
       ...history.map((entry) => entry.providerId),
       ...usageFailures.keys(),
       ...[...kiloAccounts].flatMap(([providerId, account]) => (account ? [providerId] : [])),
+      ...[...opencodeGoAccounts].flatMap(([providerId, account]) => (account ? [providerId] : [])),
     ]);
     const providers = [...providerIds]
       .map((providerId) => {
@@ -122,6 +128,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
           nativeProvider: nativeProviders.get(providerId),
           connection,
           kiloAccount: kiloAccounts.get(providerId),
+          opencodeGoAccount: opencodeGoAccounts.get(providerId),
         });
         const bounds = history.find((entry) => entry.providerId === providerId);
         if (bounds) {
@@ -200,6 +207,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
           nativeProvider,
           connection,
           kiloAccount: connection ? options.modelConnections.kiloUsage.read(connection) : undefined,
+          opencodeGoAccount: connection ? options.modelConnections.opencodeGoUsage.read(connection) : undefined,
         });
         const pricingRows = filteredRows.length > 0 ? filteredRows : rows;
         const catalogDates = [...new Set(pricingRows.map((row) => row.estimate.rateSnapshot.catalogDate))].sort();
@@ -381,8 +389,10 @@ function buildProviderSummary(input: {
   connection?: ReturnType<ModelConnectionService['listMetadata']>[number];
   /** Kilo 账户总余额和 Pass 周期额度，不用于改写本地请求费用。 */
   kiloAccount?: KiloAccountUsage;
+  /** OpenCode Go 订阅额度窗口，不用于改写本地请求费用。 */
+  opencodeGoAccount?: OpenCodeGoAccountUsage;
 }): UsageProviderSummary {
-  const { providerId, rows, usageFailures, outputRateByTurn, readAt, nativeProvider, connection, kiloAccount } = input;
+  const { providerId, rows, usageFailures, outputRateByTurn, readAt, nativeProvider, connection, kiloAccount, opencodeGoAccount } = input;
   const official = nativeProvider?.official;
   /** Pi 连接已归并到 api: 前缀，只有这类记录依赖连接仍然存在。 */
   const isConnection = providerId.startsWith('api:');
@@ -429,19 +439,22 @@ function buildProviderSummary(input: {
   };
   const accountDays = official?.dailyUsageBuckets?.filter((bucket) => bucket.startDate >= sevenDayStart && bucket.startDate <= today).map((bucket) => ({ date: bucket.startDate, totalTokens: bucket.tokens })) ?? null;
   const latestLocalAt = rows.at(-1)?.occurredAt ?? readAt.toISOString();
+  const opencodeGoWindows = opencodeGoAccount ? opencodeGoRateLimitWindows(opencodeGoAccount) : [];
   return {
     providerId,
     sourceId,
     name: nativeProvider?.name ?? connection?.name ?? sourceId,
-    kind: nativeProvider?.kind ?? (kiloAccount?.pass ? 'subscription' : 'api'),
+    kind: nativeProvider?.kind ?? (kiloAccount?.pass || opencodeGoAccount ? 'subscription' : 'api'),
     deleted: isConnection && !connection,
     cacheUsageAvailable: nativeProvider?.cacheUsageAvailable === true || connection?.templateId === 'deepseek' || rows.some((row) => row.usage.cachedInputTokens > 0 || row.usage.cacheWriteInputTokens > 0),
-    planType: official?.planType ?? (kiloAccount?.pass ? 'Kilo Pass' : null),
-    officialState: official?.state ?? (kiloAccount ? (kiloAccount.checkedAt && !kiloAccount.error ? 'available' : 'unavailable') : null),
-    rateLimitWindows: official?.rateLimitWindows ?? [],
+    planType: official?.planType ?? (kiloAccount?.pass ? 'Kilo Pass' : opencodeGoAccount ? 'OpenCode Go' : null),
+    officialState:
+      official?.state ?? (kiloAccount ? (kiloAccount.checkedAt && !kiloAccount.error ? 'available' : 'unavailable') : opencodeGoAccount ? (opencodeGoAccount.checkedAt && !opencodeGoAccount.error ? 'available' : 'unavailable') : null),
+    rateLimitWindows: official?.rateLimitWindows ?? opencodeGoWindows,
     officialCreditBalance: official?.creditBalance ?? null,
     officialCreditsUnlimited: official?.creditsUnlimited ?? false,
     ...(kiloAccount ? { kiloAccount } : {}),
+    ...(opencodeGoAccount ? { opencodeGoAccount } : {}),
     accountTodayTokens: accountDays?.find((day) => day.date === today)?.totalTokens ?? null,
     accountSevenDayTokens: accountDays && accountDays.length > 0 ? accountDays.reduce((sum, day) => sum + day.totalTokens, 0) : null,
     dailyAccount: accountDays,
@@ -449,10 +462,33 @@ function buildProviderSummary(input: {
     dailyLocal: groupRows(sevenDayRows, (row) => localDate(new Date(row.occurredAt))).map(([date, entries]) => ({ date, ...aggregateRows(entries, outputRateByTurn) })) satisfies CodexLocalUsageDay[],
     incompleteLocalDates,
     collectionStartedAt: rows[0]?.occurredAt ?? null,
-    updatedAt: [latestLocalAt, official?.fetchedAt ?? kiloAccount?.checkedAt ?? ''].sort().at(-1)!,
-    stale: official?.stale ?? kiloAccount?.stale ?? false,
-    error: official?.error ?? kiloAccount?.error ?? null,
+    updatedAt: [latestLocalAt, official?.fetchedAt ?? kiloAccount?.checkedAt ?? opencodeGoAccount?.checkedAt ?? ''].sort().at(-1)!,
+    stale: official?.stale ?? kiloAccount?.stale ?? opencodeGoAccount?.stale ?? false,
+    error: official?.error ?? kiloAccount?.error ?? opencodeGoAccount?.error ?? null,
   };
+}
+
+/** 把官方已用百分比换算成现有额度窗口结构，供用量页和状态栏共用同一口径。 */
+function opencodeGoRateLimitWindows(account: OpenCodeGoAccountUsage): CodexOfficialRateWindow[] {
+  const windows: CodexOfficialRateWindow[] = [];
+  const push = (window: OpenCodeGoUsageWindow | null, windowDurationMins: number, kind: CodexOfficialRateWindow['kind']): void => {
+    if (!window) return;
+    const usedPercent = Math.min(100, Math.max(0, window.usedPercent));
+    const resetSeconds = window.resetsAt ? Math.floor(Date.parse(window.resetsAt) / 1000) : null;
+    windows.push({
+      limitId: null,
+      limitName: null,
+      kind,
+      usedPercent,
+      remainingPercent: 100 - usedPercent,
+      windowDurationMins,
+      resetsAt: resetSeconds !== null && Number.isFinite(resetSeconds) ? resetSeconds : null,
+    });
+  };
+  push(account.rolling, 5 * 60, 'primary');
+  push(account.weekly, 7 * 24 * 60, 'secondary');
+  push(account.monthly, 30 * 24 * 60, 'secondary');
+  return windows;
 }
 
 /** 统一构造菜单栏单个时间范围的指标、费用明细和模型速率明细；传入行已只含用量完整的轮次。 */

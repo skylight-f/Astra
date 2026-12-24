@@ -173,8 +173,8 @@ function UsageSourceStatus(props: { snapshot: UsageAnalyticsSnapshot; selected: 
   const zh = language === 'zh-CN';
   const sources = selected ? [selected] : snapshot.providers;
   const officialSources = sources.flatMap(({ official, provider }) => {
-    const observedAt = official?.fetchedAt ?? provider.kiloAccount?.checkedAt;
-    return observedAt ? [{ observedAt, stale: official?.stale ?? provider.kiloAccount?.stale ?? false }] : [];
+    const observedAt = official?.fetchedAt ?? provider.kiloAccount?.checkedAt ?? provider.opencodeGoAccount?.checkedAt;
+    return observedAt ? [{ observedAt, stale: official?.stale ?? provider.kiloAccount?.stale ?? provider.opencodeGoAccount?.stale ?? false }] : [];
   });
   const incompleteToday = sources.some(({ local, provider }) => {
     const today = localDateKey(new Date(snapshot.updatedAt));

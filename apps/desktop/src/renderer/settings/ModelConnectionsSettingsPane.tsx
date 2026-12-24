@@ -55,6 +55,7 @@ const PI_THINKING_LEVELS: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medi
 const templateDefaults: Record<ModelConnectionTemplateId, { name: string; baseUrl: string; modelsPath: string; thinkingFormat: ModelThinkingFormat }> = {
   custom: { name: '', baseUrl: '', modelsPath: '/models', thinkingFormat: 'openai' },
   kilo: { name: 'Kilo', baseUrl: 'https://ai-gateway.kilo.ai/api/v1', modelsPath: '/models', thinkingFormat: 'openrouter' },
+  'opencode-go': { name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go', modelsPath: '/v1/models', thinkingFormat: 'openai' },
   deepseek: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', modelsPath: '/models', thinkingFormat: 'deepseek' },
   bailian: { name: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelsPath: '/models', thinkingFormat: 'qwen' },
   kimi: { name: 'Kimi', baseUrl: 'https://api.moonshot.cn/v1', modelsPath: '/models', thinkingFormat: 'openai' },
@@ -796,6 +797,7 @@ export function ModelConnectionsSettingsPane(props: {
                   [
                     { value: 'custom', label: zh ? '自定义兼容供应商' : 'Custom compatible provider' },
                     { value: 'kilo', label: 'Kilo' },
+                    { value: 'opencode-go', label: 'OpenCode Go' },
                     { value: 'deepseek', label: 'DeepSeek' },
                     { value: 'bailian', label: zh ? '阿里云百炼' : 'Alibaba Bailian' },
                     { value: 'kimi', label: 'Kimi' },
@@ -867,53 +869,56 @@ export function ModelConnectionsSettingsPane(props: {
                 </Button>
               </span>
             </label>
-            <section className="model-connection-pricing" aria-label={zh ? '价格源' : 'Pricing source'}>
-              <div className="model-connection-pricing-field">
-                <label htmlFor={pricingInputId}>{zh ? '价格源地址' : 'Pricing source URL'}</label>
-                <span className="model-connection-pricing-input">
-                  <input
-                    id={pricingInputId}
-                    type="url"
-                    value={pricingUrl}
-                    placeholder={draft.templateId === 'custom' ? 'https://example.com/pricing' : zh ? '供应商默认价格页面' : 'Provider pricing page'}
-                    onChange={(event) => {
-                      draftRevision.current += 1;
-                      setPricingUrlDraft({ connectionId: draft.id, value: event.currentTarget.value });
-                    }}
-                    disabled={busy}
-                  />
-                  <Button variant="secondary" size="compact" disabled={busy || !current} onClick={() => refreshPricing()}>
-                    {zh ? '更新价格' : 'Refresh prices'}
-                  </Button>
-                  <Button
-                    unstyled
-                    type="button"
-                    className="model-connection-pricing-source-button"
-                    aria-label={zh ? '价格源配置' : 'Price source settings'}
-                    data-icon-tooltip={pricingUrlChanged ? (zh ? '先更新价格源地址' : 'Update the pricing source URL first') : zh ? '价格源配置' : 'Price source settings'}
-                    disabled={busy || !current || pricingUrlChanged}
-                    onClick={() => setPricingSourceDraft({ profile: current?.pricingProfile ?? '', token: '' })}
-                  >
-                    <GearIcon size={16} aria-hidden="true" />
-                  </Button>
-                </span>
-              </div>
-              <div className="model-connection-pricing-status" role="status">
-                {pricingCatalog?.retrievedAt ? (
-                  <small>
-                    {zh ? '上次读取：' : 'Last read: '}
-                    {formatAstraDateTime(pricingCatalog.retrievedAt, props.language)}
-                  </small>
+            {/* OpenCode Go 是固定订阅方案，费用由订阅额度衡量，不提供按量价目页面。 */}
+            {draft.templateId === 'opencode-go' ? null : (
+              <section className="model-connection-pricing" aria-label={zh ? '价格源' : 'Pricing source'}>
+                <div className="model-connection-pricing-field">
+                  <label htmlFor={pricingInputId}>{zh ? '价格源地址' : 'Pricing source URL'}</label>
+                  <span className="model-connection-pricing-input">
+                    <input
+                      id={pricingInputId}
+                      type="url"
+                      value={pricingUrl}
+                      placeholder={draft.templateId === 'custom' ? 'https://example.com/pricing' : zh ? '供应商默认价格页面' : 'Provider pricing page'}
+                      onChange={(event) => {
+                        draftRevision.current += 1;
+                        setPricingUrlDraft({ connectionId: draft.id, value: event.currentTarget.value });
+                      }}
+                      disabled={busy}
+                    />
+                    <Button variant="secondary" size="compact" disabled={busy || !current} onClick={() => refreshPricing()}>
+                      {zh ? '更新价格' : 'Refresh prices'}
+                    </Button>
+                    <Button
+                      unstyled
+                      type="button"
+                      className="model-connection-pricing-source-button"
+                      aria-label={zh ? '价格源配置' : 'Price source settings'}
+                      data-icon-tooltip={pricingUrlChanged ? (zh ? '先更新价格源地址' : 'Update the pricing source URL first') : zh ? '价格源配置' : 'Price source settings'}
+                      disabled={busy || !current || pricingUrlChanged}
+                      onClick={() => setPricingSourceDraft({ profile: current?.pricingProfile ?? '', token: '' })}
+                    >
+                      <GearIcon size={16} aria-hidden="true" />
+                    </Button>
+                  </span>
+                </div>
+                <div className="model-connection-pricing-status" role="status">
+                  {pricingCatalog?.retrievedAt ? (
+                    <small>
+                      {zh ? '上次读取：' : 'Last read: '}
+                      {formatAstraDateTime(pricingCatalog.retrievedAt, props.language)}
+                    </small>
+                  ) : null}
+                  {pricingCatalog && enabledModelCount > 0 ? <ProviderRatePopover key={current?.id} modelIds={enabledModelIds} prices={pricingCatalog.prices} language={props.language} provider={draftAppearance} /> : null}
+                  {missingPriceCount > 0 ? <small>{zh ? `${missingPriceCount}/${enabledModelCount} 缺价` : `${missingPriceCount}/${enabledModelCount} missing`}</small> : null}
+                </div>
+                {pricingCatalog?.error ? (
+                  <p className="model-connection-pricing-failure" role="alert">
+                    <VisibleApplicationError error={pricingCatalog.error} language={zh ? 'zh-CN' : 'en'} summary={priceFailureSummary} title={zh ? '读取价格失败' : 'Price refresh failed'} />
+                  </p>
                 ) : null}
-                {pricingCatalog && enabledModelCount > 0 ? <ProviderRatePopover key={current?.id} modelIds={enabledModelIds} prices={pricingCatalog.prices} language={props.language} provider={draftAppearance} /> : null}
-                {missingPriceCount > 0 ? <small>{zh ? `${missingPriceCount}/${enabledModelCount} 缺价` : `${missingPriceCount}/${enabledModelCount} missing`}</small> : null}
-              </div>
-              {pricingCatalog?.error ? (
-                <p className="model-connection-pricing-failure" role="alert">
-                  <VisibleApplicationError error={pricingCatalog.error} language={zh ? 'zh-CN' : 'en'} summary={priceFailureSummary} title={zh ? '读取价格失败' : 'Price refresh failed'} />
-                </p>
-              ) : null}
-            </section>
+              </section>
+            )}
           </div>
           {pricingSourceDraft ? (
             <FormDialog
@@ -1034,9 +1039,13 @@ export function ModelConnectionsSettingsPane(props: {
                   ? zh
                     ? '可以先保存 API Key 后自动获取，也可以手工添加模型。'
                     : 'Save an API key to fetch models, or add models manually.'
-                  : zh
-                    ? '保存 API Key 后获取该渠道返回的候选模型。'
-                    : 'Save the API key, then fetch the candidate models returned by this channel.'}
+                  : draft.templateId === 'opencode-go'
+                    ? zh
+                      ? '在 OpenCode 控制台订阅 Go 后复制 API Key，保存后获取官方模型目录；5 小时、每周和每月额度会显示在用量页与状态栏。'
+                      : 'Subscribe to Go in the OpenCode console and copy the API key, then save and fetch the official model catalog. 5-hour, weekly, and monthly limits appear in Usage and the menu bar.'
+                    : zh
+                      ? '保存 API Key 后获取该渠道返回的候选模型。'
+                      : 'Save the API key, then fetch the candidate models returned by this channel.'}
               </p>
             ) : null}
             <div className="model-definition-list">

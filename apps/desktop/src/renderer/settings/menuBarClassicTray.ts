@@ -22,8 +22,9 @@ export async function renderClassicTray(provider: UsageProviderSummary | null, u
   const logo = await logoPromise;
   const now = new Date();
   const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  // API 供应商没有官方额度，以本机今日用量替代占位圆环，不依赖官方账户状态。
-  const tokenProvider = provider && (mode === 'tokens' || (mode === 'classic' && provider.providerId !== 'codex')) ? provider : null;
+  // API 供应商没有官方额度，以本机今日用量替代占位圆环，不依赖官方账户状态；订阅连接有额度窗口时仍显示额度。
+  const hasQuotaWindows = provider ? menuBarRateLimitWindows(provider).length > 0 : false;
+  const tokenProvider = provider && (mode === 'tokens' || (mode === 'classic' && provider.providerId !== 'codex' && !hasQuotaWindows)) ? provider : null;
   const todayTokens =
     tokenProvider &&
     !unavailable &&

@@ -640,7 +640,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     return {
       api: modelProtocolApi(protocolFamily),
       authenticationScheme: configuredModel?.authenticationScheme ?? 'bearer',
-      endpoint: connection ? modelConnectionRequestEndpoint(connection.baseUrl, protocolFamily) : null,
+      endpoint: connection ? modelConnectionRequestEndpoint(connection.baseUrl, protocolFamily, connection.templateId) : null,
     };
   }
 

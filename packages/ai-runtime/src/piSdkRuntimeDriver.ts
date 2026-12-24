@@ -36,7 +36,17 @@ import type {
   StartAgentRunInput,
   SteerAgentRunInput,
 } from './agentRuntimeContracts.js';
-import { type ConfiguredModelDefinition, type ModelAuthenticationScheme, type ModelConnectionRecord, modelConnectionRuntimeBaseUrl, modelProtocolApi, reasoningLevelMap, resolvePiThinkingLevel } from './modelConnectionCatalog.js';
+import {
+  type ConfiguredModelDefinition,
+  type ModelAuthenticationScheme,
+  type ModelConnectionRecord,
+  type ModelConnectionTemplateId,
+  modelConnectionRuntimeBaseUrl,
+  modelProtocolApi,
+  openCodeGoPiCompat,
+  reasoningLevelMap,
+  resolvePiThinkingLevel,
+} from './modelConnectionCatalog.js';
 import { openAiImageGenerationApi } from './openAiImageGeneration.js';
 import { buildProviderCacheDiagnostic } from './providerCacheDiagnostics.js';
 import type { PiHeadlessResourceLoader, PiPluginSkillResource } from './piHeadlessResourceLoader.js';
@@ -354,7 +364,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
             name: connection.name,
             baseUrl: connection.baseUrl,
             auth: { apiKey: envApiKeyAuth(`${connection.name} API Key`, []) },
-            models: connectionModels.map((model) => toPiModel(model, providerId, connection.baseUrl)),
+            models: connectionModels.map((model) => toPiModel(model, providerId, connection.baseUrl, connection.templateId)),
             api: {
               'openai-completions': withModelTransport(openAICompletionsApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
               'openai-responses': withModelTransport(openAIResponsesApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
@@ -1335,19 +1345,21 @@ function boundedMetadataText(value: unknown, label: string, maximum: number): st
 }
 
 /** 把 Astra 的模型配置翻译成 Pi 原生模型定义；能力探测与运行内核共用同一份翻译，避免两处漂移。 */
-export function toPiModel(model: ConfiguredModelDefinition, providerId: string, connectionBaseUrl: string): Model<Api> {
+export function toPiModel(model: ConfiguredModelDefinition, providerId: string, connectionBaseUrl: string, templateId?: ModelConnectionTemplateId): Model<Api> {
   // 档位集合和线上取值都从同一份清单派生：界面能给出来的档位，Pi 一定认识；清单为空就是未识别。
   const reasoningOptions = model.capability.reasoning.options;
   const supportsReasoning = reasoningOptions.length > 0;
   const thinkingLevelMap = reasoningLevelMap(model.capability.reasoning);
   const anthropicMessages = model.protocolFamily === 'anthropic_messages';
   const openAIResponses = model.protocolFamily === 'openai_responses';
+  /** OpenCode Go 的协议细节由 Pi 目录核对过；其它模板保持通用安全基线。 */
+  const openCodeGoCompat = templateId === 'opencode-go' ? openCodeGoPiCompat(model.id) : {};
   return {
     id: model.id,
     name: model.displayName,
     provider: providerId,
     api: modelProtocolApi(model.protocolFamily),
-    baseUrl: modelConnectionRuntimeBaseUrl(connectionBaseUrl, model.protocolFamily),
+    baseUrl: modelConnectionRuntimeBaseUrl(connectionBaseUrl, model.protocolFamily, templateId),
     reasoning: supportsReasoning,
     thinkingLevelMap,
     // 保留用户和工具图片的传输能力，避免 SDK 按目录标记删图；是否支持由模型接口实际返回。
@@ -1358,7 +1370,13 @@ export function toPiModel(model: ConfiguredModelDefinition, providerId: string, 
     ...(anthropicMessages
       ? {
           // 保留全量历史请求，使缓存诊断与发给供应商的消息继续一致。
-          compat: { supportsMessageThreads: false },
+          compat: {
+            supportsMessageThreads: false,
+            ...(openCodeGoCompat.forceAdaptiveThinking === undefined ? {} : { forceAdaptiveThinking: openCodeGoCompat.forceAdaptiveThinking }),
+            ...(openCodeGoCompat.supportsTemperature === undefined ? {} : { supportsTemperature: openCodeGoCompat.supportsTemperature }),
+            ...(openCodeGoCompat.supportsMidConvoEffort === undefined ? {} : { supportsMidConvoEffort: openCodeGoCompat.supportsMidConvoEffort }),
+            ...(openCodeGoCompat.allowEmptySignature === undefined ? {} : { allowEmptySignature: openCodeGoCompat.allowEmptySignature }),
+          },
         }
       : openAIResponses
         ? {
@@ -1368,16 +1386,26 @@ export function toPiModel(model: ConfiguredModelDefinition, providerId: string, 
               supportsLongCacheRetention: false,
               supportsStrictMode: false,
               supportsExplicitPromptCacheMode: false,
+              ...(openCodeGoCompat.sessionAffinityFormat === undefined ? {} : { sessionAffinityFormat: openCodeGoCompat.sessionAffinityFormat }),
+              ...(openCodeGoCompat.supportsMidConvoSystemMessages === undefined ? {} : { supportsMidConvoSystemMessages: openCodeGoCompat.supportsMidConvoSystemMessages }),
+              ...(openCodeGoCompat.supportsAdditionalTools === undefined ? {} : { supportsAdditionalTools: openCodeGoCompat.supportsAdditionalTools }),
             },
           }
         : {
             compat: {
-              thinkingFormat: model.capability.reasoning.thinkingFormat,
+              thinkingFormat: openCodeGoCompat.thinkingFormat ?? model.capability.reasoning.thinkingFormat,
               // 外部 OpenAI 兼容端点普遍支持 system，但不一定接受 OpenAI 专有的 developer 角色。
               supportsDeveloperRole: false,
               supportsReasoningEffort: supportsReasoning,
               supportsUsageInStreaming: model.capability.usage.state !== 'unsupported',
-              supportsStrictMode: false,
+              supportsStrictMode: openCodeGoCompat.supportsStrictMode ?? false,
+              ...(openCodeGoCompat.supportsStore === undefined ? {} : { supportsStore: openCodeGoCompat.supportsStore }),
+              ...(openCodeGoCompat.maxTokensField === undefined ? {} : { maxTokensField: openCodeGoCompat.maxTokensField }),
+              ...(openCodeGoCompat.requiresReasoningContentOnAssistantMessages === undefined ? {} : { requiresReasoningContentOnAssistantMessages: openCodeGoCompat.requiresReasoningContentOnAssistantMessages }),
+              ...(openCodeGoCompat.supportsMidConvoSystemMessages === undefined ? {} : { supportsMidConvoSystemMessages: openCodeGoCompat.supportsMidConvoSystemMessages }),
+              ...(openCodeGoCompat.supportsMidConvoToolAdditions === undefined ? {} : { supportsMidConvoToolAdditions: openCodeGoCompat.supportsMidConvoToolAdditions }),
+              // OpenCode Go 的 Chat Completions 端点按兼容接口口径使用 max_tokens 与不保存状态。
+              ...(templateId === 'opencode-go' ? { supportsStore: openCodeGoCompat.supportsStore ?? false, maxTokensField: openCodeGoCompat.maxTokensField ?? 'max_tokens' } : {}),
             },
           }),
   };

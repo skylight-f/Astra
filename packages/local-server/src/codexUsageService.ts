@@ -42,6 +42,12 @@ interface CreateCodexUsageServiceOptions {
   listPricingTiers?: () => CodexPricingTier[];
   /** 历史补算读取已绑定原生会话和同轮配置证据，并修复可精确关联的请求费用。 */
   execution?: ConversationExecutionRepository;
+  /** 多账号只按原生线程的持久归属记账；未知遵循本机账本，不从当前默认账号推断。 */
+  resolveNativeAccountScope?: (providerThreadId: string, generationId?: string) => string | null;
+  /** 账号切换期间迟到的官方读结果不得污染其他账号的缓存。 */
+  readActiveProfileId?: () => string | undefined;
+  /** 当前账号有独立、已核验的持久身份时，才允许回看对应旧缓存。 */
+  readActiveExpectedAccountScope?: () => string | null;
 }
 
 interface PersistedOfficialUsage {
@@ -90,6 +96,8 @@ export interface CodexUsageService {
   }): Promise<NativeTokenUsageSnapshot>;
   refreshOfficialUsage(minimumAgeMs?: number): Promise<CodexOfficialUsageSnapshot>;
   readCachedOfficialUsage(): CodexOfficialUsageSnapshot;
+  /** 仅返回指定官方身份的缓存；未命中绝不使用当前活动账号。 */
+  readCachedOfficialUsageForAccount(accountScopeId: string): CodexOfficialUsageSnapshot | null;
   handleSparseRateLimitUpdate(): void;
   handleAccountChanged(): void;
   readSummary(): Promise<CodexUsageSummarySnapshot>;
@@ -108,10 +116,11 @@ function withinBreakdown(value: TokenUsageBreakdown, limit: TokenUsageBreakdown)
 
 export function createCodexUsageService(options: CreateCodexUsageServiceOptions): CodexUsageService {
   const now = options.now ?? (() => new Date().toISOString());
-  let accountCache: { value: CodexAccountSnapshot; expiresAt: number } | null = null;
+  let accountCache: { value: CodexAccountSnapshot; expiresAt: number; profileId?: string } | null = null;
   let officialRefresh: Promise<CodexOfficialUsageSnapshot> | null = null;
   /** 最近检查结果也保留未登录和失败状态，避免打开浮窗连续重试。 */
   let officialSnapshot: CodexOfficialUsageSnapshot | null = null;
+  let officialSnapshotProfileId: string | undefined;
   /** 官方检查节流使用单调时钟，不受系统校时影响。 */
   let officialCheckedAt = -Infinity;
   /** 账户切换后丢弃旧账户在途刷新，避免旧快照重新出现。 */
@@ -453,11 +462,12 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
   }
 
   async function readAccount(): Promise<CodexAccountSnapshot> {
-    if (accountCache && accountCache.expiresAt > Date.now()) return accountCache.value;
+    const profileId = options.readActiveProfileId?.();
+    if (accountCache && accountCache.profileId === profileId && accountCache.expiresAt > Date.now()) return accountCache.value;
     const epoch = officialAccountEpoch;
     const value = await options.manager.readAccount();
-    if (epoch !== officialAccountEpoch) return value;
-    accountCache = { value, expiresAt: Date.now() + 60_000 };
+    if (epoch !== officialAccountEpoch || profileId !== options.readActiveProfileId?.()) return value;
+    accountCache = { value, expiresAt: Date.now() + 60_000, ...(profileId ? { profileId } : {}) };
     return value;
   }
 
@@ -483,24 +493,33 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
     const cacheAge = cached.fetchedAt ? Date.parse(now()) - Date.parse(cached.fetchedAt) : Infinity;
     if (performance.now() - officialCheckedAt < minimumAgeMs || (!cached.stale && cacheAge >= 0 && cacheAge < minimumAgeMs)) return cached;
     const epoch = officialAccountEpoch;
+    const profileId = options.readActiveProfileId?.();
+    const isCurrent = () => epoch === officialAccountEpoch && profileId === options.readActiveProfileId?.();
     officialRefresh = (async () => {
       let account: CodexAccountSnapshot;
       try {
         account = await readAccount();
       } catch (error) {
-        const previous = officialAccountEpoch === 0 ? cachedOfficial() : officialSnapshot;
+        if (!isCurrent()) return readCachedOfficialUsage();
+        const previous = profileId !== undefined ? currentScopedOfficial() : officialAccountEpoch === 0 ? cachedOfficial() : officialSnapshot;
         return previous ? { ...previous, stale: true, error: errorMessage(error) } : emptyOfficial('unavailable', null, null, null, true, errorMessage(error));
       }
-      if (epoch !== officialAccountEpoch) return readCachedOfficialUsage();
+      if (!isCurrent()) return readCachedOfficialUsage();
+      const expectedScope = options.readActiveExpectedAccountScope?.();
+      if (expectedScope && account.signedIn && account.accountScopeId !== expectedScope) {
+        return emptyOfficial('unavailable', null, null, null, true, '无法核验当前登录档的官方身份。');
+      }
       if (!account.signedIn) return emptyOfficial('signed_out', account.accountScopeId, account.accountType, account.planType, false, null);
       if (account.accountType !== 'chatgpt') return emptyOfficial('unsupported', account.accountScopeId, account.accountType, account.planType, false, null);
 
       const previous = cachedOfficial(account.accountScopeId);
       const [usageResult, limitsResult] = await Promise.allSettled([options.manager.readAccountUsage(), options.manager.readAccountRateLimits()]);
-      const usage = usageResult.status === 'fulfilled' ? usageResult.value : null;
-      const limits = limitsResult.status === 'fulfilled' ? limitsResult.value : null;
-      if (!usage && !limits && previous) {
-        return { ...previous, stale: true, error: [usageResult, limitsResult].map(settledError).filter(Boolean).join('；') || '暂时无法刷新官方用量' };
+      if (!isCurrent()) return readCachedOfficialUsage();
+      const usage = usageResult.status === 'fulfilled' && (profileId === undefined || usageResult.value.generationId === account.generationId) ? usageResult.value : null;
+      const limits = limitsResult.status === 'fulfilled' && (profileId === undefined || limitsResult.value.generationId === account.generationId) ? limitsResult.value : null;
+      if (!usage && !limits) {
+        const failure = [usageResult, limitsResult].map(settledError).filter(Boolean).join('；') || '暂时无法刷新官方用量';
+        return previous ? { ...previous, stale: true, error: failure } : emptyOfficial('unavailable', account.accountScopeId, account.accountType, account.planType, true, failure);
       }
       const fetchedAt = now();
       /** 同一次额度回包的点数字段必须来自同一 Codex bucket。 */
@@ -522,22 +541,23 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
         creditBalance: limits ? (credits?.balance ?? null) : (previous?.creditBalance ?? null),
         creditsUnlimited: limits ? (credits?.unlimited ?? false) : (previous?.creditsUnlimited ?? false),
         fetchedAt,
-        stale: usageResult.status === 'rejected' || limitsResult.status === 'rejected' || (usage?.dailyUsageBuckets === null && previous?.dailyUsageBuckets != null),
+        stale: !usage || !limits || (usage.dailyUsageBuckets === null && previous?.dailyUsageBuckets != null),
         error: [usageResult, limitsResult].map(settledError).filter(Boolean).join('；') || null,
       };
-      if (epoch !== officialAccountEpoch) return readCachedOfficialUsage();
+      if (!isCurrent()) return readCachedOfficialUsage();
       await persistOfficial(snapshot);
       return snapshot;
     })()
       .then((snapshot) => {
-        if (epoch !== officialAccountEpoch) return readCachedOfficialUsage();
+        if (!isCurrent()) return readCachedOfficialUsage();
         officialSnapshot = snapshot;
+        officialSnapshotProfileId = profileId;
         officialCheckedAt = performance.now();
         return snapshot;
       })
       .finally(() => {
         officialRefresh = null;
-        if (epoch !== officialAccountEpoch) handleSparseRateLimitUpdate();
+        if (!isCurrent()) handleSparseRateLimitUpdate();
       });
     return officialRefresh;
   }
@@ -547,12 +567,16 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
     validateBreakdown(input.usage);
     const providerId = !input.modelSourceId || input.modelSourceId === 'codex' ? 'codex' : `api:${input.modelSourceId}`;
     const accountScope =
-      input.standalone && providerId === 'codex'
-        ? await readAccount().then(
-            (account) => account.accountScopeId,
-            () => undefined,
-          )
-        : undefined;
+      providerId !== 'codex'
+        ? undefined
+        : options.resolveNativeAccountScope
+          ? (options.resolveNativeAccountScope(input.providerThreadId) ?? undefined)
+          : input.standalone
+            ? await readAccount().then(
+                (account) => account.accountScopeId,
+                () => undefined,
+              )
+            : undefined;
     const existing = options.ledger.findByProviderTurn(providerId, input.providerThreadId, input.providerTurnId);
     /** 旧轮次已有整体快照时保持原样，迟到的单请求事件不能覆盖历史总额。 */
     if (existing && !existing.estimate.requests) return { ...estimateCodexUsageWithRateSnapshot(input.usage, unavailableRateSnapshot(input.model, input.serviceTier ?? null)), requestId: null };
@@ -599,16 +623,22 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
     validateBreakdown(input.last);
     const nativeCodexSource = !input.modelSourceId || input.modelSourceId === 'codex';
     const providerId = nativeCodexSource ? 'codex' : `api:${input.modelSourceId}`;
-    /** 账户读取完成后再读取可变账本，避免后台补价期间覆盖新快照。 */
+    /** 已部署的单账号模式仍可回读；多账号模式只接受线程冻结的来源。 */
     let accountScopeId = nativeCodexSource ? 'codex-local' : input.modelSourceId!;
     if (nativeCodexSource) {
-      try {
-        accountScopeId = (await readAccount()).accountScopeId;
-      } catch {
-        // 离线轮次仍进入本机账本，不伪装成官方账户统计。
+      if (options.resolveNativeAccountScope) {
+        accountScopeId = options.resolveNativeAccountScope(input.providerThreadId, input.generationId) ?? 'codex-local';
+      } else {
+        try {
+          accountScopeId = (await readAccount()).accountScopeId;
+        } catch {
+          // 离线轮次仍进入本机账本，不伪装成官方账户统计。
+        }
       }
     }
     const existing = options.ledger.findByProviderTurn(providerId, input.providerThreadId, input.providerTurnId);
+    /** 重放不能把已经入账的轮次重新归入另一订阅；旧未知也不追认。 */
+    if (existing && options.resolveNativeAccountScope && nativeCodexSource) accountScopeId = existing.accountScopeId;
     const threadRows = options.ledger.list({ providerId, providerThreadId: input.providerThreadId });
     /** 乱序或跨重启重放的旧累计通知不能回退 Token 总量、日期和最近请求。 */
     if (existing?.providerTotal && withinBreakdown(input.total, existing.providerTotal)) {
@@ -692,14 +722,25 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
     officialAccountEpoch += 1;
     officialCheckedAt = -Infinity;
     officialSnapshot = emptyOfficial('unavailable', null, null, null, true, null);
+    officialSnapshotProfileId = options.readActiveProfileId?.();
     handleSparseRateLimitUpdate();
   }
 
+  function currentScopedOfficial(): CodexOfficialUsageSnapshot | null {
+    const current = options.readActiveProfileId?.();
+    if (current === undefined) return officialSnapshot ?? cachedOfficial();
+    if (officialSnapshot && officialSnapshotProfileId === current) return officialSnapshot;
+    const expected = options.readActiveExpectedAccountScope?.()?.trim();
+    return expected ? cachedOfficial(expected) : null;
+  }
+
+  function withFreshness(cached: CodexOfficialUsageSnapshot): CodexOfficialUsageSnapshot {
+    return { ...cached, stale: cached.stale || !cached.fetchedAt || Date.parse(now()) - Date.parse(cached.fetchedAt) >= 10 * 60_000, creditBalance: cached.creditBalance ?? null, creditsUnlimited: cached.creditsUnlimited ?? false };
+  }
+
   function readCachedOfficialUsage(): CodexOfficialUsageSnapshot {
-    const cached = officialSnapshot ?? cachedOfficial();
-    return cached
-      ? { ...cached, stale: cached.stale || !cached.fetchedAt || Date.parse(now()) - Date.parse(cached.fetchedAt) >= 10 * 60_000, creditBalance: cached.creditBalance ?? null, creditsUnlimited: cached.creditsUnlimited ?? false }
-      : emptyOfficial('unavailable', null, null, null, true, null);
+    const cached = currentScopedOfficial();
+    return cached ? withFreshness(cached) : emptyOfficial('unavailable', null, null, null, true, null);
   }
 
   async function readSummary(): Promise<CodexUsageSummarySnapshot> {
@@ -764,6 +805,10 @@ export function createCodexUsageService(options: CreateCodexUsageServiceOptions)
     recordTurn,
     refreshOfficialUsage,
     readCachedOfficialUsage,
+    readCachedOfficialUsageForAccount: (accountScopeId) => {
+      const cached = accountScopeId.trim() ? cachedOfficial(accountScopeId) : null;
+      return cached ? withFreshness(cached) : null;
+    },
     handleSparseRateLimitUpdate,
     handleAccountChanged,
     readSummary,

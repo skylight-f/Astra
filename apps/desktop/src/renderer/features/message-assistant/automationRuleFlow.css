@@ -1,0 +1,558 @@
+/* 顺序执行画布: 使用已有表面与品牌色，仅改变编辑器布局。 */
+.macos-ai-app .astra-form-dialog.ma-rule-editor {
+  --astra-dialog-inline-size: min(1060px, calc(100vw - 48px));
+  --astra-dialog-block-size: min(820px, calc(100dvh - 48px));
+}
+/* 流程图固定使用同一个列网格，连接线与节点无间隙。 */
+.ma-rule-flow {
+  display: grid;
+  grid-template-columns: minmax(360px, 1.12fr) minmax(305px, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: clamp(360px, calc(100dvh - 200px), 680px);
+  gap: 0;
+  border: 1px solid var(--ma-line);
+  border-radius: var(--astra-radius-card, 8px);
+  overflow: hidden;
+}
+.ma-flow-rail {
+  --flow-canvas: var(--astra-product-panel-muted);
+  --flow-line: color-mix(in srgb, var(--astra-product-muted) 40%, var(--ma-line));
+  --flow-card: var(--astra-product-panel);
+  --flow-optional: light-dark(#2d6e77, #89c8cf);
+  --flow-warning: light-dark(#946000, #ffbc6c);
+  --flow-column-gap: 12px;
+  --flow-columns: minmax(0, 1fr) minmax(98px, 0.43fr);
+  position: relative;
+  display: grid;
+  grid-auto-rows: max-content;
+  justify-items: center;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 14px 16px;
+  background-color: var(--flow-canvas);
+  background-image: radial-gradient(color-mix(in srgb, var(--astra-product-muted) 18%, transparent) 0.65px, transparent 0.65px);
+  background-size: 13px 13px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ma-flow-rail-heading {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+.ma-flow-rail-heading > div {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 180px;
+}
+.ma-flow-rail-heading button[aria-pressed='true'] {
+  color: var(--astra-accent);
+  background: var(--ma-selected);
+}
+.ma-flow-rail-heading small,
+.ma-flow-inspector-heading small {
+  color: var(--ma-muted);
+  font-size: var(--astra-text-small);
+}
+.ma-flow-graph,
+.ma-flow-fork {
+  display: grid;
+  grid-template-columns: var(--flow-columns);
+  column-gap: var(--flow-column-gap);
+  width: min(100%, 475px);
+  min-width: 0;
+  align-items: start;
+}
+.ma-flow-prefix,
+.ma-flow-primary-path,
+.ma-flow-skip-path,
+.ma-flow-path-item {
+  display: grid;
+  grid-auto-rows: max-content;
+  justify-items: stretch;
+  min-width: 0;
+  gap: 0;
+}
+.ma-flow-prefix,
+.ma-flow-primary-path {
+  grid-column: 1;
+}
+.ma-flow-prefix {
+  grid-row: 1;
+}
+.ma-flow-fork {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: 100%;
+}
+.ma-flow-primary-path {
+  grid-row: 3;
+}
+.ma-flow-skip-path {
+  grid-column: 2;
+  grid-row: 3;
+  --flow-line: light-dark(#94a2b4, #8390a2);
+}
+.ma-flow-node {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  min-height: 54px;
+  text-align: start;
+  padding: 7px 9px;
+  border: 1px solid var(--ma-line);
+  border-radius: 8px;
+  background: var(--flow-card);
+  color: var(--astra-product-text);
+  font: inherit;
+  cursor: pointer;
+  box-shadow: none;
+}
+.ma-flow-node[data-selected] {
+  border-color: var(--astra-accent);
+  background: color-mix(in srgb, var(--ma-selected) 34%, var(--flow-card));
+  box-shadow: inset 2px 0 var(--astra-accent);
+}
+.ma-flow-node[data-invalid] .ma-flow-node-index,
+.ma-flow-node[data-invalid] .ma-flow-node-arrow {
+  color: var(--flow-warning);
+}
+.ma-flow-node:hover:not([data-selected]) {
+  border-color: var(--astra-accent);
+}
+.ma-flow-node-index {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  color: var(--astra-accent);
+  background: var(--ma-selected);
+  font-variant-numeric: tabular-nums;
+}
+.ma-flow-node-index svg {
+  width: 16px;
+  height: 16px;
+}
+.ma-flow-node-number {
+  flex: 0 0 15px;
+  color: var(--ma-muted);
+  font-size: var(--astra-text-micro);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.ma-flow-node-copy {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 3px;
+}
+.ma-flow-node-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+}
+.ma-flow-node-title strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ma-flow-node-badge {
+  flex: none;
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  font-size: var(--astra-text-micro);
+  color: var(--astra-accent);
+  background: var(--ma-selected);
+}
+.ma-flow-node[data-category='optional'] .ma-flow-node-badge {
+  color: var(--flow-optional);
+  background: color-mix(in srgb, var(--flow-optional) 12%, var(--flow-card));
+}
+.ma-flow-node[data-category='terminal'] .ma-flow-node-badge {
+  color: var(--ma-muted);
+  background: var(--ma-soft);
+}
+.ma-flow-node-description {
+  color: var(--ma-muted);
+  overflow-wrap: anywhere;
+  font-size: var(--astra-text-small);
+}
+.ma-flow-node-arrow {
+  flex: none;
+  color: var(--ma-muted);
+  font-size: 17px;
+}
+.ma-flow-link {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  min-height: 17px;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+}
+/* 插入按钮有独立的上方线段及下方箭头；连续插入也不互相挤压。 */
+.ma-flow-link[data-insert] {
+  box-sizing: border-box;
+  min-height: 49px;
+  padding-block: 8px 18px;
+}
+.ma-flow-link[data-insert]::after {
+  inset-block-end: 5px;
+}
+.ma-flow-link::before,
+.ma-flow-fork-lane::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  border-inline-start: 1px solid var(--flow-line);
+  pointer-events: none;
+  z-index: -1;
+}
+.ma-flow-link::after {
+  content: '';
+  position: absolute;
+  inset-block-end: 2px;
+  left: calc(50% - 4px);
+  width: 7px;
+  height: 7px;
+  border-inline-end: 1px solid var(--flow-line);
+  border-block-end: 1px solid var(--flow-line);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.ma-flow-add {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+  gap: 4px;
+  max-width: calc(100% - 8px);
+  color: var(--astra-accent);
+  font: inherit;
+  font-size: var(--astra-text-small);
+  border: 1px solid var(--flow-line);
+  border-radius: var(--astra-radius-control, 5px);
+  padding: 3px 7px;
+  background: var(--flow-card);
+  cursor: pointer;
+}
+.ma-flow-add svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.ma-flow-add[data-required] {
+  color: var(--flow-warning);
+  border-color: color-mix(in srgb, var(--flow-warning) 40%, var(--ma-line));
+}
+.ma-flow-add:hover,
+.ma-flow-add[aria-pressed='true'] {
+  border-color: var(--astra-accent);
+  background: var(--ma-selected);
+}
+.ma-flow-fork-lane {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  min-width: 0;
+  /* 先从父节点向下走一小段，再分叉；标签不贴父节点边缘。 */
+  --flow-fork-offset: 10px;
+  box-sizing: border-box;
+  min-height: 49px;
+  padding-block: 18px 8px;
+}
+.ma-flow-fork-lane::after {
+  content: '';
+  position: absolute;
+  top: var(--flow-fork-offset);
+  height: 0;
+  border-block-start: 1px solid var(--flow-line);
+  pointer-events: none;
+  z-index: -1;
+}
+.ma-flow-fork-hit::after {
+  left: 50%;
+  right: calc(-1 * var(--flow-column-gap) / 2);
+}
+.ma-flow-fork-miss::before {
+  inset-block-start: var(--flow-fork-offset);
+}
+.ma-flow-fork-miss::after {
+  left: calc(-1 * var(--flow-column-gap) / 2);
+  right: 50%;
+}
+.ma-flow-fork-lane > span {
+  position: relative;
+  z-index: 1;
+  padding: 2px 7px;
+  border: 1px solid var(--ma-line);
+  border-radius: 5px;
+  background: var(--flow-card);
+  color: var(--ma-muted);
+  font-size: var(--astra-text-small);
+}
+.ma-flow-fork-hit > span {
+  color: var(--astra-accent);
+  border-color: var(--astra-accent);
+}
+.ma-flow-skip-card,
+.ma-flow-skip-end {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  text-align: center;
+  border: 1px solid var(--ma-line);
+  border-radius: 7px;
+  background: var(--flow-card);
+  color: var(--astra-product-text);
+  padding: 7px 5px;
+  font-size: var(--astra-text-small);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ma-flow-skip-card small {
+  color: var(--ma-muted);
+  font-size: var(--astra-text-micro);
+}
+.ma-flow-skip-end {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  color: var(--ma-muted);
+}
+.ma-flow-skip-end svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.ma-flow-primary-path[data-incomplete] > .ma-flow-link:last-of-type {
+  --flow-line: var(--flow-warning);
+}
+.ma-flow-inspector {
+  min-width: 0;
+  background: var(--astra-product-canvas);
+  padding: 16px;
+  border-inline-start: 1px solid var(--ma-line);
+  align-self: stretch;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ma-flow-inspector-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ma-flow-inspector-heading {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-block-end: 9px;
+  border-bottom: 1px solid var(--ma-line);
+}
+.ma-flow-inspector-heading strong {
+  font-size: var(--astra-text-title-3);
+}
+.ma-flow-policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ma-flow-policy > span {
+  border-radius: 5px;
+  padding: 3px 6px;
+  background: var(--ma-soft);
+  color: var(--ma-muted);
+  font-size: var(--astra-text-small);
+}
+.ma-flow-action-order {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ma-flow-result {
+  display: grid;
+  gap: 10px;
+  padding-block: 3px 10px;
+  border-bottom: 1px solid var(--ma-line);
+}
+.ma-flow-result-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ma-flow-result-counts > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--astra-text-small);
+  color: var(--ma-muted);
+  border-inline-start: 2px solid var(--ma-line);
+  padding-inline-start: 8px;
+}
+.ma-flow-result-counts strong {
+  font-size: var(--astra-text-title-2);
+  color: var(--astra-product-text);
+  font-variant-numeric: tabular-nums;
+}
+.ma-flow-result-rules {
+  margin: 0;
+  padding-inline-start: 17px;
+  display: grid;
+  gap: 8px;
+  font-size: var(--astra-text-small);
+  line-height: 1.55;
+  color: var(--ma-muted);
+}
+.ma-flow-validation {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  border-inline-start: 2px solid var(--flow-warning, var(--astra-warning, #b7791f));
+  background: color-mix(in srgb, var(--astra-warning, #b7791f) 8%, var(--astra-product-panel));
+  color: light-dark(#775008, #ffc16c);
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+}
+.ma-flow-validation svg {
+  flex: none;
+  margin-block-start: 1px;
+}
+.ma-flow-rail[data-compact] {
+  gap: 8px;
+  padding-block: 10px 16px;
+}
+.ma-flow-rail[data-compact] .ma-flow-node {
+  min-height: 46px;
+  padding: 5px 8px;
+}
+.ma-flow-rail[data-compact] .ma-flow-node-index {
+  width: 27px;
+  height: 27px;
+}
+.ma-flow-rail[data-compact] .ma-flow-node-index svg {
+  width: 16px;
+  height: 16px;
+}
+.ma-flow-rail[data-compact] .ma-flow-node-copy {
+  gap: 1px;
+}
+.ma-flow-rail[data-compact] .ma-flow-link {
+  min-height: 15px;
+}
+.ma-flow-rail[data-compact] .ma-flow-link[data-insert] {
+  min-height: 44px;
+  padding-block: 6px 18px;
+}
+.ma-flow-rail[data-compact] .ma-flow-add {
+  padding-block: 2px;
+}
+.ma-flow-rail[data-compact] .ma-flow-fork-lane {
+  --flow-fork-offset: 8px;
+  min-height: 40px;
+  padding-block: 14px 6px;
+}
+@media (max-width: 820px) {
+  .ma-rule-flow {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .ma-flow-rail {
+    min-height: 0;
+    max-height: min(440px, 60dvh);
+    overflow-y: auto;
+    padding: 12px;
+  }
+  .ma-flow-inspector {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--ma-line);
+    padding: 12px;
+  }
+}
+
+/* 导航常驻画布顶部，长流程中无需滚回开始才能定位。 */
+.ma-flow-rail-heading {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--flow-canvas);
+  padding-block-end: 4px;
+}
+.ma-flow-rail-heading > .ma-flow-navigation {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.ma-flow-next-issue {
+  color: var(--flow-warning);
+  margin-inline-start: auto;
+}
+.ma-flow-current-issue {
+  margin-block-end: 10px;
+}
+
+/* 与宿主紧凑工具栏一致：导航控件低对比，只有实际待配置提示使用警示色。 */
+.ma-rule-editor .ma-flow-rail-heading {
+  padding: 0 0 7px;
+  border-bottom: 1px solid var(--ma-line);
+  margin-block-end: 1px;
+}
+.ma-rule-editor .ma-flow-rail-heading > div:first-child > strong {
+  font-weight: 600;
+  font-size: var(--astra-text-ui);
+}
+.ma-rule-editor .ma-flow-navigation .astra-button,
+.ma-rule-editor .ma-flow-rail-heading > .astra-button {
+  min-block-size: 26px;
+  padding: 3px 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ma-muted);
+  font-size: var(--astra-text-small);
+  box-shadow: none;
+}
+.ma-rule-editor .ma-flow-navigation .astra-button:hover,
+.ma-rule-editor .ma-flow-rail-heading > .astra-button[aria-pressed='true'] {
+  background: var(--ma-soft);
+  border-color: var(--ma-line);
+  color: var(--astra-product-text);
+}
+.ma-rule-editor .ma-flow-navigation .ma-flow-next-issue {
+  color: var(--flow-warning);
+  background: color-mix(in srgb, var(--flow-warning) 8%, var(--flow-card));
+  border-color: color-mix(in srgb, var(--flow-warning) 24%, var(--ma-line));
+}
+.ma-flow-node:focus-visible,
+.ma-flow-add:focus-visible {
+  outline: 2px solid var(--astra-accent);
+  outline-offset: 2px;
+}
+.ma-flow-node[data-invalid] .ma-flow-node-number {
+  color: var(--flow-warning);
+}

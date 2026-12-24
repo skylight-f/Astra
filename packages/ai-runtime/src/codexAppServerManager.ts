@@ -1,3 +1,4 @@
+import type { CodexProfileRuntimeOperations } from './codexProfileRuntimeManager.js';
 import { assertContextCapacity, redactUserFacingErrorDetails } from '@astra/shared';
 import { spawnManagedProcess } from './managedProcess.js';
 import { codexInstallationCommand } from './codexInstallation.js';
@@ -121,6 +122,10 @@ export interface CodexAccountSnapshot {
   planType: string | null;
   /** 只用于本机用量隔离，不暴露邮箱或认证信息。 */
   accountScopeId: string;
+  /** 官方账户响应必须提供具体身份，不能用类型占位绑定独立账户。 */
+  identityVerified?: boolean;
+  /** 官方稳定用户与工作区的盐化身份；旧用量仍使用 accountScopeId。 */
+  verifiedAccountScopeId?: string;
 }
 
 export interface CodexRateLimitWindowSnapshot {
@@ -217,6 +222,8 @@ export interface CodexPerformanceTraceContext {
 }
 
 export interface CodexThreadStartInput extends CodexPerformanceTraceContext {
+  /** Astra 受管登录档身份，不传入官方 wire payload。 */
+  profileId?: string;
   /** 线程创建和恢复接受本轮上下文容量；不配置压缩时机。 */
   contextCapacityTokens?: number | null;
   model: string;
@@ -542,8 +549,9 @@ export interface CodexThreadSampleResult {
   text: string | null;
 }
 
-export interface CodexAppServerManager {
+export interface CodexAppServerManager extends Partial<CodexProfileRuntimeOperations> {
   /** 仅正式桌面宿主提供官方会话库；管理、安装和账号操作仍归各自宿主。 */
+  setOfficialHistoryNewThreadEnabled?(enabled: boolean): void;
   configureOfficialHistory?(history: { home: string; commandPath(): string; ownsThread(threadId: string): boolean }): void;
   ensureOfficialThreadReady?(threadId: string): Promise<string | null>;
   /** 从派发前的状态核对到轮次接纳，保留官方会话使用的实例。 */
@@ -642,6 +650,8 @@ interface CreateCodexAppServerManagerOptions {
   spawn?: CodexAppServerSpawn;
   /** Codex 自己的持久目录；桌面内嵌运行时不能依赖父进程偶然继承的环境变量。 */
   codexHome?: string;
+  /** 额外官方账号进程仅继承可信运行环境，不接受环境中的认证覆盖。 */
+  isolatedAccountEnvironment?: boolean;
   now?: () => string;
   generationId?: () => string;
   requestTimeoutMs?: number;
@@ -818,8 +828,8 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
     state = { type: 'starting', generationId };
     const decoder = new CodexJsonLineDecoder();
     const env = {
-      ...process.env,
-      ...runtimeEnvironment,
+      ...(options.isolatedAccountEnvironment ? isolatedCodexAccountEnvironment(process.env) : process.env),
+      ...(options.isolatedAccountEnvironment ? isolatedCodexAccountEnvironment(runtimeEnvironment) : runtimeEnvironment),
       PATH: expandCliSearchPath(searchPath),
       ...(codexHome === null ? {} : { CODEX_HOME: codexHome }),
       ...(externalAgentHome === null ? {} : { ASTRA_CODEX_EXTERNAL_AGENT_HOME: externalAgentHome }),
@@ -1006,7 +1016,7 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
     let account: CodexAccountSnapshot;
     do {
       accountRevision = modelAccountRevision;
-      account = parseAccountSnapshot(await retryableReadRpc(generationId, 'account/read', { refreshToken: false }), generationId, accountFingerprintSalt);
+      account = parseAccountSnapshot(await retryableReadRpc(generationId, 'account/read', { refreshToken: false }), generationId, accountFingerprintSalt, options.isolatedAccountEnvironment === true);
       if (Date.now() >= accountDeadline && modelAccountRevision !== accountRevision) throw managerError('ASTRA_CODEX_MODEL_SYNC_FAILED', '账号状态持续变化，无法确认订阅模型目录。');
     } while (modelAccountRevision !== accountRevision);
     if (!account.signedIn || account.accountType !== 'chatgpt') throw managerError('ASTRA_CODEX_MODEL_SYNC_FAILED', '当前连接尚未确认订阅账号，无法同步订阅模型。');
@@ -1033,7 +1043,7 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
       if (modelAccountRevision !== accountRevision) {
         /** 账号通知本身不代表换号；重新读取并比较脱敏身份后继续等待。 */
         const revisedAt = modelAccountRevision;
-        const revisedAccount = parseAccountSnapshot(await retryableReadRpc(generationId, 'account/read', { refreshToken: false }), generationId, accountFingerprintSalt);
+        const revisedAccount = parseAccountSnapshot(await retryableReadRpc(generationId, 'account/read', { refreshToken: false }), generationId, accountFingerprintSalt, options.isolatedAccountEnvironment === true);
         if (modelAccountRevision !== revisedAt) continue;
         if (!revisedAccount.signedIn || revisedAccount.accountType !== 'chatgpt' || revisedAccount.accountScopeId !== account.accountScopeId) {
           throw managerError('ASTRA_CODEX_MODEL_SYNC_FAILED', '目录同步期间账号已改变，请重试。');
@@ -1055,7 +1065,7 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
     const accountRevision = modelAccountRevision;
     const request = (async () => {
       const capabilities = await awaitCapabilities();
-      const account = parseAccountSnapshot(await retryableReadRpc(capabilities.generationId, 'account/read', { refreshToken: false }), capabilities.generationId, accountFingerprintSalt);
+      const account = parseAccountSnapshot(await retryableReadRpc(capabilities.generationId, 'account/read', { refreshToken: false }), capabilities.generationId, accountFingerprintSalt, options.isolatedAccountEnvironment === true);
       const { models } = await readAvailableModelCatalog(capabilities.generationId, false);
       if (account.signedIn && account.accountType === 'chatgpt') assertFreshModelCatalog(capabilities.providerVersion, models, Date.now() - MODEL_CATALOG_MAXIMUM_AGE_MS);
       const checkedAt = now();
@@ -1064,7 +1074,7 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
       let confirmedRevision = accountRevision;
       if (modelAccountRevision !== accountRevision && account.signedIn && account.accountType === 'chatgpt') {
         const revision = modelAccountRevision;
-        const current = parseAccountSnapshot(await retryableReadRpc(capabilities.generationId, 'account/read', { refreshToken: false }), capabilities.generationId, accountFingerprintSalt);
+        const current = parseAccountSnapshot(await retryableReadRpc(capabilities.generationId, 'account/read', { refreshToken: false }), capabilities.generationId, accountFingerprintSalt, options.isolatedAccountEnvironment === true);
         if (current.signedIn && current.accountType === account.accountType && current.accountScopeId === account.accountScopeId && current.planType === account.planType) confirmedRevision = revision;
       }
       if (preparingForShutdown || state.type !== 'ready' || state.generationId !== capabilities.generationId || modelAccountRevision !== confirmedRevision)
@@ -1641,6 +1651,7 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
               await accountRead(capabilities.generationId, 'account/read', { refreshToken }, { ...(refreshToken ? {} : { timeoutMs: Math.min(requestTimeoutMs, 8_000) }) }),
               capabilities.generationId,
               accountFingerprintSalt,
+              options.isolatedAccountEnvironment === true,
             );
             if (revision === modelAccountRevision) {
               lastAccountSnapshot = { value: snapshot, cachedAt: Date.now() };
@@ -2787,7 +2798,40 @@ function parseThreadGoal(value: unknown): CodexThreadGoal {
   };
 }
 
-function parseAccountSnapshot(value: unknown, generationId: string, accountFingerprintSalt: string): CodexAccountSnapshot {
+/** 额外登录档不继承 SDK/API token 或任意 Provider 环境覆盖。保留系统凭据服务、网络代理和正常启动需要的环境字段。 */
+export function isolatedCodexAccountEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  const allowed = new Set([
+    'PATH',
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'LANG',
+    'TMPDIR',
+    'TMP',
+    'TEMP',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'SYSTEMROOT',
+    'WINDIR',
+    'COMSPEC',
+    'PATHEXT',
+    'PROGRAMDATA',
+    'DBUS_SESSION_BUS_ADDRESS',
+    'XDG_RUNTIME_DIR',
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ]);
+  return Object.fromEntries(Object.entries(source).filter(([key, value]) => typeof value === 'string' && (allowed.has(key.toUpperCase()) || /^LC_[A-Z_]+$/u.test(key))) as Array<[string, string]>);
+}
+
+function parseAccountSnapshot(value: unknown, generationId: string, accountFingerprintSalt: string, strictWorkspaceIdentity = false): CodexAccountSnapshot {
   const response = asRecord(value);
   if (typeof response.requiresOpenaiAuth !== 'boolean') {
     throw managerError('ASTRA_CODEX_INVALID_RESPONSE', 'Codex account/read response omitted requiresOpenaiAuth.');
@@ -2799,13 +2843,25 @@ function parseAccountSnapshot(value: unknown, generationId: string, accountFinge
   const accountType = account && typeof account.type === 'string' ? account.type : null;
   const planType = account && typeof account.planType === 'string' ? account.planType : null;
   const identity = accountType === 'chatgpt' && account && typeof account.email === 'string' ? account.email.trim().toLowerCase() : (accountType ?? 'signed-out');
+  const workspace = isRecord(response.workspaceRouting) ? response.workspaceRouting : null;
+  const boundedIdentity = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value && !Array.from(value).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+  // 官方 account/read 的稳定用户与已选工作区必须同时出现；邮箱绝不作为独立登录档身份。
+  const strictIdentity = accountType === 'chatgpt' && boundedIdentity(response.userId) && boundedIdentity(workspace?.chatgptAccountId) ? JSON.stringify([response.userId, workspace!.chatgptAccountId]) : null;
+
+  const verifiedAccountScopeId = strictIdentity === null ? undefined : createHash('sha256').update(`astra:codex:verified-workspace:v2:${accountFingerprintSalt}:${strictIdentity}`).digest('hex');
+
   return {
     generationId,
     requiresOpenaiAuth: response.requiresOpenaiAuth,
     signedIn: account !== null,
     accountType,
     planType,
-    accountScopeId: createHash('sha256').update(`astra:codex:account:${accountFingerprintSalt}:${identity}`).digest('hex'),
+    identityVerified: strictIdentity !== null,
+    ...(verifiedAccountScopeId ? { verifiedAccountScopeId } : {}),
+    accountScopeId: createHash('sha256')
+      .update(strictWorkspaceIdentity ? `astra:codex:verified-workspace:v2:${accountFingerprintSalt}:${strictIdentity ?? 'unknown'}` : `astra:codex:account:${accountFingerprintSalt}:${identity}`)
+      .digest('hex'),
   };
 }
 

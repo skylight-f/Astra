@@ -106,6 +106,14 @@ const localApiDouyinCommandTimeouts = new Map<string, number>([
   ['POST /api/douyin-cli/update', 135_000],
 ]);
 
+/** 只有指定登录档的显式启动、激活、退出及官方额度刷新允许较长写回执；其他查询和取消仍用原预算。 */
+function codexProfileMutationTimeout(method: string, path: string): number | undefined {
+  if (method !== 'POST') return undefined;
+  const match = /^\/api\/codex\/account-profiles\/(?:default|[a-f0-9-]{36})\/(login\/(?:start|complete)|activate|logout|usage\/refresh)$/u.exec(path);
+  if (!match) return undefined;
+  return match[1] === 'activate' ? 90_000 : match[1] === 'logout' ? 35_000 : 60_000;
+}
+
 /** 读取超时保留脱敏路由与同次 HTTP 请求的 trace 身份，供服务端日志关联。 */
 class LocalApiReadTimeoutError extends Error {
   /** 沿用稳定错误码，保持现有提示与手动重读策略。 */
@@ -410,6 +418,7 @@ async function runWithRequestTimeout<T>(init: RequestInit, path: string, traceId
 
   /** 主动检测和禅道读取保留完整等待时间；任务推送入口优先快速恢复用户操作。 */
   const timeoutMs =
+    codexProfileMutationTimeout(method, path) ??
     localApiDouyinCommandTimeouts.get(`${method} ${path}`) ??
     (method === 'POST' && path === '/api/knowledge/ask'
       ? localApiKnowledgeAnswerTimeoutMs

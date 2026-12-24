@@ -63,8 +63,10 @@ export class CopilotRuntimeManager {
   private readonly logins = new Map<string, string>();
   private readonly loginSteps = new Map<string, CopilotLoginStep>();
   private readonly advancingLogins = new Set<string>();
+  private readonly cancellingLogins = new Map<string, Promise<void>>();
   private loginSession: CopilotSession | null = null;
   private startingLoginSession: Promise<CopilotSession> | null = null;
+  private startingLogin: Promise<{ loginId: string; step: CopilotLoginStep }> | null = null;
   private status: CopilotAccountStatus | null = null;
   private models: ModelInfo[] = [];
   /** 账户快照与请求前准入观察分开保存，禁止推算发送后的余额。 */
@@ -164,14 +166,27 @@ export class CopilotRuntimeManager {
 
   /** 开始 GitHub 官方 device-code 登录，并以不透明标识保存 SDK flow。 */
   async beginLogin(): Promise<{ loginId: string; step: CopilotLoginStep }> {
-    const started = await (await this.ensureLoginSession()).rpc.accounts.login.begin({ kind: 'githubDotCom', method: 'device-code' });
-    const loginId = randomUUID();
-    const step = this.projectLoginStep(started.step);
-    if (step.kind === 'error' || step.kind === 'completed') return { loginId, step };
-    this.logins.set(loginId, started.flowId);
-    this.loginSteps.set(loginId, step);
-    // 设备码签发后立即等待授权，页面只需读取进度。
-    return { loginId, step: step.kind === 'device-code' ? this.startLoginAdvance(loginId) : step };
+    // 页面关闭后如果取消未获回执，重新进入同一待处理 flow，而不是发起另一个授权。
+    if (this.startingLogin) return this.startingLogin;
+    if (this.cancellingLogins.size > 0) throw new Error('Copilot 登录正在取消，请稍后核对状态。');
+    for (const loginId of this.logins.keys()) {
+      const step = this.loginSteps.get(loginId);
+      if (step) return { loginId, step };
+    }
+    const pending = (async () => {
+      const started = await (await this.ensureLoginSession()).rpc.accounts.login.begin({ kind: 'githubDotCom', method: 'device-code' });
+      const loginId = randomUUID();
+      const step = this.projectLoginStep(started.step);
+      if (step.kind === 'error' || step.kind === 'completed') return { loginId, step };
+      this.logins.set(loginId, started.flowId);
+      this.loginSteps.set(loginId, step);
+      // 设备码签发后立即等待授权，页面只需读取进度。
+      return { loginId, step: step.kind === 'device-code' ? this.startLoginAdvance(loginId) : step };
+    })().finally(() => {
+      if (this.startingLogin === pending) this.startingLogin = null;
+    });
+    this.startingLogin = pending;
+    return pending;
   }
 
   /** 页面轮询只读本次授权状态，不重复提交 SDK 登录命令。 */
@@ -183,13 +198,14 @@ export class CopilotRuntimeManager {
   startLoginAdvance(loginId: string, input?: string): CopilotLoginStep {
     const step = this.loginSteps.get(loginId);
     if (!step || !this.logins.has(loginId)) throw new Error('Copilot 登录已结束或不存在。');
-    if (this.advancingLogins.has(loginId)) return step;
+    // SDK 请求明文存储时不允许任何调用方继续提交同意输入；取消未确认也不允许推进。
+    if (this.cancellingLogins.has(loginId) || step.status === 'needs-plaintext-consent' || step.status === 'cancel-unconfirmed' || this.advancingLogins.has(loginId)) return step;
     this.advancingLogins.add(loginId);
     const waiting: CopilotLoginStep = step.kind === 'device-code' ? { ...step, kind: 'awaiting' } : { kind: 'awaiting' };
     this.loginSteps.set(loginId, waiting);
     void this.advanceLogin(loginId, input)
       .catch((error: unknown) => {
-        if (this.logins.has(loginId)) {
+        if (this.logins.has(loginId) && !this.cancellingLogins.has(loginId) && this.loginSteps.get(loginId)?.status !== 'cancel-unconfirmed') {
           this.logins.delete(loginId);
           this.loginSteps.set(loginId, { kind: 'error', message: error instanceof Error ? error.message : String(error) });
         }
@@ -202,13 +218,15 @@ export class CopilotRuntimeManager {
   async advanceLogin(loginId: string, input?: string): Promise<CopilotLoginStep> {
     const flowId = this.logins.get(loginId);
     if (!flowId) throw new Error('Copilot 登录已结束或不存在。');
+    const current = this.loginSteps.get(loginId);
+    if (current && (this.cancellingLogins.has(loginId) || current.status === 'needs-plaintext-consent' || current.status === 'cancel-unconfirmed')) return current;
     const step = await (await this.ensureLoginSession()).rpc.accounts.login.advance({ flowId, ...(input === undefined ? {} : { input }) });
     const projected = this.projectLoginStep(step);
-    if (this.logins.get(loginId) !== flowId) return projected;
+    if (this.logins.get(loginId) !== flowId || this.cancellingLogins.has(loginId) || this.loginSteps.get(loginId)?.status === 'cancel-unconfirmed') return projected;
     if (projected.kind === 'completed') {
       this.models = [];
       await this.refreshAccount();
-      if (this.logins.get(loginId) !== flowId) return projected;
+      if (this.logins.get(loginId) !== flowId || this.cancellingLogins.has(loginId) || this.loginSteps.get(loginId)?.status === 'cancel-unconfirmed') return projected;
     }
     // 先发布终态，避免错误或刷新异常导致页面一直等待。
     this.loginSteps.set(loginId, projected);
@@ -218,11 +236,27 @@ export class CopilotRuntimeManager {
 
   /** 取消当前登录，并让 SDK 释放授权轮询。 */
   async cancelLogin(loginId: string): Promise<void> {
+    const pending = this.cancellingLogins.get(loginId);
+    if (pending) return pending;
     const flowId = this.logins.get(loginId);
     if (!flowId) return;
-    this.logins.delete(loginId);
-    this.loginSteps.delete(loginId);
-    await (await this.ensureLoginSession()).rpc.accounts.login.cancel({ flowId });
+    // 未取得 SDK 取消回执，不能删除 flow 后让下次取消伪成功；阻止迟到的授权结果覆盖此状态。
+    const cancellation = (async () => {
+      try {
+        await (await this.ensureLoginSession()).rpc.accounts.login.cancel({ flowId });
+        if (this.logins.get(loginId) === flowId) {
+          this.logins.delete(loginId);
+          this.loginSteps.delete(loginId);
+        }
+      } catch (error) {
+        if (this.logins.get(loginId) === flowId) this.loginSteps.set(loginId, { kind: 'needs-interaction', status: 'cancel-unconfirmed' });
+        throw error;
+      }
+    })().finally(() => {
+      if (this.cancellingLogins.get(loginId) === cancellation) this.cancellingLogins.delete(loginId);
+    });
+    this.cancellingLogins.set(loginId, cancellation);
+    return cancellation;
   }
 
   /** 登出当前账号；运行中的会话应由上层先停止或完成交接。 */
@@ -248,6 +282,7 @@ export class CopilotRuntimeManager {
     /** 并发启动必须先落定，避免关闭后迟到的启动把已释放进程重新登记为活动。 */
     await this.starting?.catch(() => null);
     await this.startingLoginSession?.catch(() => null);
+    await this.startingLogin?.catch(() => null);
     const client = this.client;
     const loginSession = this.loginSession;
     this.client = null;
@@ -259,6 +294,7 @@ export class CopilotRuntimeManager {
     this.logins.clear();
     this.loginSteps.clear();
     this.advancingLogins.clear();
+    this.cancellingLogins.clear();
     if (loginSession) {
       await loginSession.disconnect();
       await client?.deleteSession(loginSession.sessionId);

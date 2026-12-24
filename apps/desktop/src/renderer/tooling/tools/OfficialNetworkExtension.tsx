@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, FormDialog } from '../toolPageHost.js';
+import { ChannelTag } from './OfficialWorkbenches.js';
 import './officialNetworkExtension.css';
 
 export type OfficialNetworkState = { supported: boolean; demo: boolean; version?: string; enabled: boolean; entry?: string; broken: boolean; channel?: 'experimental' };
@@ -136,15 +137,72 @@ export function useOfficialNetworkExtension(): OfficialNetworkStatus {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
+/** 市场列表和详情共用宿主验证过的候选信息；安装版本不能代替市场版本。 */
+export interface OfficialNetworkCatalog {
+  release?: Release;
+  checking: boolean;
+  refresh(): Promise<Release | undefined>;
+  clear(): void;
+}
+export function useOfficialNetworkCatalog(open: boolean, state?: OfficialNetworkState): OfficialNetworkCatalog {
+  const available = Boolean(open && state?.supported && (state.channel === 'experimental' || state.demo));
+  const demo = state?.demo === true;
+  const [release, setRelease] = useState<Release>();
+  const [checking, setChecking] = useState(false);
+  const generation = useRef(0);
+  const pending = useRef<Promise<Release | undefined> | null>(null);
+  const clear = useCallback(() => {
+    generation.current++;
+    pending.current = null;
+    setRelease(undefined);
+    setChecking(false);
+  }, []);
+  const refresh = useCallback((): Promise<Release | undefined> => {
+    const bridge = window.officialNetworkExtension;
+    if (!available || !bridge) return Promise.resolve(undefined);
+    if (pending.current) return pending.current;
+    const read = ++generation.current;
+    setRelease(undefined);
+    setChecking(true);
+    const request = bridge
+      .request('discover')
+      .then(
+        (value) => (read === generation.current ? validatedRelease(value, demo) : undefined),
+        () => undefined,
+      )
+      .then((candidate) => {
+        if (read === generation.current) setRelease(candidate);
+        return candidate;
+      })
+      .finally(() => {
+        if (read === generation.current) {
+          pending.current = null;
+          setChecking(false);
+        }
+      });
+    pending.current = request;
+    return request;
+  }, [available, demo]);
+  useEffect(() => {
+    if (available) void refresh();
+    else clear();
+    return () => {
+      generation.current++;
+      pending.current = null;
+    };
+  }, [available, clear, refresh]);
+  return { release, checking, refresh, clear };
+}
+
 /** 仅可信宿主签名安装并启用的狭义自定义协议入口可挂载。 */
 export function officialNetworkEntry(state?: OfficialNetworkState): string | undefined {
   return state?.supported && (state.channel === 'experimental' || state.demo) && state.version && state.enabled && !state.broken && state.entry && trustedEntry.test(state.entry) ? state.entry : undefined;
 }
-export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean; market: boolean; network?: OfficialNetworkStatus }) {
+export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh: boolean; market: boolean; network?: OfficialNetworkStatus; catalog: OfficialNetworkCatalog }) {
   const bridge = window.officialNetworkExtension;
   const shared = useOfficialNetworkExtension();
   const { state, loading } = network ?? shared;
-  const [release, setRelease] = useState<Release>();
+  const { release, checking } = catalog;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [action, setAction] = useState<Change>();
@@ -153,16 +211,13 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
   const available = canOperate && !loading;
 
   async function discover() {
-    if (!available || busy) return;
+    if (!available || busy || checking) return;
     setBusy(true);
     setError('');
-    setRelease(undefined);
     try {
-      const candidate = validatedRelease(await bridge!.request('discover'), state!.demo);
+      const candidate = await catalog.refresh();
       if (!candidate) throw new Error('invalid release');
-      setRelease(candidate);
     } catch {
-      setRelease(undefined);
       setError(zh ? '暂未取得可核验的官方预览版，安装状态没有变更。请稍后重试。' : 'No verifiable official preview release was found. Installation state is unchanged. Try again later.');
     } finally {
       setBusy(false);
@@ -177,13 +232,14 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
       await bridge!.request(operation, operation === 'install' ? release?.sequence : undefined);
       (network ?? shared).refresh();
       if (operation === 'install') {
-        setRelease(undefined);
+        catalog.clear();
+        void catalog.refresh();
       }
       setAction(undefined);
     } catch {
       setAction(undefined);
       (network ?? shared).refresh();
-      setRelease(undefined);
+      catalog.clear();
       setError(
         operation === 'install'
           ? zh
@@ -220,15 +276,21 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
         <span>
           <strong>
             {name}
-            <span className="extension-channel-tag" data-channel="experimental">
-              {zh ? '预览版' : 'Preview'}
-            </span>
-            {state.version ? ` · ${state.version}` : ''}
+            <ChannelTag channel="preview" zh={zh} />
           </strong>
-          <small>{zh ? '官方可选预览插件 · Apple 芯片 Mac 本机 HTTP/SOCKS 代理' : 'Optional official preview · Local HTTP/SOCKS proxy for Apple silicon Macs'}</small>
+          <small>{zh ? 'Apple 芯片 Mac 本机 HTTP/SOCKS 代理、订阅和分流' : 'Local HTTP/SOCKS proxy, subscriptions and routing for Apple silicon Macs'}</small>
+          <small>
+            {market
+              ? [zh ? '官方' : 'Official', release?.version ?? (checking ? (zh ? '正在核验…' : 'Verifying…') : zh ? '待核验' : 'Pending verification')].join(' · ')
+              : state.broken
+                ? zh
+                  ? '校验失败'
+                  : 'Invalid package'
+                : [state.version, officialNetworkEntry(state) ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · ')}
+          </small>
         </span>
         {market ? (
-          <Button size="compact" disabled={busy || !available} onClick={discover}>
+          <Button size="compact" disabled={busy || checking || !available} onClick={discover}>
             {zh ? '查看可安装版本' : 'Find available version'}
           </Button>
         ) : null}
@@ -242,7 +304,7 @@ export function OfficialNetworkExtension({ zh, market, network }: { zh: boolean;
           {zh ? '安装记录或入口无法核验，目前不可运行。请卸载后重新安装。' : 'Installation or entry could not be verified and cannot run. Uninstall and try again.'}
         </p>
       ) : null}
-      {release ? (
+      {market && release ? (
         <div className="extension-component-row">
           <small>
             {release.version} · {Math.ceil(release.bytes / 1024)} KiB · Mihomo {release.coreVersion}

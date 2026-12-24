@@ -1,6 +1,7 @@
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { MotionPresence, usePresenceOpen } from './ui/MotionPresence.js';
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { registerAutomationDraftGuard } from './features/workspace/automationDraftGuard.js';
 import { commandDefinitionsQuery, invalidateCommandDefinitions } from './features/command-center/commandDefinitionsQuery.js';
 import { createPortal } from 'react-dom';
 import { ClockCounterClockwiseIcon as ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
@@ -85,6 +86,11 @@ interface CommandDraft {
   /** 编辑时选择的目标作用域：global 或目标项目 ID。 */
   scopeTarget: string;
 }
+
+/** 旧开发设置与自动化命令标签共用同一客户端草稿。非正常离开时仅保留在当前渲染内存。 */
+type RetainedCommandDraft = { editing: CommandDefinition | 'new'; draft: CommandDraft; createScope: string; baseline: string };
+const retainedCommandDrafts = new WeakMap<DashboardClient, RetainedCommandDraft>();
+const draftIdentity = (draft: CommandDraft, scope: string) => JSON.stringify([draft, scope]);
 
 interface CommandPermissionRequest {
   command: CommandDefinition;
@@ -505,7 +511,10 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
     };
   }, [props.client, props.projects]);
   const projectChoices = (props.projects ?? loadedProjects ?? (props.project ? [props.project] : [])).filter((project) => !isManagedWorkspaceId(project.id));
-  const scopeLabels = new Map<string, string>([['global', zh ? '全局' : 'Global'], ...projectChoices.map((project) => [project.id, project.name] as const)]);
+  const globalLabel = zh ? '全局' : 'Global';
+  const nameCounts = new Map<string, number>([[globalLabel, 1]]);
+  for (const project of projectChoices) nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
+  const scopeLabels = new Map<string, string>([['global', globalLabel], ...projectChoices.map((project) => [project.id, (nameCounts.get(project.name) ?? 0) > 1 ? `${project.name} · ${project.id}` : project.name] as const)]);
 
   const scopeLabel = (command: CommandDefinition) => scopeLabels.get(command.projectId ?? 'global') ?? command.projectId ?? 'global';
   const commands = useMemo(() => {
@@ -523,6 +532,42 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<CommandDefinition | 'new' | null>(null);
   const [draft, setDraft] = useState<CommandDraft>(emptyDraft);
+  const draftBaseline = useRef('');
+  const discardOnUnmount = useRef(false);
+  const dirty = Boolean(editing && draftIdentity(draft, createScope) !== draftBaseline.current);
+  const editorState = useRef<{ busy: boolean; dirty: boolean; retained: RetainedCommandDraft | null }>({ busy, dirty, retained: null });
+  editorState.current = { busy, dirty, retained: editing ? { editing, draft, createScope, baseline: draftBaseline.current } : null };
+  const previousIdentity = useRef(draftIdentity(draft, createScope));
+  const nextIdentity = draftIdentity(draft, createScope);
+  if (previousIdentity.current !== nextIdentity) {
+    previousIdentity.current = nextIdentity;
+    discardOnUnmount.current = false;
+  }
+  function confirmEditorLeave(): boolean {
+    if (editorState.current.busy) return false;
+    if (editorState.current.dirty && !window.confirm(zh ? '命令有未保存的修改，确定放弃？' : 'This command has unsaved changes. Discard them?')) return false;
+    discardOnUnmount.current = true;
+    if (settings) retainedCommandDrafts.delete(props.client);
+    return true;
+  }
+  useEffect(() => {
+    if (!settings) return;
+    return registerAutomationDraftGuard(confirmEditorLeave);
+  }, [settings, props.client, zh]);
+  useEffect(() => {
+    if (!settings) return;
+    window.astra?.setUnsavedChangeState?.('command-editor', dirty || busy);
+    return () => window.astra?.setUnsavedChangeState?.('command-editor', false);
+  }, [settings, dirty, busy]);
+  useEffect(() => {
+    if (!settings) return;
+    const unload = (event: BeforeUnloadEvent) => {
+      if (!discardOnUnmount.current && (editorState.current.dirty || editorState.current.busy)) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', unload);
+    return () => window.removeEventListener('beforeunload', unload);
+  }, [settings]);
+
   const [permissionRequest, setPermissionRequest] = useState<CommandPermissionRequest | null>(null);
   const [runningCommand, setRunningCommand] = useState<CommandDefinition | null>(null);
   const [runParameters, setRunParameters] = useState<Record<string, string | number | boolean>>({});
@@ -551,9 +596,18 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   useEffect(() => {
     setError(null);
     setBusy(false);
-    setEditing(null);
+    const restored = settings ? retainedCommandDrafts.get(props.client) : undefined;
+    discardOnUnmount.current = false;
+    draftBaseline.current = restored?.baseline ?? '';
+    setEditing(restored?.editing ?? null);
+    setDraft(restored?.draft ?? emptyDraft);
+    setCreateScope(restored?.createScope ?? 'global');
     void definitionsQuery.load().catch(() => undefined);
-  }, [definitionsQuery]);
+    return () => {
+      const snapshot = editorState.current;
+      if (settings && !discardOnUnmount.current && snapshot.dirty && snapshot.retained) retainedCommandDrafts.set(props.client, structuredClone(snapshot.retained));
+    };
+  }, [definitionsQuery, settings, props.client]);
 
   /** 同步更新请求判定依据和用于渲染的历史状态。 */
   const commitHistory = useCallback(function commitHistory(next: CommandRunHistoryState | null): void {
@@ -780,14 +834,18 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   }
 
   function openCreate(): void {
-    setDraft({ ...emptyDraft, riskFlags: { ...emptyDraft.riskFlags }, parameters: [], scopeTarget: settings ? 'global' : (props.project?.id ?? 'global') });
-    setCreateScope(settings ? 'global' : (props.project?.id ?? 'global'));
+    const scope = settings ? 'global' : (props.project?.id ?? 'global');
+    const next = { ...emptyDraft, riskFlags: { ...emptyDraft.riskFlags }, parameters: [], scopeTarget: scope };
+    discardOnUnmount.current = false;
+    draftBaseline.current = draftIdentity(next, scope);
+    setDraft(next);
+    setCreateScope(scope);
     setEditing('new');
     setError(null);
   }
 
   function openEdit(command: CommandDefinition): void {
-    setDraft({
+    const next: CommandDraft = {
       kind: usesJenkins(command) ? 'jenkins' : 'shell',
       name: command.name,
       aliases: command.aliases.join(', '),
@@ -800,7 +858,10 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
       riskFlags: { ...command.riskFlags },
       parameters: command.parameters.map((parameter) => ({ ...parameter })),
       scopeTarget: command.projectId ?? 'global',
-    });
+    };
+    discardOnUnmount.current = false;
+    draftBaseline.current = draftIdentity(next, createScope);
+    setDraft(next);
     setEditing(command);
     setError(null);
   }
@@ -808,6 +869,11 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   async function saveDefinition(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!editing || busy) return;
+    const target = editing === 'new' ? createScope : draft.scopeTarget;
+    if (target !== 'global' && !scopeLabels.has(target)) {
+      setError(new Error(zh ? '目标项目当前不可用，请重新选择范围。' : 'The target project is unavailable. Choose another scope.'));
+      return;
+    }
     const input = draftToInput(draft);
     setBusy(true);
     setError(null);
@@ -834,6 +900,8 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
       );
       void reloadCommands().catch(() => undefined);
       if (currentDefinitionsQuery.current !== definitionsQuery) return;
+      if (settings) retainedCommandDrafts.delete(props.client);
+      discardOnUnmount.current = true;
       setEditing(null);
       setNotice(zh ? '命令定义已保存。' : 'Command definition saved.');
     } catch (saveError) {
@@ -1123,7 +1191,11 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
               }
               creating={editing === 'new'}
               onChange={setDraft}
-              onClose={() => setEditing(null)}
+              onClose={() => {
+                if (!confirmEditorLeave()) return;
+                setEditing(null);
+                setError(null);
+              }}
               onSubmit={(event) => saveDefinition(event)}
             />
           ) : null}

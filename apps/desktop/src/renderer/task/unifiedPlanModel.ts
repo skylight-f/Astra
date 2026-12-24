@@ -2,8 +2,9 @@ import { normalizeTaskSchedule, taskScheduleDay, type TaskSchedule } from '@astr
 import type { ScheduleData } from './personalScheduleModel.js';
 import type { PlanKind } from './taskPlanModel.js';
 
-export type UnifiedPlanFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
-export type UnifiedPlanValue = string | number | boolean | null;
+export type UnifiedPlanFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox' | 'multiselect' | 'person' | 'project';
+export type UnifiedPlanValue = string | number | boolean | string[] | null;
+export type UnifiedPlanReferenceOption = { id: string; name: string };
 export type UnifiedPlanPriority = 'p0' | 'p1' | 'p2' | 'p3' | 'p4';
 export type UnifiedPlanColumn = { id: string; label: string; labelEn?: string; type: UnifiedPlanFieldType; builtin: boolean; visible: boolean; width: number; options?: string[] };
 export type UnifiedPlanFilter = { columnId: string; operator: 'contains' | 'equals' | 'notEquals' | 'isEmpty' | 'notEmpty' | 'gte' | 'lte'; value?: UnifiedPlanValue };
@@ -34,7 +35,7 @@ export type UnifiedPlanItemInput = {
   projectId?: string | null;
 };
 export type UnifiedPlanState = {
-  version: 1;
+  version: 1 | 2;
   columns: UnifiedPlanColumn[];
   layout: UnifiedPlanLayout;
   filters: UnifiedPlanFilter[];
@@ -67,7 +68,9 @@ export const defaultPlanColumns: readonly UnifiedPlanColumn[] = [
 const maxCustomColumns = 48;
 const maxStandaloneItems = 2000;
 const maxRows = 10000;
-const types: readonly UnifiedPlanFieldType[] = ['text', 'number', 'date', 'select', 'checkbox'];
+const types: readonly UnifiedPlanFieldType[] = ['text', 'number', 'date', 'select', 'checkbox', 'multiselect', 'person', 'project'];
+const extendedType = (type: UnifiedPlanFieldType) => type === 'multiselect' || type === 'person' || type === 'project';
+const choiceType = (type: UnifiedPlanFieldType) => type === 'select' || type === 'multiselect' || type === 'person';
 const priorities = ['p0', 'p1', 'p2', 'p3', 'p4'] as const;
 const kinds = ['requirement', 'task', 'defect'] as const;
 const operators = ['contains', 'equals', 'notEquals', 'isEmpty', 'notEmpty', 'gte', 'lte'] as const;
@@ -174,8 +177,8 @@ function customColumn(value: unknown): UnifiedPlanColumn | null {
   const label = text(value.label, 120);
   if (!label) return null;
   const type = value.type as UnifiedPlanFieldType;
-  const options = type === 'select' ? columnOptions(value.options) : undefined;
-  if (options === null || (type !== 'select' && value.options !== undefined)) return null;
+  const options = choiceType(type) ? columnOptions(value.options) : undefined;
+  if (options === null || (!choiceType(type) && value.options !== undefined)) return null;
   return { id: value.id, label, type, builtin: false, visible: value.visible, width: value.width, ...(options ? { options } : {}) };
 }
 function valueFor(column: UnifiedPlanColumn, value: unknown): value is UnifiedPlanValue {
@@ -184,6 +187,9 @@ function valueFor(column: UnifiedPlanColumn, value: unknown): value is UnifiedPl
   if (column.type === 'number') return finite(value, -1e12, 1e12);
   if (column.type === 'date') return taskScheduleDay(value) !== null;
   if (column.type === 'checkbox') return typeof value === 'boolean';
+  if (column.type === 'project') return stableLocalId(value);
+  if (column.type === 'multiselect')
+    return Array.isArray(value) && value.length > 0 && value.length <= 40 && new Set(value).size === value.length && value.every((entry) => typeof entry === 'string' && Boolean(column.options?.includes(entry)));
   return typeof value === 'string' && Boolean(column.options?.includes(value));
 }
 function layoutValue(value: unknown): UnifiedPlanLayout | null {
@@ -198,6 +204,14 @@ function filterValue(value: unknown, columns: readonly UnifiedPlanColumn[]): Uni
   if (operator === 'isEmpty' || operator === 'notEmpty') return { columnId: column.id, operator };
   if (value.value === null || value.value === undefined) return null;
   // 内置字段的实际投影由业务侧提供；校验操作和值类型，不构造任务状态或来源。
+  if (column.type === 'multiselect') {
+    // 字符串为精确选项成员，数组为精确集合；不按逗号拼接的字符串匹配。
+    if (operator === 'contains' || operator === 'equals' || operator === 'notEquals') {
+      if (typeof value.value === 'string' && column.options?.includes(value.value)) return { columnId: column.id, operator, value: value.value };
+      if (operator !== 'contains' && valueFor(column, value.value) && Array.isArray(value.value)) return { columnId: column.id, operator, value: [...value.value] };
+    }
+    return null;
+  }
   if (operator === 'contains') return typeof value.value === 'string' && text(value.value, 2000) !== undefined && column.type === 'text' ? { columnId: column.id, operator, value: value.value } : null;
   if ((operator === 'gte' || operator === 'lte') && column.type !== 'number' && column.type !== 'date') return null;
   if (!valueFor(column, value.value)) return null;
@@ -281,7 +295,7 @@ function metadataValue(value: unknown): UnifiedPlanRowMetadata | null {
 /** 独立从可选字段恢复，损坏的自定义值不能让旧排期、事项或其它有效列失效。 */
 function normalizeState(value: unknown): UnifiedPlanState {
   const initial = defaultState();
-  if (!record(value) || value.version !== 1) return initial;
+  if (!record(value) || (value.version !== 1 && value.version !== 2)) return initial;
   const columns: UnifiedPlanColumn[] = [];
   const seen = new Set<string>();
   let customCount = 0;
@@ -290,7 +304,7 @@ function normalizeState(value: unknown): UnifiedPlanState {
       if (!record(entry) || typeof entry.id !== 'string' || seen.has(entry.id)) continue;
       const base = defaultPlanColumns.find((column) => column.id === entry.id);
       const column = base ? { ...base, visible: base.id === 'title' ? true : typeof entry.visible === 'boolean' ? entry.visible : base.visible, width: validWidth(entry.width) ? entry.width : base.width } : customColumn(entry);
-      if (!column || (!column.builtin && customCount >= maxCustomColumns)) continue;
+      if (!column || (!column.builtin && (customCount >= maxCustomColumns || (value.version === 1 && extendedType(column.type))))) continue;
       if (!column.builtin) customCount += 1;
       seen.add(column.id);
       columns.push(column);
@@ -343,7 +357,7 @@ function normalizeState(value: unknown): UnifiedPlanState {
       })
     : [];
   const sort = sortValue(value.sort, columns);
-  return { version: 1, columns, layout: layoutValue(value.layout) ?? initial.layout, filters, ...(sort ? { sort } : {}), values, items, metadata };
+  return { version: value.version, columns, layout: layoutValue(value.layout) ?? initial.layout, filters, ...(sort ? { sort } : {}), values, items, metadata };
 }
 
 /** 无损读取旧账本；不对 localStorage 发隐式迁移写入。 */
@@ -368,7 +382,24 @@ function canonical(value: unknown): string {
 /** 所有实际写入由原计划 store 的 save(..., expected) CAS 执行。 */
 export function setUnifiedPlan(data: ScheduleData, state: UnifiedPlanState): ScheduleData | null {
   // 不覆盖其它版本的未识别新数据，避免将未来 schema 当成空白账本。
-  if (data.unifiedPlan !== undefined && (!record(data.unifiedPlan) || data.unifiedPlan.version !== 1)) return null;
+  if (data.unifiedPlan !== undefined) {
+    const previous = data.unifiedPlan;
+    if (!record(previous) || (previous.version !== 1 && previous.version !== 2) || (previous.version === 2 && state.version !== 2)) return null;
+    // 读取时仍容忍旧版损坏数据作展示；保存不能将未知/无效字段或值静默丢弃。
+    const restored = normalizeState(previous);
+    if (
+      ['values', 'items', 'metadata', 'filters', 'sort'].some((key) => {
+        const raw = previous[key as keyof typeof previous];
+        const normalized = restored[key as keyof UnifiedPlanState];
+        return raw !== undefined && canonical(raw) !== canonical(normalized);
+      })
+    )
+      return null;
+    if (Array.isArray(previous.columns)) {
+      const rawCustom = previous.columns.filter((column) => !record(column) || !defaultPlanColumns.some((builtin) => builtin.id === column.id));
+      if (canonical(rawCustom) !== canonical(restored.columns.filter((column) => !column.builtin))) return null;
+    }
+  }
   try {
     const normalized = normalizeState(state);
     if (canonical(state) !== canonical(normalized)) return null;
@@ -391,7 +422,7 @@ export function setPlanCellValue(state: UnifiedPlanState, rowKey: string, column
   const values = { ...state.values },
     row = { ...values[rowKey] };
   if (value === null) delete row[columnId];
-  else row[columnId] = value;
+  else row[columnId] = Array.isArray(value) ? [...value] : value;
   if (Object.keys(row).length) values[rowKey] = row;
   else delete values[rowKey];
   if (Object.keys(values).length > maxRows) return null;
@@ -448,7 +479,7 @@ export function addPlanField(state: UnifiedPlanState, input: { label: string; ty
   if (state.columns.filter((entry) => !entry.builtin).length >= maxCustomColumns) return null;
   const column = customColumn({ id: random('custom:'), label: input.label, type: input.type, builtin: false, visible: true, width: input.width ?? 140, ...(input.options !== undefined ? { options: input.options } : {}) });
   if (!column || state.columns.some((entry) => entry.label.toLowerCase() === column.label.toLowerCase())) return null;
-  return { state: { ...state, columns: [...state.columns, column] }, column };
+  return { state: { ...state, version: extendedType(column.type) ? 2 : state.version, columns: [...state.columns, column] }, column };
 }
 export function updatePlanColumn(state: UnifiedPlanState, columnId: string, patch: Partial<Pick<UnifiedPlanColumn, 'label' | 'type' | 'options' | 'visible' | 'width'>>): UnifiedPlanState | null {
   const previous = state.columns.find((entry) => entry.id === columnId);
@@ -457,13 +488,41 @@ export function updatePlanColumn(state: UnifiedPlanState, columnId: string, patc
   const candidate = { ...previous, ...patch };
   if (candidate.id === 'title' && !candidate.visible) return null;
   if (!validWidth(candidate.width) || typeof candidate.visible !== 'boolean') return null;
-  if (candidate.type !== 'select' && candidate.options !== undefined) delete candidate.options;
+  if (!choiceType(candidate.type) && candidate.options !== undefined) delete candidate.options;
   const column = previous.builtin ? candidate : customColumn(candidate);
   if (!column || state.columns.some((entry) => entry.id !== columnId && entry.label.toLowerCase() === column.label.toLowerCase())) return null;
-  if (Object.values(state.values).some((row) => Object.hasOwn(row, columnId) && !valueFor(column, row[columnId]))) return null;
+  const values = { ...state.values };
+  const filters = state.filters.map((filter) => ({ ...filter }));
+  const typeChanged = column.type !== previous.type;
+  const hasValues = Object.values(state.values).some((row) => Object.hasOwn(row, columnId));
+  const hasFilters = filters.some((filter) => filter.columnId === columnId);
+  // 人员/项目 ID 不能在其它类型中冒充显示名或跨目录改变身份。
+  if (typeChanged && (hasValues || hasFilters) && [previous.type, column.type].some((type) => type === 'person' || type === 'project')) return null;
+  for (const [rowKey, row] of Object.entries(state.values)) {
+    if (!Object.hasOwn(row, columnId)) continue;
+    const existing = row[columnId];
+    let converted = existing;
+    if (previous.type === 'select' && column.type === 'multiselect' && typeof existing === 'string') converted = [existing];
+    if (previous.type === 'multiselect' && column.type === 'select' && Array.isArray(existing)) {
+      if (existing.length !== 1) return null;
+      converted = existing[0];
+    }
+    if (!valueFor(column, converted)) return null;
+    if (converted !== existing) values[rowKey] = { ...row, [columnId]: converted };
+  }
+  if (previous.type === 'multiselect' && column.type === 'select') {
+    for (const filter of filters) {
+      if (filter.columnId !== columnId) continue;
+      if (Array.isArray(filter.value)) {
+        if (filter.value.length !== 1) return null;
+        filter.value = filter.value[0];
+      }
+      if (filter.operator === 'contains') filter.operator = 'equals';
+    }
+  }
   const columns = state.columns.map((entry) => (entry.id === columnId ? column : entry));
-  if (state.filters.some((filter) => !filterValue(filter, columns))) return null;
-  return { ...state, columns };
+  if (filters.some((filter) => !filterValue(filter, columns))) return null;
+  return { ...state, version: extendedType(column.type) ? 2 : state.version, columns, values, filters };
 }
 export function removePlanField(state: UnifiedPlanState, columnId: string): UnifiedPlanState | null {
   if (!state.columns.some((entry) => entry.id === columnId && !entry.builtin)) return null;
@@ -507,6 +566,13 @@ export function comparePlanValues(a: UnifiedPlanValue, b: UnifiedPlanValue): num
   if (a === b) return 0;
   if (a === null) return 1;
   if (b === null) return -1;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      const next = a[i].localeCompare(b[i], undefined, { numeric: true, sensitivity: 'base' }) || (a[i] < b[i] ? -1 : a[i] > b[i] ? 1 : 0);
+      if (next) return next;
+    }
+    return a.length - b.length;
+  }
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
@@ -514,10 +580,16 @@ export function comparePlanValues(a: UnifiedPlanValue, b: UnifiedPlanValue): num
 export function matchesPlanFilters(state: UnifiedPlanState, resolveValue: (columnId: string) => UnifiedPlanValue): boolean {
   return state.filters.every((filter) => {
     const value = resolveValue(filter.columnId),
-      empty = value === null || value === '';
+      empty = value === null || value === '' || (Array.isArray(value) && value.length === 0);
     const target = filter.value ?? null;
     if (filter.operator === 'isEmpty') return empty;
     if (filter.operator === 'notEmpty') return !empty;
+    if (Array.isArray(value) || Array.isArray(target)) {
+      const equal = Array.isArray(value) && (Array.isArray(target) ? value.length === target.length && target.every((entry) => value.includes(entry)) : typeof target === 'string' && value.includes(target));
+      if (filter.operator === 'contains' || filter.operator === 'equals') return equal;
+      if (filter.operator === 'notEquals') return !equal;
+      return false;
+    }
     if (filter.operator === 'contains') return typeof value === 'string' && typeof target === 'string' && value.toLocaleLowerCase().includes(target.toLocaleLowerCase());
     if (filter.operator === 'equals') return value === target;
     if (filter.operator === 'notEquals') return value !== target;

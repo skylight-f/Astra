@@ -930,3 +930,19 @@
     cursor: pointer;
   }
 }
+
+.menu-bar-usage-codex-metrics {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  color: var(--usage-muted);
+}
+.menu-bar-usage-codex-metrics > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.menu-bar-usage-codex-metrics strong {
+  color: var(--usage-text);
+  font-variant-numeric: tabular-nums;
+}

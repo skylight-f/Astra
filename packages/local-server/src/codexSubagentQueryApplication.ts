@@ -10,6 +10,10 @@ export interface CodexSubagentProviderReadPort extends Pick<CodexAppServerManage
   /** 只读取 Provider 已有线程状态，不得创建/恢复线程。 */
   listThreads(input: CodexThreadListInput): Promise<CodexThreadsPage>;
   readThread(input: { threadId: string; includeTurns?: boolean }): Promise<CodexThreadSnapshot>;
+  /** 已有会话的就绪状态不得受当前选择的其他账号影响。 */
+  isReadyForThread?(threadId: string): boolean;
+  /** 未核验归属的子线程不能拿活动日志里的 ID 去默认账号读取。 */
+  canReadRelatedThread?(parentThreadId: string, childThreadId: string): boolean;
 }
 
 interface CodexSubagentQueryPorts {
@@ -50,7 +54,7 @@ export class CodexSubagentQueryApplication {
     if (isManagedAgentKind(conversation.agentKind)) return { conversationId, parentThreadId: conversation.id, items: owned };
     const parent = this.requireCodexConversation(projectId, conversationId);
     // 托管子任务由本地会话执行，原生目录暂不可读时仍可展示其真实进度。
-    if (owned.length && (!parent.providerThreadId || this.ports.provider.getState().type !== 'ready')) {
+    if (owned.length && (!parent.providerThreadId || !this.providerReady(parent.providerThreadId))) {
       return { conversationId, parentThreadId: parent.providerThreadId ?? parent.id, items: owned };
     }
     const native = await this.load(parent);
@@ -67,7 +71,7 @@ export class CodexSubagentQueryApplication {
     const snapshot = await this.load(conversation, activity);
     const agent = snapshot.items.find((item) => item.id === threadId);
     if (!agent) throw queryError('ASTRA_CODEX_SUBAGENT_NOT_FOUND', 'Subagent thread not found.', 404);
-    this.assertProviderReady();
+    this.assertProviderReady(snapshot.parentThreadId);
     const thread = await this.ports.provider.readThread({ threadId: agent.id, includeTurns: false });
     if (thread.id !== agent.id) throw queryError('ASTRA_CODEX_SUBAGENT_IDENTITY_MISMATCH', '返回的子线程身份与请求不一致。', 409);
     /** 先读取轮次元信息，继承的父线程正文不进入详情读取。 */
@@ -245,11 +249,12 @@ export class CodexSubagentQueryApplication {
       listError = error;
       return [];
     });
-    const byId = new Map(listed.map((thread) => [thread.id, thread]));
-    // Provider 索引可能慢于活动事件；只读取已知缺口，仍不创建或恢复线程。
+    const canRead = (threadId: string) => this.ports.provider.canReadRelatedThread?.(parentThreadId, threadId) ?? true;
+    const byId = new Map(listed.filter((thread) => canRead(thread.id)).map((thread) => [thread.id, thread]));
+    // Provider 索引可能慢于活动事件；仅在父、子账号归属能核对时补读。
     for (const threadId of activity.threadIds) {
-      if (byId.has(threadId)) continue;
-      if (this.ports.provider.getState().type !== 'ready') break;
+      if (byId.has(threadId) || !canRead(threadId)) continue;
+      if (!this.providerReady(parentThreadId)) break;
       const thread = await this.ports.provider.readThread({ threadId }).catch(() => null);
       if (thread) byId.set(thread.id, thread);
     }
@@ -262,7 +267,7 @@ export class CodexSubagentQueryApplication {
   }
 
   private async listProviderThreads(parentThreadId: string): Promise<CodexThreadSnapshot[]> {
-    this.assertProviderReady();
+    this.assertProviderReady(parentThreadId);
     const threads: CodexThreadSnapshot[] = [];
     let cursor: string | null = null;
     do {
@@ -281,8 +286,12 @@ export class CodexSubagentQueryApplication {
     return threads;
   }
 
-  private assertProviderReady(): void {
-    if (this.ports.provider.getState().type !== 'ready') {
+  private providerReady(threadId: string): boolean {
+    return this.ports.provider.isReadyForThread?.(threadId) ?? this.ports.provider.getState().type === 'ready';
+  }
+
+  private assertProviderReady(threadId: string): void {
+    if (!this.providerReady(threadId)) {
       throw queryError('ASTRA_CODEX_SUBAGENTS_UNAVAILABLE', 'Codex transport 尚未就绪；只读子智能体查询不会启动 Provider。');
     }
   }

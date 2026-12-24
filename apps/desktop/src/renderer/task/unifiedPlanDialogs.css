@@ -241,3 +241,190 @@
     justify-self: start;
   }
 }
+
+/* 多选字段只保存数组；紧凑名单沿用对话框的控件与主题。 */
+.macos-ai-app .unified-plan-multiselect-field {
+  display: grid;
+  min-inline-size: 0;
+  gap: 8px;
+  margin: 0;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control, 6px);
+  padding: 8px;
+}
+.macos-ai-app .unified-plan-multiselect-field legend {
+  padding-inline: 4px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.macos-ai-app .unified-plan-multiselect-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr));
+  max-block-size: 160px;
+  overflow: auto;
+  gap: 6px 10px;
+}
+.macos-ai-app .unified-plan-multiselect-options > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.macos-ai-app .unified-plan-multiselect-options input[type='checkbox'] {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+.macos-ai-app .unified-plan-multiselect-options span {
+  overflow-wrap: anywhere;
+}
+.macos-ai-app .unified-plan-multiselect-field > button {
+  justify-self: end;
+}
+
+/* 计划字段编辑沿用自动化列表的紧凑图标行与工作区选中层级。 */
+.macos-ai-app .astra-form-dialog.unified-plan-columns-dialog {
+  --astra-dialog-inline-size: min(900px, calc(100vw - 32px));
+}
+.unified-plan-column-layout {
+  grid-template-columns: minmax(260px, 1fr) minmax(240px, 1fr);
+  gap: 18px;
+}
+.unified-plan-column-list > header {
+  padding-block-end: 5px;
+}
+.unified-plan-column-rows {
+  border-color: var(--astra-product-line-soft);
+  padding: 3px;
+  border-radius: var(--astra-radius-control, 6px);
+  background: var(--astra-product-panel);
+  max-block-size: min(490px, 57dvh);
+  overflow-y: auto;
+}
+.unified-plan-column-row {
+  min-block-size: 42px;
+  border-radius: var(--astra-radius-control, 6px);
+  padding: 4px 5px;
+  gap: 6px;
+}
+.unified-plan-column-row + .unified-plan-column-row {
+  border-block-start: 0;
+}
+.unified-plan-column-row:hover {
+  background: var(--astra-product-panel-muted);
+}
+.unified-plan-column-row[data-selected='true'] {
+  background: color-mix(in srgb, var(--astra-accent) 10%, var(--astra-product-panel));
+}
+.unified-plan-column-row > .unified-plan-column-name {
+  gap: 1px;
+  line-height: 1.3;
+}
+.unified-plan-column-name > span {
+  font-weight: 550;
+}
+.unified-plan-column-name > small {
+  line-height: 1.25;
+}
+.unified-plan-column-row-actions {
+  align-items: center;
+}
+.unified-plan-column-row-actions > button,
+.unified-plan-column-row > .unified-plan-column-visibility {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 27px;
+  block-size: 27px;
+  padding: 0;
+  color: var(--astra-product-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--astra-radius-control, 6px);
+}
+.unified-plan-column-row-actions > button[data-danger] {
+  color: var(--astra-status-danger-text, light-dark(#b42318, #ff8a80));
+}
+.unified-plan-column-row-actions > button:disabled {
+  opacity: 0.35;
+}
+.unified-plan-column-row-actions > button:not(:disabled):hover,
+.unified-plan-column-row > .unified-plan-column-visibility:not(:disabled):hover {
+  background: var(--astra-product-panel-muted);
+  color: var(--astra-product-text);
+}
+.unified-plan-column-detail {
+  gap: 12px;
+  padding-inline-start: 18px;
+  border-inline-start-color: var(--astra-product-line-soft);
+}
+.unified-plan-column-detail h3,
+.unified-plan-item-fields-dialog h3 {
+  font-size: var(--astra-text-callout);
+  font-weight: 650;
+  color: var(--astra-product-text);
+}
+.unified-plan-item-fields-dialog .unified-plan-item-section {
+  gap: 10px;
+  border-block-start-color: var(--astra-product-line-soft);
+  padding-block-start: 14px;
+}
+.unified-plan-item-fields-dialog .unified-plan-item-section:first-of-type {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+.macos-ai-app .unified-plan-item-fields-dialog .unified-plan-item-grid {
+  gap: 12px 16px;
+}
+.macos-ai-app .unified-plan-item-fields-dialog label > span:first-child,
+.macos-ai-app .unified-plan-column-detail label > span:first-child {
+  font-weight: 500;
+}
+.unified-plan-source-reference > label {
+  flex: 1 1 200px;
+}
+.unified-plan-link-row {
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--astra-product-panel);
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control, 6px);
+}
+.unified-plan-link-inputs {
+  border-top: 1px solid var(--astra-product-line-soft);
+  padding-block-start: 10px;
+}
+.macos-ai-app .unified-plan-multiselect-field,
+.macos-ai-app .unified-plan-checkbox-field {
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control, 6px);
+  padding: 8px 10px;
+  background: var(--astra-product-panel);
+}
+.macos-ai-app .unified-plan-multiselect-options > label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+.macos-ai-app .unified-plan-item-fields-dialog input[type='checkbox'] {
+  accent-color: var(--astra-accent);
+  flex: none;
+}
+@media (max-width: 650px) {
+  .unified-plan-column-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .unified-plan-column-rows {
+    max-block-size: min(280px, 35dvh);
+  }
+  .unified-plan-column-detail {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--astra-product-line-soft);
+    padding-inline-start: 0;
+    padding-block-start: 12px;
+  }
+}
+.unified-plan-column-row > .unified-plan-column-visibility[aria-pressed='true'] {
+  color: var(--astra-accent);
+}

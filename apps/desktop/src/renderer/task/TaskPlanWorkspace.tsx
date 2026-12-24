@@ -1,6 +1,7 @@
 import { WorkspaceHeaderTabs, useWorkspaceTab } from '../features/workspace/WorkspaceHeaderTabs.js';
 import {
   formatTaskManagementStatusLabel,
+  isTaskPriority,
   normalizeTaskSchedule,
   taskScheduleDate,
   taskScheduleDay,
@@ -26,14 +27,36 @@ import { TLDesignScope } from '../ui/TLDesignScope.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
 import { FormDialog } from '../ui/FormDialog.js';
+import { usePlanConfirm } from './PlanOperationControls.js';
 import { useAsyncAction } from '../ui/useAsyncAction.js';
 import type { TaskRecord, UpdateTaskRelationshipsRequest, UpdateTaskRequest } from '../features/tasks/taskContracts.js';
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import type { TaskEditResult } from './TaskDetailPaneContent.js';
 import { TaskPlanTypeTag, planStatusTagColor } from './TaskPlanTimeline.js';
-import { UnifiedPlanBoard, type UnifiedPlanItem, type UnifiedPlanRow } from './UnifiedPlanBoard.js';
+import { UnifiedPlanBoard, type UnifiedPlanItem, type UnifiedPlanRow, type UnifiedPlanCellDescription, type UnifiedPlanCellEdit, type UnifiedPlanCellCommitResult, type UnifiedPlanCellDraft } from './UnifiedPlanBoard.js';
+import { planMetadataFields, samePlanFieldValue, updateInlinePlanDate, updateInlinePlanMetadata, updateInlineProjectAllocation, type PlanFieldPatch, type PlanMetadataField } from './planInlineEditing.js';
 import { UnifiedPlanItemFields } from './UnifiedPlanItemFields.js';
-import { getPlanRowMetadata, readUnifiedPlan, setUnifiedPlan, setPlanLayout, updatePlanItem, removePlanItem, verifyPlanSourceRef, type UnifiedPlanState } from './unifiedPlanModel.js';
+import { PlanStaffingAssignmentDialog, PlanStaffingDayCells, PlanStaffingSettingsDialog, type PlanStaffingQuickCommit } from './PlanStaffingPanels.js';
+import { PlanWorkbookImportDialog, type WorkbookStaffingImport } from './PlanWorkbookImportDialog.js';
+import { preparePlanWorkbookImport } from './planWorkbookCommit.js';
+import { ensurePlanStaffingPerson, planStaffingReferencesRow, readPlanStaffing, setPlanStaffing, setPlanStaffingAssignments, setPlanStaffingMergeFields, updatePlanStaffingGroup, type PlanStaffingState } from './planStaffingModel.js';
+import {
+  createPlanItem,
+  getPlanCellValue,
+  isUnifiedPlanRowKey,
+  getPlanRowMetadata,
+  readUnifiedPlan,
+  setPlanCellValue,
+  setPlanRowMetadata,
+  setUnifiedPlan,
+  setPlanLayout,
+  updatePlanItem,
+  removePlanItem,
+  verifyPlanSourceRef,
+  type UnifiedPlanState,
+  type UnifiedPlanStandalone,
+  type UnifiedPlanColumn,
+} from './unifiedPlanModel.js';
 import { buildPlanItems, formatPlanRange, planPeriod, todayForPlan, type PlanItem, type PlanKind, type PlanScale } from './taskPlanModel.js';
 import { resolveTaskManagementStatus } from './taskWorkspaceModel.js';
 import { useZentaoPlanFeed, type ZentaoPlanClient } from './useZentaoPlanFeed.js';
@@ -47,6 +70,8 @@ import {
   restoreScheduleItem,
   scheduleIdentity,
   setScheduleItemIgnored,
+  setLocalPlanning,
+  sharedWork,
   splitProjectsFor,
   usePersonalSchedule,
   type ScheduleItem,
@@ -67,6 +92,7 @@ type PlanFilterSurface = 'team' | 'gantt';
 type PlanFilters = { project: string; source: PlanSource; status: string; priority: string };
 type PlanDateDraft = { dates: TaskSchedule; original: TaskSchedule | null };
 type PlanFilterOption<Value extends string> = { value: Value; label: string };
+type EditablePlanSource = { kind: 'local'; item: PlanItem } | { kind: 'remote'; item: ZentaoPlanItem } | { kind: 'standalone'; item: UnifiedPlanStandalone };
 
 function PlanFilterSelect<Value extends string>({ options, ...props }: SelectProps<Value, PlanFilterOption<Value>> & { options: PlanFilterOption<Value>[] }) {
   const { token } = theme.useToken();
@@ -85,6 +111,7 @@ function PlanFilterSelect<Value extends string>({ options, ...props }: SelectPro
 const planKinds: readonly PlanKind[] = ['requirement', 'task', 'defect'];
 const views: readonly ActivePlanView[] = ['gantt', 'team', 'personal'];
 const noPlanFilters: PlanFilters = { project: '', source: 'all', status: '', priority: '' };
+const planCellDraftKey = 'astra.plan.cell-draft.v1';
 const planDateDraftsKey = 'astra.plan.date-drafts';
 const planKindsByZentao: Record<ZentaoLinkKind, PlanKind> = { story: 'requirement', task: 'task', bug: 'defect' };
 const viewLabels = {
@@ -114,6 +141,9 @@ interface TaskPlanWorkspaceProps {
   /** 操作列的快捷删除；由工作台决定子任务处理策略并弹出确认。 */
   onDeleteTask?(taskId: string): Promise<boolean>;
   onUpdateContent(id: string, input: UpdateTaskRequest): Promise<TaskEditResult>;
+  /** 单元格核对原版本，不将后台刷新后的版本自动用于旧草稿。 */
+  onUpdateCellContent?(id: string, input: UpdateTaskRequest): Promise<TaskEditResult>;
+  onUpdateCellStatus?(id: string, status: string, expectedUpdatedAt: string, original: TaskRecord): Promise<TaskEditResult | undefined>;
   onUpdateRelationship(id: string, input: UpdateTaskRelationshipsRequest): Promise<TaskEditResult>;
   /** 每个需求/事项关联的会话，用于需求详情与作为执行片段继续。 */
   conversationsByTask?: ReadonlyMap<string, readonly NativeConversationChoice[]>;
@@ -134,6 +164,56 @@ function readPlanDateDrafts(): Record<string, PlanDateDraft> {
   }
 }
 
+/** 单窗恢复用户输入与原比较基线；目录、错误、请求进行中状态不落盘。 */
+function readPlanCellDraft(): UnifiedPlanCellDraft | null {
+  try {
+    const draft = JSON.parse(window.sessionStorage.getItem(planCellDraftKey) ?? 'null') as UnifiedPlanCellDraft | null;
+    const validText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max;
+    const validValue = (value: unknown) =>
+      value === null || typeof value === 'boolean' || validText(value, 2000) || (typeof value === 'number' && Number.isFinite(value)) || (Array.isArray(value) && value.length <= 64 && value.every((part) => validText(part, 256)));
+    if (
+      !draft ||
+      !isUnifiedPlanRowKey(draft.rowId) ||
+      !validText(draft.columnId, 160) ||
+      !validText(draft.rowLabel, 500) ||
+      !validText(draft.columnLabel, 200) ||
+      !draft.description ||
+      !['text', 'number', 'date', 'select', 'checkbox', 'multiselect', 'person', 'project'].includes(draft.description.type) ||
+      !validValue(draft.description.value) ||
+      !validValue(draft.value) ||
+      (draft.description.revision !== undefined && !validText(draft.description.revision, 16384)) ||
+      (draft.rawNumber !== undefined && !validText(draft.rawNumber, 150))
+    )
+      return null;
+    return {
+      rowId: draft.rowId,
+      columnId: draft.columnId,
+      rowLabel: draft.rowLabel,
+      columnLabel: draft.columnLabel,
+      description: { type: draft.description.type, value: draft.description.value, revision: draft.description.revision, multiple: draft.description.multiple === true, editable: true },
+      value: draft.value,
+      rawNumber: draft.rawNumber,
+    };
+  } catch {
+    return null;
+  }
+}
+function stashPlanCellDraft(draft: UnifiedPlanCellDraft | null): void {
+  try {
+    if (!draft) window.sessionStorage.removeItem(planCellDraftKey);
+    else {
+      const { type, value, revision, multiple } = draft.description;
+      // 即使刷新时未收到回执，也不自动重放这次编辑。
+      window.sessionStorage.setItem(
+        planCellDraftKey,
+        JSON.stringify({ rowId: draft.rowId, columnId: draft.columnId, rowLabel: draft.rowLabel, columnLabel: draft.columnLabel, description: { type, value, revision, multiple }, value: draft.value, rawNumber: draft.rawNumber }),
+      );
+    }
+  } catch {
+    // 当前窗口仍保留草稿，不因恢复缓存写入失败而提交或清空。
+  }
+}
+
 function samePlanDates(left: TaskSchedule | null | undefined, right: TaskSchedule | null | undefined) {
   return left?.startDate === right?.startDate && left?.endDate === right?.endDate;
 }
@@ -141,6 +221,7 @@ function samePlanDates(left: TaskSchedule | null | undefined, right: TaskSchedul
 export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const lang = props.language;
   const zh = lang === 'zh-CN';
+  const { confirm: confirmPlan, confirmation: planConfirmation } = usePlanConfirm(zh);
   const [storedView, setView] = useWorkspaceTab<PlanView>('plan', 'gantt');
   const view: ActivePlanView = storedView === 'team' || storedView === 'personal' ? storedView : 'gantt';
   useLayoutEffect(() => {
@@ -157,6 +238,20 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const personal = view === 'personal';
   const schedule = usePersonalSchedule();
   const unified = useMemo(() => readUnifiedPlan(schedule.data), [schedule.data]);
+  const staffing = useMemo(() => readPlanStaffing(schedule.data), [schedule.data]);
+  const staffingPeopleById = useMemo(() => new Map((staffing?.people ?? []).map((person) => [person.id, person])), [staffing]);
+  const [staffingMode, setStaffingMode] = useState(false);
+  const [staffingClipboard, setStaffingClipboard] = useState<{ rowId: string; scope: string; ids: readonly string[] } | null>(null);
+  const [showStaffingImport, setShowStaffingImport] = useState(false);
+  const [staffingImportUndo, setStaffingImportUndo] = useState<typeof schedule.data | null>(null);
+  const [staffingNotice, setStaffingNotice] = useState('');
+  const [staffingSettings, setStaffingSettings] = useState<{ base: typeof schedule.data; parentId?: string } | null>(null);
+  const [staffingTarget, setStaffingTarget] = useState<{ rowId: string; date: string; original: Readonly<Record<string, readonly string[]>> } | null>(null);
+  const [cellDraft, setCellDraft] = useState(readPlanCellDraft);
+  const latestPlanAction = useRef({ data: schedule.data, cellDraft });
+  latestPlanAction.current = { data: schedule.data, cellDraft };
+
+  useLayoutEffect(() => stashPlanCellDraft(cellDraft), [cellDraft]);
   const [fieldsTarget, setFieldsTarget] = useState<{ rowId?: string; title?: string; sourcePrefix?: string } | null>(null);
   function saveUnified(next: UnifiedPlanState) {
     const data = setUnifiedPlan(schedule.data, next);
@@ -177,9 +272,12 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const [period, setPeriod] = useState(() => planPeriod(todayForPlan(), unified.layout.scale));
   const [visibleRange, setVisibleRange] = useState({ first: period.first, last: period.first + period.length - 1 });
   const { scale } = period;
+  const visibleRangeRef = useRef(visibleRange);
+  visibleRangeRef.current = visibleRange;
   useEffect(() => {
     if (scale === unified.layout.scale) return;
-    const next = planPeriod(todayForPlan(), unified.layout.scale);
+    const range = visibleRangeRef.current;
+    const next = planPeriod(taskScheduleDate(Math.floor((range.first + range.last) / 2)), unified.layout.scale);
     setPeriod(next);
     setVisibleRange({ first: next.first, last: next.first + next.length - 1 });
   }, [scale, unified.layout.scale]);
@@ -198,6 +296,16 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     .join('\n');
   const { tasks, loading, failed, reload, removeConfirmedTask } = usePlanTasks(projectIds, props.loadProjectTasks, props.knownTasks);
   async function deletePlanTask(task: TaskRecord): Promise<boolean> {
+    const related = [
+      task.id,
+      ...buildPlanItems(tasks)
+        .filter((item) => item.requirementId === task.id)
+        .map((item) => item.task.id),
+    ];
+    if (related.some((id) => planStaffingReferencesRow(staffing, `local:${id}`))) {
+      setFeedback(zh ? '此事项或子事项仍有岗位关联或人员排期。请先在计划工作台解除关联并清空相关排期。' : 'This item or its children still have role links or staffing. Unlink and clear staffing before deletion.');
+      return false;
+    }
     if (!(await props.onDeleteTask?.(task.id))) return false;
     removeConfirmedTask(task);
     return true;
@@ -213,6 +321,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const feed = personal ? personalFeed : workspaceFeed;
   const remoteItems = useMemo(() => new Map(feed.items.map((item) => [zentaoPlanKey(item), item])), [feed.items]);
   const identity = useMemo(() => scheduleIdentity(props.zentaoInstances), [props.zentaoInstances]);
+  const draftForAnotherSource = Boolean(cellDraft?.rowId.startsWith('zt:') && (!feed.instanceId || !cellDraft.rowId.startsWith(identity.prefix(feed.instanceId))));
   // 旧导入关系只包含实例与网址，不能证明原导入账号。原单修改必须以当前已认证、成功读取的来源行为入口。
   const verifiedCurrentSource = (item: ZentaoPlanItem | undefined): item is ZentaoPlanItem =>
     Boolean(
@@ -363,6 +472,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const today = todayForPlan();
   const year = today.slice(0, 4);
   const timelineById = new Map<string, UnifiedPlanItem>();
+  const planCellSources = new Map<string, EditablePlanSource>();
   const timelineItems: UnifiedPlanItem[] = [];
   const teamRows: TeamRow[] = [];
   const hiddenTimelineIds = new Set<string>();
@@ -371,6 +481,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     for (const item of scopedItems) {
       const { task, source } = item;
       const rowId = team ? task.id : `local:${task.id}`;
+      if (!team) planCellSources.set(rowId, { kind: 'local', item });
       if (itemIgnored(localScheduleItemId(item, identity))) hiddenTimelineIds.add(rowId);
       const metadata = getPlanRowMetadata(unified, `local:${task.id}`);
       const effective = effectiveLocal(item);
@@ -396,11 +507,11 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         sourceLabel: item.fromZentao ? (isSourceBound(item) ? (zh ? '禅道 · 已导入' : 'ZenTao · Imported') : zh ? '已导入 · 来源未核验' : 'Imported · Unverified source') : 'Astra',
         requirementLabel: (item.requirementId && byId.get(item.requirementId)?.task.title) || (snapshotOf(item) && zentaoStoryLabel(snapshotOf(item)!)) || undefined,
         severity: snapshotOf(item)?.bugSeverity ?? item.source?.bugSeverity,
-        owner: effective.plan?.owner ?? teamPlanningMetadata(task.tags).owner ?? metadata?.owner,
-        role: effective.plan?.role ?? teamPlanningMetadata(task.tags).role ?? metadata?.role,
-        hours: effective.plan?.hours ?? teamPlanningMetadata(task.tags).hours ?? metadata?.hours,
-        release: effective.plan?.release ?? teamPlanningMetadata(task.tags).release ?? metadata?.release,
-        risk: effective.plan?.risk ?? teamPlanningMetadata(task.tags).risk ?? metadata?.risk,
+        owner: effective.plan?.owner ?? metadata?.owner ?? teamPlanningMetadata(task.tags).owner,
+        role: effective.plan?.role ?? metadata?.role ?? teamPlanningMetadata(task.tags).role,
+        hours: effective.plan?.hours ?? metadata?.hours ?? teamPlanningMetadata(task.tags).hours,
+        release: effective.plan?.release ?? metadata?.release ?? teamPlanningMetadata(task.tags).release,
+        risk: effective.plan?.risk ?? metadata?.risk ?? teamPlanningMetadata(task.tags).risk,
         externalLinks: metadata?.links,
         busy: busyIds.has(task.id),
         onOpen: (trigger) => selectItem(item, trigger),
@@ -424,6 +535,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       // 禅道只给出一端日期时，在该日显示事项。
       const effective = effectiveRemote(item);
       const rowId = identity.issue(feed.instanceId, item.kind, item.objectId);
+      if (!team) planCellSources.set(rowId, { kind: 'remote', item });
       const metadata = getPlanRowMetadata(unified, rowId);
       const row: UnifiedPlanItem = {
         id: rowId,
@@ -471,6 +583,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       if (!team && kindFilter !== 'all' && item.kind !== kindFilter) continue;
       if (status && status !== 'local:' + item.status) continue;
       if (priorityFilter && item.priority !== priorityFilter) continue;
+      if (!team) planCellSources.set(item.id, { kind: 'standalone', item });
       const metadata = getPlanRowMetadata(unified, item.id);
       const linkedSource = metadata?.source && sourceOptions.find(({ source }) => source.scopedKey === metadata.source?.scopedKey && source.sourceUrl === metadata.source.sourceUrl);
       const row: UnifiedPlanItem = {
@@ -494,8 +607,25 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         externalLinks: metadata?.links,
         onOpen: () => setFieldsTarget({ rowId: item.id, title: item.title }),
         onEdit: () => setFieldsTarget({ rowId: item.id, title: item.title }),
-        onDelete: () => {
-          if (!window.confirm(zh ? '删除这条独立计划事项及其本机字段？' : 'Delete this standalone item and its local fields?')) return;
+        onDelete: async () => {
+          if (planStaffingReferencesRow(staffing, item.id)) {
+            setFeedback(zh ? '这条事项仍有岗位关联或人员排期。请先在排期设置解除关联并清空相关排期。' : 'This item still has role links or staffing. Unlink and clear staffing before deletion.');
+            return;
+          }
+          const expected = schedule.data;
+          if (
+            !(await confirmPlan({
+              title: zh ? '删除本机计划事项？' : 'Delete local plan item?',
+              description: zh ? `删除“${item.title}”及其本机字段？此操作不会写入任何第三方原单。` : `Delete “${item.title}” and its local fields? No third-party records are changed.`,
+              acceptLabel: zh ? '删除事项' : 'Delete item',
+              danger: true,
+            }))
+          )
+            return;
+          if (latestPlanAction.current.data !== expected || latestPlanAction.current.cellDraft) {
+            setFeedback(zh ? '计划已有变化，未删除任何事项。请重新核对。' : 'The plan changed. No item was deleted. Review the latest data.');
+            return;
+          }
           const next = removePlanItem(unified, item.id);
           if (!next || !saveUnified(next)) setFeedback(zh ? '删除未保存，请刷新后重试。' : 'Deletion not saved. Refresh and retry.');
         },
@@ -524,6 +654,386 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       if (item.code && ambiguous.has(item.code)) item.projectLabel = item.project?.name;
     }
   }
+  const staffingRows = staffingMode ? timelineItems.filter((item) => !hiddenTimelineIds.has(item.id)) : [];
+  const staffingRowsById = new Map(staffingRows.map((item) => [item.id, item]));
+  const staffingChoices = staffingRows.map((item) => ({ id: item.id, title: item.title, role: item.role, project: item.projectLabel ?? item.project?.name }));
+  const staffingFailure = zh ? '排期未保存，原有安排未变更。请核对输入后重试。' : 'Staffing was not saved. Existing assignments are unchanged. Check your input and retry.';
+  const staffingStale = zh ? '排期数据已在别处改变。请关闭重开，核对最新安排后再保存。' : 'Staffing changed elsewhere. Reopen this dialog and review the latest data before saving.';
+  const staffingStatus = props.statusDefinitions.find((entry) => entry.id === 'draft')?.id ?? props.statusDefinitions.find((entry) => entry.id !== props.completedStatusId)?.id ?? 'draft';
+  function saveStaffing(next: PlanStaffingState | null, updatedPlan?: UnifiedPlanState): string | null {
+    const base = updatedPlan ? setUnifiedPlan(schedule.data, updatedPlan) : schedule.data;
+    const data = base && next ? setPlanStaffing(base, next) : null;
+    return data && schedule.save(data, schedule.data) ? null : staffingFailure;
+  }
+  function updateStaffingGroup(parentId: string, children: readonly string[], roles: readonly string[]) {
+    if (!staffing || staffingSettings?.base !== schedule.data) return staffingStale;
+    const parent = staffingRowsById.get(parentId);
+    if (!parent || !isUnifiedPlanRowKey(parentId) || roles.length > 30 || roles.some((role) => !role || role.length > 120)) return staffingFailure;
+    // 不在当前来源/筛选里的既有子行保持原状；只能新关联实际展示的行。
+    const original = staffing.groups[parentId] ?? [];
+    if (children.some((id) => !staffingRowsById.has(id) && !original.includes(id)) || original.some((id) => !staffingRowsById.has(id) && !children.includes(id))) return staffingFailure;
+    let nextPlan = unified;
+    const nextChildren = [...children];
+    const projectId = parent.project?.id && projectNames.has(parent.project.id) ? parent.project.id : scope || undefined;
+    for (const role of roles) {
+      const added = createPlanItem(nextPlan, { title: role, kind: 'task', status: staffingStatus, priority: isTaskPriority(parent.priority) ? parent.priority : 'p2', projectId });
+      if (!added) return staffingFailure;
+      const next = setPlanRowMetadata(added.state, added.item.id, { role });
+      if (!next) return staffingFailure;
+      nextPlan = next;
+      nextChildren.push(added.item.id);
+    }
+    const nextStaffing = updatePlanStaffingGroup(staffing, parentId, nextChildren);
+    if (!nextStaffing) return zh ? '不能把同一岗位重复放入多个组，也不能将组嵌入另一个组。原有数据未变更。' : 'Role rows cannot belong to multiple groups and groups cannot be nested. Data is unchanged.';
+    return saveStaffing(nextStaffing, roles.length ? nextPlan : undefined);
+  }
+  function updateStaffingPeople(names: readonly string[]) {
+    if (!staffing || staffingSettings?.base !== schedule.data) return staffingStale;
+    let next = staffing;
+    for (const name of names) {
+      const added = ensurePlanStaffingPerson(next, name);
+      if (!added) return staffingFailure;
+      next = added.state;
+    }
+    return saveStaffing(next);
+  }
+  function planClipboardScope(rowId: string): string | null {
+    // 本机名单可以由用户显式复制，但不能隐式跨当前已核验的禅道账号或离开当前来源。
+    if (!timelineItems.some((item) => item.id === rowId) || hiddenTimelineIds.has(rowId)) return null;
+    const source = planCellSources.get(rowId);
+    if (!source) return null;
+    if (source.kind === 'remote') return verifiedCurrentSource(source.item) ? identity.prefix(feed.instanceId) : null;
+    if (source.kind === 'local' && (source.item.fromZentao || source.item.source)) {
+      if (isSourceBound(source.item) && source.item.source) return identity.prefix(source.item.source.instanceId);
+      // 仍可在这条本机计划上管理人员，但不把未核验的来源当成另一个已登录账号。
+      return rowId;
+    }
+    if (source.kind === 'standalone') {
+      const linked = getPlanRowMetadata(unified, rowId)?.source;
+      if (linked) return sourceOptions.some(({ source: candidate }) => candidate.scopedKey === linked.scopedKey && candidate.sourceUrl === linked.sourceUrl) ? identity.prefix(feed.instanceId) : rowId;
+    }
+    return 'local';
+  }
+  function sameStaffingIds(left: readonly string[], right: readonly string[]) {
+    return left.length === right.length && left.every((id) => right.includes(id));
+  }
+  function clipboardForStaffingRow(rowId: string): readonly string[] | null {
+    if (!staffingClipboard || !staffingRowsById.has(staffingClipboard.rowId)) return null;
+    const scope = planClipboardScope(rowId);
+    return scope && scope === staffingClipboard.scope && scope === planClipboardScope(staffingClipboard.rowId) && staffingClipboard.ids.every((id) => staffingPeopleById.has(id)) ? staffingClipboard.ids : null;
+  }
+  function copyStaffingDay(rowId: string, ids: readonly string[]) {
+    const scope = planClipboardScope(rowId);
+    if (!scope || !ids.length || ids.some((id) => !staffingPeopleById.has(id))) return;
+    setStaffingClipboard({ rowId, scope, ids: [...ids] });
+  }
+  function commitStaffingQuickDay(rowId: string, input: PlanStaffingQuickCommit) {
+    if (cellDraft) return zh ? '请先保存或取消正在编辑的单元格。' : 'Save or cancel the current cell first.';
+    const row = staffingRowsById.get(rowId);
+    if (!staffing || !row || row.busy || !planClipboardScope(rowId)) return staffingStale;
+    const day = taskScheduleDay(input.date);
+    if (day === null || input.personIds.some((id) => !staffingPeopleById.has(id))) return staffingFailure;
+    const assigned = staffing.assignments[rowId] ?? {};
+    if (!sameStaffingIds(assigned[input.date] ?? [], input.expected)) return staffingStale;
+    if (input.source) {
+      const priorDay = taskScheduleDay(input.source.date);
+      if (priorDay === null || priorDay !== day - 1 || !input.source.expected.length || !sameStaffingIds(assigned[input.source.date] ?? [], input.source.expected) || !sameStaffingIds(input.personIds, input.source.expected))
+        return staffingStale;
+    } else if (input.personIds.length) {
+      const copied = clipboardForStaffingRow(rowId);
+      if (!copied || !sameStaffingIds(copied, input.personIds)) return staffingStale;
+    }
+    // 快捷操作只替换所选本机日格，和普通排程共用同一持久化及并发保护。
+    return saveStaffing(setPlanStaffingAssignments(staffing, rowId, input.date, input.date, input.personIds));
+  }
+  function staffingGroupParent(rowId: string): string | undefined {
+    if (!staffing || !staffingRowsById.has(rowId)) return undefined;
+    const parentId = Object.entries(staffing.groups).find(([, children]) => children.includes(rowId))?.[0] ?? rowId;
+    return staffingRowsById.has(parentId) ? parentId : undefined;
+  }
+  function toggleStaffingMergeField(columnId: string, merge: boolean) {
+    if (!staffing || cellDraft) return staffingStale;
+    if (columnId === 'role' || !unified.columns.some((column) => column.id === columnId)) return staffingFailure;
+    const fields = staffing.mergedColumns;
+    if (fields.includes(columnId) === merge) return null;
+    return saveStaffing(setPlanStaffingMergeFields(staffing, merge ? [...fields, columnId] : fields.filter((id) => id !== columnId)));
+  }
+  function openStaffingGroup(rowId: string) {
+    const parentId = staffingGroupParent(rowId);
+    if (!parentId || cellDraft) return;
+    setStaffingSettings({ base: schedule.data, parentId });
+  }
+  function commitStaffingDates(from: string, to: string, ids: readonly string[]) {
+    if (!staffing || !staffingTarget || !staffingRowsById.has(staffingTarget.rowId)) return staffingStale;
+    const start = taskScheduleDay(from);
+    const end = taskScheduleDay(to);
+    if (start === null || end === null || end < start || end - start >= 366) return staffingFailure;
+    for (let index = start; index <= end; index++) {
+      const date = taskScheduleDate(index);
+      const original = staffingTarget.original[date] ?? [];
+      const current = staffing.assignments[staffingTarget.rowId]?.[date] ?? [];
+      if (original.length !== current.length || original.some((id) => !current.includes(id))) return staffingStale;
+    }
+    return saveStaffing(setPlanStaffingAssignments(staffing, staffingTarget.rowId, from, to, ids));
+  }
+  async function importWorkbook(input: WorkbookStaffingImport) {
+    if (!staffing || (input.projectId && !projectNames.has(input.projectId))) return staffingFailure;
+    const base = schedule.data;
+    const result = await preparePlanWorkbookImport(base, input, staffingStatus);
+    if (!result.ok) {
+      if (result.reason === 'duplicate') return zh ? '这批内容已导入过，未重复创建事项。' : 'This batch was already imported. No duplicate items were created.';
+      if (result.reason === 'field-conflict') return zh ? '用于导入的字段名已被不兼容类型占用，或已达到字段上限。没有修改原计划。' : 'Import columns conflict with existing types or the column limit. Existing plans are unchanged.';
+      if (result.reason === 'people') return zh ? '人员无法匹配本机名单，请核对名字并确认新增。' : 'Names do not match the roster. Review them and approve any new people.';
+      return staffingFailure;
+    }
+    if (!schedule.save(result.data, base)) return staffingStale;
+    setStaffingImportUndo(result.data);
+    setStaffingNotice(zh ? `已导入 ${input.groups.length} 项需求和对应岗位。` : `Imported ${input.groups.length} items and their role rows.`);
+    const first = input.groups.flatMap((group) => group.children.flatMap((child) => child.assignments.map((entry) => entry.date))).sort()[0];
+    if (first) movePeriod(planPeriod(first, scale));
+    return null;
+  }
+  const staffingToolbar = (
+    <>
+      <Button size="small" onClick={() => setStaffingSettings({ base: schedule.data, parentId: fieldsTarget?.rowId ?? (selectedId ? `local:${selectedId}` : undefined) })} disabled={!staffing}>
+        {zh ? '排期设置' : 'Staffing settings'}
+      </Button>
+      <Button size="small" onClick={() => setShowStaffingImport(true)} disabled={!staffing}>
+        {zh ? '导入 Excel' : 'Import Excel'}
+      </Button>
+      {staffingImportUndo === schedule.data ? (
+        <Button
+          size="small"
+          onClick={async () => {
+            if (
+              !(await confirmPlan({
+                title: zh ? '撤销这批导入？' : 'Undo this import?',
+                description: zh ? '撤销刚才导入的整批本地计划、分组及人员安排。此前已有的计划不受影响。' : 'Undo the just-imported batch of local items, groups, and staffing. Previous plans stay unchanged.',
+                acceptLabel: zh ? '撤销导入' : 'Undo import',
+              }))
+            )
+              return;
+            if (latestPlanAction.current.data !== staffingImportUndo || latestPlanAction.current.cellDraft) {
+              setFeedback(staffingStale);
+              return;
+            }
+            if (schedule.undo(staffingImportUndo)) {
+              setStaffingNotice(zh ? '已撤销本次导入。' : 'Import undone.');
+              setStaffingImportUndo(null);
+            } else setFeedback(staffingStale);
+          }}
+        >
+          {zh ? '撤销本次导入' : 'Undo this import'}
+        </Button>
+      ) : null}
+    </>
+  );
+  function allocationForCell(source: EditablePlanSource) {
+    return source.kind === 'local' ? localAllocation(source.item) : source.kind === 'remote' ? remoteAllocation(source.item) : undefined;
+  }
+
+  function editablePlanDates(source: EditablePlanSource, allocation: ScheduleItem | undefined, linkedPlan: boolean): TaskSchedule | null {
+    if (source.kind === 'standalone') return source.item.schedule;
+    if (linkedPlan && allocation) {
+      const saved = localPlanFor(allocation, schedule.data)?.schedule;
+      // 甘特投影会保留真实工时范围。不能反过来把真实投入当作另一端的规划日期。
+      return saved === undefined ? (allocation.sourceSchedule ?? null) : saved;
+    }
+    return source.kind === 'local' ? (source.item.task.schedule ?? null) : null;
+  }
+
+  function describeInlinePlanCell(row: UnifiedPlanItem, column: UnifiedPlanColumn): UnifiedPlanCellDescription | undefined {
+    const source = planCellSources.get(row.id);
+    if (!source) return undefined;
+    const standalone = source.kind === 'standalone' ? source.item : undefined;
+    const local = source.kind === 'local' ? source.item : undefined;
+    const allocation = allocationForCell(source);
+    const linkedPlan = Boolean(allocation && (source.kind === 'remote' || (local && isSourceBound(local))));
+    const confirmed = source.kind !== 'remote' || verifiedCurrentSource(source.item);
+    const schema = JSON.stringify([column.id, column.type, column.options ?? null]);
+    const readonlyReason = zh ? '此字段来自事项原始记录，不能在计划表中直接改写。' : 'This field belongs to the original record and cannot be changed in the plan grid.';
+    const unavailableReason = zh ? '当前来源尚未核验，刷新后可编辑本机字段。' : 'Refresh and verify the source before editing local fields.';
+    if (!column.builtin) {
+      const value = getPlanCellValue(unified, row.id, column.id);
+      const choices = column.type === 'project' ? projects.map((project) => ({ id: project.id, label: project.name })) : column.options?.map((option) => ({ id: option, label: option }));
+      const label = typeof value === 'string' && column.type === 'project' ? (projectNames.get(value) ?? (zh ? '已移除项目' : 'Removed project')) : undefined;
+      return { value, type: column.type, editable: confirmed, clearable: confirmed, options: choices, display: label, revision: schema, reason: confirmed ? undefined : unavailableReason };
+    }
+    const revision = standalone?.updatedAt ?? local?.task.updatedAt;
+    const writableTask = Boolean(local && !local.fromZentao && !linkedPlan && local.task.updatedAt);
+    if (!confirmed) return undefined;
+    if (column.id === 'title' && (standalone || (writableTask && props.onUpdateCellContent))) {
+      return { type: 'text', value: standalone?.title ?? local!.task.title, editable: true, revision };
+    }
+    if (column.id === 'kind' && standalone) {
+      return { type: 'select', value: standalone.kind, options: planKinds.map((kind) => ({ id: kind, label: viewLabels[lang][kind] })), editable: true, revision };
+    }
+    if (column.id === 'status' && (standalone || linkedPlan || (writableTask && props.onUpdateCellStatus))) {
+      const value = standalone?.status ?? (linkedPlan && allocation ? localPlanFor(allocation, schedule.data)?.status : local ? resolveTaskManagementStatus(local.task) : undefined) ?? null;
+      return {
+        type: 'select',
+        value,
+        display: row.status,
+        options: [...statuses].map(([id, label]) => ({ id, label })),
+        editable: true,
+        revision: linkedPlan ? undefined : revision,
+        reason: linkedPlan ? (zh ? '只修改本机计划状态。清空后继承来源。' : 'Changes only the local planning status. Clear to inherit.') : undefined,
+      };
+    }
+    if (column.id === 'priority' && (standalone || linkedPlan || (writableTask && props.onUpdateCellContent))) {
+      const value = standalone?.priority ?? (linkedPlan && allocation ? localPlanFor(allocation, schedule.data)?.priority : local?.task.priority) ?? null;
+      return {
+        type: 'select',
+        value,
+        display: row.priority?.toUpperCase(),
+        options: priorityOptions.map(({ value: id, label }) => ({ id, label })),
+        editable: true,
+        revision: linkedPlan ? undefined : revision,
+        reason: linkedPlan ? (zh ? '清空后继承来源优先级。' : 'Clear to inherit the source priority.') : undefined,
+      };
+    }
+    if (column.id === 'project' && (standalone || allocation)) {
+      const options = projects.map((project) => ({ id: project.id, label: project.name }));
+      if (standalone) {
+        return { type: 'project', value: standalone.projectId ?? null, editable: true, options, display: row.project?.name, revision };
+      }
+      if (!allocation) return undefined;
+      const ids = splitProjectsFor(allocation, schedule.data);
+      if (ids.includes(sharedWork)) options.push({ id: sharedWork, label: zh ? '跨端联调（共享工时）' : 'Integration (shared hours)' });
+      const selected = schedule.data.entries[allocation.id];
+      return {
+        type: 'project',
+        multiple: true,
+        value: ids.length ? ids : null,
+        editable: true,
+        options,
+        display: row.projectLabel ?? row.project?.name,
+        revision: JSON.stringify([allocation.id, selected?.manual ?? null, selected?.work ?? null]),
+        reason: zh ? '修改本机计划的项目分配，不移动原任务或已有工时。' : 'Change local project allocations without moving the task or existing hours.',
+      };
+    }
+    if ((column.id === 'startDate' || column.id === 'endDate') && (standalone || linkedPlan || (writableTask && props.onUpdateCellContent))) {
+      const dates = editablePlanDates(source, allocation, linkedPlan);
+      return {
+        type: 'date',
+        value: dates?.[column.id] ?? null,
+        display: row.schedule?.[column.id],
+        editable: true,
+        revision: JSON.stringify([linkedPlan ? allocation?.id : revision, dates ?? null]),
+        reason: zh ? '开始和结束日期需成对。清空整段请使用事项详情。' : 'Dates form a range. To clear both dates, open the item details.',
+      };
+    }
+    if (planMetadataFields.has(column.id)) {
+      const id = column.id as PlanMetadataField;
+      const effective = row[id] ?? null;
+      return { type: column.type, value: effective, editable: true, clearable: true, revision: linkedPlan ? allocation?.id : undefined };
+    }
+    if (column.id === 'title' && source.kind !== 'standalone') {
+      return { type: 'text', value: row.title, editable: false, reason: readonlyReason };
+    }
+    return undefined;
+  }
+
+  /** 编辑只提交用户选择的一格，按当前真实事项身份再次核对所见值与版本。 */
+  async function commitInlinePlanCell(edit: UnifiedPlanCellEdit): Promise<UnifiedPlanCellCommitResult> {
+    const failure = (message: string): UnifiedPlanCellCommitResult => ({ ok: false, message });
+    const stale = () => failure(zh ? '这个字段或事项已变化。草稿仍在，请核对最新值后再试。' : 'This field or item changed. Review the latest value before retrying. Your draft is retained.');
+    const saveFailure = () => failure(zh ? '字段未保存，旧值没有被覆盖。核对后重试。' : 'Field not saved. Its original value was not overwritten.');
+    const invalid = () => failure(zh ? '输入不符合这个字段的类型、长度或允许值。' : 'The value does not match this field’s type, length or options.');
+    const patchFailure = (result: Extract<PlanFieldPatch<unknown>, { ok: false }>) => {
+      if (result.reason === 'paired') return failure(zh ? '开始日期不能晚于结束日期。要清空整段日期，请打开事项详情。' : 'Start cannot follow end. Open item details to clear the entire range.');
+      if (result.reason === 'planned-work')
+        return failure(zh ? '涉及已有个人排期或工时。请在本机计划设置或个人工时中确认项目调整。' : 'This affects recorded scheduling or hours. Confirm allocation changes in Local planning or My schedule.');
+      return invalid();
+    };
+    const row = timelineItems.find((candidate) => candidate.id === edit.rowId);
+    // 人员排程在当前视图中强制投影标题和岗位；该可见岗位格沿用同一编辑权限和 CAS。
+    const column = unified.columns.find((candidate) => candidate.id === edit.columnId && (candidate.visible || (staffingMode && view === 'gantt' && (candidate.id === 'role' || candidate.id === 'title'))));
+    const source = planCellSources.get(edit.rowId);
+    if (!row || !column || !source || row.busy) return stale();
+    const current = describeInlinePlanCell(row, column);
+    if (!current?.editable || current.revision !== edit.revision || !samePlanFieldValue(current.value, edit.previous)) return stale();
+    if (samePlanFieldValue(current.value, edit.value)) return { ok: true };
+    const id = column.id;
+    const value = edit.value;
+    const standalone = source.kind === 'standalone' ? source.item : undefined;
+    const local = source.kind === 'local' ? source.item : undefined;
+    const allocation = allocationForCell(source);
+    const linkedPlan = Boolean(allocation && (source.kind === 'remote' || (local && isSourceBound(local))));
+    const saveState = (next: UnifiedPlanState | null) => (next && saveUnified(next) ? { ok: true as const } : saveFailure());
+    const saveData = (next: typeof schedule.data | null) => (next && (next === schedule.data || schedule.save(next, schedule.data)) ? { ok: true as const } : saveFailure());
+    if (!column.builtin) {
+      if (column.type === 'project' && value !== null && (typeof value !== 'string' || !projectNames.has(value))) return invalid();
+      if (column.type === 'person' && value !== null && (typeof value !== 'string' || !column.options?.includes(value))) return invalid();
+      const next = setPlanCellValue(unified, edit.rowId, id, value);
+      return next ? saveState(next) : invalid();
+    }
+    if (id === 'project') {
+      if (standalone) {
+        if (value !== null && (typeof value !== 'string' || !projectNames.has(value))) return invalid();
+        return saveState(updatePlanItem(unified, standalone.id, { projectId: value }));
+      }
+      if (!allocation) return stale();
+      const result = updateInlineProjectAllocation(schedule.data, allocation, value, new Set(projectNames.keys()));
+      return result.ok ? saveData(result.next) : patchFailure(result);
+    }
+    if (planMetadataFields.has(id)) {
+      const field = id as PlanMetadataField;
+      if (linkedPlan && allocation) {
+        const result = updateInlinePlanMetadata(localPlanFor(allocation, schedule.data) ?? {}, field, value);
+        return result.ok ? saveData(setLocalPlanning(schedule.data, allocation, result.next)) : patchFailure(result);
+      }
+      const result = updateInlinePlanMetadata(getPlanRowMetadata(unified, edit.rowId) ?? {}, field, value);
+      return result.ok ? saveState(setPlanRowMetadata(unified, edit.rowId, result.next)) : patchFailure(result);
+    }
+    if (id === 'startDate' || id === 'endDate') {
+      const dates = editablePlanDates(source, allocation, linkedPlan);
+      const result = updateInlinePlanDate(dates, id, value);
+      if (!result.ok) return patchFailure(result);
+      if (standalone) return saveState(updatePlanItem(unified, standalone.id, { schedule: result.next }));
+      if (linkedPlan && allocation) return saveData(setLocalPlanning(schedule.data, allocation, { ...localPlanFor(allocation, schedule.data), schedule: result.next }));
+      if (local && props.onUpdateCellContent) return (await save(local, (expectedUpdatedAt) => props.onUpdateCellContent!(local.task.id, { expectedUpdatedAt, schedule: result.next }))) ? { ok: true } : saveFailure();
+      return stale();
+    }
+    if (id === 'status') {
+      if (value !== null && (typeof value !== 'string' || !statuses.has(value))) return invalid();
+      if (linkedPlan && allocation) {
+        const plan = { ...localPlanFor(allocation, schedule.data) };
+        if (value === null) delete plan.status;
+        else plan.status = value;
+        return saveData(setLocalPlanning(schedule.data, allocation, plan));
+      }
+      if (value === null) return invalid();
+      if (standalone) return saveState(updatePlanItem(unified, standalone.id, { status: value }));
+      if (!local || !props.onUpdateCellStatus) return stale();
+      return (await save(local, (expectedUpdatedAt) => props.onUpdateCellStatus!(local.task.id, value, expectedUpdatedAt, local.task), true)) ? { ok: true } : saveFailure();
+    }
+    if (id === 'priority') {
+      if (value !== null && !isTaskPriority(value)) return invalid();
+      if (linkedPlan && allocation) {
+        const plan = { ...localPlanFor(allocation, schedule.data) };
+        if (value === null) delete plan.priority;
+        else plan.priority = value;
+        return saveData(setLocalPlanning(schedule.data, allocation, plan));
+      }
+      if (value === null) return invalid();
+      if (standalone) return saveState(updatePlanItem(unified, standalone.id, { priority: value }));
+      if (!local || !props.onUpdateCellContent) return stale();
+      return (await save(local, (expectedUpdatedAt) => props.onUpdateCellContent!(local.task.id, { expectedUpdatedAt, priority: value }))) ? { ok: true } : saveFailure();
+    }
+    if (id === 'title') {
+      const title = typeof value === 'string' ? value.trim() : '';
+      if (!title || title.length > 400 || /[\r\n]/u.test(title)) return invalid();
+      if (standalone) return saveState(updatePlanItem(unified, standalone.id, { title }));
+      if (!local || !props.onUpdateCellContent) return stale();
+      return (await save(local, (expectedUpdatedAt) => props.onUpdateCellContent!(local.task.id, { expectedUpdatedAt, title }))) ? { ok: true } : saveFailure();
+    }
+    if (id === 'kind' && standalone && (value === 'requirement' || value === 'task' || value === 'defect')) {
+      return saveState(updatePlanItem(unified, standalone.id, { kind: value }));
+    }
+    return stale();
+  }
+
   const selectedItem = selectedId ? byId.get(selectedId) : undefined;
   const selected = selectedItem && isInZentaoScope(selectedItem) ? selectedItem : undefined;
   const selectedChildren = selected?.kind === 'requirement' ? items.filter((item) => item.requirementId === selected.task.id) : [];
@@ -584,7 +1094,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     setVisibleRange({ first: next.first, last: next.first + next.length - 1 });
   }
 
-  async function save(item: PlanItem, mutation: (updatedAt: string) => Promise<TaskEditResult>) {
+  async function save(item: PlanItem, mutation: (updatedAt: string) => Promise<TaskEditResult | undefined>, allowCancel = false) {
     const { task } = item;
     if (requests.current.has(task.id) || !task.updatedAt) return false;
     requests.current.add(task.id);
@@ -592,7 +1102,8 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     setFeedback(null);
     try {
       const result = await mutation(task.updatedAt);
-      if (result.kind === 'updated') return true;
+      if (!result && allowCancel) return false;
+      if (result?.kind === 'updated') return true;
       setFeedback(zh ? '事项已更新，请核对最新内容后重试。' : 'This item changed. Review the latest version and retry.');
       reload();
     } catch {
@@ -965,6 +1476,21 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         <div className="task-plan-heading-main">
           <h1>{zh ? '计划' : 'Plan'}</h1>
           {team && <TeamPlanModes zh={zh} mode={teamMode} setMode={setTeamMode} />}
+          {view === 'gantt' ? (
+            <div className="plan-staffing-view-switch">
+              <Segmented
+                size="small"
+                value={staffingMode ? 'staffing' : 'gantt'}
+                options={[
+                  { value: 'gantt', label: zh ? '甘特图' : 'Gantt' },
+                  { value: 'staffing', label: zh ? '人员排程' : 'Staffing' },
+                ]}
+                onChange={(value) => setStaffingMode(value === 'staffing')}
+              />
+              {staffingMode && !staffing ? <small role="alert">{zh ? '排期配置无法读取，已保留原数据。' : 'Staffing is unavailable; existing data is preserved.'}</small> : null}
+              {staffingMode && staffingNotice ? <small role="status">{staffingNotice}</small> : null}
+            </div>
+          ) : null}
           <WorkspaceHeaderTabs<ActivePlanView>
             menu="plan"
             label={zh ? '计划视图' : 'Planning views'}
@@ -1043,6 +1569,9 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
           action={failed ? <Button onClick={reload}>{zh ? '重试' : 'Retry'}</Button> : undefined}
         />
       ) : null}
+      {view === 'gantt' && draftForAnotherSource ? (
+        <Alert className="task-plan-feedback" type="info" title={zh ? '此窗口保留了另一个来源的单元格草稿，切回原来源可继续编辑。' : 'A cell draft from another source is kept in this window. Return to its source to continue.'} />
+      ) : null}
       <div className="task-plan-content" data-view={view}>
         {team ? (
           <TeamPlan
@@ -1096,6 +1625,46 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
             rows={timelineRows}
             state={unified}
             onStateChange={saveUnified}
+            staffing={
+              staffingMode && staffing
+                ? {
+                    groups: staffing.groups,
+                    mergedColumns: staffing.mergedColumns,
+                    labels: new Map(staffingChoices.map((row) => [row.id, row.title])),
+                    toolbar: staffingToolbar,
+                    canConfigureGroup: (rowId) => Boolean(staffingGroupParent(rowId)),
+                    onConfigureGroup: openStaffingGroup,
+                    onToggleMergeField: toggleStaffingMergeField,
+                    renderTimelineRow: ({ item, days, dayWidth, offset, viewportWidth }) => (
+                      <PlanStaffingDayCells
+                        rowTitle={item.role && item.role !== item.title ? `${item.title} · ${item.role}` : item.title}
+                        zh={zh}
+                        days={days}
+                        dayWidth={dayWidth}
+                        offset={offset}
+                        viewportWidth={viewportWidth}
+                        assignments={staffing.assignments[item.id]}
+                        people={staffingPeopleById}
+                        disabled={item.busy}
+                        quickDisabled={Boolean(cellDraft) || !planClipboardScope(item.id)}
+                        clipboard={clipboardForStaffingRow(item.id)}
+                        onCopyDay={planClipboardScope(item.id) ? (ids) => copyStaffingDay(item.id, ids) : undefined}
+                        onCommitDay={(input) => commitStaffingQuickDay(item.id, input)}
+                        onDay={(date) => setStaffingTarget({ rowId: item.id, date, original: staffing.assignments[item.id] ?? {} })}
+                      />
+                    ),
+                  }
+                : undefined
+            }
+            onNewItem={() => {
+              if (!cellDraft) setFieldsTarget({});
+            }}
+            workbenchDraftBlocked={draftForAnotherSource}
+            clipboardScope={planClipboardScope}
+            describeCell={describeInlinePlanCell}
+            commitCell={draftForAnotherSource ? undefined : commitInlinePlanCell}
+            draftState={draftForAnotherSource ? null : cellDraft}
+            onDraftChange={setCellDraft}
             selectedId={fieldsTarget?.rowId ?? (selectedId ? `local:${selectedId}` : planningTarget?.localTaskId ? `local:${planningTarget.localTaskId}` : (planningTarget?.id ?? null))}
             onOpenLink={openUnifiedLink}
             onToggle={(id) =>
@@ -1125,6 +1694,35 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
       {planningDialog}
       {sourceEditDialog}
       {ignoredDialog}
+      {planConfirmation}
+      {view === 'gantt' && staffingMode && staffing && showStaffingImport ? (
+        <PlanWorkbookImportDialog zh={zh} projects={projects} defaultProject={scope || undefined} roster={staffing.people.map((person) => person.name)} onCommit={importWorkbook} onClose={() => setShowStaffingImport(false)} />
+      ) : null}
+      {view === 'gantt' && staffingMode && staffing && staffingSettings ? (
+        <PlanStaffingSettingsDialog
+          zh={zh}
+          rows={staffingChoices}
+          columns={unified.columns}
+          state={readPlanStaffing(staffingSettings.base) ?? staffing}
+          initialParent={staffingSettings.parentId}
+          onClose={() => setStaffingSettings(null)}
+          onSaveGroup={updateStaffingGroup}
+          onMergeFields={(ids) => (staffingSettings.base === schedule.data ? saveStaffing(setPlanStaffingMergeFields(staffing, ids)) : staffingStale)}
+          onAddPeople={updateStaffingPeople}
+        />
+      ) : null}
+      {view === 'gantt' && staffingMode && staffing && staffingTarget && staffingRowsById.has(staffingTarget.rowId) ? (
+        <PlanStaffingAssignmentDialog
+          key={`${staffingTarget.rowId}:${staffingTarget.date}`}
+          zh={zh}
+          rowTitle={staffingRowsById.get(staffingTarget.rowId)!.title}
+          date={staffingTarget.date}
+          people={staffing.people}
+          original={staffingTarget.original}
+          onSave={commitStaffingDates}
+          onClose={() => setStaffingTarget(null)}
+        />
+      ) : null}
       {fieldsTarget ? (
         <UnifiedPlanItemFields
           key={'fields:' + (fieldsTarget.rowId ?? 'new')}

@@ -1,0 +1,77 @@
+.codex-profile-pane {
+  display: grid;
+  gap: 8px;
+  margin-block: 12px;
+  min-inline-size: 0;
+}
+.codex-profile-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.codex-profile-heading > div,
+.codex-profile-identity {
+  display: grid;
+  min-inline-size: 0;
+  gap: 3px;
+}
+.codex-profile-pane small {
+  color: var(--astra-text-secondary, currentColor);
+  overflow-wrap: anywhere;
+}
+.codex-profile-list {
+  display: grid;
+  border: 1px solid var(--astra-border, #80808038);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.codex-profile-list:empty {
+  display: none;
+}
+.codex-profile-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+}
+.codex-profile-row + .codex-profile-row {
+  border-block-start: 1px solid var(--astra-border, #80808038);
+}
+.codex-profile-identity {
+  flex: 1 1 132px;
+  overflow-wrap: anywhere;
+}
+.codex-profile-actions,
+.codex-profile-edit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.codex-profile-edit input {
+  min-inline-size: 100px;
+  flex: 1;
+}
+.codex-profile-row-note {
+  flex-basis: 100%;
+  display: grid;
+  align-items: center;
+  gap: 6px;
+}
+.codex-profile-row-note > button,
+.codex-profile-pane > button {
+  justify-self: start;
+}
+.codex-profile-usage {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.codex-profile-usage-metrics {
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}

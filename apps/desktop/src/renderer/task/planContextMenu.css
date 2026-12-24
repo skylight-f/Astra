@@ -1,0 +1,58 @@
+/* 与会话右键菜单共用原生浮层、字号、hover 和危险色。 */
+.plan-context-menu {
+  z-index: 115;
+  min-inline-size: min(190px, calc(100vw - 16px));
+  max-inline-size: min(280px, calc(100vw - 16px));
+  max-block-size: calc(100dvh - 16px);
+  overflow: auto;
+}
+.plan-context-menu > button {
+  inline-size: 100%;
+}
+.plan-context-menu > button[data-danger] {
+  color: var(--astra-control-danger-text, var(--astra-danger));
+}
+.plan-context-heading {
+  padding: 5px 8px 4px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-micro);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.plan-context-reasons,
+.plan-context-error {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 4px 3px 1px;
+  padding: 6px 7px;
+  border-radius: 5px;
+  background: var(--astra-product-panel-muted);
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-micro);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.plan-context-reasons > svg,
+.plan-context-error > svg {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  margin-top: 1px;
+}
+.plan-context-reasons > div,
+.plan-context-error > span {
+  min-inline-size: 0;
+}
+.plan-context-reason {
+  display: block;
+}
+.plan-context-reason + .plan-context-reason {
+  margin-block-start: 3px;
+}
+.plan-context-error {
+  color: var(--astra-control-danger-text, var(--astra-danger));
+  background: color-mix(in srgb, var(--astra-control-danger-text, #b42318) 8%, var(--astra-product-panel));
+}

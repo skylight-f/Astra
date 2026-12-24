@@ -1,8 +1,8 @@
 import { MotionPresence } from '../toolPageHost.js';
 import { formatVisibleApplicationError } from '../toolPageHost.js';
 import { temporaryWorkspaceId } from '../toolPageHost.js';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { PaneSeparator, SourceListRow, WorkspaceHeaderActions, registerAutomationDraftGuard } from '../toolPageHost.js';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { PaneSeparator, SourceListRow, WorkspaceHeaderActions, WorkspaceHeaderTabs, useWorkspaceTab, CommandCenterPanel, allowAutomationWorkspaceLeave, registerAutomationDraftGuard } from '../toolPageHost.js';
 import './automationWorkspace.css';
 import { ClockTimeInput, automationEventTaskMissing, formatAutomationOnceInput, formatAstraDateTime, hasValidAutomationWeekdays, parseAutomationOnceInput } from '../toolPageHost.js';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
@@ -56,8 +56,45 @@ function weeklyScheduleNeedsDays(rule: Pick<Draft, 'triggerKind' | 'triggerConfi
   return rule.triggerKind === 'weekly' && !hasValidAutomationWeekdays(rule.triggerConfig?.weekdays);
 }
 
+type AutomationWorkspaceProps = { onOpenConversation(session: { conversationId: string; projectId: string }): Promise<boolean>; client: DashboardClient | null; projects: ProjectRecord[]; language: 'zh-CN' | 'en-US' };
+
+/** 自动化和命令共用工作区标签；命令沿用开发设置的目录及保存协议。 */
+export function AutomationsWorkspace(props: AutomationWorkspaceProps) {
+  const zh = props.language === 'zh-CN';
+  const [tab, setTab] = useWorkspaceTab<'automations' | 'commands'>('automations', 'automations');
+  return (
+    <div className="automation-management-workspace">
+      <WorkspaceHeaderTabs
+        menu="automations"
+        label={zh ? '自动化管理类型' : 'Automation management'}
+        value={tab}
+        options={[
+          { value: 'automations', label: zh ? '自动化' : 'Automations' },
+          { value: 'commands', label: zh ? '命令' : 'Commands' },
+        ]}
+        onChange={(next) => {
+          if (next !== tab && allowAutomationWorkspaceLeave()) setTab(next);
+        }}
+      />
+      {tab === 'commands' ? (
+        props.client ? (
+          <section className="automation-command-pane" aria-label={zh ? '命令管理' : 'Command management'}>
+            <Suspense fallback={<p role="status">{zh ? '正在读取命令…' : 'Loading commands…'}</p>}>
+              <CommandCenterPanel mode="settings" projects={props.projects} client={props.client} language={props.language} />
+            </Suspense>
+          </section>
+        ) : (
+          <p role="alert">{zh ? '命令服务尚未连接。' : 'Command service is not connected.'}</p>
+        )
+      ) : (
+        <AutomationRulesPane {...props} />
+      )}
+    </div>
+  );
+}
+
 /** 每条规则都可进入专属会话，规则编辑不触发执行。 */
-export function AutomationsWorkspace(props: { onOpenConversation(session: { conversationId: string; projectId: string }): Promise<boolean>; client: DashboardClient | null; projects: ProjectRecord[]; language: 'zh-CN' | 'en-US' }) {
+function AutomationRulesPane(props: AutomationWorkspaceProps) {
   const zh = props.language === 'zh-CN';
   const workspaceRef = useRef<HTMLElement>(null);
   const [paneBounds, setPaneBounds] = useState({ maximum: automationSidebarMax, stacked: false });
@@ -838,8 +875,22 @@ export function AutomationsWorkspace(props: { onOpenConversation(session: { conv
                     <input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.currentTarget.value })} />
                   </label>
                   <label>
+                    <span>{zh ? '说明（可选）' : 'Description (optional)'}</span>
+                    <textarea
+                      className="automation-description-input"
+                      rows={2}
+                      maxLength={500}
+                      value={draft.description ?? ''}
+                      placeholder={zh ? '补充用途或备注，留空可清除说明' : 'Add context or notes. Leave blank to clear the description.'}
+                      onChange={(event) => {
+                        const description = event.currentTarget.value;
+                        setDraft((current) => ({ ...current, description }));
+                      }}
+                    />
+                  </label>
+                  <label>
                     <span>{zh ? '指令' : 'Instruction'}</span>
-                    <textarea required rows={7} value={draft.prompt} onChange={(event) => setDraft({ ...draft, prompt: event.currentTarget.value })} />
+                    <textarea className="automation-prompt-input" required rows={7} value={draft.prompt} onChange={(event) => setDraft({ ...draft, prompt: event.currentTarget.value })} />
                   </label>
                   {draft.action?.kind !== 'conversation' ? (
                     <div className="automation-form-field">

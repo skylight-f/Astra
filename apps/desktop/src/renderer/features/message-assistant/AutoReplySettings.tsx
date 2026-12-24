@@ -338,6 +338,7 @@ export function AutoReplySettings({
           client={client}
           model={model}
           globalCooldownSeconds={value.cooldownSeconds}
+          policy={{ enabled: value.enabled, respectQuiet: value.respectQuiet, dryRun: value.dryRun }}
           initial={editor.rule}
           isNew={editor.isNew}
           onCancel={() => setEditor(null)}

@@ -1,0 +1,47 @@
+/* 计划与其弹层复用 Astra 控件密度、交互色和表单主题。 */
+.macos-ai-app .plan-operation-select,
+.macos-ai-app .plan-operation-date {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.macos-ai-app .plan-operation-select .astra-select-trigger,
+.macos-ai-app .plan-operation-date {
+  min-block-size: var(--astra-size-control, 34px);
+  font-weight: 450;
+}
+.macos-ai-app .plan-operation-date input {
+  min-inline-size: 0;
+  color: var(--astra-product-text);
+  font-variant-numeric: tabular-nums;
+}
+.macos-ai-app .plan-operation-date-popup {
+  z-index: 1500;
+  pointer-events: auto;
+}
+.macos-ai-app .astra-form-dialog.plan-operation-confirm {
+  --astra-dialog-inline-size: min(430px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(300px, calc(100dvh - 32px));
+  block-size: auto;
+  min-block-size: 0;
+}
+.macos-ai-app .plan-operation-confirm .astra-form-description {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+/* 日期复合控件由外层 picker 绘制边框；公共表单不得再给内部输入画第二层边框。 */
+.macos-ai-app :is(.astra-form-fields, .unified-plan-cell-editor) .plan-operation-date .tl-picker-input > input:not([type='checkbox']):not([type='radio']) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  min-block-size: 0;
+  padding: 0;
+  outline: none;
+}
+.macos-ai-app .astra-form-fields .plan-operation-date .tl-picker-input > input:focus-visible {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+}

@@ -1,0 +1,179 @@
+.unified-plan-cell[data-cell-selected] {
+  box-shadow: inset 0 0 0 1.5px var(--astra-accent, #3078dd);
+  background: var(--astra-accent-soft, #3078dd12);
+}
+.unified-plan-cell[data-cell-editing] {
+  box-shadow: inset 0 0 0 2px var(--astra-accent, #3078dd);
+}
+.unified-plan-cell-select {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.unified-plan-cell-select[data-readonly] {
+  cursor: default;
+}
+.unified-plan-column-config,
+.unified-plan-open-detail {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--astra-accent, currentColor);
+  cursor: pointer;
+  flex: none;
+  inline-size: 23px;
+  text-align: center;
+  font: inherit;
+}
+.unified-plan-column-config {
+  margin-inline-end: 5px;
+}
+/* 单格编辑沿用应用浮层、表单和按钮主题，不再呈现无样式原生选择框。 */
+.unified-plan-cell-editor {
+  position: fixed;
+  /* App Select portal 和 dialog 为120；编辑层在常规工作区之上、浮层之下。 */
+  z-index: 110;
+  box-sizing: border-box;
+  background: var(--astra-popover-bg, var(--astra-product-panel));
+  color: var(--astra-product-text, CanvasText);
+  border: 1px solid var(--astra-popover-line, var(--astra-product-line));
+  border-radius: var(--astra-popover-radius, 10px);
+  padding: 12px;
+  display: grid;
+  gap: 9px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow:
+    0 3px 9px rgb(0 0 0 / 6%),
+    0 12px 28px rgb(0 0 0 / 13%);
+  font-size: var(--astra-text-ui);
+}
+.unified-plan-cell-editor-label {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.unified-plan-cell-editor-label strong {
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.unified-plan-cell-editor-label small {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-plan-cell-input {
+  min-inline-size: 0;
+  inline-size: 100%;
+  box-sizing: border-box;
+  min-block-size: 32px;
+  padding: 6px 9px;
+  border-radius: var(--astra-control-radius, 6px);
+  border: 1px solid var(--astra-product-line);
+  background: var(--astra-product-panel);
+  color: inherit;
+  font: inherit;
+}
+.unified-plan-cell-input:focus-visible {
+  border-color: var(--astra-product-accent, var(--astra-accent));
+  outline: 2px solid var(--astra-accent-soft);
+  outline-offset: 0;
+}
+.unified-plan-cell-picker {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.unified-plan-cell-picker > * {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.unified-plan-cell-options {
+  display: grid;
+  gap: 2px;
+  max-block-size: 170px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 6px;
+  background: var(--astra-product-panel-muted);
+}
+.unified-plan-cell-options > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 28px;
+  overflow-wrap: anywhere;
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+.unified-plan-cell-options > label:has(input:not(:disabled)):hover {
+  background: var(--astra-interaction-hover);
+}
+.unified-plan-cell-options > label > input {
+  accent-color: var(--astra-product-accent, var(--astra-accent));
+  inline-size: 15px;
+  block-size: 15px;
+  flex: none;
+  margin: 0;
+}
+.unified-plan-cell-options > label:has(input:disabled) {
+  color: var(--astra-product-muted);
+}
+.unified-plan-cell-options > small {
+  color: var(--astra-product-muted);
+  padding: 4px;
+}
+.unified-plan-cell-editor-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 7px;
+  border-top: 1px solid var(--astra-product-line-soft);
+}
+.unified-plan-cell-hint,
+.unified-plan-cell-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-inline-size: 0;
+  line-height: 1.45;
+  padding: 6px 7px;
+  border-radius: 5px;
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+.unified-plan-cell-hint {
+  color: var(--astra-product-muted);
+  background: var(--astra-product-panel-muted);
+}
+.unified-plan-cell-error {
+  color: var(--astra-control-danger-text, var(--astra-danger));
+  background: color-mix(in srgb, var(--astra-control-danger-text, #b42318) 8%, var(--astra-product-panel));
+}
+.unified-plan-cell-hint > svg,
+.unified-plan-cell-error > svg {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  margin-top: 2px;
+}
+.unified-plan-cell-hint > span,
+.unified-plan-cell-error > span {
+  min-inline-size: 0;
+}
+.unified-plan-draft-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+.unified-plan-draft-status small {
+  overflow-wrap: anywhere;
+}

@@ -126,6 +126,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CodexRemoteControlSnapshot, registerCodexPublicCommandRoutes } from './codexPublicCommandRoutes.js';
+import type { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { registerCodexAccountProfileRoutes, type CodexAccountProfileRuntime } from './codexAccountProfileRoutes.js';
 import { CodexSubagentQueryApplication } from './codexSubagentQueryApplication.js';
 import { registerCodexSubagentQueryRoutes } from './codexSubagentQueryRoutes.js';
 import { createCodexSubagentRuntimeReader } from './codexSubagentRuntimeProjection.js';
@@ -520,6 +522,9 @@ async function stopCodexRemoteControlDaemon(commandPath: string, codexHome: stri
 // 拆分期间保留结构化工厂依赖，后续按领域端口继续收窄。
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type LocalServerPlatformRouteDependencies = Record<string, any> & {
+  codexAccountProfiles?: CodexAccountProfileRegistry;
+  onAccountProfileActivated?(profileId: string): void;
+  onAccountProfileLoggedOut?(profileId: string): void;
   server: FastifyInstance;
   /** 能力目录和用量共用已经注册的原生运行时。 */
   agentRuntimeRegistry: AgentRuntimeRegistry;
@@ -1648,6 +1653,24 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     providerItems: conversationProviderItems,
     provider: {
       getState: () => codexAppServerManager.getState(),
+      ...(dependencies.codexAccountProfiles
+        ? {
+            isReadyForThread(threadId: string) {
+              const profiles = dependencies.codexAccountProfiles!;
+              if (!profiles.hasAdditionalProfiles()) return codexAppServerManager.getState().type === 'ready';
+              const profileId = profiles.lookupThreadOwner(threadId)?.profileId ?? profiles.defaultProfileId;
+              return Boolean(codexAppServerManager.readyGenerationForProfile?.(profileId));
+            },
+            canReadRelatedThread(parentThreadId: string, childThreadId: string) {
+              const profiles = dependencies.codexAccountProfiles!;
+              if (!profiles.hasAdditionalProfiles()) return true;
+              const parent = profiles.lookupThreadOwner(parentThreadId);
+              const child = profiles.lookupThreadOwner(childThreadId);
+              if (!parent?.profileId || parent.profileId === profiles.defaultProfileId) return !child || child.profileId === profiles.defaultProfileId;
+              return child?.profileId === parent.profileId && child.accountScopeId === parent.accountScopeId;
+            },
+          }
+        : {}),
       listThreads: (input) => codexAppServerManager.listThreads(input),
       readThread: (input) => codexAppServerManager.readThread(input),
       /** 子线程详情沿用与恢复相同的元信息和内容分页。 */
@@ -2099,6 +2122,20 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       git: readOnlyValidation ? projectGitQueries.unsupportedStatus('只读验证模式不访问仓库或启动 Heavy Worker；仅展示复制库中的持久投影。') : await readGitStatus(projectRoot),
     };
   });
+
+  if (dependencies.codexAccountProfiles) {
+    registerCodexAccountProfileRoutes({
+      server,
+      application: codexPublicCommands,
+      registry: dependencies.codexAccountProfiles,
+      runtime: codexAppServerManager as CodexAccountProfileRuntime,
+      activationInput: () => ({ commandPath: currentCodexRuntimeCommandPath(), ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }),
+      readOnly: Boolean(readOnlyValidation),
+      ...(dependencies.onAccountProfileActivated ? { onActivated: dependencies.onAccountProfileActivated } : {}),
+      ...(dependencies.onAccountProfileLoggedOut ? { onLoggedOut: dependencies.onAccountProfileLoggedOut } : {}),
+      now,
+    });
+  }
 
   registerCodexPublicCommandRoutes({
     server,

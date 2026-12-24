@@ -11,6 +11,7 @@ import { ModelProviderAvailableModels, ModelProviderIdentity, ModelProviderMark 
 import { ModelConnectionsSettingsPane } from './ModelConnectionsSettingsPane.js';
 import { CodexInstallationGuide } from './CodexInstallationGuide.js';
 import { AntigravityAccountSettings } from './AntigravityAccountSettings.js';
+import { CodexAccountProfilesPane } from './CodexAccountProfilesPane.js';
 import { CodeBuddyAccountSettings } from './CodeBuddyAccountSettings.js';
 import { DoubaoAccountSettings } from './DoubaoAccountSettings.js';
 import { CopilotAccountSettings } from './CopilotAccountSettings.js';
@@ -19,6 +20,7 @@ import { useModelProviderSummary, type ModelProviderSummary } from './modelProvi
 
 /** 模型供应商设置顶部的常驻订阅入口，状态来自实际账号查询。 */
 export function CodexAccountSettings({ controller, onSummaryChange }: { controller: ModelSetupController; onSummaryChange?: (summary: ModelProviderSummary) => void }) {
+  const [profilesUnsupported, setProfilesUnsupported] = useState(false);
   /** 沿用当前应用语言。 */
   const zh = controller.input.settings.appLanguage === 'zh-CN';
   /** 显示最近一次真实账号查询结果。 */
@@ -27,8 +29,6 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
   const signedIn = account?.signedIn && account.accountType === 'chatgpt';
   /** 先提供程序首装入口，缺少 CLI 时无需等待账号查询结果。 */
   const installationMissing = controller.installationCheck?.installationIssue === 'not_found';
-  /** 程序已就绪时可以打开登录入口，授权由登录流程确认。 */
-  const canOfferLogin = controller.accountChecked || controller.installationCheck?.available === true;
   /** 总览读取不完整时提供真实重连入口，不能把未知账号状态伪装成未登录。 */
   const reconnectNeeded =
     !installationMissing && Boolean(controller.error) && (!controller.accountChecked || !controller.modelsChecked || (typeof controller.error !== 'string' && controller.error?.code === 'ASTRA_CODEX_UPDATE_ACTIVATION_FAILED'));
@@ -131,16 +131,23 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
             {zh ? '用量' : 'Usage'}
           </Button>
         ) : null}
-        {signedIn ? (
-          <Button variant="secondary" disabled={actionsDisabled} aria-label={zh ? '退出登录 Codex' : 'Sign out of Codex'} onClick={() => controller.logoutAccount()}>
-            {zh ? '退出登录' : 'Sign out'}
-          </Button>
-        ) : installationMissing ? (
+        {!signedIn && installationMissing ? (
           <Button variant="primary" disabled={actionsDisabled} aria-label={zh ? '安装 Codex' : 'Install Codex'} onClick={() => controller.installCodex()}>
             {zh ? '安装' : 'Install'}
           </Button>
-        ) : canOfferLogin || !reconnectNeeded ? (
-          <Button variant={reconnectNeeded ? 'secondary' : 'primary'} disabled={actionsDisabled || !canOfferLogin} aria-label={zh ? '登录 Codex' : 'Sign in to Codex'} onClick={() => controller.open('codex')}>
+        ) : null}
+        {profilesUnsupported && signedIn ? (
+          <Button variant="secondary" disabled={actionsDisabled} aria-label={zh ? '退出登录 Codex' : 'Sign out of Codex'} onClick={() => controller.logoutAccount()}>
+            {zh ? '退出登录' : 'Sign out'}
+          </Button>
+        ) : null}
+        {profilesUnsupported && !signedIn && !installationMissing ? (
+          <Button
+            variant={reconnectNeeded ? 'secondary' : 'primary'}
+            disabled={actionsDisabled || !(controller.accountChecked || controller.installationCheck?.available === true)}
+            aria-label={zh ? '登录 Codex' : 'Sign in to Codex'}
+            onClick={() => controller.open('codex')}
+          >
             {zh ? '登录' : 'Sign in'}
           </Button>
         ) : null}
@@ -161,6 +168,16 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
           </p>
         ) : null}
       </div>
+      {!installationMissing && (
+        <CodexAccountProfilesPane
+          client={controller.input.client}
+          zh={zh}
+          disabled={actionsDisabled}
+          onConnectionChanged={() => void controller.refreshCodexOverview('refresh')}
+          onInitialLogin={() => controller.open('codex')}
+          onAvailability={(supported) => setProfilesUnsupported(!supported)}
+        />
+      )}
       {controller.operation === 'updating' || (controller.installingCodex && controller.step === null) ? <ManagedCliProgress program="Codex CLI" zh={zh} {...controller.updateProgress} /> : null}
       {signedIn ? (
         <ModelProviderAvailableModels

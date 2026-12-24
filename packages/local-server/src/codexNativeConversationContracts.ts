@@ -38,6 +38,7 @@ import type { AstraConversationPluginRuntime } from './astraConversationPluginRu
 
 export interface CreateCodexNativeConversationCoordinatorOptions {
   manager: CodexAppServerManager;
+  accountProfiles?: Pick<import('./codexAccountProfiles.js').CodexAccountProfileRegistry, 'defaultProfileId' | 'getActiveProfileId' | 'hasAdditionalProfiles' | 'lookupThreadOwner'>;
   enabled: boolean;
   commandPath: string | (() => string);
   externalAgentHome?: string;
@@ -136,6 +137,8 @@ export interface ConversationDispatchContext {
   executionWorkspaceMode?: 'direct' | 'worktree';
   model: string;
   modelSourceId: string | null;
+  /** 只由宿主接纳时写入；排队、重试和切段不能重新选择账号。 */
+  codexProfileId?: string;
   effort?: string;
   serviceTier?: string | null;
   allowCodeChanges: boolean;

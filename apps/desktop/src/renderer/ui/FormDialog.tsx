@@ -13,7 +13,7 @@ export function FormDialog(props: {
   zh: boolean;
   busy: boolean;
   submitLabel: string;
-  footerHint?: string;
+  footerHint?: ReactNode;
   /** 保存等操作在表单原位等待提交回执时可提供具体文案。 */
   submitBusyLabel?: string;
   /** 保留标准弹窗尺寸时，用按钮颜色区分高危确认。 */

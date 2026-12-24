@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { normalizeTaskSchedule, parseZentaoSourceLink, taskScheduleDate, taskScheduleDay, type TaskSchedule, type ZentaoInstanceRecord, type ZentaoLinkKind, type ZentaoPlanItem, type ZentaoSourceLink } from '@astra/shared';
 import type { PlanItem, PlanKind } from './taskPlanModel.js';
 import type { UnifiedPlanState } from './unifiedPlanModel.js';
+import { readPlanStaffing, type PlanStaffingState } from './planStaffingModel.js';
 
 export type Project = { id: string; name: string };
 export type ScheduleItem = {
@@ -38,7 +39,7 @@ export type LocalPlan = {
 export type Allocation = { item: ScheduleItem; work: Work[]; manual?: boolean; cleared?: boolean; planning?: LocalPlan };
 /** 单事项忽略只控制可见性，与旧项目范围忽略和实际投入独立。 */
 export type IgnoredScheduleItem = { title: string; code: string; kind: PlanKind };
-export type ScheduleData = { limit: number; ignored: Record<string, string>; entries: Record<string, Allocation>; ignoredItems?: Record<string, IgnoredScheduleItem>; unifiedPlan?: UnifiedPlanState };
+export type ScheduleData = { limit: number; ignored: Record<string, string>; entries: Record<string, Allocation>; ignoredItems?: Record<string, IgnoredScheduleItem>; unifiedPlan?: UnifiedPlanState; staffingPlan?: PlanStaffingState };
 export const sharedWork = ':integration';
 const key = 'astra:personal-schedule:v1';
 const empty = (): ScheduleData => ({ limit: 8, ignored: {}, entries: {} });
@@ -302,6 +303,10 @@ function writeSchedule(store: ScheduleStore, next: ScheduleData): boolean {
       if (allocation.planning === undefined || (isScopedPlanningItem(id) && normalizeLocalPlan(allocation.planning))) continue;
       if (JSON.stringify(allocation.planning) !== JSON.stringify(store.data.entries[id]?.planning)) throw Error();
     }
+    // 未知/损坏的人员安排需完整保留；其它计划/实际投入的保存不能覆盖它。
+    const existingStaffing = store.data.staffingPlan;
+    const nextStaffing = next.staffingPlan;
+    if ((!readPlanStaffing(store.data) || !readPlanStaffing(next)) && JSON.stringify(existingStaffing) !== JSON.stringify(nextStaffing)) throw Error();
     const raw = JSON.stringify(next);
     readSchedule(raw);
     window.localStorage.setItem(key, raw);

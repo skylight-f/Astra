@@ -62,14 +62,19 @@ export function todayForPlan(): string {
 }
 
 export function planPeriod(anchor: string, scale: PlanScale, step: -1 | 0 | 1 = 0) {
-  const date = calendarDate(anchor);
+  const dayMs = 86_400_000;
+  const minimum = taskScheduleDay('0001-01-01')!;
+  const maximum = taskScheduleDay('9999-12-31')!;
+  const anchorDay = taskScheduleDay(anchor) ?? taskScheduleDay(todayForPlan())!;
+  const date = new Date(anchorDay * dayMs);
   if (scale === 'month') date.setUTCMonth(date.getUTCMonth() + step, 1);
   else date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7) + step * 7);
-  const first = taskScheduleDay(date.toISOString().slice(0, 10))!;
+  const first = Math.max(minimum, Math.min(maximum, date.getTime() / dayMs));
   const end = new Date(date);
-  end.setUTCMonth(end.getUTCMonth() + 1);
-  const length = scale === 'week' ? 7 : taskScheduleDay(end.toISOString().slice(0, 10))! - first;
-  return { scale, first, length, focus: step ? first : taskScheduleDay(anchor)! };
+  if (scale === 'week') end.setUTCDate(end.getUTCDate() + 7);
+  else end.setUTCMonth(end.getUTCMonth() + 1, 1);
+  const length = Math.max(1, Math.min(maximum + 1, end.getTime() / dayMs) - first);
+  return { scale, first, length, focus: step ? first : anchorDay };
 }
 
 export function planDays(first: number, length: number): PlanDay[] {

@@ -8,6 +8,16 @@ export const codexPublicCommandTypes = {
   accountLoginCancel: 'codex.account.login.cancel',
   /** 主动退出当前 Astra 使用的 Codex 账户。 */
   accountLogout: 'codex.account.logout',
+  accountProfileCreate: 'codex.account.profile.create',
+  accountProfileRename: 'codex.account.profile.rename',
+  accountProfileRemove: 'codex.account.profile.remove',
+  accountProfileActivate: 'codex.account.profile.activate',
+  accountProfileLoginStart: 'codex.account.profile.login.start',
+  accountProfileLoginCancel: 'codex.account.profile.login.cancel',
+  accountProfileLoginComplete: 'codex.account.profile.login.complete',
+  accountProfileLogout: 'codex.account.profile.logout',
+  accountProfileUsageRefresh: 'codex.account.profile.usage.refresh',
+
   remoteControlEnable: 'codex.remote_control.enable',
   remoteControlDisable: 'codex.remote_control.disable',
   remoteControlPairingStart: 'codex.remote_control.pairing.start',
@@ -99,10 +109,13 @@ export class CodexPublicCommandApplicationService {
     resourceId: string;
     beforeWrite?(): Promise<void>;
     invoke(): Promise<TResult>;
+    /** 临时授权链接只在内存重放，不写入持久回执。 */
+    persistResult?(result: TResult): unknown;
+    restoreResult?(stored: unknown): TResult;
     mutateBusinessState?(result: TResult): void;
     isExplicitRejection?(error: unknown): boolean;
   }): Promise<CodexPublicMutationResult<TResult>> {
-    const activeKey = `${input.parsed.command.commandId}:${input.parsed.inputSha256}`;
+    const activeKey = JSON.stringify([input.parsed.command.commandId, input.parsed.command.commandType, input.parsed.command.scope.kind, input.parsed.command.scope.id, input.parsed.inputSha256]);
     const active = this.activeExecutions.get(activeKey);
     if (active) return active as Promise<CodexPublicMutationResult<TResult>>;
     const execution = this.executeExternalOnce(input).finally(() => this.activeExecutions.delete(activeKey));
@@ -116,6 +129,9 @@ export class CodexPublicCommandApplicationService {
     resourceId: string;
     beforeWrite?(): Promise<void>;
     invoke(): Promise<TResult>;
+    /** 临时授权链接只在内存重放，不写入持久回执。 */
+    persistResult?(result: TResult): unknown;
+    restoreResult?(stored: unknown): TResult;
     mutateBusinessState?(result: TResult): void;
     isExplicitRejection?(error: unknown): boolean;
   }): Promise<CodexPublicMutationResult<TResult>> {
@@ -134,11 +150,12 @@ export class CodexPublicCommandApplicationService {
     } catch (error) {
       const accepted = acceptedReplayReceipt(this.options.deliveries, input.parsed.command.commandId, error);
       if (!accepted) throw error;
+      const stored = await this.readAcceptedResult<unknown>(accepted, input.parsed.command.commandType);
       return {
         commandId: accepted.commandId,
         operationIdentity: input.parsed.operationIdentity,
         replayed: true,
-        result: await this.readAcceptedResult<TResult>(accepted, input.parsed.command.commandType),
+        result: input.restoreResult ? input.restoreResult(stored) : (stored as TResult),
       };
     }
 
@@ -149,7 +166,7 @@ export class CodexPublicCommandApplicationService {
       writeStarted = true;
       const result = await input.invoke();
       const resultArtifact = await this.options.artifacts.putJson({
-        value: result,
+        value: input.persistResult ? input.persistResult(result) : result,
         owner: resultOwner(input.parsed.command.commandId),
         mimeType: 'application/vnd.astra.codex-public-command-result+json',
         compression: 'gzip-v1',

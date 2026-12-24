@@ -3,6 +3,15 @@ import { buildRendererCommandRequest, randomIdentity, type RendererCommandPayloa
 
 export const codexPublicClientCommandTypes = {
   accountLoginStart: 'codex.account.login.start',
+  profileCreate: 'codex.account.profile.create',
+  profileRename: 'codex.account.profile.rename',
+  profileRemove: 'codex.account.profile.remove',
+  profileActivate: 'codex.account.profile.activate',
+  profileLoginStart: 'codex.account.profile.login.start',
+  profileLoginCancel: 'codex.account.profile.login.cancel',
+  profileLoginComplete: 'codex.account.profile.login.complete',
+  profileLogout: 'codex.account.profile.logout',
+  profileUsageRefresh: 'codex.account.profile.usage.refresh',
   accountLoginCancel: 'codex.account.login.cancel',
   /** 主动退出当前 Astra 使用的 Codex 账户。 */
   accountLogout: 'codex.account.logout',

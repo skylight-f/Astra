@@ -41,6 +41,7 @@ export function contextFromPersistedSubmission(submission: AstraConversationSubm
     ...(context.executionWorkspaceMode === 'direct' || context.executionWorkspaceMode === 'worktree' ? { executionWorkspaceMode: context.executionWorkspaceMode } : {}),
     model: requiredString(context.model, 'submission model'),
     modelSourceId: typeof context.modelSourceId === 'string' ? context.modelSourceId : (conversation?.modelSourceId ?? null),
+    ...(typeof context.codexProfileId === 'string' ? { codexProfileId: context.codexProfileId } : {}),
     ...(typeof context.effort === 'string' ? { effort: context.effort } : {}),
     ...(Object.prototype.hasOwnProperty.call(context, 'serviceTier') && (context.serviceTier === null || typeof context.serviceTier === 'string') ? { serviceTier: context.serviceTier } : {}),
     allowCodeChanges: context.allowCodeChanges === true,

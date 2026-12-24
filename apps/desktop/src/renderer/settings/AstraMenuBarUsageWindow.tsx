@@ -9,11 +9,13 @@ import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { menuBarRateLimitWindows, renderClassicTray } from './menuBarClassicTray.js';
 import { ModelProviderBadge } from '../modelProviderAppearance.js';
+import { profileUsageMetrics, verifiedProfileUsage } from './codexProfileUsage.js';
+import type { CodexAccountProfiles, CodexProfileUsage } from '../features/codex/codexApiClient.js';
 import './AstraMenuBarUsageWindow.css';
 
 type Language = AppShellSettings['appLanguage'];
 type Appearance = AppShellSettings['appearance'];
-type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'subscribeEvents'>;
+type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'loadWorkBuddyAccount' | 'checkInWorkBuddy' | 'loadCodexAccountProfiles' | 'loadCodexProfileUsage' | 'subscribeEvents'>;
 
 // 两端共用界面。原生浮窗由系统提供玻璃背景，隐藏时仍需绘制菜单栏额度。
 const parameters = new URLSearchParams(window.location.search);
@@ -150,6 +152,11 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const [workBuddyError, setWorkBuddyError] = useState<string | null>(null);
   const [workBuddyCheckingInId, setWorkBuddyCheckingInId] = useState<string | null>(null);
   const [viewedWorkBuddyAccountId, setViewedWorkBuddyAccountId] = useState<string | null>(null);
+  const [codexAccounts, setCodexAccounts] = useState<CodexAccountProfiles | null>(null);
+  const [viewedCodexAccount, setViewedCodexAccount] = useState<string | null>(null);
+  const [codexProfileUsage, setCodexProfileUsage] = useState<CodexProfileUsage | null>(null);
+  const [codexProfileError, setCodexProfileError] = useState(false);
+  const codexRevision = useRef(0);
   const [navigationError, setNavigationError] = useState<unknown>(null);
   const workBuddyRevision = useRef(0);
   const rootRef = useRef<HTMLElement>(null);
@@ -176,12 +183,29 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     }
   }, [props.client]);
 
+  const loadCodexAccounts = useCallback(async () => {
+    const at = ++codexRevision.current;
+    try {
+      const result = await props.client.loadCodexAccountProfiles();
+      if (codexRevision.current === at) {
+        setCodexAccounts(result);
+        setCodexProfileError(false);
+      }
+    } catch {
+      if (codexRevision.current === at) {
+        setCodexAccounts(null);
+        setCodexProfileError(true);
+      }
+    }
+  }, [props.client]);
+
   const load = useCallback(
     (refresh?: 'if-stale' | 'force') => {
       if (requestRef.current) return requestRef.current;
       const request = (async () => {
         setLoading(true);
         void loadWorkBuddy();
+        void loadCodexAccounts();
         try {
           const next = await props.client.loadUsageOverview(refresh);
           if (!Array.isArray(next.providers)) throw new Error('用量概览缺少供应商列表，请重试。');
@@ -199,7 +223,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       requestRef.current = request;
       return request;
     },
-    [loadWorkBuddy, props.client],
+    [loadWorkBuddy, loadCodexAccounts, props.client],
   );
 
   useEffect(() => {
@@ -337,6 +361,66 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const freshness = updatedAt ? formatUpdatedAt(updatedAt, surfaceSettings.language, stale ? text.stale : '') : loading ? text.loading : error ? text.failed : text.loading;
   // 只改变展示对象，账号数据只能来自对应账号自身的快照。
   const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, viewedWorkBuddyAccountId);
+  const codexProfiles = codexAccounts?.profiles.filter((entry) => !entry.removedAt) ?? [];
+  const codexProfile = codexProfiles.find((entry) => entry.id === viewedCodexAccount) ?? codexProfiles.find((entry) => entry.id === codexAccounts?.activeProfileId) ?? null;
+  const codexProfileId = codexProfile?.id;
+  const codexScope = codexProfile?.accountScopeId;
+  useEffect(() => {
+    setCodexProfileUsage(null);
+    if (!codexProfileId || !codexScope) return;
+    let alive = true;
+    void props.client.loadCodexProfileUsage(codexProfileId).then(
+      (usage) => {
+        if (alive) setCodexProfileUsage(usage);
+      },
+      () => {
+        if (alive) setCodexProfileUsage(null);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [props.client, codexProfileId, codexScope, codexAccounts]);
+  const accountUsage = verifiedProfileUsage(codexProfile, codexProfileUsage);
+  const codexCard = codexProfile ? (
+    <section className="menu-bar-usage-workbuddy-list" aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号用量' : 'View Codex account usage'}>
+      <div className="menu-bar-usage-workbuddy-summary">
+        {codexProfiles.length > 1 ? (
+          <label className="menu-bar-usage-workbuddy-switch">
+            <span>{text.accountUsage}</span>
+            <span className="menu-bar-usage-workbuddy-switch-control">
+              <select aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号' : 'View Codex account'} value={codexProfile.id} onChange={(event) => setViewedCodexAccount(event.currentTarget.value)}>
+                {codexProfiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.label}
+                  </option>
+                ))}
+              </select>
+              <CaretDownIcon aria-hidden="true" />
+            </span>
+          </label>
+        ) : (
+          <div className="menu-bar-usage-workbuddy-single">
+            <span>{text.accountUsage}</span>
+            <strong>{codexProfile.label}</strong>
+          </div>
+        )}
+        {accountUsage ? (
+          <CodexMenuBarAccountMetrics usage={accountUsage} language={surfaceSettings.language} />
+        ) : (
+          <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '暂无此账号已确认的官方用量' : 'No verified official account usage'}</small>
+        )}
+      </div>
+      <div className="menu-bar-usage-workbuddy-view-actions">
+        <small className="menu-bar-usage-workbuddy-note">{text.accountViewHint}</small>
+        <button type="button" className="menu-bar-usage-workbuddy-manage" onClick={() => void openAccountSettings()}>
+          {text.manageAccounts} <ArrowRightIcon aria-hidden="true" />
+        </button>
+      </div>
+    </section>
+  ) : codexProfileError ? (
+    <small className="menu-bar-usage-workbuddy-note">{surfaceSettings.language === 'zh-CN' ? '账号目录暂不可用' : 'Account directory unavailable'}</small>
+  ) : null;
   const workBuddyCard = (
     <WorkBuddyMenuBarCredits
       snapshot={workBuddy}
@@ -435,12 +519,14 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
 
         <div className="menu-bar-usage-content">
           {!snapshot && error ? <UsageLoadFailure error={error} language={surfaceSettings.language} loading={loading} onRetry={() => load('force')} /> : null}
-          {snapshot || workBuddy?.accounts.length ? (
+          {snapshot || workBuddy?.accounts.length || codexProfile ? (
             <AllProviders
               providers={providers}
               snapshotUpdatedAt={snapshot?.updatedAt}
               snapshotStale={snapshotStale}
               workBuddyPanel={workBuddyCard}
+              codexPanel={codexCard}
+              hasCodexAccounts={Boolean(codexProfile)}
               hasWorkBuddyAccounts={Boolean(workBuddy?.accounts.length)}
               language={surfaceSettings.language}
               onOpen={(providerId) => void openUsage(providerId)}
@@ -477,9 +563,19 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
 }
 
 /** 大卡片保留所有用量信息：供应商、套餐、官方额度、余额和本机今日用量。 */
-function AllProviders(props: { providers: UsageProviderSummary[]; snapshotUpdatedAt?: string; snapshotStale: boolean; workBuddyPanel: ReactNode; hasWorkBuddyAccounts: boolean; language: Language; onOpen: (providerId?: string) => void }) {
+function AllProviders(props: {
+  providers: UsageProviderSummary[];
+  snapshotUpdatedAt?: string;
+  snapshotStale: boolean;
+  workBuddyPanel: ReactNode;
+  hasWorkBuddyAccounts: boolean;
+  codexPanel: ReactNode;
+  hasCodexAccounts: boolean;
+  language: Language;
+  onOpen: (providerId?: string) => void;
+}) {
   const text = copy[props.language];
-  if (props.providers.length === 0 && !props.hasWorkBuddyAccounts) {
+  if (props.providers.length === 0 && !props.hasWorkBuddyAccounts && !props.hasCodexAccounts) {
     return (
       <div className="menu-bar-usage-empty">
         <strong>{text.noProviders}</strong>
@@ -511,7 +607,9 @@ function AllProviders(props: { providers: UsageProviderSummary[]; snapshotUpdate
                   .filter(Boolean)
                   .join(' · ')
               : text.api;
-        const hasAccountPanel = provider.providerId === accountProviderId;
+        const hasWorkBuddyPanel = provider.providerId === accountProviderId;
+        const hasCodexPanel = provider.providerId === 'codex' && props.hasCodexAccounts;
+        const hasAccountPanel = hasWorkBuddyPanel || hasCodexPanel;
         const balanceText = providerBalanceText(provider, props.language);
         const liveWindows = quotaWindows.filter((window) => isLiveQuotaWindow(provider, window, nowSeconds, snapshotStale));
         const hasStaleQuota = snapshotStale || provider.stale || liveWindows.length < quotaWindows.length;
@@ -601,7 +699,10 @@ function AllProviders(props: { providers: UsageProviderSummary[]; snapshotUpdate
               </span>
               {sourceInQuotaColumn ? null : (
                 <span className="menu-bar-usage-provider-source-line">
-                  <small className="menu-bar-usage-provider-source">{sourceLabel}</small>
+                  <small className="menu-bar-usage-provider-source">
+                    {hasCodexPanel ? (props.language === 'zh-CN' ? '当前连接 · ' : 'Current connection · ') : ''}
+                    {sourceLabel}
+                  </small>
                   {quotaWindows.length > 0 && balanceText ? (
                     <span className="menu-bar-usage-provider-balance menu-bar-usage-provider-balance-inline">
                       <small>{balanceText.label}</small>
@@ -611,10 +712,19 @@ function AllProviders(props: { providers: UsageProviderSummary[]; snapshotUpdate
                 </span>
               )}
             </button>
-            {hasAccountPanel ? props.workBuddyPanel : null}
+            {hasWorkBuddyPanel ? props.workBuddyPanel : null}
+            {provider.providerId === 'codex' ? props.codexPanel : null}
           </div>
         );
       })}
+      {!props.providers.some((provider) => provider.providerId === 'codex') && props.hasCodexAccounts ? (
+        <div className="menu-bar-usage-provider-group" data-account-panel="true">
+          <button className="menu-bar-usage-account-usage-link" type="button" onClick={() => props.onOpen('codex')}>
+            Codex <Chevron />
+          </button>
+          {props.codexPanel}
+        </div>
+      ) : null}
       {!accountProviderId && props.hasWorkBuddyAccounts ? (
         <div className="menu-bar-usage-provider-group" data-account-panel="true">
           <button className="menu-bar-usage-account-usage-link" type="button" onClick={() => props.onOpen('codebuddy')}>
@@ -662,6 +772,39 @@ function AllProvidersSummary(props: { providers: UsageProviderSummary[]; todayKe
 function findViewedWorkBuddyAccount(snapshot: WorkBuddyAccountSnapshot | null, selectedId: string | null): WorkBuddyAccountItem | null {
   const accounts = snapshot?.accounts ?? [];
   return accounts.find((account) => account.id === selectedId) ?? accounts.find((account) => account.source === 'codebuddy' && account.active) ?? accounts.find((account) => account.status === 'ready') ?? accounts[0] ?? null;
+}
+
+/** 单独展示所选登录档已确认的官方快照，不替换供应商总账或托盘的当前连接。 */
+function CodexMenuBarAccountMetrics({ usage, language }: { usage: CodexProfileUsage; language: Language }) {
+  const zh = language === 'zh-CN';
+  const { windows, credits, todayTokens } = profileUsageMetrics(usage);
+  return (
+    <div className="menu-bar-usage-codex-metrics">
+      <div>
+        {windows.map((window, index) => (
+          <span key={index}>
+            {windows.some((other) => other.limitId !== window.limitId) ? (window.limitName ?? window.limitId) + ' · ' : ''}
+            {window.windowDurationMins === 300 ? '5h' : window.windowDurationMins === 10080 ? '7d' : window.windowDurationMins ? `${window.windowDurationMins}m` : zh ? '配额' : 'Limit'}{' '}
+            <strong>{formatPercent(window.remainingPercent / 100, language)}</strong>
+            {window.resetsAt && window.resetsAt <= Date.now() / 1000 ? (zh ? ' 旧' : ' stale') : ''}
+          </span>
+        ))}
+        {credits?.unlimited === true ? (
+          <span>{zh ? '点数不限' : 'Unlimited credits'}</span>
+        ) : credits?.balance != null ? (
+          <span>
+            {zh ? '点数' : 'Credits'} <strong>{credits.balance}</strong>
+          </span>
+        ) : null}
+        <span>
+          {zh ? '官方今日' : 'Official today'} <strong>{todayTokens === null ? '—' : formatTokens(todayTokens, language)}</strong>
+        </span>
+      </div>
+      <small>
+        {zh ? '官方快照' : 'Official snapshot'} · {formatUpdatedAt(usage.updatedAt, language, Date.now() - Date.parse(usage.updatedAt) > 10 * 60_000 ? copy[language].stale : '')}
+      </small>
+    </div>
+  );
 }
 
 /** 账号选择仅决定展示哪份积分/签到快照；签到是独立的显式按钮动作。 */

@@ -1,7 +1,7 @@
 import { WorkspaceHeaderTabs, useWorkspaceTab } from '../toolPageHost.js';
 import { ExtensionSidebar, useExtensionGroups, type ExtensionItem } from './ExtensionSidebar.js';
 import { OfficialGitSettings, OfficialWorkbenches, useWorkbenchCatalog, type WorkbenchCatalog } from './OfficialWorkbenches.js';
-import { officialNetworkEntry, OfficialNetworkExtension, OfficialNetworkSettings, useOfficialNetworkExtension, type OfficialNetworkStatus } from './OfficialNetworkExtension.js';
+import { officialNetworkEntry, OfficialNetworkExtension, OfficialNetworkSettings, useOfficialNetworkCatalog, useOfficialNetworkExtension, type OfficialNetworkCatalog, type OfficialNetworkStatus } from './OfficialNetworkExtension.js';
 import { PluginSettingsWorkspace, usePluginSettingsRoute, type PluginSettingsItem } from './PluginSettingsWorkspace.js';
 import { officialWorkbench, useOfficialWorkbench } from '../toolPageHost.js';
 import { MotionPresence } from '../toolPageHost.js';
@@ -77,7 +77,8 @@ export function ExtensionsWorkspace(props: {
   const installed = useOfficialWorkbench();
   const network = useOfficialNetworkExtension();
   const officialMarket = useWorkbenchCatalog(!settingsOpen && tab === 'plugins');
-  const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog, network.state);
+  const networkMarket = useOfficialNetworkCatalog(!settingsOpen && tab === 'plugins', network.state);
+  const groups = useExtensionGroups(zh, plugins, marketplaces, officialMarket.catalog, network.state, networkMarket);
   const active = tab === 'plugins' && selected ? groups[selected.group].find((item) => item.id === selected.id) : undefined;
   useLayoutEffect(() => {
     const body = bodyRef.current;
@@ -331,6 +332,7 @@ export function ExtensionsWorkspace(props: {
                   busy={busyKey === 'load'}
                   onClick={() => {
                     officialMarket.refresh();
+                    void networkMarket.refresh();
                     setMcpRefreshRevision((value) => value + 1);
                     void load();
                   }}
@@ -417,6 +419,7 @@ export function ExtensionsWorkspace(props: {
           <PluginCatalog
             active={active}
             network={network}
+            networkCatalog={networkMarket}
             plugins={active ? plugins.filter(({ plugin }) => plugin.id === active.pluginId) : plugins}
             zh={zh}
             busyKey={busyKey}
@@ -432,6 +435,7 @@ export function ExtensionsWorkspace(props: {
           <MarketplaceCatalog
             official={officialMarket.catalog}
             network={network}
+            networkCatalog={networkMarket}
             active={active}
             marketplaces={active ? marketplaces.filter((catalog) => catalog.marketplace.id === active.catalogId).map((catalog) => ({ ...catalog, entries: catalog.entries.filter((entry) => entry.name === active.entryName) })) : marketplaces}
             plugins={plugins}
@@ -475,6 +479,7 @@ export function ExtensionsWorkspace(props: {
 function PluginCatalog(props: {
   active?: ExtensionItem;
   network: OfficialNetworkStatus;
+  networkCatalog: OfficialNetworkCatalog;
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
   zh: boolean;
@@ -500,7 +505,7 @@ function PluginCatalog(props: {
         </Button>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} only={props.active?.workbench} /> : null}
-      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} /> : null}
+      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} catalog={props.networkCatalog} /> : null}
       {!props.active &&
       !props.network.loading &&
       official.ready &&
@@ -861,6 +866,7 @@ function MarketplaceCatalog(props: {
   official: WorkbenchCatalog;
   active?: ExtensionItem;
   network: OfficialNetworkStatus;
+  networkCatalog: OfficialNetworkCatalog;
   marketplaces: PluginMarketplaceCatalog[];
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
@@ -879,7 +885,7 @@ function MarketplaceCatalog(props: {
         </div>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
-      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} /> : null}
+      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} catalog={props.networkCatalog} /> : null}
       {!props.active && props.network.error ? (
         <p role="alert" className="skills-inline-error">
           {props.zh ? '暂时无法读取官方网络预览插件状态。' : 'Could not read the official preview network extension status.'}

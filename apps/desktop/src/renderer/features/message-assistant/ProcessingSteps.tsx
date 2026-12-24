@@ -92,6 +92,8 @@ export function ProcessingSteps({
   libraries,
   onChange,
   onPreset,
+  selectedIndex,
+  onSelectionChange,
 }: {
   client: TrialClient;
   model: string;
@@ -100,12 +102,17 @@ export function ProcessingSteps({
   libraries: Libraries;
   onChange: (steps: Step[]) => void;
   onPreset?: (steps: Step[], reply: string) => void;
+  /** 可视流程中只展开当前节点；未指定时仍保持原列表。 */
+  selectedIndex?: number | null;
+  onSelectionChange?: (index: number | null) => void;
 }) {
   const labels = zh
     ? { transform: '用 AI 整理内容', extract: '用 AI 提取字段', knowledge: '查询知识库', reply: '用 AI 生成回复' }
     : { transform: 'AI transform', extract: 'AI extraction', knowledge: 'Search a library', reply: 'Generate a reply' };
   function add(type: Step['type']) {
+    if (steps.length >= 10) return;
     onChange([...steps, makeStep(type, steps, zh)]);
+    onSelectionChange?.(steps.length);
   }
   function preset() {
     const lookup = steps[0] ?? makeStep('knowledge', [], zh);
@@ -115,8 +122,8 @@ export function ProcessingSteps({
   }
   return (
     <div className="ma-rule-actions-builder">
-      <span className="ma-rule-field-title">{zh ? '执行动作前，先做什么？（可选）' : 'Before running actions (optional)'}</span>
-      {onPreset && (!steps.length || (steps.length === 1 && steps[0]?.type === 'knowledge')) && (
+      {selectedIndex === undefined || selectedIndex === null ? <span className="ma-rule-field-title">{zh ? '执行动作前，先做什么？（可选）' : 'Before running actions (optional)'}</span> : null}
+      {onPreset && (selectedIndex === undefined || selectedIndex === null) && (!steps.length || (steps.length === 1 && steps[0]?.type === 'knowledge')) && (
         <div className="ma-preset">
           <div>
             <strong>{zh ? '查知识库后自动回复' : 'Answer from a library'}</strong>
@@ -130,6 +137,7 @@ export function ProcessingSteps({
         </div>
       )}
       {steps.map((step, index) => {
+        if (selectedIndex !== undefined && index !== selectedIndex) return null;
         function update(patch: Partial<MessageProcessingStep>) {
           onChange(steps.map((s, i) => (i === index ? { ...s, ...patch } : s)));
         }
@@ -138,6 +146,7 @@ export function ProcessingSteps({
           next.splice(index, 1);
           next.splice(index + delta, 0, step);
           onChange(next);
+          onSelectionChange?.(index + delta);
         }
         return (
           <div className="ma-rule-action-card" key={index}>
@@ -152,7 +161,14 @@ export function ProcessingSteps({
                 <Button type="button" size="compact" disabled={index === steps.length - 1} onClick={() => move(1)}>
                   {zh ? '下移' : 'Down'}
                 </Button>
-                <Button type="button" size="compact" onClick={() => onChange(steps.filter((_, i) => i !== index))}>
+                <Button
+                  type="button"
+                  size="compact"
+                  onClick={() => {
+                    onChange(steps.filter((_, i) => i !== index));
+                    onSelectionChange?.(steps.length > 1 ? Math.min(index, steps.length - 2) : null);
+                  }}
+                >
                   {zh ? '移除' : 'Remove'}
                 </Button>
               </div>
@@ -226,16 +242,18 @@ export function ProcessingSteps({
           </div>
         );
       })}
-      <select aria-label={zh ? '添加处理步骤' : 'Add processing step'} value="" disabled={steps.length >= 10} onChange={(e) => add(e.target.value as MessageProcessingStep['type'])}>
-        <option value="" disabled>
-          {zh ? '＋ 添加处理步骤' : '＋ Add processing step'}
-        </option>
-        {Object.entries(labels).map(([key, label]) => (
-          <option key={key} value={key}>
-            {label}
+      {selectedIndex === undefined || selectedIndex === null ? (
+        <select aria-label={zh ? '添加处理步骤' : 'Add processing step'} value="" disabled={steps.length >= 10} onChange={(e) => add(e.target.value as MessageProcessingStep['type'])}>
+          <option value="" disabled>
+            {zh ? '＋ 添加处理步骤' : '＋ Add processing step'}
           </option>
-        ))}
-      </select>
+          {Object.entries(labels).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      ) : null}
     </div>
   );
 }

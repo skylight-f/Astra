@@ -261,10 +261,17 @@
   padding: 0 4px 0 0;
 }
 
-.macos-ai-app .automation-editor-dialog .automation-editor-content textarea:not(.automation-ai-draft-input) {
+.macos-ai-app .automation-editor-dialog .automation-editor-content .automation-prompt-input {
   min-block-size: 240px;
   block-size: 270px;
   max-block-size: 440px;
+}
+
+.macos-ai-app .automation-editor-dialog .automation-editor-content .automation-description-input {
+  min-block-size: 64px;
+  block-size: 72px;
+  max-block-size: 180px;
+  resize: vertical;
 }
 
 .macos-ai-app .automation-editor-dialog .automation-ai-draft {
@@ -295,7 +302,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
-  .macos-ai-app .automation-editor-dialog .automation-editor-content textarea:not(.automation-ai-draft-input) {
+  .macos-ai-app .automation-editor-dialog .automation-editor-content .automation-prompt-input {
     min-block-size: 140px;
     block-size: 180px;
   }
@@ -505,4 +512,30 @@
   .macos-ai-app .astra-form-dialog.automation-editor-dialog .astra-form-fields {
     padding-inline: 12px;
   }
+}
+
+/* 两个管理页共用标题栏；正文保持独立滚动，不嵌套设置容器。 */
+.macos-ai-app .automation-management-workspace,
+.macos-ai-app .automation-command-pane {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.macos-ai-app .automation-management-workspace > .automations-workspace {
+  flex: 1 1 0;
+  block-size: auto;
+  min-block-size: 0;
+}
+
+.macos-ai-app .automation-command-pane > .command-center-workspace > .command-center {
+  padding: 24px clamp(16px, 3vw, 32px) 32px;
+}
+
+.macos-ai-app .automation-management-workspace > .project-workspace-project-slots {
+  padding: 8px 16px;
+  flex: 0 0 auto;
 }

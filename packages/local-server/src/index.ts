@@ -146,6 +146,7 @@ import { createCodexNativeConversationCoordinator } from './codexNativeConversat
 import { CodexPublicCommandApplicationService } from './codexPublicCommandApplication.js';
 import { type CodexRemoteControlSnapshot } from './codexPublicCommandRoutes.js';
 import { createCodexUsageService } from './codexUsageService.js';
+import { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
 import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
 import { createConversationApplicationOperations, isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
@@ -1784,6 +1785,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         return realpathSync(configuredCodexHome);
       })()
     : undefined;
+  // 现有默认目录由桌面宿主持有。额外登录档仅在已支持密钥环的 macOS 上显式启用。
+  const codexAccountProfiles =
+    process.platform === 'darwin' && codexNativeEnabled && codexHome ? new CodexAccountProfileRegistry({ db, defaultHome: codexHome, profilesRoot: join(realpathSync(dataLayout.dataDirectory), 'codex-account-profiles'), now }) : undefined;
   const officialCodexHome = !readOnlyValidation && codexNativeEnabled ? options.codexDesktopHistoryHome : undefined;
   const officialCodexHistoryAvailable = officialCodexHome && existsSync(join(officialCodexHome, 'sessions'));
   if (codexNativeEnabled && codexHome && options.codexConfigImportSourceRoot && !officialCodexHome) {
@@ -2111,7 +2115,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     const discoveryStop = officialCodexConversationDiscovery?.close();
     /** 任一步失败都继续关闭其余资源，保留全部失败原因。 */
     const results = await Promise.allSettled([codexNativeCoordinator.close({ mode: settleCodexPendingOnClose ? 'final' : 'handoff' })]);
-    if (ownsCodexAppServerManager) results.push(...(await Promise.allSettled([codexAppServerManager.close()])));
+    if (ownsCodexAppServerManager || codexAccountProfiles) results.push(...(await Promise.allSettled([codexAppServerManager.close()])));
     results.push(...(await Promise.allSettled([startupRecovery, resourceBackfill, syncRetention, storageCompaction, discoveryStop])));
     /** 恢复和关闭均已结束后才向调用方报告失败。 */
     const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
@@ -2127,10 +2131,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   }
   if (readOnlyValidation && !options.codexAppServerManager) throw readOnlyValidationCapabilityError('缺少只读 Provider 空实现');
   const codexAppServerManager =
-    options.codexAppServerManager ??
+    (!codexAccountProfiles ? options.codexAppServerManager : undefined) ??
     createCodexRuntimeGenerationManager({
       accountFingerprintSalt: codexAccountFingerprintSalt,
       ...(codexHome ? { codexHome } : {}),
+      ...(codexAccountProfiles ? { profiles: codexAccountProfiles, legacyManager: options.codexAppServerManager } : {}),
       toolRuntimeCodexHome: dataLayout.codexToolRuntimeHome,
     });
   if (officialCodexHome && officialCodexHistoryAvailable) {
@@ -2210,6 +2215,18 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     now: () => now().toISOString(),
     repairLegacyCodexSourceAlias: !readOnlyValidation,
     automaticPricing: !readOnlyValidation,
+    ...(codexAccountProfiles
+      ? {
+          resolveNativeAccountScope: (threadId: string, generationId?: string) => {
+            const scope = codexAppServerManager.resolveThreadAccountScopeId?.(threadId) ?? null;
+            if (!scope || !generationId) return scope; // 旧的无身份账本保留为本机统计。
+            const generationProfile = codexAppServerManager.profileIdForGeneration?.(generationId);
+            return generationProfile && generationProfile !== codexAccountProfiles.lookupThreadOwner(threadId)?.profileId ? null : scope;
+          },
+          readActiveProfileId: () => (codexAccountProfiles.hasAdditionalProfiles() ? codexAccountProfiles.getActiveProfileId() : undefined),
+          readActiveExpectedAccountScope: () => codexAccountProfiles.resolveProfile(codexAccountProfiles.getActiveProfileId())?.expectedAccountScopeId ?? null,
+        }
+      : {}),
     listPricingTiers() {
       const state = codexAppServerManager.getState();
       return state.type === 'ready' ? state.capabilities.models.flatMap((model) => model.serviceTiers.map((tier) => ({ model: model.model, id: tier.id, name: tier.name }))) : [];
@@ -2310,6 +2327,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       recordDispatchPerformance: (sample) => apiPerformance.recordConversationDispatch(sample),
       manager: codexAppServerManager,
       enabled: codexNativeEnabled,
+      ...(codexAccountProfiles ? { accountProfiles: codexAccountProfiles } : {}),
       commandPath: currentCodexRuntimeCommandPath,
       externalAgentHome: codexExternalAgentHome,
       db,
@@ -2383,7 +2401,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     } catch (error) {
       cleanupErrors.push(error);
     }
-    if (ownsCodexAppServerManager) {
+    if (ownsCodexAppServerManager || codexAccountProfiles) {
       try {
         await codexAppServerManager.prepareForShutdown();
       } catch (error) {
@@ -4124,6 +4142,19 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     codexNativeEnabled,
     codexPublicCommands,
     codexUsageService,
+    ...(codexAccountProfiles
+      ? {
+          codexAccountProfiles,
+          onAccountProfileActivated() {
+            codexUsageService.handleAccountChanged();
+            const state = codexAppServerManager.getState();
+            if (state.type === 'ready') publishRealtimeEvent('codex.models.changed', { generationId: state.generationId, succeeded: true });
+          },
+          onAccountProfileLoggedOut(profileId: string) {
+            if (profileId === codexAccountProfiles.getActiveProfileId()) codexUsageService.handleAccountChanged();
+          },
+        }
+      : {}),
     commandRuns,
     conversationChoiceQueries,
     conversationExecution,

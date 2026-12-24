@@ -8,12 +8,15 @@ import {
   type CodexServerRequestResponse,
   type CodexTransportState,
   createCodexAppServerManager,
+  isolatedCodexAccountEnvironment,
   type ExternalAgentImportEvent,
 } from './codexAppServerManager.js';
 import { spawnManagedProcess } from './managedProcess.js';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveCliSearchPath } from './cliSearchPath.js';
+import { createCodexProfileRuntimeManager, type CodexRuntimeProfileRegistry } from './codexProfileRuntimeManager.js';
+export type { CodexManagedProfile, CodexThreadOwner, CodexRuntimeProfileRegistry, CodexProfileRuntimeOperations } from './codexProfileRuntimeManager.js';
 
 interface RuntimeEntry {
   manager: CodexAppServerManager;
@@ -99,6 +102,12 @@ export function createCodexRuntimeGenerationManager(
   options: {
     accountFingerprintSalt?: string;
     codexHome?: string;
+    profiles?: CodexRuntimeProfileRegistry;
+    legacyManager?: CodexAppServerManager;
+    /** 多账号时，新线程只能进入 Astra 明确选定的私有目录。 */
+    officialHistoryForNewThreads?: boolean;
+    /** 独立登录档强制官方 keyring 存储；不接受进程继承的凭据。 */
+    isolatedAccountProfile?: boolean;
     toolRuntimeCodexHome?: string;
     runtimeEnvironment?: Record<string, string>;
     /** 固定 Main 能力负责 Windows daemon，普通 Provider 进程仍受 Core Job 管理。 */
@@ -108,6 +117,16 @@ export function createCodexRuntimeGenerationManager(
     modelCatalogRefreshIntervalMs?: number;
   } = {},
 ): CodexAppServerManager {
+  if (options.profiles) {
+    const registry = options.profiles;
+    const base = { ...options, profiles: undefined, legacyManager: undefined };
+    return createCodexProfileRuntimeManager(
+      registry,
+      (profile, isolated) =>
+        createCodexRuntimeGenerationManager({ ...base, codexHome: profile.home, officialHistoryForNewThreads: !isolated, isolatedAccountProfile: isolated, ...(isolated ? { ensureRemoteControlDaemon: undefined } : {}) }),
+      options.legacyManager,
+    );
+  }
   const entries = new Set<RuntimeEntry>();
   const entriesByGeneration = new Map<string, RuntimeEntry>();
   const entriesByThread = new Map<string, RuntimeEntry>();
@@ -117,6 +136,7 @@ export function createCodexRuntimeGenerationManager(
   const rpcRetryListeners = new Set<(event: CodexRpcRetryProgress) => void>();
   let activeEntry: RuntimeEntry | null = null;
   let officialHistory: Parameters<NonNullable<CodexAppServerManager['configureOfficialHistory']>>[0] | undefined;
+  let officialHistoryForNewThreads = options.officialHistoryForNewThreads !== false;
   let preparingForShutdown = false;
   let closePromise: Promise<void> | null = null;
   let activationChain: Promise<unknown> = Promise.resolve();
@@ -487,14 +507,18 @@ export function createCodexRuntimeGenerationManager(
     const runtimeEnvironment = { ...options.runtimeEnvironment, PATH: await resolveCliSearchPath(options.runtimeEnvironment?.PATH) };
     if (preparingForShutdown) throw managerError('ASTRA_CODEX_CLOSED', 'Codex runtime generation manager is closing.');
     /** 版本必须来自实际使用的程序，不让 Finder 缺少 PATH 造成版本证据丢失。 */
-    const providerVersionFallback = await (options.providerVersionProbe ? options.providerVersionProbe(input.commandPath) : probeCodexProviderVersion(input.commandPath, runtimeEnvironment));
+    const providerVersionFallback = await (options.providerVersionProbe ? options.providerVersionProbe(input.commandPath) : probeCodexProviderVersion(input.commandPath, runtimeEnvironment, options.isolatedAccountProfile));
     if (preparingForShutdown) throw managerError('ASTRA_CODEX_CLOSED', 'Codex runtime generation manager is closing.');
     const codexHome = officialHome ?? options.codexHome;
-    const appServerFlags = [...nodeReplToolRuntimeFlags(codexHome, options.toolRuntimeCodexHome)];
+    const appServerFlags = [
+      ...(options.isolatedAccountProfile ? ['-c', 'cli_auth_credentials_store="keyring"', 'forced_login_method="chatgpt"', 'model_provider="openai"'] : []),
+      ...nodeReplToolRuntimeFlags(codexHome, options.toolRuntimeCodexHome),
+    ];
     const manager = createCodexAppServerManager({
       ...(options.accountFingerprintSalt ? { accountFingerprintSalt: options.accountFingerprintSalt } : {}),
       ...(codexHome ? { codexHome } : {}),
       runtimeEnvironment,
+      isolatedAccountEnvironment: options.isolatedAccountProfile,
       ...(appServerFlags.length > 0 ? { appServerFlags } : {}),
       providerVersionFallback,
       ensureRemoteControlDaemon: options.ensureRemoteControlDaemon,
@@ -566,7 +590,7 @@ export function createCodexRuntimeGenerationManager(
   }
 
   function usesOfficialHistoryForNewThread(input: { ephemeral?: boolean }): boolean {
-    return Boolean(officialHistory) && !input.ephemeral && !remoteControlEnabled;
+    return officialHistoryForNewThreads && Boolean(officialHistory) && !input.ephemeral && !remoteControlEnabled;
   }
 
   async function tryDrain(entry: RuntimeEntry): Promise<void> {
@@ -614,6 +638,9 @@ export function createCodexRuntimeGenerationManager(
   }
 
   return {
+    setOfficialHistoryNewThreadEnabled(enabled) {
+      officialHistoryForNewThreads = enabled;
+    },
     configureOfficialHistory(history) {
       officialHistory = history;
     },
@@ -1001,10 +1028,10 @@ export function createCodexRuntimeGenerationManager(
 }
 
 /** initialize 已不稳定携带 serverInfo；只读执行同一二进制的 --version，不按路径或文件名猜版本。 */
-function probeCodexProviderVersion(commandPath: string, runtimeEnvironment: Record<string, string>): Promise<string | null> {
+function probeCodexProviderVersion(commandPath: string, runtimeEnvironment: Record<string, string>, isolated = false): Promise<string | null> {
   return new Promise((resolve) => {
     /** 版本探针与同一运行实例共用 Codex 和解释器的搜索目录。 */
-    const child = spawnManagedProcess(commandPath, ['--version'], { env: { ...process.env, ...runtimeEnvironment } });
+    const child = spawnManagedProcess(commandPath, ['--version'], { env: isolated ? { ...isolatedCodexAccountEnvironment(process.env), ...isolatedCodexAccountEnvironment(runtimeEnvironment) } : { ...process.env, ...runtimeEnvironment } });
     child.stdin.end();
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

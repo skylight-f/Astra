@@ -1969,6 +1969,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onContinue={continuePlannedTask}
                       onDeleteTask={(taskId) => deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
                       onUpdateContent={updateTaskContent}
+                      onUpdateCellContent={(taskId, input) => updateTaskContent(taskId, input, { strictExpectedVersion: true })}
+                      onUpdateCellStatus={(taskId, status, expectedUpdatedAt, original) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt, strictExpectedVersion: true, verifiedBaseTask: original })}
                       onUpdateRelationship={domainActions.updateTaskRelationships}
                       conversationsByTask={planConversationsByTask}
                       onOpenConversation={(conversation) => void domainActions.selectNativeConversation(conversation)}

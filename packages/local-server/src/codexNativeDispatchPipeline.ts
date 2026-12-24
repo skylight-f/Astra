@@ -346,8 +346,18 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       segmentLifecycle?.bindCommandDelivery({ outboxId: preparedDelivery.outbox.id, providerId: 'codex' });
       runStates.set(conversation.id, { type: 'dispatching', submissionId: submission.id });
       let providerThreadId = retryProviderThreadId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId);
-      const officialStartGenerationId = providerThreadId ? null : await options.manager.ensureOfficialThreadStartReady?.({ ephemeral: context.ephemeral });
-      commandProviderGenerationId = providerThreadId ? options.manager.generationForThread(providerThreadId) : (officialStartGenerationId ?? readyGenerationId());
+      const profiles = options.accountProfiles;
+      const frozenProfileId = profiles?.hasAdditionalProfiles() ? (context.codexProfileId ?? profiles.defaultProfileId) : undefined;
+      const ensureProfile = options.manager.ensureProfileThreadStartReady?.bind(options.manager);
+      if (frozenProfileId && !ensureProfile) throw coordinatorError('ASTRA_CODEX_PROFILE_UNSUPPORTED', '当前 Codex 运行环境不能确认此提交的账号。');
+      const officialStartGenerationId = providerThreadId || frozenProfileId ? null : await options.manager.ensureOfficialThreadStartReady?.({ ephemeral: context.ephemeral });
+      commandProviderGenerationId = providerThreadId
+        ? options.manager.generationForThread(providerThreadId)
+        : frozenProfileId
+          ? await measureDispatchPhase(conversation.id, submission.id, 'runtime_ready', () =>
+              ensureProfile!(frozenProfileId, { commandPath: commandPath(), ...(options.externalAgentHome ? { externalAgentHome: options.externalAgentHome } : {}) }),
+            )
+          : (officialStartGenerationId ?? readyGenerationId());
       if (!providerThreadId && !commandProviderGenerationId) {
         commandProviderGenerationId = (
           await measureDispatchPhase(conversation.id, submission.id, 'runtime_ready', () => options.manager.ensureReady({ commandPath: commandPath(), ...(options.externalAgentHome ? { externalAgentHome: options.externalAgentHome } : {}) }))
@@ -396,6 +406,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       if (!providerThreadId) {
         const profile = providerPermissionProfile(context);
         const threadRequest = {
+          ...(frozenProfileId ? { profileId: frozenProfileId } : {}),
           contextCapacityTokens: context.contextCapacityTokens ?? null,
           model: context.model,
           ...(Object.prototype.hasOwnProperty.call(context, 'serviceTier') ? { serviceTier: context.serviceTier } : {}),
@@ -418,6 +429,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
             resourceId: submission.id,
             requestIdentity: {
               conversationId,
+              ...(context.codexProfileId ? { profileId: context.codexProfileId } : {}),
               model: context.model,
               modelSourceId: context.modelSourceId,
               contextCapacityTokens: context.contextCapacityTokens ?? null,

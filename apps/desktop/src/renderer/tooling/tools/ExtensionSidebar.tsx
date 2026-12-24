@@ -1,6 +1,6 @@
 import { ChannelTag, channelLabel, type WorkbenchCatalog, type WorkbenchChannel } from './OfficialWorkbenches.js';
 import { useState } from 'react';
-import { type OfficialNetworkState } from './OfficialNetworkExtension.js';
+import { officialNetworkEntry, type OfficialNetworkCatalog, type OfficialNetworkState } from './OfficialNetworkExtension.js';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { FileCodeIcon } from '@phosphor-icons/react/dist/csr/FileCode';
@@ -23,7 +23,7 @@ export type ExtensionItem = {
   entryName?: string;
 };
 
-export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[], official: WorkbenchCatalog, network?: OfficialNetworkState) {
+export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], marketplaces: PluginMarketplaceCatalog[], official: WorkbenchCatalog, network?: OfficialNetworkState, networkCatalog?: OfficialNetworkCatalog) {
   const installed = useOfficialWorkbench();
   const groups: Record<Group, ExtensionItem[]> = { plugins: [], marketplaces: [] };
   if (officialWorkbench) {
@@ -46,13 +46,14 @@ export function useExtensionGroups(zh: boolean, plugins: PluginDescriptor[], mar
       id: 'official:network',
       officialNetwork: true as const,
       name: zh ? 'Astra 网络管理' : 'Astra Network Management',
-      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流（预览版）' : 'Local HTTP/SOCKS proxy, subscriptions and routing (preview)',
+      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流' : 'Local HTTP/SOCKS proxy, subscriptions and routing',
+      channel: 'preview' as const,
     };
-    groups.marketplaces.push({ ...item, info: zh ? '官方 · 预览版' : 'Official · Preview' });
+    groups.marketplaces.push({ ...item, info: [zh ? '官方' : 'Official', networkCatalog?.release?.version ?? (networkCatalog?.checking ? (zh ? '正在核验…' : 'Verifying…') : zh ? '待核验' : 'Pending verification')].join(' · ') });
     if (network.version || network.broken)
       groups.plugins.push({
         ...item,
-        info: network.broken ? (zh ? '校验失败' : 'Invalid package') : [network.version, zh ? '预览版' : 'Preview', network.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · '),
+        info: network.broken ? (zh ? '校验失败' : 'Invalid package') : [network.version, officialNetworkEntry(network) ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · '),
       });
   }
   for (const { plugin, revision } of plugins)

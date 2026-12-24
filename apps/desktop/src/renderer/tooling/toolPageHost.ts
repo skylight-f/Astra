@@ -14,7 +14,7 @@ export { type DashboardClient, type ProjectRecord } from '../apiClient.js';
 export { Button } from '../ui/Button.js';
 export { SourceListRow } from '../ui/SourceListRow.js';
 export { PaneSeparator } from '../ui/PaneSeparator.js';
-export { registerAutomationDraftGuard } from '../features/workspace/automationDraftGuard.js';
+export { registerAutomationDraftGuard, allowAutomationWorkspaceLeave } from '../features/workspace/automationDraftGuard.js';
 /** 设置工具沿用计划等真实工作区的统一空态控件。 */
 export { Empty as WorkspaceEmptyState } from '@skylight-f/tl-design';
 /** 工具页行为埋点通过宿主统一出口上报。 */
@@ -53,3 +53,7 @@ export { type NativeConversationAppClient } from '../features/workspace/workspac
 export { AstraApiError } from '../transport/localApiTransport.js';
 export { readSkillWorkflowPreferences, skillWorkflowDefinitions, type SkillWorkflowId, writeSkillWorkflowDefault } from '../features/skills/skillWorkflowPreferences.js';
 export { officialWorkbench, useOfficialWorkbench } from '../features/git/officialWorkbench.js';
+
+/** 与开发设置共用真正命令管理组件；仅打开命令页时解析。 */
+import { lazy } from 'react';
+export const CommandCenterPanel = lazy(() => import('../CommandCenterPanel.js').then((module) => ({ default: module.CommandCenterPanel })));

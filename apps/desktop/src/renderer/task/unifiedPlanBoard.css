@@ -373,3 +373,132 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* 人员排期仅在选择该视图后启用。共享日历纵轴；真实跨行网格不会被逐行裁剪。 */
+.unified-plan-staff-grid {
+  grid-auto-flow: row;
+}
+.unified-plan-staff-row {
+  display: contents;
+}
+.unified-plan-staff-grid .unified-plan-cell {
+  height: auto;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--unified-line);
+}
+.unified-plan-staff-grid .unified-plan-cell[data-merged] {
+  background: var(--astra-product-panel-muted);
+}
+.unified-plan-staff-row[data-selected] > .unified-plan-cell {
+  background: var(--astra-accent-soft);
+}
+.unified-plan-staff-row > .unified-plan-cell:has(.unified-plan-staff-child) {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 1px;
+}
+.unified-plan-staff-child {
+  padding: 0;
+  border: 0;
+  color: var(--astra-accent);
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: var(--astra-text-micro);
+}
+.unified-plan-staff-row > .unified-plan-cell:has(.unified-plan-staff-child[data-icon-only]) {
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.unified-plan-staff-child[data-icon-only] {
+  flex: none;
+  width: 17px;
+  text-align: center;
+}
+.unified-plan-staff-row > .unified-plan-cell:has(.unified-plan-staff-child) .unified-plan-cell-button {
+  padding-block: 0;
+}
+.unified-plan-staff-time-row {
+  height: var(--unified-row-height);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--unified-line);
+}
+.unified-plan-staff-time-row[data-selected] {
+  background: var(--astra-accent-soft);
+}
+.unified-plan-head[data-staffing] .unified-plan-columns {
+  height: 73px;
+}
+.unified-plan-head[data-staffing] .unified-plan-sort {
+  line-height: normal;
+}
+.unified-plan-staff-weeks {
+  display: grid;
+  grid-auto-columns: var(--unified-day-width);
+  height: 22px;
+  color: var(--unified-muted);
+  font-size: var(--astra-text-micro);
+}
+.unified-plan-staff-weeks > span {
+  text-align: center;
+  border-inline-end: 1px solid var(--unified-line);
+  border-bottom: 1px solid var(--unified-line);
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 3px 2px;
+}
+/* 周边界仍与日期列对齐；文字仅在可见周区间内居中。 */
+.unified-plan-staff-weeks > span {
+  position: relative;
+  padding: 0;
+}
+.unified-plan-staff-week-label {
+  position: absolute;
+  inset-block: 0;
+  box-sizing: border-box;
+  padding-block: 3px;
+  text-align: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.macos-ai-app .astra-form-dialog.unified-plan-filter-dialog {
+  --astra-dialog-inline-size: min(780px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(590px, calc(100dvh - 32px));
+}
+.unified-plan-filter-rule {
+  padding: 10px 12px;
+  gap: 10px;
+  border: 1px solid var(--astra-product-line);
+  border-radius: var(--astra-popover-radius, 10px);
+  background: var(--astra-product-panel);
+}
+.unified-plan-filter-rule > label > span:first-child {
+  font-weight: 600;
+}
+.unified-plan-filter-rule .plan-operation-date {
+  min-inline-size: 0;
+}
+.unified-plan-filter-rule > button {
+  align-self: end;
+}
+.unified-plan-filter-message[role='alert'] {
+  border: 1px solid color-mix(in srgb, var(--astra-status-warning-text) 28%, transparent);
+  border-radius: 8px;
+  color: var(--astra-status-warning-text);
+  background: color-mix(in srgb, var(--astra-status-warning-text) 7%, transparent);
+  padding: 9px 10px;
+}
+.unified-plan-filter-empty {
+  border: 1px dashed var(--astra-product-line);
+  border-radius: 8px;
+  padding: 18px 12px;
+  text-align: center;
+}

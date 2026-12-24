@@ -217,15 +217,35 @@ export function CopilotAccountSettings(props: {
   async function cancelLogin(): Promise<void> {
     if (!props.client || !loginId) return;
     setBusy(true);
+    setError(null);
+    const client = props.client;
+    const generation = loginGeneration.current;
     try {
-      await props.client.cancelCopilotLogin(loginId);
+      await client.cancelCopilotLogin(loginId);
+      if (generation !== loginGeneration.current) return;
       setLoginId(null);
       setStep(null);
       setLoginInput('');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      // 取消本地授权流程不意味着 GitHub 账号一定未登录；重新读取实际状态。
+      try {
+        const next = await client.refreshCopilotAccount();
+        if (generation === loginGeneration.current) {
+          setCatalog(next);
+          window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+        }
+      } catch {
+        if (generation === loginGeneration.current) {
+          setCatalog(null);
+          setError(zh ? '已取消本次登录，但暂未核对账号状态。请重新打开 Copilot 设置。' : 'Sign-in was cancelled, but account status could not be checked. Reopen Copilot settings.');
+        }
+      }
+    } catch {
+      if (generation === loginGeneration.current) {
+        setStep({ kind: 'needs-interaction', status: 'cancel-unconfirmed' });
+        setError(zh ? '尚未确认取消登录。请重试取消；仍失败时请退出并重新打开 Astra，再检查账号状态。' : 'Cancellation is not confirmed. Retry cancelling; if it still fails, quit and reopen Astra, then check your account.');
+      }
     } finally {
-      setBusy(false);
+      if (generation === loginGeneration.current) setBusy(false);
     }
   }
 
@@ -234,43 +254,66 @@ export function CopilotAccountSettings(props: {
   /** 只把官方账户快照中标记为权威预算的数量展示为剩余额度。 */
   const accountQuotas = catalog?.quotas.filter((quota) => quota.observationKind === 'account_snapshot' && quota.acquisitionStatus === 'succeeded' && quota.quantityKind === 'authoritative_budget') ?? [];
   const connected = Boolean(catalog?.account?.authenticated);
-  const pending = accountLoading || Boolean(loginId) || (Boolean(props.client) && !catalog && !error);
+  const credentialBlocked = Boolean(loginId && step?.status === 'needs-plaintext-consent');
+  const cancelUnconfirmed = Boolean(loginId && step?.status === 'cancel-unconfirmed');
+  const blocked = credentialBlocked || cancelUnconfirmed;
+  const pending = !blocked && (accountLoading || Boolean(loginId) || (Boolean(props.client) && !catalog && !error));
   useModelProviderSummary(props.onSummaryChange, {
     connected,
     pending,
     models: connected ? availableModels.length : 0,
-    attention: error ? (zh ? 'Copilot 状态异常' : 'Copilot status unavailable') : catalog && !connected && !pending ? (zh ? 'Copilot 未登录' : 'Copilot not signed in') : null,
+    attention: credentialBlocked
+      ? zh
+        ? '安全存储不可用'
+        : 'Secure storage unavailable'
+      : cancelUnconfirmed || error
+        ? zh
+          ? 'Copilot 状态异常'
+          : 'Copilot status unavailable'
+        : catalog && !connected && !pending
+          ? zh
+            ? 'Copilot 未登录'
+            : 'Copilot not signed in'
+          : null,
   });
   return (
     <section className="settings-product-section model-setup-account" data-provider="copilot" aria-label={zh ? 'GitHub Copilot 订阅' : 'GitHub Copilot subscription'}>
-      <ModelProviderIdentity provider="copilot" name="GitHub Copilot" connected={catalog?.account?.authenticated} busy={accountLoading || Boolean(loginId)}>
-        {loginId
-          ? step?.kind === 'completed'
+      <ModelProviderIdentity provider="copilot" name="GitHub Copilot" connected={catalog?.account?.authenticated} busy={accountLoading || Boolean(loginId && !blocked)}>
+        {credentialBlocked
+          ? zh
+            ? '登录受阻 · 安全存储不可用'
+            : 'Sign-in blocked · Secure storage unavailable'
+          : cancelUnconfirmed
             ? zh
-              ? '正在刷新账号…'
-              : 'Refreshing account…'
-            : zh
-              ? '正在登录…'
-              : 'Signing in…'
-          : catalog?.account?.authenticated
-            ? zh
-              ? `已登录 · ${catalog.account.login ?? 'GitHub'}`
-              : `Signed in · ${catalog.account.login ?? 'GitHub'}`
-            : catalog
-              ? zh
-                ? '未登录'
-                : 'Not signed in'
-              : !props.client
+              ? '取消未确认'
+              : 'Cancellation unconfirmed'
+            : loginId
+              ? step?.kind === 'completed'
                 ? zh
-                  ? '账号状态尚未检查'
-                  : 'Account status not checked'
-                : accountLoading
+                  ? '正在刷新账号…'
+                  : 'Refreshing account…'
+                : zh
+                  ? '正在登录…'
+                  : 'Signing in…'
+              : catalog?.account?.authenticated
+                ? zh
+                  ? `已登录 · ${catalog.account.login ?? 'GitHub'}`
+                  : `Signed in · ${catalog.account.login ?? 'GitHub'}`
+                : catalog
                   ? zh
-                    ? '正在读取账号状态…'
-                    : 'Loading account status…'
-                  : zh
-                    ? '暂时无法读取账号状态'
-                    : 'Account status is temporarily unavailable'}
+                    ? '未登录'
+                    : 'Not signed in'
+                  : !props.client
+                    ? zh
+                      ? '账号状态尚未检查'
+                      : 'Account status not checked'
+                    : accountLoading
+                      ? zh
+                        ? '正在读取账号状态…'
+                        : 'Loading account status…'
+                      : zh
+                        ? '暂时无法读取账号状态'
+                        : 'Account status is temporarily unavailable'}
       </ModelProviderIdentity>
       <div className="model-setup-actions">
         {catalog?.account?.authenticated ? (
@@ -294,7 +337,7 @@ export function CopilotAccountSettings(props: {
         ) : null}
       </div>
       {step?.kind === 'device-code' || step?.kind === 'open-url' || step?.kind === 'awaiting' || step?.kind === 'input-required' || step?.kind === 'needs-interaction' ? (
-        <div className="codex-update-row" role="status" style={{ flexWrap: 'wrap' }}>
+        <div className="codex-update-row" role={blocked ? 'alert' : 'status'} style={{ flexWrap: 'wrap' }}>
           {step.userCode ? (
             <>
               <strong data-astra-selectable="text">{step.userCode}</strong>
@@ -308,8 +351,14 @@ export function CopilotAccountSettings(props: {
               {zh ? '打开 GitHub 授权页' : 'Open GitHub verification'}
             </Button>
           ) : null}
-          {step.status === 'needs-plaintext-consent' ? (
-            <span>{zh ? 'Copilot 无法安全保存凭据。请取消登录，解锁系统钥匙串后重试。' : 'Copilot cannot store credentials securely. Cancel, unlock your keychain and retry.'}</span>
+          {credentialBlocked ? (
+            <span>
+              {zh
+                ? '当前 Copilot SDK 未提供可用的安全凭据存储，并请求将令牌明文保存。Astra 不允许明文保存，请取消本次登录。'
+                : 'The current Copilot SDK has no available secure credential storage and requested plaintext token storage. Astra does not allow this. Cancel this sign-in.'}
+            </span>
+          ) : cancelUnconfirmed ? (
+            <span>{zh ? '无法确认本次授权已取消，请重试取消，不要开始新的登录。' : 'Cancellation could not be confirmed. Retry cancelling rather than starting a new sign-in.'}</span>
           ) : step.accounts ? (
             <select aria-label={zh ? '选择账号' : 'Choose account'} value={loginInput} onChange={(event) => setLoginInput(event.target.value)}>
               <option value="">{zh ? '选择账号' : 'Choose account'}</option>
@@ -322,7 +371,7 @@ export function CopilotAccountSettings(props: {
           ) : step.kind === 'input-required' ? (
             <input aria-label={step.prompt ?? (zh ? '登录信息' : 'Sign-in input')} value={loginInput} onChange={(event) => setLoginInput(event.target.value)} />
           ) : null}
-          {step.status === 'needs-plaintext-consent' ? null : step.kind !== 'awaiting' ? (
+          {blocked ? null : step.kind !== 'awaiting' ? (
             <Button variant="primary" disabled={Boolean(step.accounts && !loginInput)} onClick={() => advanceLogin()}>
               {zh ? '已完成授权' : 'Continue sign-in'}
             </Button>

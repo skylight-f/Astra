@@ -1,5 +1,7 @@
 import type {
   AntigravityAccountCatalog,
+  CodexAccountRateLimitsSnapshot,
+  CodexAccountUsageSnapshot,
   DoubaoAutoCheckinResponse,
   DoubaoCheckinResponse,
   DoubaoCheckinSnapshot,
@@ -115,7 +117,43 @@ export interface CodexRuntimeUpdateProgress {
   progress: number | null;
 }
 
+export interface CodexAccountProfile {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+  removedAt: string | null;
+  status: 'ready' | 'signed_out' | 'unavailable' | 'unknown' | 'signing_in';
+  planType: string | null;
+  accountScopeId: string | null;
+  pendingLogin?: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>;
+}
+export interface CodexAccountProfiles {
+  activeProfileId: string;
+  profiles: CodexAccountProfile[];
+}
+export interface CodexProfileUsage {
+  profileId: string;
+  accountScopeId: string;
+  updatedAt: string;
+  limits: CodexAccountRateLimitsSnapshot | null;
+  usage: CodexAccountUsageSnapshot | null;
+}
+
 export interface CodexApiClient {
+  loadCodexAccountProfiles: () => Promise<CodexAccountProfiles>;
+  createCodexAccountProfile: (label: string) => Promise<CodexAccountProfiles>;
+  renameCodexAccountProfile: (id: string, label: string) => Promise<CodexAccountProfiles>;
+  removeCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
+  activateCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
+  startCodexProfileLogin: (id: string) => Promise<CodexChatGptLogin>;
+  loadCodexProfileLoginStatus: (id: string, login: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>) => Promise<CodexChatGptLoginStatus>;
+  completeCodexProfileLogin: (id: string, login: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>) => Promise<CodexChatGptLoginStatus>;
+  cancelCodexProfileLogin: (id: string, login: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>) => Promise<{ cancelled: boolean; expired?: boolean }>;
+  logoutCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
+  loadCodexProfileUsage: (id: string) => Promise<CodexProfileUsage | null>;
+  refreshCodexProfileUsage: (id: string) => Promise<CodexProfileUsage>;
   /** 读取 agy 已观察到的 CodeBuddy 账号状态。 */
   loadCodeBuddyAccount: () => Promise<AntigravityAccountCatalog>;
   /** 豆包账号与模型状态；扫码登录仍由官方 CLI 完成。 */
@@ -296,7 +334,31 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
     }
   };
 
+  const profilePath = (id?: string) => '/api/codex/account-profiles' + (id === undefined ? '' : '/' + encodeURIComponent(id));
+  const profileMutation = async <T>(id: string | undefined, action: string, method: 'POST' | 'PATCH' | 'DELETE', commandType: Parameters<typeof buildCodexPublicCommandRequest>[0]['commandType'], value: object): Promise<T> => {
+    const body = await buildCodexPublicCommandRequest({
+      commandType,
+      scopeKind: 'provider_account',
+      scopeId: id === undefined ? 'codex-account-profiles' : 'codex-account-profile:' + id,
+      operationPrefix: commandType.replaceAll('.', '_'),
+      value,
+    });
+    const receipt = await transport.request<{ result: T }>(profilePath(id) + action, { method, body: JSON.stringify(body) });
+    return receipt.result;
+  };
   return {
+    loadCodexAccountProfiles: () => transport.request<CodexAccountProfiles>(profilePath()),
+    createCodexAccountProfile: (label) => profileMutation(undefined, '', 'POST', codexPublicClientCommandTypes.profileCreate, { label }),
+    renameCodexAccountProfile: (id, label) => profileMutation(id, '', 'PATCH', codexPublicClientCommandTypes.profileRename, { label }),
+    removeCodexAccountProfile: (id) => profileMutation(id, '', 'DELETE', codexPublicClientCommandTypes.profileRemove, {}),
+    activateCodexAccountProfile: (id) => profileMutation(id, '/activate', 'POST', codexPublicClientCommandTypes.profileActivate, {}),
+    startCodexProfileLogin: (id) => profileMutation(id, '/login/start', 'POST', codexPublicClientCommandTypes.profileLoginStart, {}),
+    loadCodexProfileLoginStatus: (id, login) => transport.request<CodexChatGptLoginStatus>(profilePath(id) + '/login/status?' + new URLSearchParams({ loginId: login.loginId, generationId: login.generationId })),
+    completeCodexProfileLogin: (id, login) => profileMutation(id, '/login/complete', 'POST', codexPublicClientCommandTypes.profileLoginComplete, { generationId: login.generationId, loginId: login.loginId }),
+    cancelCodexProfileLogin: (id, login) => profileMutation(id, '/login/cancel', 'POST', codexPublicClientCommandTypes.profileLoginCancel, { generationId: login.generationId, loginId: login.loginId }),
+    logoutCodexAccountProfile: (id) => profileMutation(id, '/logout', 'POST', codexPublicClientCommandTypes.profileLogout, {}),
+    loadCodexProfileUsage: (id) => transport.request<CodexProfileUsage | null>(profilePath(id) + '/usage'),
+    refreshCodexProfileUsage: (id) => profileMutation(id, '/usage/refresh', 'POST', codexPublicClientCommandTypes.profileUsageRefresh, {}),
     loadCodeBuddyAccount: () => transport.request<AntigravityAccountCatalog>('/api/codebuddy/account'),
     refreshCodeBuddyAccount: () => transport.request<AntigravityAccountCatalog>('/api/codebuddy/account/refresh', { method: 'POST', body: '{}' }),
     startCodeBuddyLogin: (input) => transport.request<AntigravityAccountCatalog>('/api/codebuddy/account/login', { method: 'POST', body: JSON.stringify(input ?? {}) }),

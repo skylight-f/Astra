@@ -3693,11 +3693,13 @@
   box-shadow: none;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* 卡片自身决定首行是否有空间；页面变成单列之后，卡片反而可能更宽。 */
+  display: flex;
+  flex-wrap: wrap;
   align-content: start;
-  align-items: start;
+  align-items: center;
   gap: 8px 14px;
+  min-inline-size: 0;
   min-block-size: 0;
   margin: 0;
   padding: 14px;
@@ -3729,9 +3731,17 @@
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account[data-provider='doubao'] {
   grid-column: 1 / -1;
 }
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-identity {
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account > .model-provider-identity {
+  flex: 1 1 min(12rem, 100%);
   gap: 10px;
   min-inline-size: 0;
+}
+/* 除品牌与操作区外，账号详情、进度、模型目录及提示仍各自独占整行。 */
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account > :not(.model-provider-identity, .model-setup-actions) {
+  flex: 0 0 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-account .model-provider-symbol {
   flex: 0 0 40px;
@@ -3773,26 +3783,28 @@
   border-color: color-mix(in srgb, var(--astra-product-accent) 25%, transparent);
   background: color-mix(in srgb, var(--astra-product-accent) 9%, transparent);
 }
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: start;
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account > .model-setup-actions {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+  align-self: center;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
 }
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions > .astra-button {
+.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account > .model-setup-actions > .astra-button {
   flex: none;
   inline-size: auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   min-block-size: 30px;
   padding-inline: 10px;
   border-radius: 8px;
   font-size: var(--astra-text-small);
-}
-/* 多账号时优先收窄账号选择框，保持两侧操作在同一行。 */
-.macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions:has(> .codebuddy-account-select) {
-  flex-wrap: nowrap;
-  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-account-select {
   flex: 0 1 150px;
@@ -3802,7 +3814,7 @@
 }
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-account-select,
 .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-setup-actions .codebuddy-login-method-select {
-  max-inline-size: 150px;
+  max-inline-size: min(150px, 100%);
   min-block-size: 30px;
   padding: 4px 8px;
   border-radius: 8px;
@@ -4030,14 +4042,6 @@
 @container model-provider-page (max-width: 760px) {
   .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts > .model-setup-account {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-accounts .model-setup-actions {
-    grid-column: 1;
-    grid-row: auto;
-    justify-content: flex-start;
   }
   .macos-ai-app.astra-shell .settings-reference-shell .model-provider-page .model-provider-section-heading {
     align-items: flex-start;

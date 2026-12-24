@@ -13,6 +13,7 @@ import type {
   FileManagerTransfer,
   OssBatchAction,
   OssEndpointMode,
+  OssConnectionCode,
 } from '@astra/shared';
 import { FolderIcon } from '@phosphor-icons/react/dist/csr/Folder';
 import { ListBulletsIcon } from '@phosphor-icons/react/dist/csr/ListBullets';
@@ -99,6 +100,30 @@ function sourceIcon(kind: FileManagerSourceKind) {
   return kind === 'local' ? <HardDriveIcon size={16} aria-hidden="true" /> : <CloudIcon size={16} aria-hidden="true" />;
 }
 
+const ossConnectionMessages: Record<OssConnectionCode, [string, string]> = {
+  ok: ['只读列表请求成功。连接与对应读取权限已验证；未保存配置，未验证写权限。', 'Read-only list request succeeded. Configuration was not saved; write permission was not tested.'],
+  configuration: ['连接配置无法核验，请检查授权码、连接方式及确认项。', 'Check the grant code, connection mode and confirmations.'],
+  region: ['地域格式不正确，请填写 OSS 地域，如 oss-cn-hangzhou；内网由连接方式选择。', 'Use an OSS region such as oss-cn-hangzhou; select Internal separately.'],
+  endpoint: ['Endpoint 与地域或连接方式不匹配。公网可留空（自动选择地域地址）；内网或 CNAME 需指定 Bucket。', 'Endpoint must match region and mode. Leave public endpoint blank for the region default; Internal/CNAME require a bucket.'],
+  bucket: ['Bucket 名称格式不正确，请检查小写字母、数字与连字符。', 'Check the bucket name (lowercase letters, digits and hyphens).'],
+  prefix: ['授权前缀必须指定 Bucket，以 / 结尾且不以前导 / 开头。', 'A prefix needs a bucket, a trailing slash and no leading slash.'],
+  credentials: ['访问密钥无效、含首尾空格或需要重新填写。', 'Access keys are invalid, have surrounding spaces, or must be re-entered.'],
+  sts: ['未提供有效的 STS Token 或过期时间，或与永久密钥混用。', 'STS token or expiry is missing/invalid, or mixed with permanent keys.'],
+  storage: ['本机安全存储不可用，请检查系统钥匙串和 Astra 数据目录权限。', 'Secure local storage unavailable. Check system keychain and Astra data-directory permissions.'],
+  busy: ['该来源正在使用，或存在尚未核对的旧传输；请先处理传输记录，系统不会自动重发。', 'The source is busy or has unresolved transfers. Review the transfer history first; operations are not replayed automatically.'],
+  save_unknown: ['本机配置写入结果未确认。请关闭弹窗后刷新来源核对，不要直接重复保存。', 'Local save result is unconfirmed. Close and refresh sources before trying again.'],
+  dns: ['DNS 无法解析端点，请检查网络和连接方式。', 'DNS lookup failed. Check networking and connection mode.'],
+  tls: ['HTTPS 证书未通过校验；检查端点和系统信任，不要关闭证书校验。', 'HTTPS certificate verification failed. Check endpoint and system trust; do not disable verification.'],
+  network: ['无法建立或维持网络连接；内网端点需要可达的授权网络。', 'Network connection failed. Internal endpoints require an authorized reachable network.'],
+  timeout: ['连接测试超时，未确认连接成功。', 'Connection test timed out; success is unconfirmed.'],
+  redirect: ['端点返回重定向，已停止请求。请检查地域与连接方式。', 'Endpoint redirected. Request stopped; check region and mode.'],
+  access_denied: ['OSS 拒绝当前读取操作。', 'OSS denied the requested read operation.'],
+  signature: ['OSS 签名不匹配或系统时间异常，请核对密钥、地域和系统时间。', 'OSS signature mismatch or clock skew. Check keys, region and system time.'],
+  bucket_missing: ['指定 Bucket 不存在或未能访问，请核对名称与地域。', 'Bucket missing or inaccessible. Check bucket and region.'],
+  service: ['OSS 服务暂未完成请求，请稍后手动测试。', 'OSS service could not finish the request. Test again later.'],
+  unknown: ['结果未确认，请核对配置或本机权限。未自动重复请求。', 'Result unconfirmed. Check configuration or local permissions. No automatic retry.'],
+};
+
 function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor: ProfileEditor; zh: boolean; request: Request; onClose(): void; onSaved(source: FileManagerSource): void }) {
   const old = editor.source;
   const [form, setForm] = useState({
@@ -114,7 +139,7 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
     stsToken: '',
     prefix: old?.prefix ?? '',
     endpointMode: old?.endpointMode ?? 'public',
-    expiresAt: old?.expiresAt ?? '',
+    expiresAt: old?.requiresSecureReauthorization ? '' : (old?.expiresAt ?? ''),
     authorizationCode: '',
   });
   const [removeCertificate, setRemoveCertificate] = useState(false);
@@ -122,11 +147,15 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
   const [importCode, setImportCode] = useState(false);
   const initial = useRef(JSON.stringify(form));
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [testSuccess, setTestSuccess] = useState('');
+  const [saveUnknown, setSaveUnknown] = useState(false);
+  const [testing, setTesting] = useState(false);
   const submitting = useRef(false);
   function set(key: keyof typeof form, value: string) {
     setForm((current) => ({ ...current, [key]: value }));
     setError('');
+    setTestSuccess('');
   }
   function close() {
     if (!busy && ((JSON.stringify(form) === initial.current && !removeCertificate && requesterPays === (old?.requesterPays ?? false)) || window.confirm(zh ? '连接配置尚未保存，确认放弃？' : 'Discard unsaved connection configuration?')))
@@ -158,22 +187,31 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
       form.endpointMode !== (old.endpointMode ?? 'public') ||
       requesterPays !== (old.requesterPays ?? false)),
   );
-  const needWebPassword = webHostChanged;
-  const needOssKeys = !old?.hasCredential || ossHostChanged;
+  const reauthorize = old?.requiresSecureReauthorization === true;
+  const needWebPassword = webHostChanged || reauthorize;
+  const needOssKeys = reauthorize || !old?.hasCredential || ossHostChanged;
+  const needSts = Boolean(reauthorize && old?.credentialKind === 'sts');
+  const freshOssKeys = Boolean(form.accessKeyId.trim() && form.accessKeySecret.trim() && (!needSts || (form.stsToken.trim() && form.expiresAt.trim())) && (!form.stsToken || form.expiresAt.trim()));
 
   const valid = Boolean(
     form.name.trim() &&
     (web
-      ? validHttps(form.endpoint) && (!needWebPassword || form.password)
+      ? validHttps(form.endpoint) && (!needWebPassword || form.password || (reauthorize && !form.username.trim()))
       : validHttps(form.endpoint, true) &&
-        (importCode
-          ? Boolean(form.authorizationCode)
-          : form.region.trim() &&
-            ((!needOssKeys && !form.accessKeyId && !form.accessKeySecret && !form.stsToken && form.expiresAt === (old?.expiresAt ?? '')) || (form.accessKeyId && form.accessKeySecret && (!form.stsToken || form.expiresAt))))),
+        (importCode ? Boolean(form.authorizationCode) : form.region.trim() && ((!needOssKeys && !form.accessKeyId && !form.accessKeySecret && !form.stsToken && form.expiresAt === (old?.expiresAt ?? '')) || freshOssKeys))),
   );
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!valid || submitting.current) return;
+  async function connect(test = false) {
+    if (!valid || submitting.current || (!test && saveUnknown)) return;
+    if (
+      reauthorize &&
+      !test &&
+      !window.confirm(
+        zh
+          ? '旧凭据不再可信。确认使用重新填写的凭据？旧记录将保留在受保护的备份中；旧断点必须人工核对，不会自动恢复。'
+          : 'Old credentials are no longer trusted. Confirm re-entry? The old record is retained in a protected backup; legacy transfers require manual review.',
+      )
+    )
+      return;
     if (
       !web &&
       (importCode || form.endpointMode === 'cname') &&
@@ -181,21 +219,32 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
     )
       return;
     if (!web && requesterPays && !old?.requesterPays && !window.confirm(zh ? '启用请求者付费可能产生 OSS 请求与流量费用，确认？' : 'Requester Pays may incur OSS request and traffic charges. Enable?')) return;
+    if (
+      test &&
+      !window.confirm(
+        zh ? '向当前配置的 OSS HTTPS 端点发起一次只读列表请求（可能产生请求费），不保存凭据，确认？' : 'Send a read-only list request to the configured OSS HTTPS endpoint (request charges may apply), without saving credentials?',
+      )
+    )
+      return;
     submitting.current = true;
+    setTesting(test);
     setBusy(true);
     setError('');
+    setTestSuccess('');
     const input: FileManagerRemoteInput = web
       ? {
           id: old?.id,
+          ...(reauthorize && !test ? { confirmSecureCredentialMigration: true as const } : {}),
           kind: 'webdav',
           name: form.name.trim(),
           endpoint: form.endpoint.trim(),
           username: form.username.trim(),
-          ...(form.password ? { password: form.password } : {}),
+          ...(form.password || reauthorize ? { password: form.password } : {}),
           ...(removeCertificate ? { certificatePem: '' } : form.certificatePem.trim() ? { certificatePem: form.certificatePem.trim() } : {}),
         }
       : {
           id: old?.id,
+          ...(reauthorize && !test ? { confirmSecureCredentialMigration: true as const } : {}),
           kind: 'oss',
           name: form.name.trim(),
           region: importCode ? '' : form.region.trim(),
@@ -213,13 +262,28 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
               }),
         };
     try {
-      const source = sourceOf(await request({ action: 'save-source', input }));
+      const response = await request(test && input.kind === 'oss' ? { action: 'test-oss-source', input, confirmed: true } : { action: 'save-source', input });
+      if (response && typeof response === 'object' && !Array.isArray(response) && 'kind' in response && response.kind === 'oss-connection-diagnostic') {
+        let message = ossConnectionMessages[response.code]?.[zh ? 0 : 1] ?? ossConnectionMessages.unknown[zh ? 0 : 1];
+        if (response.permission === 'list-buckets') message += zh ? ' 检查权限：ListBuckets；若仅授权某个 Bucket，请指定该 Bucket。' : ' Permission tested: ListBuckets. For bucket-only RAM grants, specify the bucket.';
+        if (response.permission === 'list-objects') message += zh ? ' 检查权限：指定范围的 ListObjects。' : ' Permission tested: ListObjects within the configured scope.';
+        if (test && response.code === 'ok') setTestSuccess(message);
+        else {
+          if (!test && (response.code === 'save_unknown' || response.code === 'unknown')) setSaveUnknown(true);
+          setError(message);
+        }
+        return;
+      }
+      if (test) throw new Error('test result not confirmed');
+      const source = sourceOf(response);
       if (!source) throw new Error('not saved');
       onSaved(source);
     } catch {
-      setError(zh ? '未确认连接配置已保存。核对地址、账号、证书和凭据后重试。' : 'Connection configuration was not saved. Check endpoint, account, certificate and credentials.');
+      if (!test && !web) setSaveUnknown(true);
+      setError(test ? (zh ? '测试结果未确认，没有自动重复测试。' : 'Test result unconfirmed. No automatic retry.') : zh ? '保存结果未确认。请刷新来源核对，不要直接重复保存。' : 'Save result unconfirmed. Refresh sources before retrying.');
     } finally {
       submitting.current = false;
+      setTesting(false);
       setBusy(false);
     }
   }
@@ -235,15 +299,52 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
       className="file-manager-profile-dialog"
       title={(old ? (zh ? '编辑' : 'Edit ') : zh ? '添加' : 'Add ') + names[editor.kind][zh ? 0 : 1]}
       description={
-        zh
-          ? '连接凭据由本机宿主管理；编辑时留空密码或密钥表示保留原凭据。仅打开连接配置，不自动传输文件。'
-          : 'Credentials are managed by the local host. Leave password or keys blank to retain existing credentials. No file transfer occurs automatically.'
+        reauthorize
+          ? zh
+            ? '旧凭据需重新授权。填写全部凭据和原受信证书；旧记录将保留在受保护的备份中。未核对的旧传输可能阻止配置变更。'
+            : 'Re-enter all credentials and the prior trusted certificate. The old record is retained in a protected backup; unresolved transfers may block changes.'
+          : zh
+            ? '连接凭据由本机宿主管理；编辑时留空密码或密钥表示保留原凭据。仅打开连接配置，不自动传输文件。'
+            : 'Credentials are managed by the local host. Leave password or keys blank to retain existing credentials. No file transfer occurs automatically.'
       }
       busy={busy}
+      submitBusy={busy && !testing}
+      submitBusyLabel={zh ? '正在保存…' : 'Saving…'}
       submitLabel={zh ? '保存连接' : 'Save connection'}
-      submitDisabled={!valid}
+      submitDisabled={!valid || saveUnknown || testing}
+      footerLeading={
+        !web ? (
+          <Button type="button" disabled={!valid || busy} busy={testing} busyLabel={zh ? '正在测试…' : 'Testing…'} onClick={() => void connect(true)}>
+            {zh ? '测试连接（只读）' : 'Test connection (read-only)'}
+          </Button>
+        ) : undefined
+      }
+      footerStatus={
+        error || saveUnknown || testSuccess ? (
+          <div className="file-manager-connection-feedback">
+            {saveUnknown ? (
+              <p role="alert" className="file-manager-error">
+                {zh ? '无法确认上次保存；请关闭弹窗并刷新来源后再编辑，避免重复创建。' : 'Previous save unconfirmed. Close and refresh sources before editing to avoid duplicates.'}
+              </p>
+            ) : null}
+            {testSuccess ? (
+              <p role="status" className="file-manager-connection-success">
+                {testSuccess}
+              </p>
+            ) : null}
+            {error ? (
+              <p role="alert" className="file-manager-error">
+                {error}
+              </p>
+            ) : null}
+          </div>
+        ) : undefined
+      }
       onClose={close}
-      onSubmit={submit}
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        void connect();
+      }}
     >
       <div className="file-manager-form">
         {label(zh ? '名称' : 'Name', 'name', 'text', '', true)}
@@ -265,7 +366,15 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
         ) : (
           <>
             <label className="file-manager-checkbox">
-              <input type="checkbox" checked={importCode} onChange={(e) => setImportCode(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={importCode}
+                onChange={(e) => {
+                  setImportCode(e.target.checked);
+                  setTestSuccess('');
+                  setError('');
+                }}
+              />
               {zh ? '通过临时授权码连接' : 'Connect with temporary grant code'}
             </label>
             <label>
@@ -277,6 +386,9 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
               </select>
             </label>
             {label(zh ? 'HTTPS Endpoint（可选）' : 'HTTPS endpoint (optional)', 'endpoint', 'url')}
+            <small>
+              {zh ? '公网建议留空，根据 Region 自动选择；不要填写 Bucket 子域名。内网或自定义域需指定 Bucket。' : 'For public access leave blank to use Region. Do not enter a bucket subdomain. Internal/custom domains require a bucket.'}
+            </small>
             {importCode ? (
               label(zh ? '临时授权码' : 'Temporary grant code', 'authorizationCode', 'password')
             ) : (
@@ -284,14 +396,22 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
                 {label(zh ? '地域 Region' : 'Region', 'region', 'text', 'oss-cn-hangzhou', true)}
                 {label(zh ? '指定 Bucket（可选）' : 'Bucket (optional)', 'bucket')}
                 {label(zh ? '授权前缀（可选，原始 Key）' : 'Authorized prefix (optional, exact key)', 'prefix')}
-                {label('AccessKey ID', 'accessKeyId', 'password', old?.hasCredential ? (zh ? '已保存，留空保留' : 'Saved; leave blank to retain') : '', !old?.hasCredential)}
-                {label('AccessKey Secret', 'accessKeySecret', 'password', '', !old?.hasCredential)}
-                {label(zh ? 'STS Token（可选，更换密钥时填写）' : 'STS token (optional, with new keys)', 'stsToken', 'password')}
-                {label(zh ? 'STS 过期时间（ISO 8601）' : 'STS expiry (ISO 8601)', 'expiresAt', 'text', '2026-12-31T12:00:00Z')}
+                {label('AccessKey ID', 'accessKeyId', 'password', old?.hasCredential && !reauthorize ? (zh ? '已保存，留空保留' : 'Saved; leave blank to retain') : '', needOssKeys)}
+                {label('AccessKey Secret', 'accessKeySecret', 'password', '', needOssKeys)}
+                {label(needSts ? (zh ? 'STS Token（必填）' : 'STS token (required)') : zh ? 'STS Token（可选，更换密钥时填写）' : 'STS token (optional, with new keys)', 'stsToken', 'password', '', needSts)}
+                {label(zh ? 'STS 过期时间（ISO 8601）' : 'STS expiry (ISO 8601)', 'expiresAt', 'text', '2026-12-31T12:00:00Z', needSts || Boolean(form.stsToken))}
               </>
             )}
             <label className="file-manager-checkbox">
-              <input type="checkbox" checked={requesterPays} onChange={(e) => setRequesterPays(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={requesterPays}
+                onChange={(e) => {
+                  setRequesterPays(e.target.checked);
+                  setTestSuccess('');
+                  setError('');
+                }}
+              />
               {zh ? '请求者付费（可能产生费用）' : 'Requester Pays (may incur charges)'}
             </label>
             {old?.credentialKind ? (
@@ -311,11 +431,6 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
         {needWebPassword ? <p className="file-manager-muted">{zh ? '变更 WebDAV 主机时必须重新填写密码。' : 'Enter the password again when changing the WebDAV host.'}</p> : null}
         {ossHostChanged ? <p className="file-manager-muted">{zh ? '更改 OSS 区域或端点时必须重新填写访问凭据。' : 'Enter access keys again when changing the OSS region or endpoint.'}</p> : null}
         {!web && form.accessKeyId ? <p className="file-manager-muted">{zh ? '更换访问密钥时留空 STS Token 将清除旧临时令牌。' : 'Leaving STS token empty when replacing keys clears the old temporary token.'}</p> : null}
-        {error ? (
-          <p role="alert" className="file-manager-error">
-            {error}
-          </p>
-        ) : null}
       </div>
     </FormDialog>
   );
@@ -1146,18 +1261,26 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                       label={
                         <span className="file-manager-source-copy">
                           <strong>{item.name}</strong>
-                          <small title={item.detail}>{item.detail}</small>
+                          <small title={item.detail}>
+                            {item.detail}
+                            {item.requiresSecureReauthorization ? (zh ? ' · 需重新授权' : ' · Reauthorize') : ''}
+                          </small>
                         </span>
                       }
-                      buttonProps={{ type: 'button', disabled: busy, onClick: () => go(rootVisit(item)), 'aria-current': source?.id === item.id ? 'true' : undefined }}
+                      buttonProps={{
+                        type: 'button',
+                        disabled: busy,
+                        onClick: () => (item.requiresSecureReauthorization && kind !== 'local' ? setProfile({ kind, source: item }) : go(rootVisit(item))),
+                        'aria-current': source?.id === item.id ? 'true' : undefined,
+                      }}
                     />
                     <div className="file-manager-source-actions">
                       {kind !== 'local' ? (
                         <Button size="compact" disabled={busy} onClick={() => setProfile({ kind, source: item })}>
-                          {zh ? '编辑' : 'Edit'}
+                          {item.requiresSecureReauthorization ? (zh ? '重新授权' : 'Reauthorize') : zh ? '编辑' : 'Edit'}
                         </Button>
                       ) : null}
-                      <Button size="compact" disabled={busy} onClick={() => void removeSource(item)}>
+                      <Button size="compact" disabled={busy || item.requiresSecureReauthorization} onClick={() => void removeSource(item)}>
                         {zh ? '移除' : 'Remove'}
                       </Button>
                     </div>

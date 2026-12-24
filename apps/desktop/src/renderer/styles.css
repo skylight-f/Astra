@@ -27596,16 +27596,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   color: inherit;
 }
 
-.macos-ai-app .session-requirement-status {
-  flex: none;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 11%, transparent);
-  color: var(--astra-product-muted);
-  font-size: var(--astra-text-caption);
-  font-weight: 600;
-}
-
 .macos-ai-app .session-requirement-count {
   flex: none;
   margin-inline-start: 2px;

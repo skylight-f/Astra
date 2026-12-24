@@ -792,24 +792,6 @@
   }
 }
 
-/* ASTRA-0215：会话标题状态复用任务状态下拉，颜色和选项继续来自项目配置。 */
-.session-codex-parity-v1 .session-thread-task-status.astra-select,
-.session-codex-parity-v1 .session-thread-task-status.task-status-chip {
-  flex: 0 0 auto;
-  inline-size: auto;
-  max-inline-size: min(180px, 42%);
-  min-block-size: 24px;
-  min-inline-size: 0;
-  pointer-events: auto;
-  white-space: nowrap;
-}
-
-/* 标题栏是紧凑工具区，不继承表单下拉填满容器的宽度。 */
-.session-codex-parity-v1 .session-thread-task-status.astra-select > .astra-select-trigger {
-  inline-size: auto;
-  min-inline-size: 0;
-}
-
 .session-codex-parity-v1 .session-transport-failure[data-retained-content='true'] {
   background: color-mix(in oklab, var(--session-danger) 4%, var(--session-canvas));
   border: 0;
@@ -4491,14 +4473,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   align-self: center;
 }
 
-/* 会话信息入口与任务状态共用 24px 高度，图标沿用标题的 15px 字号。 */
-.session-thread-title-row .session-thread-task-status.astra-select[data-astra-primitive='select'][data-control-size='compact'] > .astra-select-trigger {
-  block-size: 24px;
-  min-block-size: 24px;
-  font-size: var(--astra-text-micro);
-  line-height: 18px;
-  padding-block: 0;
-}
+/* 会话信息入口沿用标题字号。 */
 .session-information-trigger {
   app-region: no-drag;
   -webkit-app-region: no-drag;
@@ -11042,7 +11017,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   }
 }
 
-/* 放在会话页全部细化规则之后，确保窄窗口优先保留任务标题与任务状态。 */
+/* 放在会话页全部细化规则之后，确保窄窗口优先保留会话标题。 */
 @media (max-width: 759px) {
   .session-codex-parity-v1 .session-thread-header-actions {
     gap: 6px;
@@ -14817,4 +14792,92 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 地址建议只使用本机历史，浮层与原生网页使用共享避让协议。 */
+.session-codex-parity-v1 .browser-address-form {
+  position: relative;
+}
+.session-codex-parity-v1 .browser-address-history {
+  position: absolute;
+  inset: calc(100% + 6px) 0 auto;
+  z-index: 30;
+  background: var(--session-panel, var(--session-control));
+  border: 1px solid var(--session-line);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  padding: 5px;
+  max-block-size: min(360px, 45dvh);
+  overflow: auto;
+}
+.session-codex-parity-v1 .browser-address-history-heading,
+.session-codex-parity-v1 .browser-address-history-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.session-codex-parity-v1 .browser-address-history-heading {
+  justify-content: space-between;
+  color: var(--session-text-muted);
+  font-size: 11px;
+  padding: 4px 6px;
+}
+.session-codex-parity-v1 .browser-address-history button {
+  flex: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 5px;
+}
+.session-codex-parity-v1 .browser-address-history-result {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.session-codex-parity-v1 .browser-address-history-result:hover,
+.session-codex-parity-v1 .browser-address-history-result[aria-selected='true'] {
+  background: var(--session-control-hover, var(--session-control));
+}
+.session-codex-parity-v1 .browser-address-history-result :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-codex-parity-v1 .browser-address-history-result strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.session-codex-parity-v1 .browser-address-history-result small,
+.session-codex-parity-v1 .browser-address-history-empty {
+  font-size: 11px;
+  color: var(--session-text-muted);
+}
+.session-codex-parity-v1 .browser-address-history-empty {
+  display: block;
+  padding: 8px;
+}
+.session-codex-parity-v1 .browser-address-history button svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 开发者工具原生视图和网页之间留出透明拖拽命中区，仅绘制居中的细线。 */
+.session-codex-parity-v1 .browser-devtools-divider {
+  position: absolute;
+  inset-block: 0;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  --astra-pane-divider-rest: var(--session-line);
+}
+.session-codex-parity-v1 .browser-devtools-placeholder {
+  position: absolute;
+  inset: 0 0 0 auto;
+  background: var(--session-canvas);
+  pointer-events: none;
 }

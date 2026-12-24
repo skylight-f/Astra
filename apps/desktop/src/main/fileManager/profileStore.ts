@@ -1,8 +1,11 @@
+import { OssConnectionFailure, checkedConnection } from './ossConnectionDiagnostic.js';
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
-import { lstat, realpath, readdir, unlink, writeFile } from 'node:fs/promises';
+import { lstat, open, realpath, readdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { assertPrivatePathSync, ensurePrivatePathSync, publishPrivateFile, readPrivateFileSync } from '@astra/storage/platform-security';
 import type { FileManagerFavorite, FileManagerRemoteInput, FileManagerSource } from '@astra/shared';
+import type { SecretStore } from '@astra/local-server/security-core';
+import { createFileManagerCredentialCipher, isSecureFileManagerCiphertext } from './fileManagerCredentialCipher.js';
 import { validateLocation, validateResourceName } from './adapter.js';
 import { decodeOssAuthorizationCode, ossEndpoint, ossExpiry, ossPrefix, ossRegion, assertOssCredentialCurrent, type OssAccountConfig } from './ossAccount.js';
 
@@ -170,37 +173,13 @@ function decodeRecord(bytes: Buffer, id: string): RecordFile {
   if (value.localRoot !== undefined || typeof value.encrypted !== 'string' || !value.encrypted || value.encrypted.length > maxFile || Buffer.from(value.encrypted, 'base64').toString('base64') !== value.encrypted) throw invalid();
   return { version: 1, source, encrypted: value.encrypted, ...revisions };
 }
-async function electronStorage() {
-  const { safeStorage } = await import('electron');
-  return safeStorage;
-}
-const systemCipher: Cipher = {
-  async available() {
-    try {
-      const store = await electronStorage();
-      if (!(await store.isAsyncEncryptionAvailable())) return false;
-      if (process.platform === 'linux' && !['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(store.getSelectedStorageBackend())) return false;
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  async encrypt(value) {
-    if (!(await systemCipher.available())) throw unavailable();
-    return (await electronStorage()).encryptStringAsync(value);
-  },
-  async decrypt(value) {
-    if (!(await systemCipher.available())) throw unavailable();
-    const store = await electronStorage();
-    const result = await store.decryptStringAsync(value);
-    return { plain: result.result, shouldReEncrypt: result.shouldReEncrypt };
-  },
-};
-
 const profileQueues = new Map<string, Promise<unknown>>();
 
-export function createFileManagerProfileStore(options: { root: string; crypto?: Cipher }) {
-  const cipher = options.crypto ?? systemCipher;
+export function createFileManagerProfileStore(options: { root: string; crypto?: Cipher; secrets?: SecretStore }) {
+  const secureCipher = createFileManagerCredentialCipher(options.root, options.secrets);
+  const cipher = options.crypto ?? secureCipher;
+  const isLegacy = (value: RecordFile) => !options.crypto && value.source.kind !== 'local' && !isSecureFileManagerCiphertext(Buffer.from(value.encrypted!, 'base64'));
+  const reauthorizationRequired = () => new Error('旧连接凭据需要重新授权，原资料已保留。');
   const queueKey = resolve(options.root);
   let rootIdentity: { dev: bigint; ino: bigint; path: string } | undefined;
   function serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -226,11 +205,11 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
     if (!idPattern.test(id)) throw missing();
     return join(root, `${id}.json`);
   }
-  async function record(id: string): Promise<RecordFile> {
+  async function record(id: string, migrate = true): Promise<RecordFile> {
     const root = await ensureRoot();
     try {
       const loaded = decodeRecord(readPrivateFileSync(filePath(root, id), maxFile), id);
-      if (!loaded.configRevision || !loaded.credentialEpoch) {
+      if (migrate && !isLegacy(loaded) && (!loaded.configRevision || !loaded.credentialEpoch)) {
         const migrated = { ...loaded, configRevision: loaded.configRevision ?? randomUUID(), credentialEpoch: loaded.credentialEpoch ?? randomUUID() };
         await persist(migrated, true);
         return migrated;
@@ -269,9 +248,10 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       }
     }
   }
-  async function unlock(value: RecordFile): Promise<FileManagerStoredProfile> {
+  async function unlock(value: RecordFile, resealAllowed = true): Promise<FileManagerStoredProfile> {
     const revisions = { configRevision: value.configRevision!, credentialEpoch: value.credentialEpoch! };
     if (value.source.kind === 'local') return { source: value.source, localRoot: value.localRoot, ...revisions };
+    if (isLegacy(value)) throw reauthorizationRequired();
     if (!(await cipher.available())) throw unavailable();
     let payload: unknown,
       rotate = false;
@@ -283,7 +263,7 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       throw unavailable();
     }
     async function reseal(secret: Record<string, unknown>) {
-      if (!rotate) return;
+      if (!rotate || !resealAllowed) return;
       let encrypted: Buffer;
       try {
         encrypted = await cipher.encrypt(JSON.stringify(secret));
@@ -384,6 +364,108 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       }
     }
   }
+  async function prepareRemote(input: FileManagerRemoteInput, test: boolean) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || !['webdav', 'oss'].includes(String(input.kind))) throw invalid();
+    const existing = input.id === undefined ? undefined : await record(input.id, !test);
+    if (existing && existing.source.kind !== input.kind) throw invalid();
+    if (!existing && (await ids()).length >= maxProfiles) throw invalid();
+    if ((!test || existing) && !(await cipher.available())) throw unavailable();
+    const legacy = Boolean(existing && isLegacy(existing));
+    if (legacy && !test && input.confirmSecureCredentialMigration !== true) throw reauthorizationRequired();
+    if (!legacy && input.confirmSecureCredentialMigration !== undefined) throw invalid();
+    if (legacy && input.kind === 'webdav' && (input.password === undefined || (existing!.source.hasTrustedCertificate && !input.certificatePem))) throw reauthorizationRequired();
+    if (legacy && input.kind === 'oss' && !input.authorizationCode && (!input.accessKeyId || !input.accessKeySecret || (existing!.source.credentialKind === 'sts' && (!input.stsToken || !input.expiresAt)))) throw reauthorizationRequired();
+    if (legacy && input.kind === 'webdav' && !input.password && input.username) throw reauthorizationRequired();
+    const old = existing && !legacy ? await unlock(existing, !test) : undefined,
+      id = existing?.source.id ?? randomUUID(),
+      name = text(input.name, 200).trim();
+    let source: FileManagerSource, secret: Record<string, unknown>;
+    let configChanged = !old,
+      credentialChanged = !old;
+    if (input.kind === 'webdav') {
+      const url = endpoint(input.endpoint),
+        username = text(input.username, 256, true);
+      const prior = old?.webdav;
+      const changedHost = Boolean(prior && new URL(prior.endpoint).origin !== new URL(url).origin);
+      if ((changedHost || (prior && username !== prior.username)) && !input.password) throw new Error('更改 WebDAV 主机或账号时，请重新填写密码。匿名来源可重新添加。');
+      const password = input.password === undefined || input.password === '' ? (prior?.password ?? '') : text(input.password, 16 * 1024, true),
+        pem = input.certificatePem === undefined ? (changedHost ? undefined : prior?.certificatePem) : optional(input.certificatePem, certificate);
+      source = { id, kind: 'webdav', name, detail: url, endpoint: url, username, hasCredential: true, hasTrustedCertificate: Boolean(pem) };
+      secret = { id, kind: 'webdav', endpoint: url, username, password, ...(pem ? { certificatePem: pem } : {}) };
+      credentialChanged ||= Boolean(prior && (username !== prior.username || password !== prior.password));
+      configChanged ||= credentialChanged || Boolean(prior && (url !== prior.endpoint || pem !== prior.certificatePem));
+    } else if (input.kind === 'oss') {
+      const imported = input.authorizationCode ? decodeOssAuthorizationCode(input.authorizationCode) : undefined;
+      const prior = old?.oss;
+      if (imported && (input.confirmEndpoint !== true || input.endpointMode === undefined)) throw new Error('导入授权码前请选择并确认 OSS HTTPS 连接方式；不会自动信任授权码中的地址。');
+      if (imported && (input.accessKeyId || input.accessKeySecret || input.stsToken)) throw invalid();
+      const zone = checkedConnection('region', () => ossRegion(imported?.region ?? input.region)),
+        container = imported?.bucket ?? checkedConnection('bucket', () => optional(input.bucket, bucket)),
+        prefix = imported ? imported.prefix : checkedConnection('prefix', () => ossPrefix(input.prefix === undefined ? prior?.prefix : input.prefix));
+      if (prefix && !container) throw new OssConnectionFailure('prefix');
+      if (imported && ((input.bucket && input.bucket !== container) || (input.prefix !== undefined && ossPrefix(input.prefix) !== prefix) || (input.region && ossRegion(input.region) !== zone))) throw invalid();
+      const url = checkedConnection('endpoint', () => optional(input.endpoint, (v) => endpoint(v, true)));
+      const selected = checkedConnection('endpoint', () => ossEndpoint({ region: zone, endpoint: url, bucket: container, endpointMode: input.endpointMode }));
+      const endpointMode = selected.mode,
+        requesterPays = input.requesterPays ?? prior?.requesterPays ?? false;
+      if (typeof requesterPays !== 'boolean' || (requesterPays && !prior?.requesterPays && input.acceptRequesterPays !== true)) throw new Error('启用请求者付费前请明确确认相关费用。');
+      if (endpointMode === 'cname' && (!prior || prior.endpoint !== url || prior.endpointMode !== endpointMode) && input.confirmEndpoint !== true) throw new Error('使用自定义域名前请确认其为你授权的 OSS HTTPS 端点。');
+      const scopeChanged = Boolean(prior && (zone !== prior.region || url !== prior.endpoint || container !== prior.bucket || prefix !== prior.prefix || endpointMode !== prior.endpointMode || requesterPays !== prior.requesterPays));
+      if (scopeChanged && !imported && (!input.accessKeyId || !input.accessKeySecret)) throw new Error('更改 OSS 访问范围或费用设置时，请重新填写访问凭据。');
+      if (prior && input.accessKeyId && input.accessKeyId !== prior.accessKeyId && !input.accessKeySecret) throw invalid();
+      const accessKeyId = imported?.accessKeyId ?? checkedConnection('credentials', () => text(input.accessKeyId || prior?.accessKeyId, 256)),
+        accessKeySecret = imported?.accessKeySecret ?? checkedConnection('credentials', () => text(input.accessKeySecret || prior?.accessKeySecret, 2048));
+      if (accessKeyId.trim() !== accessKeyId || accessKeySecret.trim() !== accessKeySecret) throw new OssConnectionFailure('credentials');
+      const keysChanged = Boolean(prior && (accessKeyId !== prior.accessKeyId || accessKeySecret !== prior.accessKeySecret));
+      const stsToken = imported ? imported.stsToken : input.stsToken === undefined ? (keysChanged ? undefined : prior?.stsToken) : optional(input.stsToken, (v) => text(v, 16 * 1024));
+      const expiresAt = imported ? imported.expiresAt : checkedConnection('sts', () => ossExpiry(input.expiresAt === undefined ? (keysChanged || stsToken !== prior?.stsToken ? undefined : prior?.expiresAt) : input.expiresAt));
+      const credentialKind = stsToken ? ('sts' as const) : ('ak' as const);
+      if (Boolean(stsToken) !== accessKeyId.startsWith('STS.') || (!stsToken && expiresAt) || (input.credentialKind && input.credentialKind !== credentialKind)) throw new OssConnectionFailure('sts');
+      const oss: OssAccountConfig = { region: zone, endpoint: url, bucket: container, prefix, endpointMode, requesterPays, accessKeyId, accessKeySecret, stsToken, expiresAt, credentialKind };
+      checkedConnection('sts', () => assertOssCredentialCurrent(oss));
+      credentialChanged ||= Boolean(prior && (keysChanged || stsToken !== prior.stsToken || expiresAt !== prior.expiresAt));
+      configChanged ||= scopeChanged || credentialChanged;
+      source = {
+        id,
+        kind: 'oss',
+        name,
+        detail: [zone, container, prefix].filter(Boolean).join(' · '),
+        region: zone,
+        endpoint: url,
+        bucket: container,
+        prefix,
+        endpointMode,
+        requesterPays,
+        expiresAt,
+        credentialKind,
+        hasCredential: true,
+      };
+      secret = { id, kind: 'oss', ...oss };
+    } else throw invalid();
+    if (legacy && existing) {
+      const prior = existing.source;
+      if (source.kind === 'webdav' && (source.endpoint !== prior.endpoint || source.username !== prior.username || source.hasTrustedCertificate !== prior.hasTrustedCertificate)) throw reauthorizationRequired();
+      if (
+        source.kind === 'oss' &&
+        (source.region !== prior.region ||
+          source.endpoint !== prior.endpoint ||
+          source.bucket !== prior.bucket ||
+          source.prefix !== prior.prefix ||
+          source.endpointMode !== prior.endpointMode ||
+          source.requesterPays !== prior.requesterPays ||
+          (prior.credentialKind && source.credentialKind !== prior.credentialKind))
+      )
+        throw reauthorizationRequired();
+    }
+    return {
+      source,
+      secret,
+      configRevision: configChanged ? randomUUID() : (existing?.configRevision ?? randomUUID()),
+      credentialEpoch: credentialChanged ? randomUUID() : (existing?.credentialEpoch ?? randomUUID()),
+      replace: Boolean(existing),
+      legacy,
+    };
+  }
   return {
     favorites: () => serial(currentFavorites),
     toggleFavorite: (input: FileManagerFavorite, favorite: boolean) =>
@@ -402,7 +484,7 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
         const list: FileManagerSource[] = [];
         for (const id of await ids()) {
           const value = await record(id);
-          list.push({ ...value.source, browseScope: scopeOf(value) });
+          list.push({ ...value.source, ...(isLegacy(value) ? { hasCredential: false, requiresSecureReauthorization: true } : {}), browseScope: scopeOf(value) });
         }
         return list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       }),
@@ -450,78 +532,45 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
         await persist({ version: 1, source, localRoot, configRevision: randomUUID(), credentialEpoch: randomUUID() }, false);
         return source;
       }),
+    prepareOssTest: (input: Extract<FileManagerRemoteInput, { kind: 'oss' }>) =>
+      serial(async () => {
+        const { source, secret, configRevision, credentialEpoch } = await prepareRemote(input, true);
+        if (source.kind !== 'oss') throw invalid();
+        return { source, oss: secret as unknown as OssAccountConfig, configRevision, credentialEpoch } satisfies FileManagerStoredProfile;
+      }),
     saveRemote: (input: FileManagerRemoteInput) =>
       serial(async () => {
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['webdav', 'oss'].includes(String(input.kind))) throw invalid();
-        const existing = input.id === undefined ? undefined : await record(input.id);
-        if (existing && existing.source.kind !== input.kind) throw invalid();
-        if (!existing && (await ids()).length >= maxProfiles) throw invalid();
-        if (!(await cipher.available())) throw unavailable();
-        const old = existing ? await unlock(existing) : undefined,
-          id = existing?.source.id ?? randomUUID(),
-          name = text(input.name, 200).trim();
-        let source: FileManagerSource, secret: Record<string, unknown>;
-        let configChanged = !old,
-          credentialChanged = !old;
-        if (input.kind === 'webdav') {
-          const url = endpoint(input.endpoint),
-            username = text(input.username, 256, true);
-          const prior = old?.webdav;
-          const changedHost = Boolean(prior && new URL(prior.endpoint).origin !== new URL(url).origin);
-          if ((changedHost || (prior && username !== prior.username)) && !input.password) throw new Error('更改 WebDAV 主机或账号时，请重新填写密码。匿名来源可重新添加。');
-          const password = input.password === undefined || input.password === '' ? (prior?.password ?? '') : text(input.password, 16 * 1024, true),
-            pem = input.certificatePem === undefined ? (changedHost ? undefined : prior?.certificatePem) : optional(input.certificatePem, certificate);
-          source = { id, kind: 'webdav', name, detail: url, endpoint: url, username, hasCredential: true, hasTrustedCertificate: Boolean(pem) };
-          secret = { id, kind: 'webdav', endpoint: url, username, password, ...(pem ? { certificatePem: pem } : {}) };
-          credentialChanged ||= Boolean(prior && (username !== prior.username || password !== prior.password));
-          configChanged ||= credentialChanged || Boolean(prior && (url !== prior.endpoint || pem !== prior.certificatePem));
-        } else if (input.kind === 'oss') {
-          const imported = input.authorizationCode ? decodeOssAuthorizationCode(input.authorizationCode) : undefined;
-          const prior = old?.oss;
-          if (imported && (input.confirmEndpoint !== true || input.endpointMode === undefined)) throw new Error('导入授权码前请选择并确认 OSS HTTPS 连接方式；不会自动信任授权码中的地址。');
-          if (imported && (input.accessKeyId || input.accessKeySecret || input.stsToken)) throw invalid();
-          const zone = ossRegion(imported?.region ?? input.region),
-            container = imported?.bucket ?? optional(input.bucket, bucket),
-            prefix = imported ? imported.prefix : ossPrefix(input.prefix === undefined ? prior?.prefix : input.prefix);
-          if (prefix && !container) throw invalid();
-          if (imported && ((input.bucket && input.bucket !== container) || (input.prefix !== undefined && ossPrefix(input.prefix) !== prefix) || (input.region && ossRegion(input.region) !== zone))) throw invalid();
-          const url = optional(input.endpoint, (v) => endpoint(v, true));
-          const selected = ossEndpoint({ region: zone, endpoint: url, bucket: container, endpointMode: input.endpointMode });
-          const endpointMode = selected.mode,
-            requesterPays = input.requesterPays ?? prior?.requesterPays ?? false;
-          if (typeof requesterPays !== 'boolean' || (requesterPays && !prior?.requesterPays && input.acceptRequesterPays !== true)) throw new Error('启用请求者付费前请明确确认相关费用。');
-          if (endpointMode === 'cname' && (!prior || prior.endpoint !== url || prior.endpointMode !== endpointMode) && input.confirmEndpoint !== true) throw new Error('使用自定义域名前请确认其为你授权的 OSS HTTPS 端点。');
-          const scopeChanged = Boolean(prior && (zone !== prior.region || url !== prior.endpoint || container !== prior.bucket || prefix !== prior.prefix || endpointMode !== prior.endpointMode || requesterPays !== prior.requesterPays));
-          if (scopeChanged && !imported && (!input.accessKeyId || !input.accessKeySecret)) throw new Error('更改 OSS 访问范围或费用设置时，请重新填写访问凭据。');
-          if (prior && input.accessKeyId && input.accessKeyId !== prior.accessKeyId && !input.accessKeySecret) throw invalid();
-          const accessKeyId = imported?.accessKeyId ?? text(input.accessKeyId || prior?.accessKeyId, 256),
-            accessKeySecret = imported?.accessKeySecret ?? text(input.accessKeySecret || prior?.accessKeySecret, 2048);
-          const keysChanged = Boolean(prior && (accessKeyId !== prior.accessKeyId || accessKeySecret !== prior.accessKeySecret));
-          const stsToken = imported ? imported.stsToken : input.stsToken === undefined ? (keysChanged ? undefined : prior?.stsToken) : optional(input.stsToken, (v) => text(v, 16 * 1024));
-          const expiresAt = imported ? imported.expiresAt : ossExpiry(input.expiresAt === undefined ? (keysChanged || stsToken !== prior?.stsToken ? undefined : prior?.expiresAt) : input.expiresAt);
-          const credentialKind = stsToken ? ('sts' as const) : ('ak' as const);
-          if (Boolean(stsToken) !== accessKeyId.startsWith('STS.') || (!stsToken && expiresAt) || (input.credentialKind && input.credentialKind !== credentialKind)) throw invalid();
-          const oss: OssAccountConfig = { region: zone, endpoint: url, bucket: container, prefix, endpointMode, requesterPays, accessKeyId, accessKeySecret, stsToken, expiresAt, credentialKind };
-          assertOssCredentialCurrent(oss);
-          credentialChanged ||= Boolean(prior && (keysChanged || stsToken !== prior.stsToken || expiresAt !== prior.expiresAt));
-          configChanged ||= scopeChanged || credentialChanged;
-          source = {
-            id,
-            kind: 'oss',
-            name,
-            detail: [zone, container, prefix].filter(Boolean).join(' · '),
-            region: zone,
-            endpoint: url,
-            bucket: container,
-            prefix,
-            endpointMode,
-            requesterPays,
-            expiresAt,
-            credentialKind,
-            hasCredential: true,
-          };
-          secret = { id, kind: 'oss', ...oss };
-        } else throw invalid();
+        const { source, secret, configRevision, credentialEpoch, replace, legacy } = await prepareRemote(input, false);
+        if (!options.crypto) {
+          try {
+            await secureCipher.initialize(legacy);
+          } catch {
+            throw unavailable();
+          }
+        }
+        if (legacy) {
+          const root = await ensureRoot();
+          const original = readPrivateFileSync(filePath(root, source.id), maxFile);
+          // Legacy bytes are opaque. Never decrypt or create another weakly protected copy.
+          const archivePlain = JSON.stringify({ version: 1, recordBase64: original.toString('base64') });
+          try {
+            const archive = await secureCipher.encrypt(archivePlain);
+            if ((await secureCipher.decrypt(archive)) !== archivePlain) throw unavailable();
+            const backup = join(root, '.legacy-profile-' + source.id + '-' + randomUUID() + '.bak');
+            const handle = await open(backup, 'wx', 0o600);
+            try {
+              ensurePrivatePathSync(backup, 'file');
+              await handle.writeFile(archive);
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+            if (!readPrivateFileSync(backup, 4 * 1024 * 1024).equals(archive)) throw unavailable();
+          } catch {
+            // Do not replace the original if backup verification, encryption, or publication failed.
+            throw unavailable();
+          }
+        }
         let encrypted: Buffer;
         try {
           encrypted = await cipher.encrypt(JSON.stringify(secret));
@@ -529,15 +578,18 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
           throw unavailable();
         }
         if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw unavailable();
-        await persist(
-          { version: 1, source, encrypted: encrypted.toString('base64'), configRevision: configChanged ? randomUUID() : existing!.configRevision, credentialEpoch: credentialChanged ? randomUUID() : existing!.credentialEpoch },
-          Boolean(existing),
-        );
+        try {
+          await persist({ version: 1, source, encrypted: encrypted.toString('base64'), configRevision, credentialEpoch }, replace);
+        } catch (error) {
+          if (source.kind === 'oss') throw new OssConnectionFailure('save_unknown');
+          throw error;
+        }
         return source;
       }),
     remove: (id: string) =>
       serial(async () => {
-        await record(id);
+        const existing = await record(id);
+        if (isLegacy(existing)) throw reauthorizationRequired();
         const root = await ensureRoot(),
           target = filePath(root, id);
         assertPrivatePathSync(target, 'file');

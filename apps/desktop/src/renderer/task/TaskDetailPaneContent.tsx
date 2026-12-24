@@ -127,6 +127,8 @@ export interface TaskDetailPaneContentProps {
   pushState?: 'checking' | 'error';
   /** 终态任务的工作项只读，也不能推送新会话。 */
   terminalReadOnly: boolean;
+  /** 聊天打开的详情不显示或维护事项生命周期；默认保留独立事项管理。 */
+  showLifecycleControls?: boolean;
   onPushNewConversation: (taskId: string) => void;
   /** 服务端返回的原会话记录，含可阅读的归档会话。 */
   conversations: readonly NativeConversationChoice[];
@@ -1552,17 +1554,19 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
               onSave={(input) => props.onUpdateTaskContent(props.task.id, input)}
             />
           </span>
-          <span className="task-detail-header-status">
-            <TaskLifecycleBadge task={props.task} language={props.language} />
-            <TaskLifecycleActions task={props.task} language={props.language} onAction={props.onLifecycleAction} disabled={props.busy} />
-          </span>
+          {props.showLifecycleControls !== false ? (
+            <span className="task-detail-header-status">
+              <TaskLifecycleBadge task={props.task} language={props.language} />
+              <TaskLifecycleActions task={props.task} language={props.language} onAction={props.onLifecycleAction} disabled={props.busy} />
+            </span>
+          ) : null}
           <div className="task-detail-header-actions" aria-label={props.copy.primaryActionsTitle} onKeyDown={closeMoreActionsOnEscape}>
             <Button
               variant="primary"
               size="compact"
               busy={props.pushState === 'checking'}
               disabled={props.busy || props.terminalReadOnly}
-              title={props.terminalReadOnly ? props.copy.taskActionTerminalHelp : undefined}
+              title={props.terminalReadOnly ? (props.showLifecycleControls === false ? (zh ? '当前事项不接受新会话。' : 'This item cannot accept new conversations.') : props.copy.taskActionTerminalHelp) : undefined}
               onClick={() => props.onPushNewConversation(props.task.id)}
             >
               {pushLabel}

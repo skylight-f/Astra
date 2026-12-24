@@ -1,3 +1,4 @@
+import { BrowserHistory } from './browserHistory.js';
 import { browserCredentialPromptHtml } from './browserCredentialPrompt.js';
 import { showBrowserPasswordPicker } from './browserPasswordPicker.js';
 import { browserPermissionPromptBounds, showBrowserPermissionPrompt } from './browserPromptWindow.js';
@@ -28,7 +29,7 @@ import { publishFile } from '@astra/storage/platform-security';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments } from '@astra/shared';
+import { browserDevToolsGap, browserDevToolsWidth, defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments } from '@astra/shared';
 import { normalizeModelConnectionIcon } from '@astra/ai-runtime';
 import type { createBrowserTranslationClient } from './browserTranslationClient.js';
 import type {
@@ -66,6 +67,7 @@ import type { BrowserPasswordAnchor, BrowserPasswordFrameProbe, BrowserPasswordF
 /** 保存浏览器偏好、书签和近期下载；标签随本次应用运行结束。 */
 interface PersistedBrowserState {
   version: 1;
+  history?: ReturnType<BrowserHistory['snapshot']>;
   settings: AstraBrowserSettings;
   managementBookmarks?: ManagedBrowserBookmark[];
   managementAudit?: ManagedBrowserAuditEntry[];
@@ -81,7 +83,17 @@ interface LiveBrowserTab {
   /** 当前标签的权限浮窗及相对工具栏的锚点。 */
   permissionPrompt?: { requestId: string; popup: BrowserWindow; anchor: Rectangle };
   snapshot: AstraBrowserTabSnapshot;
+  historyUrl?: string | null;
+  historyNavigationRequested?: symbol;
+  historyNavigationEpoch?: number;
   view?: WebContentsView;
+  devToolsView?: WebContentsView;
+  devToolsContents?: WebContents;
+  devToolsInspectedContents?: WebContents;
+  devToolsAttached?: boolean;
+  devToolsCleanup?: () => void;
+  layoutBounds?: Rectangle;
+  devToolsWidth?: number;
   ownerWindowId?: number;
   documentGeneration: number;
   /** 当前文档的翻译身份与取消范围，关闭标签后不再请求外部服务。 */
@@ -255,10 +267,16 @@ export class BrowserHost implements BrowserAutomationPort {
   readonly attachmentRoot: string;
   private readonly now: () => string;
   private readonly statePath: string;
+  private readonly history: BrowserHistory;
+  private historyEpoch = 0;
   private readonly browserSession: Session;
   private readonly tabs = new Map<string, LiveBrowserTab>();
   private readonly windows = new Map<number, BrowserWindow>();
   private readonly visibleTabByWindow = new Map<number, string>();
+  /** Cmd+W 交接的焦点在下一标签真正按 Renderer 布局显示后再转移。 */
+  private readonly pendingFocusTabByWindow = new Map<number, string>();
+  /** 最近的真实前台原生布局；地址建议遮挡时保留同一标签授权。 */
+  private readonly historyTabByWindow = new Map<number, string>();
   private readonly activeTabByConversation = new Map<string, string>();
   /** 页面暂停订阅时保留打开意图，普通后台标签不自动请求展开。 */
   private readonly pendingOpenRequests = new Set<string>();
@@ -309,6 +327,7 @@ export class BrowserHost implements BrowserAutomationPort {
       return computer;
     });
     this.now = options.now ?? (() => new Date().toISOString());
+    this.history = new BrowserHistory(this.now);
     this.statePath = resolve(options.statePath);
     this.attachmentRoot = resolve(options.attachmentRoot);
     this.settings = defaultSettings(options);
@@ -328,10 +347,12 @@ export class BrowserHost implements BrowserAutomationPort {
     for (const tab of this.tabs.values()) {
       if (tab.ownerWindowId === window.id) void this.cua.releaseTab(tab.snapshot.id).catch((error) => console.warn('CUA browser window cleanup failed', error));
     }
-    this.windows.delete(window.id);
     const visibleTabId = this.visibleTabByWindow.get(window.id);
     if (visibleTabId) this.detachTab(visibleTabId);
     this.visibleTabByWindow.delete(window.id);
+    this.pendingFocusTabByWindow.delete(window.id);
+    this.historyTabByWindow.delete(window.id);
+    this.windows.delete(window.id);
     for (const tab of this.tabs.values()) {
       if (tab.ownerWindowId === window.id) tab.ownerWindowId = undefined;
     }
@@ -341,7 +362,8 @@ export class BrowserHost implements BrowserAutomationPort {
   isVisibleTabFocused(window: BrowserWindow): boolean {
     const tabId = this.visibleTabByWindow.get(window.id);
     const contents = tabId ? this.tabs.get(tabId)?.view?.webContents : undefined;
-    return Boolean(contents && !contents.isDestroyed() && contents.isFocused());
+    const tools = tabId ? this.tabs.get(tabId)?.devToolsContents : undefined;
+    return Boolean((contents && !contents.isDestroyed() && contents.isFocused()) || (tools && !tools.isDestroyed() && tools.isFocused()));
   }
 
   /** 从原生网页或工具栏定位标签，多标签关闭时同步交接焦点。 */
@@ -455,7 +477,7 @@ export class BrowserHost implements BrowserAutomationPort {
               { label: english ? 'Actual size · 100%' : '实际大小 · 100%', click: () => resolveSelection('zoom_reset') },
             ],
           },
-          { label: english ? 'Developer tools' : '开发者工具', click: () => resolveSelection('devtools') },
+          { label: tab.snapshot.devToolsOpen ? (english ? 'Close developer tools' : '关闭开发者工具') : english ? 'Developer tools' : '开发者工具', click: () => resolveSelection('devtools') },
           { type: 'separator' },
           { label: value.expanded ? (english ? 'Restore split view' : '恢复左右分栏') : english ? 'Expand browser' : '展开浏览器', enabled: value.canSplit === true, click: () => resolveSelection('toggle_expanded') },
           { label: english ? 'Reset split width' : '恢复默认分栏宽度', enabled: value.canSplit === true, click: () => resolveSelection('reset_size') },
@@ -469,12 +491,35 @@ export class BrowserHost implements BrowserAutomationPort {
         });
       });
     });
+    // 历史仅由可信应用顶层 UI 查询，按当前真实会话和所属标签隔离。
+    ipcMain.handle('astra:browser:history-list', (event, input: unknown) => {
+      const value = asRecord(input);
+      const scope = this.requireHistoryScope(event, value);
+      return this.history.list(scope, value.query);
+    });
+    ipcMain.handle('astra:browser:history-delete', async (event, input: unknown) => {
+      const value = asRecord(input);
+      const scope = this.requireHistoryScope(event, value);
+      if (typeof value.url !== 'string') throw new Error('Invalid history deletion.');
+      this.assertWritableBrowserCapability();
+      this.history.delete(scope, value.url);
+      await this.flushPersistence();
+      return { saved: true };
+    });
+    ipcMain.handle('astra:browser:history-clear', async (event, input: unknown) => {
+      const scope = this.requireHistoryScope(event, asRecord(input));
+      this.assertWritableBrowserCapability();
+      this.clearAddressHistory(scope);
+      await this.flushPersistence();
+      return { saved: true };
+    });
     ipcMain.handle('astra:browser:open-tab', async (event, input: unknown) => {
       const window = this.requireRendererWindow(event);
       const value = asRecord(input);
       return this.openTab(window, {
         conversationId: requireNonEmptyString(value.conversationId, 'conversationId'),
         ...(typeof value.url === 'string' ? { url: value.url } : {}),
+        userHistory: true,
       });
     });
     /** 首发受理后迁移草稿网页；只允许当前窗口接管自己创建的草稿标签。 */
@@ -492,6 +537,8 @@ export class BrowserHost implements BrowserAutomationPort {
       const tabs = [...this.tabs.values()].filter((tab) => tab.snapshot.conversationId === source);
       if (tabs.some((tab) => tab.ownerWindowId !== undefined && tab.ownerWindowId !== window.id)) throw new Error('The browser draft belongs to another window.');
       if (tabs.length === 0) return this.snapshotFor(target);
+      /** 草稿的访问记录不推断为新会话的授权；原网页仍保留。 */
+      this.clearAddressHistory(source);
       /** 首发中明确提交的批注才标记为已发送。 */
       const sent = new Set(Array.isArray(value.commentIds) ? value.commentIds.filter((id): id is string => typeof id === 'string') : []);
       /** 迁移保留原网页实例、标签顺序和当前选中项。 */
@@ -564,7 +611,13 @@ export class BrowserHost implements BrowserAutomationPort {
               })
           : undefined;
       /** 布局继续使用原有会话校验及网页实例；截图不写入文件或持久状态。 */
-      const applied = await this.setLayout(window, conversationId, tabId, bounds, visible);
+      const applied = await this.setLayout(window, conversationId, tabId, bounds, visible, finiteNumber(value.devToolsWidth, 360));
+      // 地址下拉可能在首帧就遮住原生网页；只接受当前拥有、真实前台 DOM 的布局声明，不接受卸载清理。
+      if (applied && value.historyPresented === true && tab?.snapshot.conversationId === conversationId && tab.ownerWindowId === window.id && this.activeTabByConversation.get(conversationId) === tabId) {
+        this.historyTabByWindow.set(window.id, tabId);
+      } else if (applied && !visible && this.historyTabByWindow.get(window.id) === tabId) {
+        this.historyTabByWindow.delete(window.id);
+      }
       if (applied && visible && tab && this.visibleTabByWindow.get(window.id) === tabId) this.syncPermissionPrompt(window, tab, value.permissionPrompt);
       /** 一次遮挡只返回当前可视区画面，恢复后由 Renderer 释放。 */
       const previewImageUrl = await preview;
@@ -916,6 +969,7 @@ export class BrowserHost implements BrowserAutomationPort {
     for (const tab of this.tabs.values()) {
       this.stopTranslation(tab);
       this.closePermissionPrompt(tab);
+      this.closeDockedDevTools(tab);
       if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     }
     if (!this.options.readOnlyValidation) await this.persist();
@@ -971,6 +1025,7 @@ export class BrowserHost implements BrowserAutomationPort {
       const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<PersistedBrowserState>;
       if (parsed.version !== 1) return;
       this.settings = normalizeSettings(parsed.settings, this.settings);
+      this.history.restore(parsed.history);
       if (this.options.legacySystemDownloadDirectory && resolve(this.settings.downloadDirectory) === resolve(this.options.legacySystemDownloadDirectory)) {
         // 旧版本把系统“下载”目录当作内置浏览器默认值，会让普通设置操作也触发 macOS 文件夹授权。
         this.settings = { ...this.settings, downloadDirectory: resolve(this.options.defaultDownloadDirectory) };
@@ -1114,6 +1169,16 @@ export class BrowserHost implements BrowserAutomationPort {
     return window;
   }
 
+  private requireHistoryScope(event: IpcMainInvokeEvent, value: Record<string, unknown>): string {
+    const window = this.requireRendererWindow(event);
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Browser history requires the main renderer frame.');
+    const conversationId = requireNonEmptyString(value.conversationId, 'conversationId');
+    const tabId = requireNonEmptyString(value.tabId, 'tabId');
+    const tab = this.requireConversationTab(conversationId, tabId);
+    if (tab.ownerWindowId !== window.id || this.activeTabByConversation.get(conversationId) !== tabId || this.historyTabByWindow.get(window.id) !== tabId) throw new Error('Browser history scope is not the current owned tab.');
+    return conversationId;
+  }
+
   private requirePageTab(event: IpcMainInvokeEvent): LiveBrowserTab {
     const tab = this.tabFromWebContents(event.sender);
     if (!tab) throw new Error('Browser page request came from an untrusted WebContents.');
@@ -1134,6 +1199,7 @@ export class BrowserHost implements BrowserAutomationPort {
     input: {
       conversationId: string;
       url?: string;
+      userHistory?: boolean;
     },
   ): Promise<AstraBrowserConversationSnapshot> {
     if (!this.settings.enabled) throw new Error('The built-in browser is disabled in Settings.');
@@ -1162,13 +1228,19 @@ export class BrowserHost implements BrowserAutomationPort {
     this.schedulePersist();
     this.emitSnapshot(input.conversationId);
     // 空白页也必须导航才能初始化文档；标签先可交互，加载继续走原生网页生命周期。
-    void loadUserFacingBrowserUrl(view.webContents, url).then(() => {
-      if (this.tabs.get(id) !== tab || view.webContents.isDestroyed()) return;
-      // 连续刷新可能终止上一轮导航，加载状态始终以当前网页为准。
-      tab.snapshot = { ...tab.snapshot, loading: view.webContents.isLoading(), updatedAt: this.now() };
-      this.schedulePersist();
-      this.emitSnapshot(input.conversationId);
-    });
+    const visit = input.userHistory ? Symbol('manual-open-tab') : undefined;
+    if (visit) tab.historyNavigationRequested = visit;
+    void loadUserFacingBrowserUrl(view.webContents, url)
+      .then(() => {
+        if (this.tabs.get(id) !== tab || view.webContents.isDestroyed()) return;
+        // 连续刷新可能终止上一轮导航，加载状态始终以当前网页为准。
+        tab.snapshot = { ...tab.snapshot, loading: view.webContents.isLoading(), updatedAt: this.now() };
+        this.schedulePersist();
+        this.emitSnapshot(input.conversationId);
+      })
+      .finally(() => {
+        if (visit && tab.historyNavigationRequested === visit) tab.historyNavigationRequested = undefined;
+      });
     return this.snapshotFor(input.conversationId);
   }
 
@@ -1188,12 +1260,14 @@ export class BrowserHost implements BrowserAutomationPort {
     const tab = this.requireConversationTab(conversationId, tabId);
     void this.cua.releaseTab(tabId).catch((error) => console.warn('CUA browser cleanup failed', error));
     /** 只有被关闭网页持有焦点时才把焦点交给下一网页。 */
-    const focusedBounds = this.visibleTabByWindow.get(window.id) === tabId && this.isVisibleTabFocused(window) ? tab.view!.getBounds() : null;
+    const handoffFocus = this.visibleTabByWindow.get(window.id) === tabId && this.isVisibleTabFocused(window);
     this.stopTranslation(tab);
     if (this.visibleTabByWindow.get(window.id) === tabId) this.detachTab(tabId);
     this.cancelTabPermissions(tabId);
+    this.closeDockedDevTools(tab);
     if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     this.tabs.delete(tabId);
+    if (this.historyTabByWindow.get(window.id) === tabId) this.historyTabByWindow.delete(window.id);
     this.invalidateAdvancedHandlesForTab(tabId);
     for (const key of [...this.advancedTabClaims.keys()]) {
       if (this.advancedTabClaims.get(key)?.tabId === tabId) this.advancedTabClaims.delete(key);
@@ -1205,34 +1279,40 @@ export class BrowserHost implements BrowserAutomationPort {
       this.activeTabByConversation.delete(conversationId);
       this.pendingOpenRequests.delete(conversationId);
     }
-    if (next && focusedBounds) {
-      // 在本次原生命令内完成页面和焦点交接，下一次 Cmd/Ctrl+W 仍有标签目标。
-      // setLayout 在返回 Promise 前完成挂载；失败仍沿用浏览器的可见错误通道。
-      void this.setLayout(window, conversationId, next, focusedBounds, true).catch((error) => this.emitError(tab, error));
-      this.tabs.get(next)?.view?.webContents.focus();
+    if (next && handoffFocus) {
+      // 下一标签只登记焦点交接；等 Renderer 为仍挂载的面板提交布局后再显示并聚焦，
+      // 避免已收起的浏览器面板被旧 bounds 重新显示。
+      this.pendingFocusTabByWindow.set(window.id, next);
     }
     this.schedulePersist();
     this.emitSnapshot(conversationId);
   }
 
   /** 关闭后的迟到布局请求直接失效，存活标签仍须通过会话归属校验。 */
-  private async setLayout(window: BrowserWindow, conversationId: string, tabId: string, bounds: Rectangle, visible: boolean): Promise<boolean> {
+  private async setLayout(window: BrowserWindow, conversationId: string, tabId: string, bounds: Rectangle, visible: boolean, toolsWidth?: number): Promise<boolean> {
     // 工具关闭标签先于界面收到快照，已排队的尺寸和浮层回调不再有可布局的目标。
-    if (!this.tabs.has(tabId)) return false;
-    // 存活标签继续复用共享校验，不能将真正的跨会话访问当成关闭处理。
-    const tab = this.requireConversationTab(conversationId, tabId);
-    // 清理旧标签只影响它自己，避免迟到的隐藏请求移除刚切换的新标签。
+    const tab = this.tabs.get(tabId);
+    if (!tab) return false;
+    // 隐藏只释放原生视图：会话身份可能因草稿迁移或切换而失配，不能因此让旧视口继续遮挡。
     const previous = this.visibleTabByWindow.get(window.id);
     if (!visible) {
-      if (previous === tabId) this.detachTab(tabId);
+      if (tab.ownerWindowId !== undefined && tab.ownerWindowId !== window.id) return false;
+      this.detachTab(tabId);
       return true;
     }
+    // 存活标签继续复用共享校验，不能将真正的跨会话访问当成显示请求。
+    if (tab.snapshot.conversationId !== conversationId) throw new Error('The browser tab does not belong to this conversation.');
     if (!this.settings.enabled) throw new Error('The built-in browser is disabled in Settings.');
+    if (this.pendingFocusTabByWindow.has(window.id) && this.pendingFocusTabByWindow.get(window.id) !== tabId) this.pendingFocusTabByWindow.delete(window.id);
     if (previous && previous !== tabId) this.detachTab(previous);
     if (tab.ownerWindowId !== undefined && tab.ownerWindowId !== window.id) this.detachTab(tabId);
     const view = this.ensureView(tab);
     const previousBounds = view.getBounds();
-    if (previousBounds.x !== bounds.x || previousBounds.y !== bounds.y || previousBounds.width !== bounds.width || previousBounds.height !== bounds.height) {
+    tab.layoutBounds = bounds;
+    if (toolsWidth !== undefined) tab.devToolsWidth = toolsWidth;
+    const nextWidth = tab.devToolsView && tab.devToolsContents && !tab.devToolsContents.isDestroyed() ? browserDevToolsWidth(bounds.width, tab.devToolsWidth ?? 360) : 0;
+    const pageBounds = { ...bounds, width: nextWidth ? bounds.width - nextWidth - browserDevToolsGap : bounds.width };
+    if (previousBounds.x !== pageBounds.x || previousBounds.y !== pageBounds.y || previousBounds.width !== pageBounds.width || previousBounds.height !== pageBounds.height) {
       void this.cua.hideTabCursor(tabId).catch((error) => console.warn('CUA browser layout cleanup failed', error));
     }
     tab.ownerWindowId = window.id;
@@ -1240,8 +1320,21 @@ export class BrowserHost implements BrowserAutomationPort {
       window.contentView.addChildView(view);
       this.visibleTabByWindow.set(window.id, tabId);
     }
-    view.setBounds(bounds);
+    this.historyTabByWindow.set(window.id, tabId);
+    view.setBounds(pageBounds);
     view.setVisible(true);
+    if (tab.devToolsView && tab.devToolsContents && !tab.devToolsContents.isDestroyed() && nextWidth > 0) {
+      if (!tab.devToolsAttached) {
+        window.contentView.addChildView(tab.devToolsView);
+        tab.devToolsAttached = true;
+      }
+      tab.devToolsView.setBounds({ ...bounds, x: pageBounds.x + pageBounds.width + browserDevToolsGap, width: nextWidth });
+      tab.devToolsView.setVisible(true);
+    } else this.detachDockedDevTools(tab);
+    if (this.pendingFocusTabByWindow.get(window.id) === tabId) {
+      this.pendingFocusTabByWindow.delete(window.id);
+      view.webContents.focus();
+    }
     if (this.activeTabByConversation.get(conversationId) === tabId) this.pendingOpenRequests.delete(conversationId);
     return true;
   }
@@ -1250,18 +1343,180 @@ export class BrowserHost implements BrowserAutomationPort {
     void this.cua.hideTabCursor(tabId).catch((error) => console.warn('CUA browser visibility cleanup failed', error));
     const tab = this.tabs.get(tabId);
     tab?.passwordPicker?.abort();
-    if (tab) this.closePermissionPrompt(tab);
-    if (!tab?.view || tab.ownerWindowId === undefined) return;
-    const window = this.windows.get(tab.ownerWindowId);
-    if (window && !window.isDestroyed()) {
+    if (tab) {
+      this.closePermissionPrompt(tab);
+      this.detachDockedDevTools(tab);
+    }
+    // 可见记录按标签清理，不依赖窗口归属或旧映射仍指向该标签。
+    for (const [windowId, visibleTabId] of this.visibleTabByWindow) {
+      if (visibleTabId === tabId) this.visibleTabByWindow.delete(windowId);
+    }
+    for (const [windowId, pendingTabId] of this.pendingFocusTabByWindow) {
+      if (pendingTabId === tabId) this.pendingFocusTabByWindow.delete(windowId);
+    }
+    for (const [windowId, historyTabId] of this.historyTabByWindow) {
+      if (historyTabId === tabId) this.historyTabByWindow.delete(windowId);
+    }
+    if (!tab?.view) return;
+    const owner = tab.ownerWindowId === undefined ? undefined : this.windows.get(tab.ownerWindowId);
+    const candidates = owner ? [owner] : [...this.windows.values()];
+    for (const window of candidates) {
+      if (window.isDestroyed()) continue;
       try {
         window.contentView.removeChildView(tab.view);
       } catch {
-        // 已从窗口移除时保持幂等。
+        // 已从窗口移除时保持幂等；仍尝试其他窗口并最终隐藏视图。
       }
     }
-    tab.view.setVisible(false);
-    if (this.visibleTabByWindow.get(tab.ownerWindowId) === tabId) this.visibleTabByWindow.delete(tab.ownerWindowId);
+    if (tab.view.webContents && !tab.view.webContents.isDestroyed()) tab.view.setVisible(false);
+  }
+
+  /** 工具视图随被检查页面一起移出窗口，不销毁网页或调用 loadURL。 */
+  private detachDockedDevTools(tab: LiveBrowserTab): void {
+    const tools = tab.devToolsView;
+    if (!tools) return;
+    const owner = tab.ownerWindowId === undefined ? undefined : this.windows.get(tab.ownerWindowId);
+    if (tab.devToolsAttached) {
+      for (const window of owner ? [owner] : this.windows.values()) {
+        if (window.isDestroyed()) continue;
+        try {
+          window.contentView.removeChildView(tools);
+        } catch {
+          /* 已移除 */
+        }
+      }
+    }
+    tab.devToolsAttached = false;
+    if (tab.devToolsContents && !tab.devToolsContents.isDestroyed()) tools.setVisible(false);
+  }
+
+  private releaseDockedDevTools(tab: LiveBrowserTab, tools: WebContentsView): void {
+    if (tab.devToolsView !== tools) return;
+    const contents = tab.devToolsContents;
+    const page = tab.devToolsInspectedContents;
+    this.detachDockedDevTools(tab);
+    tab.devToolsView = undefined;
+    tab.devToolsContents = undefined;
+    tab.devToolsInspectedContents = undefined;
+    tab.devToolsCleanup?.();
+    tab.devToolsCleanup = undefined;
+    tab.snapshot = { ...tab.snapshot, devToolsOpen: false };
+    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+    // 外部 DevTools 销毁不保证发出 managed-view 的关闭事件。只恢复仍然存活的同一网页监控。
+    if (page && !page.isDestroyed() && !this.closed) {
+      setImmediate(() => {
+        if (this.closed || this.tabs.get(tab.snapshot.id) !== tab || page.isDestroyed() || tab.view?.webContents !== page || tab.devToolsView) return;
+        void this.ensureCdpMonitor(tab)
+          .then((api) => api.sendCommand('Page.enable'))
+          .catch(() => undefined);
+      });
+    }
+    const owner = tab.ownerWindowId === undefined ? undefined : this.windows.get(tab.ownerWindowId);
+    if (owner && tab.layoutBounds && page && !page.isDestroyed() && tab.view && tab.view.webContents === page && this.visibleTabByWindow.get(owner.id) === tab.snapshot.id && !this.closed) {
+      void this.setLayout(owner, tab.snapshot.conversationId, tab.snapshot.id, tab.layoutBounds, true).catch((error) => this.emitError(tab, error));
+    }
+    this.emitSnapshot(tab.snapshot.conversationId);
+  }
+
+  private closeDockedDevTools(tab: LiveBrowserTab): void {
+    const tools = tab.devToolsView;
+    if (!tools) return;
+    const page = tab.devToolsInspectedContents;
+    // 先使 docked 状态失效，以免同步 close 事件重复清理。
+    this.detachDockedDevTools(tab);
+    if (page && !page.isDestroyed()) page.closeDevTools();
+    this.releaseDockedDevTools(tab, tools);
+  }
+
+  private openDockedDevTools(window: BrowserWindow, tab: LiveBrowserTab): void {
+    const page = this.ensureView(tab).webContents;
+    if (tab.devToolsView) {
+      this.closeDockedDevTools(tab);
+      return;
+    }
+    const tools = new WebContentsView({ webPreferences: { partition: 'astra-browser-devtools', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
+    const contents = tools.webContents;
+    tools.setVisible(false);
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('devtools://')) event.preventDefault();
+    });
+    tab.devToolsView = tools;
+    tab.devToolsContents = contents;
+    tab.devToolsInspectedContents = page;
+    let readinessTimer: ReturnType<typeof setTimeout> | undefined;
+    let frontendOpened = false;
+    const verifyReady = (): void => {
+      if (tab.devToolsView !== tools || page.isDestroyed() || contents.isDestroyed()) return;
+      // Electron 45 的 isDevToolsOpened 仅报告内置 managed view，不适用于 setDevToolsWebContents 的外部视图。
+      // DevTools 前端实际发出 opened 后，用同一个原生 WebContents ID 与本地前端地址校验，不依赖 JS 包装对象身份。
+      const actual = page.devToolsWebContents;
+      if (frontendOpened && actual && !actual.isDestroyed() && actual.id === contents.id && contents.getURL().startsWith('devtools://devtools/')) {
+        clearTimeout(timer);
+        tab.snapshot = { ...tab.snapshot, devToolsOpen: true };
+        this.emitSnapshot(tab.snapshot.conversationId);
+        return;
+      }
+      readinessTimer = setTimeout(verifyReady, 50);
+      readinessTimer.unref();
+    };
+    const opened = () => {
+      frontendOpened = true;
+      // Electron 发事件时仍在原生 show 回调栈；下一轮再读 getter，不在原生回调内销毁视图。
+      if (readinessTimer) clearTimeout(readinessTimer);
+      readinessTimer = setTimeout(verifyReady, 0);
+      readinessTimer.unref();
+    };
+    // 原生销毁/关闭事件可能在 Chromium 对象仍处于析构回调栈时触发。
+    // 不在事件内触碰 view、close 或重布局；下一轮仅释放捕获的同一工具实例。
+    const queueRelease = () => {
+      setImmediate(() => {
+        if (tab.devToolsView === tools) this.releaseDockedDevTools(tab, tools);
+      });
+    };
+    const closed = queueRelease;
+    const toolsDestroyed = queueRelease;
+    const toolsCrashed = () => {
+      setImmediate(() => {
+        if (tab.devToolsView === tools) this.closeDockedDevTools(tab);
+      });
+    };
+    page.once('devtools-closed', closed);
+    page.once('devtools-opened', opened);
+    page.once('destroyed', closed);
+    contents.once('destroyed', toolsDestroyed);
+    contents.once('render-process-gone', toolsCrashed);
+    const timer = setTimeout(() => {
+      if (tab.devToolsView !== tools || tab.snapshot.devToolsOpen) return;
+      this.closeDockedDevTools(tab);
+      this.emitError(tab, new Error(this.text(frontendOpened ? '无法将开发者工具停靠到右侧。' : '开发者工具加载超时。', frontendOpened ? 'Could not dock developer tools on the right.' : 'Developer tools timed out.')));
+    }, 10000);
+    timer.unref();
+    tab.devToolsCleanup = () => {
+      clearTimeout(timer);
+      if (readinessTimer) clearTimeout(readinessTimer);
+      if (!contents.isDestroyed()) {
+        contents.removeListener('destroyed', toolsDestroyed);
+        contents.removeListener('render-process-gone', toolsCrashed);
+      }
+      if (!page.isDestroyed()) {
+        page.removeListener('devtools-opened', opened);
+        page.removeListener('devtools-closed', closed);
+        page.removeListener('destroyed', closed);
+      }
+    };
+    try {
+      page.setDevToolsWebContents(contents);
+      // detach 仅是 Electron 自定义 DevTools 容器模式；真实工具 WebContents 已由右侧子视图接管。
+      page.openDevTools({ mode: 'detach', activate: false });
+      if (tab.layoutBounds && this.visibleTabByWindow.get(window.id) === tab.snapshot.id) {
+        void this.setLayout(window, tab.snapshot.conversationId, tab.snapshot.id, tab.layoutBounds, true).catch((error) => this.emitError(tab, error));
+      }
+      this.emitSnapshot(tab.snapshot.conversationId);
+    } catch (cause) {
+      this.releaseDockedDevTools(tab, tools);
+      throw cause;
+    }
   }
 
   private ensureView(tab: LiveBrowserTab, loadSnapshotUrl = true): WebContentsView {
@@ -1314,6 +1569,8 @@ export class BrowserHost implements BrowserAutomationPort {
     view.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       tab.passwordPicker?.abort();
       if (!isMainFrame || isInPlace) return;
+      tab.historyUrl = null;
+      tab.historyNavigationEpoch = this.historyEpoch;
       this.cancelTabPermissions(tab.snapshot.id);
       void this.cua.hideTabCursor(tab.snapshot.id).catch((error) => console.warn('CUA browser navigation cursor cleanup failed', error));
       this.stopTranslation(tab);
@@ -1323,13 +1580,30 @@ export class BrowserHost implements BrowserAutomationPort {
       this.invalidateAdvancedHandlesForTab(tab.snapshot.id);
     });
     view.webContents.on('did-stop-loading', update);
-    view.webContents.on('did-navigate', update);
+    const recordHistory = (url: string): void => {
+      const visible = tab.ownerWindowId !== undefined && this.visibleTabByWindow.get(tab.ownerWindowId) === tab.snapshot.id;
+      if (tab.historyNavigationEpoch !== this.historyEpoch || (!visible && !tab.historyNavigationRequested) || this.options.readOnlyValidation || this.redactPasswordText(url, true) !== url) return;
+      tab.historyUrl = this.history.visit(tab.snapshot.conversationId, url);
+      if (tab.historyUrl) this.schedulePersist();
+    };
+    view.webContents.on('did-navigate', (_event, url, statusCode) => {
+      if (statusCode >= 200 && statusCode < 400) recordHistory(url);
+      update();
+    });
     view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       // 路由变化停止翻译；同页锚点滚动保留已开启的阅读状态。
+      if (isMainFrame && tab.historyUrl) recordHistory(url);
       if (isMainFrame && url.split('#')[0] !== tab.snapshot.url.split('#')[0]) this.stopTranslation(tab);
       update();
     });
-    view.webContents.on('page-title-updated', update);
+    view.webContents.on('page-title-updated', () => {
+      if (tab.historyUrl && view.webContents.getURL() === tab.historyUrl) this.history.updateTitle(tab.snapshot.conversationId, tab.historyUrl, this.redactPasswordText(view.webContents.getTitle(), true));
+      update();
+    });
+    view.webContents.on('did-finish-load', () => {
+      if (tab.historyUrl && view.webContents.getURL() === tab.historyUrl) this.history.updateTitle(tab.snapshot.conversationId, tab.historyUrl, this.redactPasswordText(view.webContents.getTitle(), true));
+      this.schedulePersist();
+    });
     view.webContents.on('preload-error', (_event, preloadPath, error) => {
       tab.pagePreloadFailed = true;
       tab.consoleLogs.push({ level: 3, message: String(error.message).slice(0, 20_000), line: 0, sourceId: preloadPath, createdAt: this.now() });
@@ -1357,6 +1631,11 @@ export class BrowserHost implements BrowserAutomationPort {
       update();
     });
     view.webContents.on('render-process-gone', () => {
+      const crashedTools = tab.devToolsView;
+      if (crashedTools)
+        setImmediate(() => {
+          if (tab.devToolsView === crashedTools) this.closeDockedDevTools(tab);
+        });
       this.cancelTabPermissions(tab.snapshot.id);
       void this.cua.releaseTab(tab.snapshot.id).catch((error) => console.warn('CUA browser cleanup failed', error));
       this.stopTranslation(tab);
@@ -1502,9 +1781,16 @@ export class BrowserHost implements BrowserAutomationPort {
       case 'autofill':
         await this.showPasswordPicker(window, tab, view.webContents.focusedFrame ?? view.webContents.mainFrame);
         break;
-      case 'navigate':
-        await loadUserFacingBrowserUrl(view.webContents, normalizeBrowserUrl(command.url));
+      case 'navigate': {
+        const visit = Symbol('manual-navigation');
+        tab.historyNavigationRequested = visit;
+        try {
+          await loadUserFacingBrowserUrl(view.webContents, normalizeBrowserUrl(command.url));
+        } finally {
+          if (tab.historyNavigationRequested === visit) tab.historyNavigationRequested = undefined;
+        }
         break;
+      }
       case 'back':
         if (view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
         break;
@@ -1567,7 +1853,7 @@ export class BrowserHost implements BrowserAutomationPort {
         view.webContents.setZoomFactor(1);
         break;
       case 'devtools':
-        view.webContents.openDevTools({ mode: 'detach' });
+        this.openDockedDevTools(window, tab);
         break;
       case 'set_annotation_mode':
         tab.snapshot = { ...tab.snapshot, annotationMode: command.enabled, updatedAt: this.now() };
@@ -3320,9 +3606,11 @@ export class BrowserHost implements BrowserAutomationPort {
     }
     this.pendingApprovals.clear();
     this.grantedWebPermissions.clear();
+    this.clearAddressHistory();
     // 清除历史时仍允许用户管理正在写入文件的下载。
     this.downloads.splice(0, this.downloads.length, ...this.downloads.filter((download) => this.downloadItems.has(download.id)));
     for (const tab of this.tabs.values()) {
+      this.closeDockedDevTools(tab);
       if (tab.view && !tab.view.webContents.isDestroyed()) {
         this.closePermissionPrompt(tab);
         await tab.view.webContents.loadURL('about:blank');
@@ -3343,6 +3631,18 @@ export class BrowserHost implements BrowserAutomationPort {
     }
     await this.persist();
     for (const conversationId of new Set([...this.tabs.values()].map((tab) => tab.snapshot.conversationId))) this.emitSnapshot(conversationId);
+  }
+
+  /** 清空后旧导航回执与迟到标题不再次写入历史；下一次真实导航才建立新记录。 */
+  private clearAddressHistory(conversationId?: string): void {
+    if (conversationId === undefined) this.historyEpoch++;
+    this.history.clear(conversationId);
+    for (const tab of this.tabs.values()) {
+      if (conversationId !== undefined && tab.snapshot.conversationId !== conversationId) continue;
+      tab.historyUrl = null;
+      tab.historyNavigationEpoch = undefined;
+      tab.historyNavigationRequested = undefined;
+    }
   }
 
   private schedulePersist(): void {
@@ -3375,6 +3675,7 @@ export class BrowserHost implements BrowserAutomationPort {
     const value: PersistedBrowserState = {
       version: 1,
       settings: this.settings,
+      history: this.history.snapshot(),
       managementBookmarks: [...this.managementBookmarks.values()],
       managementAudit: this.managementAudit.slice(-500),
       downloads: this.downloads.slice(-500),

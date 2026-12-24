@@ -1,3 +1,4 @@
+import type { OssConnectionCode } from '@astra/shared';
 import type { OssVersionSession, OssVersionScope, OssVersionWriteFence } from './ossVersions.js';
 import type { Readable } from 'node:stream';
 import type { FileManagerEntry, FileManagerListing, FileManagerLocation, OssManagementRequest, OssManagementResponse, OssTransferSettings, OssTextSave } from '@astra/shared';
@@ -33,6 +34,7 @@ export interface FileManagerAdapter {
   /** 主进程为单次操作固定传输设置；保留同一已授权连接身份。 */
   withOssSettings?(settings: Pick<OssTransferSettings, 'objectsPerPage' | 'requestTimeoutSeconds'>): FileManagerAdapter;
   ossTransfer?: OssTransferPort;
+  testOssConnection?(signal: AbortSignal): Promise<OssConnectionCode>;
   /** 主进程专用：签名地址不得经 IPC 返回。 */
   ossOfficePreview?(entry: FileManagerEntry, signal: AbortSignal): Promise<{ url: string; region: string; identity: string }>;
   /** 仅主进程已确认的文本另存，禁止覆盖原对象。 */

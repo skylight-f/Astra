@@ -4421,6 +4421,7 @@ async function initializeApplication(): Promise<void> {
     isTrusted: (window) => windows.has(window),
     readOnly: () => Boolean(readOnlyValidationDescriptor) || dataRootPreparationError !== undefined || desktopShutdown.signal.aborted,
     dataRoot: () => activeAstraDataLayout().root,
+    keychain: () => createPlatformSecretStore({ service: activeDesktopKeychainService(), dataRootPath: activeAstraDataLayout().root }),
     zh: () => appShellSettings.appLanguage === 'zh-CN',
   });
   registerFilePreview({

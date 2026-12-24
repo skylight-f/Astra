@@ -23,7 +23,8 @@ import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TranslateIcon as Translate } from '@phosphor-icons/react/dist/csr/Translate';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { KeyIcon as Key } from '@phosphor-icons/react/dist/csr/Key';
-import type { AstraBrowserCommand, AstraBrowserConversationSnapshot, AstraBrowserEvent, AstraBrowserNativePage, AstraBrowserPreparedSubmission } from '@astra/shared';
+import { browserDevToolsGap, browserDevToolsMinPane, browserDevToolsWidth } from '@astra/shared';
+import type { AstraBrowserCommand, AstraBrowserConversationSnapshot, AstraBrowserHistoryEntry, AstraBrowserEvent, AstraBrowserNativePage, AstraBrowserPreparedSubmission } from '@astra/shared';
 import { modelSetupRequestedEvent, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Form } from '../ui/Form.js';
 import { Button } from '../ui/Button.js';
@@ -169,6 +170,17 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   const [snapshot, setSnapshot] = useState<AstraBrowserConversationSnapshot | null>(() => (props.initialSnapshot?.conversationId === props.conversationId ? props.initialSnapshot : null));
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [historyResponse, setHistoryResponse] = useState<{ scope: string; query: string; items: AstraBrowserHistoryEntry[] } | null>(null);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const historyListId = useId();
+  const [requestedToolsWidth, setRequestedToolsWidth] = useState(360);
+  const [browserViewportWidth, setBrowserViewportWidth] = useState(0);
+  const toolsWidthRef = useRef(360);
+  toolsWidthRef.current = requestedToolsWidth;
+  const toolsWidth = browserDevToolsWidth(browserViewportWidth, requestedToolsWidth);
   /** 地址输入框接收权限入口消失后的键盘焦点。 */
   const addressInputRef = useRef<HTMLInputElement>(null);
   /** 当前权限入口同时是原生小窗的定位锚点。 */
@@ -193,6 +205,8 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   /** 原生网页为浮层让位时，保留当前标签的无交互画面。 */
   const [viewportPreview, setViewportPreview] = useState<{ tabId: string; imageUrl: string } | null>(null);
   const activeTab = snapshot?.tabs.find((tab) => tab.id === snapshot.activeTabId) ?? null;
+  const historyScopeIdentity = JSON.stringify([props.conversationId, activeTab?.id]);
+  const historyResults = historyResponse?.scope === historyScopeIdentity && historyResponse.query === historyQuery ? historyResponse.items : [];
   const downloads = snapshot?.downloads ?? [];
   const hasActiveDownloads = downloads.some((download) => download.state === 'downloading');
   const draftComments = activeTab?.comments.filter((comment) => comment.status === 'draft') ?? [];
@@ -258,7 +272,37 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   useEffect(() => {
     if (!activeTab) return;
     setAddress(activeTab.url === 'about:blank' ? '' : activeTab.url);
+    setHistoryOpen(false);
+    setHistoryQuery('');
+    setHistoryIndex(-1);
   }, [activeTab?.id, activeTab?.url]);
+
+  useEffect(() => {
+    if (!historyOpen || !activeTab?.id || !window.astra?.listBrowserHistory) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const tabId = activeTab.id;
+    setHistoryIndex(-1);
+    setHistoryResponse(null);
+    const fetchHistory = (retry: boolean) => {
+      void window.astra!.listBrowserHistory!({ conversationId: props.conversationId, tabId, query: historyQuery })
+        .then((items) => {
+          if (!disposed) setHistoryResponse({ scope: historyScopeIdentity, query: historyQuery, items });
+        })
+        .catch(() => {
+          if (!disposed && retry) timer = window.setTimeout(() => fetchHistory(false), 120);
+        });
+    };
+    fetchHistory(true);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [historyOpen, historyQuery, historyRefresh, activeTab?.id, props.conversationId, historyScopeIdentity]);
+
+  useEffect(() => {
+    if (historyOpen && historyIndex >= 0) document.getElementById(`${historyListId}-${historyIndex}`)?.scrollIntoView({ block: 'nearest' });
+  }, [historyOpen, historyIndex, historyListId]);
 
   useEffect(() => {
     const tabId = activeTab?.id;
@@ -313,6 +357,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       if (closedTabIdsRef.current.has(tabId)) return;
       // 恢复时使用当前布局，保持弹窗期间缩放后的网页位置正确。
       const rect = viewport.getBoundingClientRect();
+      setBrowserViewportWidth(Math.round(rect.width));
       /** 零尺寸及被浮层遮挡的网页继续立即隐藏。 */
       const visible = !isSuspended() && rect.width > 0 && rect.height > 0;
       /** 同一轮布局提交网页和权限锚点，浮窗不参与网页尺寸测量。 */
@@ -323,6 +368,8 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
         tabId,
         // 无剩余空间时隐藏原生网页，不能把零高区域归一化为可见窗口。
         visible,
+        devToolsWidth: toolsWidthRef.current,
+        historyPresented: rect.width > 0 && rect.height > 0 && !viewport.closest('[hidden], [inert], [data-tool-covered="true"]'),
         capturePreview: !visible && rect.width > 0 && rect.height > 0,
         bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
         ...(permissionPrompt && anchor ? { permissionPrompt: { ...permissionPrompt, anchor: { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height } } } : {}),
@@ -377,7 +424,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       overlayObserver.disconnect();
       window.removeEventListener('resize', apply);
       applyLayoutRef.current = null;
-      if (closedTabIdsRef.current.has(tabId)) return;
+      /** 卸载时始终释放原生视图；即使标签已在主进程关闭，隐藏请求也只是幂等的无目标返回。 */
       const rect = viewport.getBoundingClientRect();
       void bridge
         .setBrowserLayout?.({
@@ -489,9 +536,40 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     }
   }
 
+  useLayoutEffect(() => {
+    applyLayoutRef.current?.();
+  }, [requestedToolsWidth, activeTab?.devToolsOpen]);
+
   async function navigate(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (address.trim()) await command({ action: 'navigate', url: address });
+    const url = historyOpen && historyIndex >= 0 ? historyResults[historyIndex]?.url : address;
+    if (url?.trim()) await navigateAddress(url);
+  }
+
+  async function navigateAddress(url: string): Promise<void> {
+    setHistoryOpen(false);
+    setHistoryIndex(-1);
+    setAddress(url);
+    addressInputRef.current?.blur();
+    await command({ action: 'navigate', url });
+  }
+
+  async function editHistory(url?: string): Promise<void> {
+    if (!activeTab) return;
+    const scope = { conversationId: props.conversationId, tabId: activeTab.id };
+    try {
+      if (url) {
+        const result = await window.astra?.deleteBrowserHistoryEntry?.({ ...scope, url });
+        if (!result?.saved) throw new Error(chinese ? '删除历史失败' : 'Could not delete history');
+      } else {
+        if (!window.confirm(chinese ? '清除当前会话的内置浏览器地址历史？不会移除登录状态或下载文件。' : 'Clear this conversation’s address history? Sign-ins and downloaded files are unchanged.')) return;
+        const result = await window.astra?.clearBrowserHistory?.(scope);
+        if (!result?.saved) throw new Error(chinese ? '清除历史失败' : 'Could not clear history');
+      }
+      setHistoryRefresh((value) => value + 1);
+    } catch (cause) {
+      setError(cause);
+    }
   }
 
   async function activateTab(tabId: string): Promise<void> {
@@ -701,21 +779,93 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
               {activeTab.loading ? <X aria-hidden="true" weight="regular" /> : <ArrowsClockwise aria-hidden="true" weight="regular" />}
             </Button>
           </span>
-          <Form className="browser-address-form" onSubmit={(event) => navigate(event)}>
+          <Form
+            className="browser-address-form"
+            onSubmit={(event) => navigate(event)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) {
+                setAddressFocused(false);
+                setHistoryOpen(false);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && historyOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                setHistoryOpen(false);
+                setHistoryIndex(-1);
+              }
+            }}
+          >
             <GlobeSimple aria-hidden="true" />
             <input
               ref={addressInputRef}
               value={addressFocused ? address : displayBrowserAddress(address)}
               aria-label={labels.address}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={historyOpen}
+              aria-controls={historyOpen ? historyListId : undefined}
+              aria-activedescendant={historyOpen && historyIndex >= 0 && historyResults[historyIndex] ? `${historyListId}-${historyIndex}` : undefined}
               placeholder={labels.address}
               onFocus={(event) => {
                 const input = event.currentTarget;
                 setAddressFocused(true);
+                setHistoryOpen(Boolean(window.astra?.listBrowserHistory));
+                setHistoryQuery('');
                 requestAnimationFrame(() => input.select());
               }}
-              onBlur={() => setAddressFocused(false)}
-              onChange={(event) => setAddress(event.currentTarget.value)}
+              onChange={(event) => {
+                setAddress(event.currentTarget.value);
+                setHistoryQuery(event.currentTarget.value);
+                setHistoryOpen(Boolean(window.astra?.listBrowserHistory));
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  if (!window.astra?.listBrowserHistory) return;
+                  event.preventDefault();
+                  setHistoryOpen(true);
+                  setHistoryIndex((index) => (!historyResults.length ? -1 : event.key === 'ArrowDown' ? Math.min(index + 1, historyResults.length - 1) : Math.max(-1, index - 1)));
+                }
+              }}
             />
+            {historyOpen ? (
+              <div className="browser-address-history" data-motion-surface="popover">
+                <div className="browser-address-history-heading">
+                  <span>{historyQuery ? (chinese ? '匹配历史' : 'Matching history') : chinese ? '最近访问' : 'Recent visits'}</span>
+                  <button type="button" disabled={!window.astra?.clearBrowserHistory} onMouseDown={(event) => event.preventDefault()} onClick={() => void editHistory()}>
+                    {chinese ? '清除历史' : 'Clear history'}
+                  </button>
+                </div>
+                <div role="listbox" id={historyListId} aria-label={chinese ? '地址栏历史' : 'Address history'}>
+                  {historyResults.map((entry, index) => (
+                    <div className="browser-address-history-row" key={entry.url}>
+                      <div
+                        role="option"
+                        id={`${historyListId}-${index}`}
+                        aria-selected={historyIndex === index}
+                        className="browser-address-history-result"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void navigateAddress(entry.url)}
+                      >
+                        <strong>{entry.title}</strong>
+                        <small>{entry.url}</small>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!window.astra?.deleteBrowserHistoryEntry}
+                        aria-label={(chinese ? '删除历史：' : 'Remove history: ') + entry.title}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void editHistory(entry.url)}
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                  {!historyResults.length ? <small className="browser-address-history-empty">{chinese ? '没有匹配的访问记录' : 'No matching visits'}</small> : null}
+                </div>
+              </div>
+            ) : null}
             {permission ? (
               <Button
                 unstyled
@@ -737,6 +887,17 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
             ) : null}
           </Form>
           <span className="browser-navigation-trailing">
+            {activeTab.devToolsOpen ? (
+              <Button
+                unstyled
+                type="button"
+                aria-label={chinese ? '关闭开发者工具' : 'Close developer tools'}
+                data-icon-tooltip={toolsWidth === 0 ? (chinese ? '分栏太窄，扩大浏览器可查看工具；点击关闭' : 'Expand browser to view tools; click to close') : chinese ? '关闭开发者工具' : 'Close developer tools'}
+                onClick={() => command({ action: 'devtools' })}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            ) : null}
             <Button
               unstyled
               type="button"
@@ -882,7 +1043,55 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
 
       <div className="browser-content-row">
         <div ref={viewportRef} className="browser-native-viewport" aria-label={activeTab.title || activeTab.url}>
-          {viewportPreview?.tabId === activeTab.id ? <img className="browser-native-viewport-preview" src={viewportPreview.imageUrl} alt="" aria-hidden="true" draggable={false} /> : null}
+          {viewportPreview?.tabId === activeTab.id ? (
+            <img
+              className="browser-native-viewport-preview"
+              style={activeTab.devToolsOpen && toolsWidth ? { width: `calc(100% - ${toolsWidth + browserDevToolsGap}px)` } : undefined}
+              src={viewportPreview.imageUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+            />
+          ) : null}
+          {activeTab.devToolsOpen && toolsWidth > 0 ? (
+            <>
+              <div
+                className="browser-devtools-divider astra-pane-divider"
+                role="separator"
+                tabIndex={0}
+                aria-label={chinese ? '调整开发者工具宽度' : 'Resize developer tools'}
+                aria-orientation="vertical"
+                aria-valuemin={browserDevToolsMinPane}
+                aria-valuemax={Math.max(browserDevToolsMinPane, browserViewportWidth - browserDevToolsMinPane - browserDevToolsGap)}
+                aria-valuenow={toolsWidth}
+                style={{ right: toolsWidth, width: browserDevToolsGap }}
+                onPointerDown={(event) => {
+                  if (event.button === 0) {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    event.currentTarget.dataset.dragging = 'true';
+                  }
+                }}
+                onPointerMove={(event) => {
+                  if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                    const rect = viewportRef.current?.getBoundingClientRect();
+                    if (rect) setRequestedToolsWidth(browserDevToolsWidth(rect.width, rect.right - event.clientX - browserDevToolsGap / 2));
+                  }
+                }}
+                onLostPointerCapture={(event) => {
+                  delete event.currentTarget.dataset.dragging;
+                }}
+                onDoubleClick={() => setRequestedToolsWidth(360)}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    setRequestedToolsWidth(browserDevToolsWidth(browserViewportWidth, toolsWidth + (event.key === 'ArrowLeft' ? 16 : -16)));
+                  }
+                }}
+              />
+              <div className="browser-devtools-placeholder" style={{ width: toolsWidth }} aria-hidden="true" />
+            </>
+          ) : null}
         </div>
         {commentsOpen ? (
           <aside className="browser-comments-rail" aria-label={labels.comments}>

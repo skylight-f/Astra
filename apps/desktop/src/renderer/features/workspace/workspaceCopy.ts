@@ -105,7 +105,7 @@ export const languageCopy = {
       selectLocalRepository: '选择本地项目文件夹',
       noProjectMatches: '没有匹配项目',
       addProject: '新增项目',
-      filterConversationsByTaskStatus: '按会话状态筛选',
+      filterConversationsByStatus: '按会话状态筛选',
       /** 筛选标题、独立清除操作与选项分区，避免把操作误认成状态。 */
       conversationFilterTitle: '筛选会话',
       searchConversationTitles: '搜索会话标题',
@@ -1305,7 +1305,7 @@ export const languageCopy = {
       selectLocalRepository: 'Choose a local project folder',
       noProjectMatches: 'No matching projects',
       addProject: 'Add project',
-      filterConversationsByTaskStatus: 'Filter by conversation status',
+      filterConversationsByStatus: 'Filter by conversation status',
       /** 英文界面沿用相同的筛选操作与分区语义。 */
       conversationFilterTitle: 'Filter conversations',
       searchConversationTitles: 'Search conversation titles',

@@ -686,6 +686,9 @@ export function createDesktopApi(transport: DesktopTransport) {
     /** 打开系统浏览器菜单，仅返回用户选择，不直接执行动作。 */
     showBrowserMenu: (input: unknown) => transport.invoke('astra:browser:show-menu', input),
     /** 按会话读取当前浏览器标签快照。 */
+    listBrowserHistory: (input: unknown) => transport.invoke('astra:browser:history-list', input),
+    deleteBrowserHistoryEntry: (input: unknown) => transport.invoke('astra:browser:history-delete', input),
+    clearBrowserHistory: (input: unknown) => transport.invoke('astra:browser:history-clear', input),
     getBrowserSnapshot: (conversationId: string) => transport.invoke('astra:browser:get-snapshot', conversationId),
     /** Chromium 在当前浏览器资料中打开受限管理页。 */
     openNativeBrowserPage: transport.kind === 'chromium-native' ? (page: AstraBrowserNativePage) => transport.invoke('astra:browser:open-native-page', page) : undefined,

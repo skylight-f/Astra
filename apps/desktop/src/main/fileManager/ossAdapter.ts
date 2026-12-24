@@ -1,3 +1,4 @@
+import { connectionNetworkCode } from './ossConnectionDiagnostic.js';
 import OSS from 'ali-oss';
 import { isOfficePreviewObject, signOfficePreview, officePreviewTtlSeconds, maxOfficePreviewBytes } from './officePreviewPolicy.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -170,6 +171,7 @@ function boundedSize(value: unknown): number | null {
 
 export function createOssFileManagerAdapter(config: Config, transport: Transport = defaultTransport): FileManagerAdapter {
   const settingsContext = new AsyncLocalStorage<Readonly<BrowserSettings>>();
+  const connectionProbeContext = new AsyncLocalStorage<{ network?: ReturnType<typeof connectionNetworkCode> }>();
   const cursorKey = randomBytes(32);
   const settings = () => settingsContext.getStore() ?? defaults;
   type QueryKind = 'list' | 'search';
@@ -251,7 +253,14 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           if (url.protocol !== 'https:' || url.hostname !== expectedHost || url.port || url.username || url.password || url.hash) throw safeError('OSS 请求目标超出授权范围。');
           throwIfAborted(signal);
           assertOssCredentialCurrent(config);
-          const response = await transport(raw, args, signal, timeoutMs);
+          let response: SdkResponse;
+          try {
+            response = await transport(raw, args, signal, timeoutMs);
+          } catch (error) {
+            const probe = connectionProbeContext.getStore();
+            if (probe) probe.network = connectionNetworkCode(error);
+            throw error;
+          }
           if (url.searchParams.has('versioning') && response.status === 200) {
             // SDK 只返回 Status；其他 XML 根节点或畸形回执也可能变成 undefined。只有官方空配置才表示未启用。
             const xml = response.data?.toString('utf8').trim() ?? '';
@@ -1388,6 +1397,24 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
 
   const baseAdapter: FileManagerAdapter = {
     manage,
+    async testOssConnection(signal) {
+      const probe: { network?: ReturnType<typeof connectionNetworkCode> } = {};
+      return connectionProbeContext.run(probe, async () => {
+        try {
+          // 只验证实际浏览所需的权限，不请求版本控制信息或任何对象正文。
+          if (fixedBucket) {
+            const page = await client(fixedBucket, signal).listV2({ prefix: fixedPrefix ?? '', delimiter: '/', 'max-keys': 1, 'encoding-type': 'url' });
+            if (page.res.status !== 200 || !Number.isSafeInteger(page.keyCount) || page.keyCount < 0 || page.keyCount > 1 || typeof page.isTruncated !== 'boolean') return 'unknown';
+          } else {
+            const page = (await client('', signal).listBuckets({ 'max-keys': 1 })) as { buckets?: unknown; isTruncated?: unknown; res?: { status?: number } };
+            if (page.res?.status !== 200 || typeof page.isTruncated !== 'boolean' || (page.buckets !== null && (!Array.isArray(page.buckets) || page.buckets.length > 1))) return 'unknown';
+          }
+          return signal.aborted ? 'timeout' : 'ok';
+        } catch (error) {
+          return signal.aborted ? 'timeout' : (probe.network ?? connectionNetworkCode(error));
+        }
+      });
+    },
     ossVersions: versionSession,
     ossVersionRead: versionRead,
     ossTransfer,

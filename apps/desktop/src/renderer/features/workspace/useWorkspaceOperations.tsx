@@ -4,7 +4,7 @@ import { gitToolDisabled, sourceToolDisabled } from '../git/officialWorkbench.js
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
 import { useCallback, useState, lazy, Suspense, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { isManagedWorkspaceId, cloneTaskManagementStatusConfig, type TaskManagementStatusConfig } from '@astra/shared';
+import { isManagedWorkspaceId } from '@astra/shared';
 import { notifyMainAppShellSettingsChanged, openAutomaticUpdateIndicatorInMain } from '../../appShellBridge.js';
 import { readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities } from '../../session/sessionWorkspaceSupport.js';
 import { LazyConnectedSessionWorkspace, LazySessionWorkspace } from '../../session/lazySessionWorkspace.js';
@@ -196,7 +196,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setTaskEvents,
     setTaskGitReviewState,
     setTaskGitMergeTaskId,
-    setTaskManagementStatusReplacements,
     setTaskTableLayoutDraft,
     setTaskTableLayoutLeaveDialogOpen,
     setTaskTableLayoutSaveBusy,
@@ -209,7 +208,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     taskBoardSnapshots,
     taskConversationReopenState,
     taskEvents,
-    taskManagementStatusReplacements,
     taskPageViewMode,
     taskStatusFilter,
     taskTableLayoutDirty,
@@ -593,23 +591,12 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     }
   }
 
-  function updateTaskManagementStatusConfigDraft(config: TaskManagementStatusConfig, deletion?: { removedStatusId: string; replacementStatusId?: string }): void {
-    const nextConfig = cloneTaskManagementStatusConfig(config);
-    setAppShellSettings((current) => ({ ...current, taskManagementStatusTemplate: nextConfig }));
-    if (deletion?.replacementStatusId) {
-      setTaskManagementStatusReplacements((current) => ({
-        ...current,
-        __global__: { ...current.__global__, [deletion.removedStatusId]: deletion.replacementStatusId! },
-      }));
-    }
-  }
-
   async function saveAppShellSettings(): Promise<void> {
     if (!props.onSaveAppShellSettings) return;
     setActionState('loading-runtime');
     try {
       // 通用设置只保存本机偏好，不写入任何业务假数据或密钥明文。
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(appShellSettings, taskManagementStatusReplacements));
+      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(appShellSettings));
       setAppShellSettings((currentSettings) =>
         mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -628,7 +615,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           openAtLoginEnabled: savedSettings.openAtLoginEnabled,
         },
       });
-      setTaskManagementStatusReplacements({});
       setActionState('idle');
     } catch (error) {
       recordLocalError('renderer-action', error);
@@ -644,7 +630,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings));
       setAppShellSettings((currentSettings) =>
         mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -666,7 +652,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     if (pageViewMode === 'board' && activeProjectId && !taskBoardSnapshots[activeProjectId]) void loadTaskBoard(activeProjectId);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings));
       setAppShellSettings((currentSettings) => mergeAppShellSettingsSaveResponse({ currentSettings, savedSettings }));
     } catch (error) {
       recordLocalError('task-page-view-preference-save', error);
@@ -724,7 +710,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     const nextSettings = normalizeRendererAppShellSettings({ ...appShellSettings, taskTableColumns: normalizedDraft });
     setTaskTableLayoutSaveBusy(true);
     try {
-      const savedSettings = props.onSaveAppShellSettings ? normalizeRendererAppShellSettings(await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements))) : nextSettings;
+      const savedSettings = props.onSaveAppShellSettings ? normalizeRendererAppShellSettings(await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings))) : nextSettings;
       // 布局回执只确认布局，不能覆盖保存期间改变的其他全局设置或实体选择。
       setAppShellSettings((currentSettings) => ({ ...currentSettings, taskTableColumns: savedSettings.taskTableColumns }));
       const savedPreferences = resolveTaskTableColumns(savedSettings);
@@ -1424,7 +1410,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings));
       setAppShellSettings((currentSettings) =>
         mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -1443,7 +1429,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings));
       setAppShellSettings((currentSettings) => ({
         ...mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -1708,8 +1694,9 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       (nativeSessionTaskReadOnly || selectedNativeConversation?.archived) && nativeSessionTask && selectedNativeConversation
         ? {
             actionLabel: nativeSessionTaskReadOnly ? (appShellSettings.appLanguage === 'zh-CN' ? '打开事项详情' : 'Open item details') : appShellSettings.appLanguage === 'zh-CN' ? '恢复会话' : 'Restore conversation',
-            busy: taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'busy',
-            error: taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'error' ? taskConversationReopenState.error : null,
+            message: nativeSessionTaskReadOnly ? (appShellSettings.appLanguage === 'zh-CN' ? '当前会话不可发送新内容，已有记录仍可查看。' : 'New messages cannot be sent in this conversation. Existing records remain available.') : undefined,
+            busy: !nativeSessionTaskReadOnly && taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'busy',
+            error: !nativeSessionTaskReadOnly && taskConversationReopenState?.conversationId === selectedNativeConversation.id && taskConversationReopenState.status === 'error' ? taskConversationReopenState.error : null,
             onAction: () => (nativeSessionTaskReadOnly ? onOpenTaskDetail(nativeSessionTask.id) : reopenTaskFromConversation(nativeSessionTask.id, selectedNativeConversation.id)),
           }
         : undefined;
@@ -1734,7 +1721,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             initialCapabilities={pending.capabilities}
             stableConversationId={pending.navigationId}
             embeddedInTask={embeddedInTask}
-            taskManagementStatusChangeBusy={updatingTaskBusy}
             creationStatus={
               pending.status === 'failed'
                 ? {
@@ -1770,7 +1756,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
               handleMainNavigate('settings');
             }}
             onOpenTaskDetail={onOpenTaskDetail}
-            onTaskLifecycleAction={transitionTaskLifecycle}
             gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
             onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
             onLatestContentVisibilityChange={setLatestConversationContentVisible}
@@ -1820,7 +1805,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             readOnlyGate={taskReadOnlyGate}
             suppressComposer={selectedNativeConversation.readOnly}
             embeddedInTask={embeddedInTask}
-            taskManagementStatusChangeBusy={updatingTaskBusy}
             onChooseAttachments={props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined}
             onStateChange={(conversationId, state) => {
               recordNativeConversationRuntimeState(conversationId, state);
@@ -1837,7 +1821,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
               handleMainNavigate('settings');
             }}
             onOpenTaskDetail={onOpenTaskDetail}
-            onTaskLifecycleAction={transitionTaskLifecycle}
             gitContext={props.commandClient && selectedProject && !isManagedWorkspaceId(selectedProject.id) ? { client: props.commandClient, project: selectedProject } : undefined}
             onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
             onLatestContentVisibilityChange={setLatestConversationContentVisible}
@@ -1866,10 +1849,9 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           projectTerminalAvailable={Boolean(props.commandClient && selectedProject && (!selectedNativeConversation || selectedProject.id === selectedNativeConversation.projectId) && !isManagedWorkspaceId(selectedProject.id))}
           capabilities={props.nativeConversationClient && nativeSessionOwner ? readCachedCodexConversationCapabilities(props.nativeConversationClient, nativeSessionOwner.projectId) : null}
           projects={snapshot.projects}
-          tasks={currentProjectTasks.map((task) => createSessionWorkspaceTask(task, appShellSettings, appShellSettings.appLanguage))}
+          tasks={currentProjectTasks.map((task) => createSessionWorkspaceTask(task))}
           choices={nativeSessionChoices}
           suppressComposer={Boolean(taskReadOnlyGate)}
-          taskManagementStatusChangeBusy={updatingTaskBusy}
           readOnlyGate={taskReadOnlyGate}
           autoFocusNewConversation={conversationDraftOpen}
           legacyMessages={nativeLegacyMessages}
@@ -1890,7 +1872,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             onStartConversation: startNativeConversation,
             onStartProjectConversation: startProjectConversation,
             onOpenTaskDetail,
-            onTaskLifecycleAction: transitionTaskLifecycle,
             onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
             onLoadSkills: props.nativeConversationClient?.loadSkills,
             onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
@@ -1923,7 +1904,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
 
   function renderTaskDetailPaneContent(): ReactNode {
     if (!taskDetailPaneTask) return null;
-    /** 状态标识来自当前任务配置，工作和会话入口共用终态限制。 */
+    /** 聊天打开的详情不维护事项生命周期；独立任务/计划等工作台仍保留真实事项操作。 */
+    const showLifecycleControls = !((activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'sessions');
     return (
       <Suspense fallback={null}>
         <LazyTaskDetailPaneContent
@@ -1945,6 +1927,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           busy={updatingTaskBusy}
           pushState={state.taskModelPushTaskId === taskDetailPaneTask.id && (state.taskModelPushEntry === 'checking' || state.taskModelPushEntry === 'error') ? state.taskModelPushEntry : undefined}
           terminalReadOnly={taskDetailPaneTask.lifecycle?.state !== 'open'}
+          showLifecycleControls={showLifecycleControls}
           onPushNewConversation={(taskId) => domainActions.startWorkItemConversation(taskId)}
           conversations={state.nativeConversationChoicesByTask[taskDetailPaneTask.id]?.choices ?? []}
           conversationsLoading={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.status === 'loading'}
@@ -1958,7 +1941,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onOpenRelatedTask={(taskId) => void domainActions.openTaskDetailPane(taskId, state.taskDetailPresentation)}
           onDeleteTask={(taskId) => setTaskDeleteDialogTaskId(taskId)}
           onManagementStatusChange={(taskId, status, expectedUpdatedAt) => updateTaskManagementStatus(taskId, status, { expectedUpdatedAt })}
-          onLifecycleAction={transitionTaskLifecycle}
+          onLifecycleAction={showLifecycleControls ? transitionTaskLifecycle : undefined}
           onAuthorizeFiles={props.onAuthorizeTaskFiles}
           onChooseAttachments={props.onChooseTaskAttachments}
           onMaterializeResources={props.onMaterializeTaskResources}
@@ -2075,7 +2058,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     togglePinnedProject,
     toggleTaskSelection,
     updateTaskBoardSettings,
-    updateTaskManagementStatusConfigDraft,
     workspaceDrawerPortalStyle,
   };
 }

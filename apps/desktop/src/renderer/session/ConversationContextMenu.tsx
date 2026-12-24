@@ -31,7 +31,6 @@ export interface ConversationWorkItemOption {
   workItemId: string;
   taskCode?: string;
   title: string;
-  statusLabel?: string;
   /** 工作项所属项目，供跨项目关联时区分与搜索。 */
   projectName?: string;
 }
@@ -547,9 +546,7 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
                   onClick={() => setAssignSelection(workItem.workItemId)}
                 >
                   <span className="conversation-assign-option-title">{workItem.title}</span>
-                  {workItem.projectName || workItem.taskCode || workItem.statusLabel ? (
-                    <small className="conversation-assign-option-meta">{[workItem.projectName, workItem.taskCode, workItem.statusLabel].filter(Boolean).join(' · ')}</small>
-                  ) : null}
+                  {workItem.projectName || workItem.taskCode ? <small className="conversation-assign-option-meta">{[workItem.projectName, workItem.taskCode].filter(Boolean).join(' · ')}</small> : null}
                 </button>
               );
             })}

@@ -1,5 +1,7 @@
 import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { isAbsolute, join } from 'node:path';
+import type { SecretStore } from '@astra/local-server/security-core';
+import { createFileManagerProfileStore } from './profileStore.js';
 import { createFileManagerService } from './service.js';
 import { openOfficePreviewWindow } from './officePreviewWindow.js';
 
@@ -8,6 +10,7 @@ interface FileManagerRegistration {
   isTrusted: (window: BrowserWindow) => boolean;
   readOnly: () => boolean;
   dataRoot: () => string;
+  keychain: () => SecretStore;
   zh: () => boolean;
 }
 
@@ -49,7 +52,17 @@ export function registerFileManager(options: FileManagerRegistration) {
     if (!isAbsolute(root)) throw new Error('文件管理数据目录尚未就绪。');
     if (serviceRoot && serviceRoot !== root) throw new Error('文件管理数据目录已变化，请重新启动 Astra。');
     serviceRoot = root;
-    service ??= createFileManagerService({ root: join(root, 'file-manager') });
+    if (!service) {
+      const fileRoot = join(root, 'file-manager');
+      // Unsupported platform must still permit local files, but never save remote credentials insecurely.
+      let secrets: SecretStore | undefined;
+      try {
+        secrets = options.keychain();
+      } catch {
+        /* no secure platform backend */
+      }
+      service = createFileManagerService({ root: fileRoot, store: createFileManagerProfileStore({ root: fileRoot, secrets }) });
+    }
     const zh = options.zh();
     const ownerId = event.sender.id;
     if (!previewOwners.has(ownerId)) {

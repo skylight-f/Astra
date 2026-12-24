@@ -1,5 +1,5 @@
 import { mergeTaskConversationProjectScope, taskIdsInConversationProject } from './conversationProjectScope.js';
-import { taskLifecycleConfig, taskLifecycleIsClosed, taskLifecycleState } from '../../task/taskLifecycleUi.js';
+import { taskLifecycleConfig, taskLifecycleState } from '../../task/taskLifecycleUi.js';
 import { applyAccentColor, subscribeAccentColor } from '../../ui/accentColor.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
@@ -40,7 +40,7 @@ import { useGitFeatureController } from '../git/useGitFeatureController.js';
 import { useProjectFeatureController } from '../projects/useProjectFeatureController.js';
 import { useSettingsFeatureController } from '../settings/useSettingsFeatureController.js';
 import { useTaskFeatureController } from '../tasks/useTaskFeatureController.js';
-import { defaultTaskTableEnumSortOrders, filterVisibleTasks, normalizeTaskTableColumnPreferences, resolveTaskManagementStatus, taskAgentRunStatusFromConversation } from '../../task/taskWorkspaceModel.js';
+import { defaultTaskTableEnumSortOrders, filterVisibleTasks, normalizeTaskTableColumnPreferences, taskAgentRunStatusFromConversation } from '../../task/taskWorkspaceModel.js';
 import { reportApplicationError, useApplicationErrorDialog } from '../../ui/ApplicationErrorDialog.js';
 import type { StorageRecoveryFaultState } from '../../storageRecoveryError.js';
 import { createSessionOperationId } from '../../sessionOperationIdentity.js';
@@ -105,7 +105,6 @@ import {
   type DataPortabilityStatusState,
   dedupeProjectRecordsByLocalPath,
   failNativeConversationChoiceTaskLoad,
-  formatConfiguredTaskManagementStatus,
   formatDataPortabilityStatus,
   formatRuntimeLogCopyStatus,
   formatRuntimeLogExportStatus,
@@ -294,7 +293,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   });
   const [astraWindowForeground, setAstraWindowForeground] = useState(false);
   const [focusedArchivedConversation, setFocusedArchivedConversation] = useState<NativeConversationChoice | null>(null);
-  const [optimisticTerminalTaskStatuses, setOptimisticTerminalTaskStatuses] = useState<Record<string, TaskManagementStatus>>({});
   /** 按任务保留最后一次状态选择的请求身份，列表卸载和连续保存都不丢失加载反馈。 */
   const [pendingTaskStatuses, setPendingTaskStatuses] = useState<Record<string, { status: TaskManagementStatus }>>({});
   const [taskTerminalCleanupConfirmation, setTaskTerminalCleanupConfirmation] = useState<
@@ -661,7 +659,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     },
     [],
   );
-  const [taskManagementStatusReplacements, setTaskManagementStatusReplacements] = useState<Record<string, Record<string, string>>>({});
   useLayoutEffect(() => {
     applyAccentColor(appShellSettings.accentColor);
   }, [appShellSettings.accentColor]);
@@ -1130,24 +1127,27 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       /** 当前页首批数据优先，其他可见项目随后补齐；当前页失败不阻断其他项目。 */
       if (projectId !== activeProjectId && activeProjectId && !taskQuery.pages[activeProjectId]?.loaded && taskQuery.pages[activeProjectId]?.state !== 'error') continue;
       const page = taskQuery.pages[projectId];
-      const query = projectId === activeProjectId ? taskSearchQuery.trim().toLowerCase() : '';
+      const taskListActive = !((activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'sessions');
+      const query = projectId === activeProjectId && taskListActive ? taskSearchQuery.trim().toLowerCase() : '';
       /** 非当前项目的侧栏仍按原条件读取。 */
-      const deadlineFilter = projectId === activeProjectId ? taskDeadlineFilter : 'all';
+      const deadlineFilter = projectId === activeProjectId && taskListActive ? taskDeadlineFilter : 'all';
       if (!page || page.query !== query || (page.deadlineFilter ?? 'all') !== deadlineFilter) void loadTaskPage(projectId, true, query, deadlineFilter);
       else if (
         projectId === activeProjectId &&
         page.state === 'ready' &&
         page.hasMore &&
-        (taskSearchQuery ||
-          taskDeadlineFilter !== 'all' ||
-          taskTagFilter ||
-          (taskStatusFilter && taskStatusFilter !== 'unfinished') ||
-          taskPageViewMode === 'board' ||
-          Boolean(activeTaskTableColumns.sort?.direction) ||
-          filterVisibleTasks(currentProjectTasks, '', taskStatusFilter, '', {
-            completed: activeTaskManagementStatusConfig.roles.completedStatusId,
-            cancelled: activeTaskManagementStatusConfig.roles.cancelledStatusId,
-          }).length < 50)
+        ((taskListActive &&
+          (taskSearchQuery ||
+            taskDeadlineFilter !== 'all' ||
+            taskTagFilter ||
+            (taskStatusFilter && taskStatusFilter !== 'unfinished') ||
+            taskPageViewMode === 'board' ||
+            Boolean(activeTaskTableColumns.sort?.direction) ||
+            filterVisibleTasks(currentProjectTasks, '', taskStatusFilter, '', {
+              completed: activeTaskManagementStatusConfig.roles.completedStatusId,
+              cancelled: activeTaskManagementStatusConfig.roles.cancelledStatusId,
+            }).length < 50)) ||
+          (!taskListActive && currentProjectTasks.length < 50))
       )
         void loadTaskPage(projectId, false, query, deadlineFilter);
     }
@@ -1157,6 +1157,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     currentProjectTasks,
     conversationChoiceScopeSignature,
     activeProjectId,
+    activeNavTarget,
+    activeProjectSection,
     taskQuery.pages,
     taskSearchQuery,
     taskDeadlineFilter,
@@ -1170,8 +1172,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   }, [activeProjectId]);
   useEffect(() => {
     // 时间筛选会因时钟变化增加任务，重新查询首批，不能只过滤已加载摘要。
-    if (activeProjectId && taskDeadlineFilter !== 'all') void loadTaskPage(activeProjectId, true, taskSearchQuery.trim().toLowerCase(), taskDeadlineFilter);
-  }, [activeProjectId, loadTaskPage, taskDeadlineFilter, taskDeadlineNow, taskSearchQuery]);
+    if (!((activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'sessions') && activeProjectId && taskDeadlineFilter !== 'all')
+      void loadTaskPage(activeProjectId, true, taskSearchQuery.trim().toLowerCase(), taskDeadlineFilter);
+  }, [activeNavTarget, activeProjectSection, activeProjectId, loadTaskPage, taskDeadlineFilter, taskDeadlineNow, taskSearchQuery]);
   /** 首页状态独立更新，失败可重试，不改写成“没有集成”。 */
   useEffect(() => {
     const client = props.nativeConversationClient;
@@ -1250,12 +1253,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     });
     return () => cancelAnimationFrame(frame);
   }, [activeProjectId, taskQuery.pages]);
-  const terminalTaskIds = useMemo(() => new Set(snapshot.tasks.filter(taskLifecycleIsClosed).map((task) => task.id)), [snapshot.tasks]);
-  /** 任务状态不能隐藏仍未归档的会话；正在结束任务的本次操作仍保持界面锁定。 */
-  const conversationTreeHiddenTaskIds = useMemo(
-    () => new Set([...terminalTaskIds].filter((taskId) => !nativeConversationChoicesByTask[taskId]?.choices.some((choice) => !choice.archived)).concat(Object.keys(optimisticTerminalTaskStatuses))),
-    [nativeConversationChoicesByTask, optimisticTerminalTaskStatuses, terminalTaskIds],
-  );
   /** 将同一次推送的临时工作面与真实会话合并为一个入口，不依赖列表和回执的到达顺序。 */
   const projectedTaskConversationChoices = useMemo(
     () =>
@@ -1364,15 +1361,12 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   useEffect(() => {
     if (!selectedNativeConversation?.workItemId) return;
     const taskId = selectedNativeConversation.workItemId;
-    if (conversationTreeHiddenTaskIds.has(taskId)) {
-      setFocusedArchivedConversation((current) => (current?.id === selectedNativeConversation.id && current.archived && current.readOnly ? current : { ...selectedNativeConversation, archived: true, readOnly: true }));
-      return;
-    }
+    // 仅以持久会话自身归档字段判断焦点，不把事项生命周期投影为会话归档。
     const activeChoice = projectedTaskConversationChoices[taskId]?.find(
       (conversation) => (conversation.navigationId ?? conversation.id) === (selectedNativeConversation.navigationId ?? selectedNativeConversation.id) && !conversation.archived,
     );
     if (activeChoice) setFocusedArchivedConversation((current) => (current?.id === selectedNativeConversation.id ? null : current));
-  }, [conversationTreeHiddenTaskIds, projectedTaskConversationChoices, selectedNativeConversation]);
+  }, [projectedTaskConversationChoices, selectedNativeConversation]);
   useEffect(() => {
     window.astra?.notifyTaskGitDeliveryCurrentContext?.({
       taskId: selectedNativeConversation?.workItemId ?? null,
@@ -1414,7 +1408,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       }
     }
     return orderedProjects.map((project) => {
-      const statusConfig = activeTaskManagementStatusConfig;
       const projectConversations = new Map<string, NativeConversationChoice>();
       for (const conversation of nativeConversationChoicesByProject[project.id]?.choices ?? []) projectConversations.set(conversation.id, conversation);
       for (const conversation of crossProjectConversationsByProject.get(project.id)?.values() ?? []) projectConversations.set(conversation.id, conversation);
@@ -1422,10 +1415,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         projectId: project.id,
         projectName: project.name,
         conversations: [...projectConversations.values()].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
-        taskStatuses: statusConfig.statuses.map((status) => ({
-          id: status.id,
-          label: formatConfiguredTaskManagementStatus(status, statusConfig, appShellSettings.appLanguage),
-        })),
         tasks: snapshot.tasks
           .filter((task) => task.projectId === project.id)
           .map(projectTaskModelPushManagementStatus)
@@ -1433,18 +1422,14 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
             taskId: task.id,
             taskCode: task.taskCode?.trim() || task.id,
             taskTitle: task.title,
-            managementStatus: resolveTaskManagementStatus(task),
             taskType: task.taskType,
             parentTaskId: task.parentTaskId ?? null,
             updatedAt: task.updatedAt,
-            canComplete: taskLifecycleState(task) === 'open',
-            conversations: conversationTreeHiddenTaskIds.has(task.id)
-              ? []
-              : [...(projectedTaskConversationChoices[task.id] ?? [])].filter((conversation) => !conversation.archived && conversation.projectId === task.projectId).sort(compareConversationWorkStartedDesc),
+            conversations: [...(projectedTaskConversationChoices[task.id] ?? [])].filter((conversation) => !conversation.archived && conversation.projectId === task.projectId).sort(compareConversationWorkStartedDesc),
           })),
       };
     });
-  }, [activeTaskManagementStatusConfig, appShellSettings, conversationTreeHiddenTaskIds, nativeConversationChoicesByProject, orderedProjects, projectTaskModelPushManagementStatus, projectedTaskConversationChoices, snapshot.tasks]);
+  }, [nativeConversationChoicesByProject, orderedProjects, projectTaskModelPushManagementStatus, projectedTaskConversationChoices, snapshot.tasks]);
   /** 会话投影只更新状态，项目顺序由独立的小时统计决定。 */
   const reconcileNativeConversationProjectionStates = useCallback((choices: readonly NativeConversationChoice[]): void => {
     if (choices.length === 0) return;
@@ -1687,11 +1672,11 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const effectiveNativeSessionTaskRecord = nativeSessionTaskRecord;
   // 关闭/待核对的事项不再接受新执行，现有历史和实际运行状态仍显示。
   const nativeSessionTaskReadOnly = Boolean(effectiveNativeSessionTaskRecord && taskLifecycleState(effectiveNativeSessionTaskRecord) !== 'open');
-  const nativeSessionTask: SessionWorkspaceTask | null = effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
+  const nativeSessionTask: SessionWorkspaceTask | null = effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord) : null;
   const newConversationWorkItemRecord = newConversationWorkItemId ? snapshot.tasks.find((task) => task.id === newConversationWorkItemId) : undefined;
   /** 新建项目会话预选的工作项（可来自其他项目），供需求选择器展示。 */
-  const nativeSessionDraftWorkItem: SessionWorkspaceTask | null = newConversationWorkItemRecord ? createSessionWorkspaceTask(newConversationWorkItemRecord, appShellSettings, appShellSettings.appLanguage) : null;
-  /** 当前会话归属的需求：需求本身或任务链上的父需求，供顶栏展示需求身份和状态。 */
+  const nativeSessionDraftWorkItem: SessionWorkspaceTask | null = newConversationWorkItemRecord ? createSessionWorkspaceTask(newConversationWorkItemRecord) : null;
+  /** 当前会话归属的需求：需求本身或任务链上的父需求，供顶栏展示身份。 */
   const nativeSessionRequirementRecord = (() => {
     let current = effectiveNativeSessionTaskRecord;
     const seen = new Set<string>();
@@ -1702,7 +1687,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     }
     return undefined;
   })();
-  const nativeSessionRequirement: SessionWorkspaceTask | null = nativeSessionRequirementRecord ? createSessionWorkspaceTask(nativeSessionRequirementRecord, appShellSettings, appShellSettings.appLanguage) : null;
+  const nativeSessionRequirement: SessionWorkspaceTask | null = nativeSessionRequirementRecord ? createSessionWorkspaceTask(nativeSessionRequirementRecord) : null;
   const nativeSessionProject = selectedProject;
   const nativeSessionOwner: SessionConversationOwner | undefined = nativeSessionTask
     ? {
@@ -1873,7 +1858,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     newConversationFocusRequest,
     newConversationWorkItemId,
     setNewConversationWorkItemId,
-    optimisticTerminalTaskStatuses,
     pendingTaskStatuses,
     orderedProjects,
     loadAutomationProject,
@@ -2015,7 +1999,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setNativeLegacyMessageError,
     setNativeLegacyMessageLoadState,
     setNewConversationFocusRequest,
-    setOptimisticTerminalTaskStatuses,
     setPendingTaskStatuses,
     setPatchExportStatus,
     setPendingProjectDeleteId,
@@ -2083,7 +2066,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setTaskGitDeliveryRevision,
     setTaskGitMergeTaskId,
     setTaskGitReviewState,
-    setTaskManagementStatusReplacements,
     setTaskModelPushAnnouncement,
     setTaskModelPushCapabilities,
     setTaskModelPushError,
@@ -2142,7 +2124,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     taskGitMergeTaskId,
     taskGitReviewState,
     taskLocalVersionTransitionsRef,
-    taskManagementStatusReplacements,
     taskModelPushAnnouncement,
     taskModelPushCapabilities,
     taskModelPushCapabilityRequestRef,

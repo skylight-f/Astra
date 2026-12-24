@@ -61,8 +61,6 @@ import type { DashboardClient, ProjectGitAction, ProjectGitActionResponse, Proje
 import type { ProjectGitQueryClient } from '../git/projectGitWorkbenchState.js';
 import { openConversationResourceInMain, openTurnChangeFileInMain } from '../appShellBridge.js';
 import { codexCapabilitiesChangedEvent } from '../features/codex/codexApiClient.js';
-import type { TaskExecutionProgress, TaskLifecycleSnapshot, TaskLifecycleCommandInput } from '@astra/shared';
-import { TaskLifecycleBadge, TaskLifecycleActions } from '../task/TaskLifecycleActions.js';
 import { canSteerActiveTurn, type ComposerRuntimeSettings, ConversationComposer, BrowserSubmissionAttachment, type ConversationComposerProps, resolveComposerKeyIntent, useGoalInputSwitch } from './ConversationComposer.js';
 import { ConversationTranscript, type ConversationTranscriptProps, hasUnclaimedRecoveredRequestUserInput, type SessionCreationStatus } from './ConversationTranscript.js';
 import { QueuedConversationMessages, type QueuedConversationMessagesProps } from './QueuedConversationMessages.js';
@@ -140,12 +138,6 @@ import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type Str
 import { useProjectTerminalVisibility } from '../features/runtime/useProjectTerminalVisibility.js';
 import { useSessionContextWorkspace, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
 
-export interface SessionWorkspaceTaskManagementStatus {
-  id: string;
-  label: string;
-  color: string;
-}
-
 export interface SessionWorkspaceTask {
   id: string;
   projectId: string;
@@ -153,13 +145,9 @@ export interface SessionWorkspaceTask {
   /** 事项类型（任务/需求/缺陷/优化），新会话选择需求时用于筛选。 */
   taskType?: string;
   taskCode?: string;
-  /** 已完成或已取消的事项不能再直接新建会话。 */
+  /** 执行准入边界：禁止直接新建会话的事项只用于防止无效提交。 */
   terminal?: boolean;
-  managementStatus?: SessionWorkspaceTaskManagementStatus;
-  lifecycle?: TaskLifecycleSnapshot;
-  progress?: TaskExecutionProgress;
   updatedAt?: string;
-  managementStatusOptions?: readonly SessionWorkspaceTaskManagementStatus[];
 }
 
 export type SessionStartMode = 'create' | 'resume' | 'reference_legacy';
@@ -283,8 +271,6 @@ export interface SessionWorkspaceActions {
   onEditUserItem?: (item: NativeSessionItemBuffer, content: string, attachments: NativeConversationAttachment[]) => void | Promise<void>;
   onSelectTask?: (task: SessionWorkspaceTask) => void;
   onOpenTaskDetail?: (taskId: string) => void;
-  onTaskLifecycleAction?: (taskId: string, input: TaskLifecycleCommandInput) => Promise<boolean>;
-  onTaskManagementStatusChange?: (taskId: string, status: string) => void | Promise<unknown>;
   onOpenTaskGitDelivery?: (taskId: string, workspaceId?: string | null) => void | Promise<void>;
   onNextTurnSettingsChange?: (settings: ComposerRuntimeSettings) => void | Promise<void>;
   onPermissionModeChange?: (permissionMode: NativePermissionMode) => void | Promise<void>;
@@ -386,10 +372,7 @@ export interface ConnectedSessionWorkspaceProps {
   onOpenAiSettings?: SessionWorkspaceActions['onOpenAiSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
   onOpenTaskDetail?: SessionWorkspaceActions['onOpenTaskDetail'];
-  onTaskLifecycleAction?: SessionWorkspaceActions['onTaskLifecycleAction'];
-  onTaskManagementStatusChange?: SessionWorkspaceActions['onTaskManagementStatusChange'];
-  taskManagementStatusChangeBusy?: boolean;
-  /** 任务内已展示标题与状态，会话只保留自身操作栏。 */
+  /** 任务详情内嵌时，会话只保留自身操作栏。 */
   embeddedInTask?: boolean;
   quickActionsSuppressed?: boolean;
   readOnlyGate?: SessionReadOnlyGate;
@@ -726,8 +709,6 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       onStartConversation: props.onStartConversation,
       onStartProjectConversation: props.onStartProjectConversation,
       onOpenTaskDetail: props.onOpenTaskDetail,
-      onTaskLifecycleAction: props.onTaskLifecycleAction,
-      onTaskManagementStatusChange: props.onTaskManagementStatusChange,
       onOpenTaskGitDelivery: props.onOpenTaskGitDelivery,
       onLoadCapabilities: props.client.loadCodexConversationCapabilities ? loadConversationCapabilities : undefined,
       onLoadSkills: props.onLoadSkills,
@@ -757,8 +738,6 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     props.onOpenTaskGitDelivery,
     props.onStartConversation,
     props.onStartProjectConversation,
-    props.onTaskLifecycleAction,
-    props.onTaskManagementStatusChange,
   ]);
   return (
     <SessionWorkspace
@@ -782,7 +761,6 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       projectPersistedPlans
       embeddedInTask={props.embeddedInTask}
       quickActionsSuppressed={props.quickActionsSuppressed}
-      taskManagementStatusChangeBusy={props.taskManagementStatusChangeBusy}
       readOnlyGate={props.readOnlyGate}
       subagentListSnapshot={subagentListSnapshot}
       transcriptLoading={transcriptLoading}
@@ -995,7 +973,7 @@ export interface SessionWorkspaceProps {
   stateController?: SessionController;
   conversation: NativeConversationChoice | null;
   task: SessionWorkspaceTask | null;
-  /** 当前会话所属的需求；有值时顶栏显示需求归属与需求状态。 */
+  /** 当前会话所属的需求；顶栏只显示归属名称。 */
   requirementTask?: SessionWorkspaceTask | null;
   /** 新建项目会话预选的工作项，可来自其他项目。 */
   newConversationWorkItem?: SessionWorkspaceTask | null;
@@ -1010,10 +988,9 @@ export interface SessionWorkspaceProps {
   historyOnly?: boolean;
   /** 历史入口的稳定身份；续聊后仍用于补齐旧轮次的持久化计划。 */
   projectPersistedPlans?: boolean;
-  /** 任务内已展示标题与状态，会话只保留自身操作栏。 */
+  /** 任务详情内嵌时，会话只保留自身操作栏。 */
   embeddedInTask?: boolean;
   quickActionsSuppressed?: boolean;
-  taskManagementStatusChangeBusy?: boolean;
   readOnlyGate?: SessionReadOnlyGate;
   capabilities?: CodexConversationCapabilities | null;
   /** 权威子线程预读结果；实时连接失败时仍允许只读打开智能体。 */
@@ -1033,9 +1010,10 @@ export interface SessionWorkspaceProps {
   actions?: SessionWorkspaceActions;
 }
 
-/** 终态任务的恢复操作及其进行中、失败状态。 */
+/** 会话只读边界及其允许的独立操作，不展示事项生命周期。 */
 export interface SessionReadOnlyGate {
   actionLabel: string;
+  message?: string;
   busy?: boolean;
   error?: string | null;
   onAction: () => void | Promise<void>;
@@ -1201,9 +1179,6 @@ export interface SessionHeaderSnapshot {
   contextLabel: string | null;
   taskId: string | null;
   requirementTitle: string | null;
-  taskManagementStatus: SessionWorkspaceTask['managementStatus'] | null;
-  taskManagementStatusOptions: SessionWorkspaceTask['managementStatusOptions'];
-  lifecycleTask: SessionWorkspaceTask | null;
 }
 
 export function createSessionHeaderSnapshot(
@@ -1214,7 +1189,7 @@ export function createSessionHeaderSnapshot(
   requirementTask?: SessionWorkspaceTask | null,
 ): SessionHeaderSnapshot | null {
   if (!conversation) return null;
-  /** 需求会话以需求作为归属与状态来源，会话标题保留线程自己的名字。 */
+  /** 需求会话仅以需求作为归属；会话标题保留线程自己的名字，不投影事项生命周期。 */
   const headerTask = requirementTask ?? task;
   const taskId = headerTask?.id ?? (owner?.kind === 'task' ? owner.workItemId : conversation.workItemId);
   const taskTitle = headerTask?.title ?? (owner?.kind === 'task' ? owner.workItemTitle : null);
@@ -1225,9 +1200,6 @@ export function createSessionHeaderSnapshot(
     contextLabel: owner?.projectName ?? conversation.summary ?? conversation.projectId,
     taskId,
     requirementTitle,
-    taskManagementStatus: headerTask?.managementStatus ?? null,
-    taskManagementStatusOptions: headerTask?.managementStatusOptions,
-    lifecycleTask: headerTask ?? null,
   };
 }
 
@@ -2377,8 +2349,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const taskReadOnlyAction = props.readOnlyGate ? (
     <div className="session-composer-stack session-readonly-actions">
       {legacy ? <LegacyConversationBanner language={props.language} /> : null}
+      {props.readOnlyGate.message ? (
+        <p className="session-composer-unavailable" role="status">
+          {props.readOnlyGate.message}
+        </p>
+      ) : null}
       <Button size="compact" busy={props.readOnlyGate.busy} onClick={() => props.readOnlyGate?.onAction()}>
-        {props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在重新打开…' : 'Reopening…') : props.readOnlyGate.actionLabel}
+        {props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在恢复会话…' : 'Restoring conversation…') : props.readOnlyGate.actionLabel}
       </Button>
       {props.readOnlyGate.error ? (
         <div role="alert">
@@ -2454,12 +2431,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   <strong data-icon-tooltip={displayedHeader.title}>{displayedHeader.title}</strong>
                 )}
                 {conversationInformation}
-                {displayedHeader.lifecycleTask ? (
-                  <>
-                    <TaskLifecycleBadge task={displayedHeader.lifecycleTask} language={props.language} />
-                    <TaskLifecycleActions key={displayedHeader.lifecycleTask.id} task={displayedHeader.lifecycleTask} language={props.language} onAction={actions.onTaskLifecycleAction} disabled={props.taskManagementStatusChangeBusy} />
-                  </>
-                ) : null}
               </span>
             </div>
           ) : null}

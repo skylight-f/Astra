@@ -41,26 +41,17 @@ export interface ProjectConversationTaskGroup {
   taskId: string;
   taskCode: string;
   taskTitle: string;
-  managementStatus: string;
   /** 事项类型（任务/需求/缺陷/优化），用于分组标题展示。 */
   taskType?: string;
   parentTaskId?: string | null;
   updatedAt?: string;
-  /** 只有尚未结束的任务可以从会话行标记完成。 */
-  canComplete?: boolean;
   conversations: NativeConversationChoice[];
-}
-
-export interface ProjectConversationStatusDefinition {
-  id: string;
-  label: string;
 }
 
 export interface ProjectConversationGroup {
   projectId: string;
   projectName: string;
   conversations?: NativeConversationChoice[];
-  taskStatuses: ProjectConversationStatusDefinition[];
   tasks: ProjectConversationTaskGroup[];
 }
 
@@ -80,8 +71,6 @@ export interface ProjectConversationTreeProps {
   onStartWorkItemConversation?: (workItemId: string) => void;
   onBatchConversations?: (items: readonly NativeConversationChoice[], action: 'archive' | 'delete') => Promise<void>;
   onArchiveConversation?: (conversation: NativeConversationChoice) => Promise<void> | void;
-  /** 请求把关联任务移到其配置的完成状态。 */
-  onCompleteTask?: (taskId: string) => Promise<void>;
   /** 重命名会话 */
   onRenameConversation?: (conversation: NativeConversationChoice, newTitle: string) => Promise<void> | void;
   /** 调整会话关联的工作项；null 表示移出关联。 */
@@ -115,7 +104,7 @@ const labels = {
     workspaceMode: { worktree: '工作树', direct: '项目目录' },
     connecting: '正在连接',
     reconnecting: '正在重连',
-    paused: '任务已暂停，等待恢复',
+    paused: '会话已暂停，等待恢复',
     queued: '待发送',
     streaming: '正在响应',
     pending_approval: '等待批准',
@@ -126,8 +115,6 @@ const labels = {
     archiveLegacyUnavailable: '旧版只读会话无法与 Codex 线程同步归档',
     archiving: '正在归档',
     deleting: '正在删除',
-    completeTask: '将任务标记为已完成',
-    completingTask: '正在完成任务',
     showMore: '展开更多',
   },
   'en-US': {
@@ -140,7 +127,7 @@ const labels = {
     workspaceMode: { worktree: 'Worktree', direct: 'Project folder' },
     connecting: 'Connecting',
     reconnecting: 'Reconnecting',
-    paused: 'Task paused, waiting to resume',
+    paused: 'Conversation paused, waiting to resume',
     queued: 'Queued',
     streaming: 'Responding',
     pending_approval: 'Approval required',
@@ -151,8 +138,6 @@ const labels = {
     archiveLegacyUnavailable: 'Legacy read-only conversations cannot be archived together with their Codex thread',
     archiving: 'Archiving',
     deleting: 'Deleting',
-    completeTask: 'Mark task as completed',
-    completingTask: 'Completing task',
     showMore: 'Show more',
   },
 } as const;
@@ -181,8 +166,6 @@ function conversationDateGroupKey(conversation: Pick<NativeConversationChoice, '
 interface FlattenedConversation {
   conversation: NativeConversationChoice;
   displayTitle: string;
-  /** 平铺后保留关联任务是否可以完成。 */
-  canCompleteTask?: boolean;
 }
 
 /** 按会话更新时间平铺项目内容，键盘导航只包含当前可见项。 */
@@ -341,7 +324,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
     const now = new Date();
     let lastDateGroup: ConversationDateGroupKey | null = null;
     const showDateGroups = options?.showDateGroups !== false;
-    return conversations.map(({ conversation, displayTitle: taskDisplayTitle, canCompleteTask }) => {
+    return conversations.map(({ conversation, displayTitle: taskDisplayTitle }) => {
       const navigationId = conversationNavigationId(conversation);
       /** 工作项分组内优先显示会话自己的标题，工作项标题只作空标题回退。 */
       const displayTitle = options?.preferConversationTitle ? conversation.title.trim() || taskDisplayTitle : taskDisplayTitle;
@@ -363,15 +346,10 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
       const workspaceLabel = workspaceMode ? copy.workspaceMode[workspaceMode] : undefined;
       /** 与运行状态筛选和数量限制共用实时状态，缺失时回退到目录快照。 */
       const runtimeState = resolveConversationTreeRuntimeState(conversation, props.conversationStates);
-      /** 快捷操作跟随持久会话的任务归属。 */
-      const taskId = conversation.workItemId;
-      const completeTask = props.onCompleteTask;
-      /** 只有空闲且可写的会话可执行快捷操作，已结束的任务不再提交完成。 */
-      const showAction =
-        !selection && runtimeState === 'ready' && !conversation.archived && !conversation.readOnly && !conversation.taskPushCreating && (taskId ? canCompleteTask === true && Boolean(completeTask) : Boolean(props.onArchiveConversation));
-      /** 当前会话的入口显示等待进度，其他会话保留原有状态。 */
+      /** 行末快捷操作只针对会话自身，任务归属不触发生命周期操作。 */
+      const showAction = !selection && runtimeState === 'ready' && !conversation.archived && !conversation.readOnly && !conversation.taskPushCreating && Boolean(props.onArchiveConversation);
       const pendingLabel = pendingRowAction?.conversationId === conversation.id ? pendingRowAction.label : undefined;
-      const actionLabel = pendingLabel ?? (taskId ? copy.completeTask : copy.archive);
+      const actionLabel = pendingLabel ?? copy.archive;
       /** 只给尚未打开的持久会话安排后台读取。 */
       const prepareConversation = () => {
         if (!selection && !current && conversation.transportKind === 'codex_native' && !conversation.taskPushCreating) props.onPrepareConversation?.(conversation.id);
@@ -456,12 +434,10 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
                 data-icon-tooltip={actionLabel}
                 onContextMenu={(event) => handleContextMenu(event, conversation)}
                 onClick={() => {
-                  // 保留当前按钮焦点，清理确认取消后仍可回到原处。
-                  if (taskId && completeTask) void runRowAction(conversation.id, copy.completingTask, () => completeTask(taskId));
-                  else void archiveConversation(conversation);
+                  void archiveConversation(conversation);
                 }}
               >
-                {pendingLabel ? <ConversationStatusIcon status="running" label={pendingLabel} /> : taskId ? <CheckCircle aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                {pendingLabel ? <ConversationStatusIcon status="running" label={pendingLabel} /> : <Archive aria-hidden="true" />}
               </Button>
             ) : null}
             {rowActionError?.conversationId === conversation.id ? (
@@ -545,11 +521,6 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
                             <span className="session-requirement-title" data-icon-tooltip={group.title}>
                               {group.title}
                             </span>
-                            {group.statusLabel ? (
-                              <span className="session-requirement-status" data-status={group.statusId}>
-                                {group.statusLabel}
-                              </span>
-                            ) : null}
                             <span className="session-requirement-count">{groupConversations.length}</span>
                           </Button>
                           {props.onStartWorkItemConversation ? (
@@ -633,8 +604,6 @@ interface WorkItemConversationGroup {
   title: string;
   /** 工作项类型（任务/需求/缺陷/优化），用于分组标题展示。 */
   kind: string;
-  statusId?: string;
-  statusLabel?: string;
   conversations: FlattenedConversation[];
 }
 
@@ -666,7 +635,6 @@ function buildWorkItemContext(projects: readonly ProjectConversationGroup[]) {
         projectName: project.projectName,
         taskCode: task.taskCode,
         title: task.taskTitle,
-        statusLabel: project.taskStatuses.find((status) => status.id === task.managementStatus)?.label || undefined,
       });
     }
   }
@@ -687,14 +655,11 @@ function buildWorkItemConversationLayout(conversations: FlattenedConversation[],
     }
     let group = groups.get(workItemId);
     if (!group) {
-      const { task: workItem, project: owner } = resolved;
-      const statusId = workItem.managementStatus;
+      const { task: workItem } = resolved;
       group = {
         id: workItemId,
         title: workItem.taskTitle,
         kind: workItem.taskType ?? 'task',
-        statusId,
-        statusLabel: owner.taskStatuses.find((status) => status.id === statusId)?.label ?? '',
         conversations: [],
       };
       groups.set(workItemId, group);
@@ -930,7 +895,6 @@ function flattenProjectConversations(project: ProjectConversationGroup, normaliz
       byNavigationId.set(conversationNavigationId(conversation), {
         conversation,
         displayTitle: conversationDisplayTitle(conversation.title, task.taskTitle, language),
-        canCompleteTask: task.canComplete,
       });
     }
   }

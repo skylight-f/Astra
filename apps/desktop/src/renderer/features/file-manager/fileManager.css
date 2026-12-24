@@ -340,6 +340,32 @@
 .file-manager-profile-dialog {
   --astra-dialog-inline-size: min(540px, calc(100vw - 32px));
 }
+/* 长连接表单的只读测试与反馈固定在底部；窄窗允许操作行自然折行。 */
+.macos-ai-app .file-manager-profile-dialog > footer {
+  flex-wrap: wrap;
+}
+.macos-ai-app .file-manager-profile-dialog > footer > .astra-form-footer-leading {
+  margin-inline-end: auto;
+  display: flex;
+  flex: 0 0 auto;
+}
+.macos-ai-app .file-manager-profile-dialog > footer > .astra-form-footer-status {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+}
+.file-manager-connection-feedback {
+  display: grid;
+  gap: 6px;
+  font-size: var(--astra-text-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.file-manager-connection-feedback p {
+  margin: 0;
+}
+.file-manager-connection-success {
+  color: var(--astra-success-text, var(--astra-product-text));
+}
 @container (max-width:650px) {
   .macos-ai-app .file-manager-workspace {
     grid-template-columns: minmax(0, 1fr);

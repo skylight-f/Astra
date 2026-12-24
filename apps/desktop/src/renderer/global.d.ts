@@ -23,6 +23,7 @@ import type {
   TrashProjectSourceEntryInput,
   AstraBrowserCommand,
   AstraBrowserConversationSnapshot,
+  AstraBrowserHistoryEntry,
   AstraBrowserEvent,
   AstraBrowserNativePage,
   AstraBrowserPreparedSubmission,
@@ -540,6 +541,9 @@ declare global {
         | 'close'
         | null
       >;
+      listBrowserHistory?: (input: { conversationId: string; tabId: string; query: string }) => Promise<AstraBrowserHistoryEntry[]>;
+      deleteBrowserHistoryEntry?: (input: { conversationId: string; tabId: string; url: string }) => Promise<{ saved: boolean }>;
+      clearBrowserHistory?: (input: { conversationId: string; tabId: string }) => Promise<{ saved: boolean }>;
       getBrowserSnapshot: (conversationId: string) => Promise<AstraBrowserConversationSnapshot>;
       /** 打开 Chromium 原生管理页或官方商店。 */
       openNativeBrowserPage?: (page: AstraBrowserNativePage) => Promise<boolean>;
@@ -558,6 +562,8 @@ declare global {
         bounds: { x: number; y: number; width: number; height: number };
         visible: boolean;
         capturePreview?: boolean;
+        devToolsWidth?: number;
+        historyPresented?: boolean;
         /** 当前标签权限浮窗跟随工具栏锚点，坐标单位与网页视口相同。 */
         permissionPrompt?: { requestId: string; anchor: { x: number; y: number; width: number; height: number }; focus: boolean };
       }) => Promise<{ applied: boolean; previewImageUrl?: string }>;

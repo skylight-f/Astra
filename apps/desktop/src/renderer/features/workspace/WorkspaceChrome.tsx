@@ -1080,7 +1080,6 @@ export function SidebarNav(props: {
   /** 在需求分组头直接发起该需求的新会话。 */
   onStartWorkItemConversation?: (workItemId: string) => void;
   /** 会话行使用既有任务完成流程。 */
-  onCompleteTask?: (taskId: string) => Promise<void>;
   /** 只在真实会话客户端就绪时提供重命名能力。 */
   onRenameConversation?: (conversation: NativeConversationChoice, title: string) => Promise<void>;
   /** 调整会话所属需求或移出需求。 */
@@ -1343,7 +1342,7 @@ export function SidebarNav(props: {
 
   const conversationFilter = (
     <AstraSelect
-      ariaLabel={copy.filterConversationsByTaskStatus}
+      ariaLabel={copy.filterConversationsByStatus}
       value={activeStatusFilters[0] ?? statusFilterOptions[0]!.value}
       selectedValues={activeStatusFilters}
       options={statusFilterOptions}
@@ -1439,7 +1438,6 @@ export function SidebarNav(props: {
         onStartWorkItemConversation={props.onStartWorkItemConversation}
         onBatchConversations={props.onBatchConversations}
         onArchiveConversation={props.onArchiveConversation}
-        onCompleteTask={props.onCompleteTask}
         onRenameConversation={props.onRenameConversation}
         onAssignWorkItem={props.onAssignWorkItem}
         onMoveConversationToProject={props.onMoveConversationToProject}

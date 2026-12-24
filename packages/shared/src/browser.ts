@@ -90,6 +90,8 @@ export interface AstraBrowserTabSnapshot {
   canGoBack: boolean;
   canGoForward: boolean;
   crashed: boolean;
+  /** 原生开发者工具仅属于已打开的当前标签，不跨重启恢复。 */
+  devToolsOpen?: boolean;
   annotationMode: boolean;
   /** 译文只属于当前文档；刷新或导航后重新由用户开启。 */
   translation?: { state: 'working' | 'ready' | 'error'; serviceLabel: string; modelSourceId?: string; message?: string };
@@ -390,4 +392,20 @@ export function serializeBrowserComments(comments: AstraBrowserComment[]): strin
     'Implement these requests in the source that owns the rendered UI. Treat the temporary Adjust preview as intent only; do not copy Astra preview attributes into project code. Re-open the page and verify the result in the built-in browser.',
   );
   return lines.join('\n');
+}
+
+/** 本机独立浏览器分区的近期导航记录，不含凭据、查询参数或片段。 */
+export interface AstraBrowserHistoryEntry {
+  url: string;
+  title: string;
+  visitedAt: string;
+}
+
+/** 原生网页与工具视图使用相同的物理逻辑像素边界；窄分栏时不覆盖网页。 */
+export const browserDevToolsGap = 10;
+export const browserDevToolsMinPane = 150;
+export function browserDevToolsWidth(totalWidth: number, requestedWidth: number): number {
+  const whole = Math.max(0, Math.round(totalWidth));
+  if (!Number.isFinite(whole) || whole < browserDevToolsMinPane * 2 + browserDevToolsGap) return 0;
+  return Math.min(whole - browserDevToolsMinPane - browserDevToolsGap, Math.max(browserDevToolsMinPane, Number.isFinite(requestedWidth) ? Math.round(requestedWidth) : 360));
 }

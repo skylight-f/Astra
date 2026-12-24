@@ -14,6 +14,11 @@ export function FormDialog(props: {
   busy: boolean;
   submitLabel: string;
   footerHint?: ReactNode;
+  /** 次要业务操作与反馈固定在底部，不要求滚动长表单。 */
+  footerLeading?: ReactNode;
+  footerStatus?: ReactNode;
+  /** 只读测试等其他等待态不将提交按钮误标为正在保存。 */
+  submitBusy?: boolean;
   /** 保存等操作在表单原位等待提交回执时可提供具体文案。 */
   submitBusyLabel?: string;
   /** 保留标准弹窗尺寸时，用按钮颜色区分高危确认。 */
@@ -44,11 +49,19 @@ export function FormDialog(props: {
           {props.children}
         </fieldset>
         <footer>
+          {props.footerStatus ? <div className="astra-form-footer-status">{props.footerStatus}</div> : null}
+          {props.footerLeading ? <div className="astra-form-footer-leading">{props.footerLeading}</div> : null}
           {props.footerHint ? <small className="astra-form-footer-hint">{props.footerHint}</small> : null}
           <Button onClick={props.onClose} disabled={props.busy}>
             {props.zh ? '取消' : 'Cancel'}
           </Button>
-          <Button type="submit" variant={props.submitVariant ?? (props.danger ? 'danger' : 'primary')} busy={props.busy} busyLabel={props.submitBusyLabel ?? (props.zh ? '处理中…' : 'Working…')} disabled={props.submitDisabled}>
+          <Button
+            type="submit"
+            variant={props.submitVariant ?? (props.danger ? 'danger' : 'primary')}
+            busy={props.submitBusy ?? props.busy}
+            busyLabel={props.submitBusyLabel ?? (props.zh ? '处理中…' : 'Working…')}
+            disabled={props.submitDisabled}
+          >
             {props.submitLabel}
           </Button>
         </footer>

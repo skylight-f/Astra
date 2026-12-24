@@ -179,7 +179,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 全局和项目搜索共同保留目标行列，等待源码工作区就绪后打开。 */
   const [pendingGlobalSource, setPendingGlobalSource] = useState<{ projectId: string; relativePath: string; line: number; column?: number } | null>(null);
   /** 一次编辑一个字段，新增字段无需继续拉长页面。 */
-  const [taskField, setTaskField] = useState<'status' | 'priority' | 'runStatus'>('status');
+  const [taskField, setTaskField] = useState<'priority' | 'runStatus'>('priority');
   const [zentaoImportOpen, setZentaoImportOpen] = useState(false);
   const [planImport, setPlanImport] = useState<{ kind: 'items' | 'story'; projectId: string; tasks: TaskRecord[] } | null>(null);
   const { state, domainActions, operations } = input;
@@ -731,15 +731,14 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       reportApplicationError(error, { language: appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en' });
     });
   }
-  /** 删除状态的替换关系随失败草稿保留，成功后才清除。 */
-  function saveTaskFields(patch: Pick<UpdateAppShellSettingsRequest, 'taskTableEnumSortOrders' | 'taskManagementStatusTemplate' | 'taskManagementStatusReplacements'>): void | Promise<boolean> {
+  /** 只保存任务字段排序偏好，不将退役状态维护参数附带写回。 */
+  function saveTaskFields(patch: Pick<UpdateAppShellSettingsRequest, 'taskTableEnumSortOrders'>): void | Promise<boolean> {
     setAppShellSettings((current) => ({ ...current, ...patch }));
     /** 客户端串行保存，避免与通用设置互相覆盖。 */
     const client = props.nativeConversationClient?.settings;
     if (!client) return;
     return taskAutosave.save(async () => {
-      await client.saveAppShellSettings({ ...patch, taskManagementStatusReplacements: patch.taskManagementStatusReplacements ?? state.taskManagementStatusReplacements });
-      state.setTaskManagementStatusReplacements({});
+      await client.saveAppShellSettings(patch);
     });
   }
   /** 项目快速筛选与文字搜索同时生效。 */
@@ -2744,11 +2743,10 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           </header>
                           <div className="task-fields-workspace">
                             <nav className="task-field-nav" aria-label={appShellSettings.appLanguage === 'zh-CN' ? '任务字段' : 'Task fields'}>
-                              {(['status', 'priority', 'runStatus'] as const).map((field) => (
+                              {(['priority', 'runStatus'] as const).map((field) => (
                                 <Button unstyled className="task-field-tab" key={field} type="button" aria-current={taskField === field ? 'page' : undefined} onClick={() => setTaskField(field)}>
                                   {
                                     {
-                                      status: appShellSettings.appLanguage === 'zh-CN' ? '任务状态' : 'Task status',
                                       priority: appShellSettings.appLanguage === 'zh-CN' ? '优先级' : 'Priority',
                                       runStatus: appShellSettings.appLanguage === 'zh-CN' ? '运行状态' : 'Run status',
                                     }[field]
@@ -2757,63 +2755,40 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                               ))}
                             </nav>
                             <fieldset className="task-field-detail" onInput={() => taskAutosave.reset()} disabled={taskAutosave.status === 'saving'}>
-                              {taskField === 'status' ? (
-                                <>
-                                  <section className="settings-product-section" aria-labelledby="task-status-config-title">
-                                    <header className="settings-section-heading">
-                                      <strong id="task-status-config-title">{appShellSettings.appLanguage === 'zh-CN' ? '任务状态' : 'Task statuses'}</strong>
-                                      <span>{appShellSettings.appLanguage === 'zh-CN' ? '所有项目统一使用真实生命周期。' : 'All projects share the same lifecycle.'}</span>
-                                    </header>
-                                    <div className="settings-section-heading">
-                                      <strong>{appShellSettings.appLanguage === 'zh-CN' ? '生命周期由真实操作决定' : 'Lifecycle follows verified actions'}</strong>
-                                      <span>
-                                        {appShellSettings.appLanguage === 'zh-CN'
-                                          ? '不再维护手工状态。事项的未完成、已完成、已取消及历史状态待核对通过明确操作处理；运行状态从实际执行获取。完成不等于清理工作树或自动关闭会话。'
-                                          : 'Manual statuses are no longer editable. Open, completed, cancelled and historical review follow explicit actions; execution shows actual activity. Completion does not clean worktrees or close conversations.'}
-                                      </span>
-                                    </div>
-                                  </section>
-                                </>
-                              ) : (
-                                <section className="settings-product-section" aria-labelledby="task-list-sort-settings-title">
-                                  <header className="settings-section-heading">
-                                    <strong id="task-list-sort-settings-title">{appShellSettings.appLanguage === 'zh-CN' ? '其他字段的排序规则' : 'Sort order for other fields'}</strong>
-                                    <span>
-                                      {appShellSettings.appLanguage === 'zh-CN'
-                                        ? '优先级和运行状态仍为系统固定值；拖动定义升序，降序会反转该顺序。此设置对所有项目生效。'
-                                        : 'Priority and run status remain fixed system values. Drag to define ascending order; descending reverses it. This applies to every project.'}
-                                    </span>
-                                  </header>
-                                  <div className="task-enum-order-grid task-enum-order-grid-secondary">
-                                    {taskField === 'priority' ? (
-                                      <TaskEnumOrderEditor
-                                        language={appShellSettings.appLanguage}
-                                        title={appShellSettings.appLanguage === 'zh-CN' ? '优先级' : 'Priority'}
-                                        description={appShellSettings.appLanguage === 'zh-CN' ? 'P0 至 P4 的业务顺序' : 'Business order for P0 through P4'}
-                                        items={taskTableEnumSortOrders.priority.map((value) => ({ value, label: taskPriorityLabels[value] }))}
-                                        onChange={(priority) => saveTaskFields({ taskTableEnumSortOrders: normalizeTaskTableEnumSortOrders({ ...appShellSettings.taskTableEnumSortOrders, priority }) })}
-                                      />
-                                    ) : (
-                                      <TaskEnumOrderEditor
-                                        language={appShellSettings.appLanguage}
-                                        title={appShellSettings.appLanguage === 'zh-CN' ? '运行状态' : 'Run status'}
-                                        description={appShellSettings.appLanguage === 'zh-CN' ? 'AI 工作状态的排序' : 'AI work status order'}
-                                        items={taskTableEnumSortOrders.runStatus.map((value) => ({ value, label: taskAgentRunStatusLabels[appShellSettings.appLanguage][value] }))}
-                                        onChange={(runStatus) => saveTaskFields({ taskTableEnumSortOrders: normalizeTaskTableEnumSortOrders({ ...appShellSettings.taskTableEnumSortOrders, runStatus }) })}
-                                      />
-                                    )}
-                                  </div>
-                                  <div className="task-list-settings-actions">
-                                    <Button
-                                      variant="secondary"
-                                      size="compact"
-                                      onClick={() => saveTaskFields({ taskTableEnumSortOrders: { ...taskTableEnumSortOrders, [taskField]: defaultTaskTableEnumSortOrders[taskField as 'priority' | 'runStatus'] } })}
-                                    >
-                                      {appShellSettings.appLanguage === 'zh-CN' ? '恢复默认顺序' : 'Restore default order'}
-                                    </Button>
-                                  </div>
-                                </section>
-                              )}
+                              <section className="settings-product-section" aria-labelledby="task-list-sort-settings-title">
+                                <header className="settings-section-heading">
+                                  <strong id="task-list-sort-settings-title">{appShellSettings.appLanguage === 'zh-CN' ? '其他字段的排序规则' : 'Sort order for other fields'}</strong>
+                                  <span>
+                                    {appShellSettings.appLanguage === 'zh-CN'
+                                      ? '优先级和运行状态仍为系统固定值；拖动定义升序，降序会反转该顺序。此设置对所有项目生效。'
+                                      : 'Priority and run status remain fixed system values. Drag to define ascending order; descending reverses it. This applies to every project.'}
+                                  </span>
+                                </header>
+                                <div className="task-enum-order-grid task-enum-order-grid-secondary">
+                                  {taskField === 'priority' ? (
+                                    <TaskEnumOrderEditor
+                                      language={appShellSettings.appLanguage}
+                                      title={appShellSettings.appLanguage === 'zh-CN' ? '优先级' : 'Priority'}
+                                      description={appShellSettings.appLanguage === 'zh-CN' ? 'P0 至 P4 的业务顺序' : 'Business order for P0 through P4'}
+                                      items={taskTableEnumSortOrders.priority.map((value) => ({ value, label: taskPriorityLabels[value] }))}
+                                      onChange={(priority) => saveTaskFields({ taskTableEnumSortOrders: normalizeTaskTableEnumSortOrders({ ...appShellSettings.taskTableEnumSortOrders, priority }) })}
+                                    />
+                                  ) : (
+                                    <TaskEnumOrderEditor
+                                      language={appShellSettings.appLanguage}
+                                      title={appShellSettings.appLanguage === 'zh-CN' ? '运行状态' : 'Run status'}
+                                      description={appShellSettings.appLanguage === 'zh-CN' ? 'AI 工作状态的排序' : 'AI work status order'}
+                                      items={taskTableEnumSortOrders.runStatus.map((value) => ({ value, label: taskAgentRunStatusLabels[appShellSettings.appLanguage][value] }))}
+                                      onChange={(runStatus) => saveTaskFields({ taskTableEnumSortOrders: normalizeTaskTableEnumSortOrders({ ...appShellSettings.taskTableEnumSortOrders, runStatus }) })}
+                                    />
+                                  )}
+                                </div>
+                                <div className="task-list-settings-actions">
+                                  <Button variant="secondary" size="compact" onClick={() => saveTaskFields({ taskTableEnumSortOrders: { ...taskTableEnumSortOrders, [taskField]: defaultTaskTableEnumSortOrders[taskField] } })}>
+                                    {appShellSettings.appLanguage === 'zh-CN' ? '恢复默认顺序' : 'Restore default order'}
+                                  </Button>
+                                </div>
+                              </section>
                             </fieldset>
                           </div>
                         </section>

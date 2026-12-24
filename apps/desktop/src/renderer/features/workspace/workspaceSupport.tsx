@@ -1,4 +1,4 @@
-import { taskLifecycleColor, taskLifecycleLabel, taskLifecycleState } from '../../task/taskLifecycleUi.js';
+import { taskLifecycleState } from '../../task/taskLifecycleUi.js';
 import {
   formatAstraDateTime,
   asyncMessageQuestions,
@@ -801,7 +801,7 @@ export type AppShellSettingsSavePayload = Pick<
   | 'taskPageView'
   | 'taskExpandedIdsByProject'
   | 'codeWorkspaceByProject'
-> & { taskManagementStatusReplacements?: Record<string, Record<string, string>> };
+>;
 
 export const PROJECT_SIDEBAR_DEFAULT_WIDTH = 248;
 /** 右侧操作共用一列后，最窄侧栏减少一个 26px 按钮槽位。 */
@@ -1016,7 +1016,7 @@ export function buildConfiguredTaskManagementStatusLabels(config: TaskManagement
   };
 }
 
-export function createSessionWorkspaceTask(task: TaskRecord, _settings: AppShellSettings, language: AppLanguage): SessionWorkspaceTask {
+export function createSessionWorkspaceTask(task: TaskRecord): SessionWorkspaceTask {
   const state = taskLifecycleState(task);
   return {
     id: task.id,
@@ -1025,10 +1025,7 @@ export function createSessionWorkspaceTask(task: TaskRecord, _settings: AppShell
     taskType: task.taskType,
     ...(task.taskCode?.trim() ? { taskCode: task.taskCode.trim() } : {}),
     terminal: state !== 'open',
-    lifecycle: task.lifecycle,
-    progress: task.progress,
     updatedAt: task.updatedAt,
-    managementStatus: { id: state, label: taskLifecycleLabel(state, language), color: taskLifecycleColor(state) },
   };
 }
 /** 动作入口在真实提交、扫描、读取中时统一挂载 busy 属性，让 CSS 产品态接管而不是只靠 disabled 变灰。 */
@@ -1108,7 +1105,7 @@ export function normalizeRendererAppShellSettings(settings: AppShellSettings): A
   };
 }
 
-export function toAppShellSettingsSavePayload(settings: AppShellSettings, taskManagementStatusReplacements?: Record<string, Record<string, string>>): AppShellSettingsSavePayload {
+export function toAppShellSettingsSavePayload(settings: AppShellSettings): AppShellSettingsSavePayload {
   // 漏斗由独立局部请求保存，不放入通用整份快照，避免较早收集的设置回写旧筛选。
   const taskTableColumns = normalizeTaskTableColumnPreferences(settings.taskTableColumns);
   return {
@@ -1139,7 +1136,6 @@ export function toAppShellSettingsSavePayload(settings: AppShellSettings, taskMa
     },
     taskTableEnumSortOrders: normalizeTaskTableEnumSortOrders(settings.taskTableEnumSortOrders),
     taskManagementStatusTemplate: normalizeTaskManagementStatusConfig(settings.taskManagementStatusTemplate, defaultTaskManagementStatusConfig),
-    ...(taskManagementStatusReplacements && Object.keys(taskManagementStatusReplacements).length > 0 ? { taskManagementStatusReplacements } : {}),
     taskStatusFilter: normalizeTaskStatusFilter(settings.taskStatusFilter),
     taskViewMode: normalizeTaskViewMode(settings.taskViewMode),
     taskPageView: normalizeTaskPageView(settings.taskPageView),

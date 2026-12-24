@@ -1,3 +1,4 @@
+import { connectionConfigCode, connectionNetworkCode } from './ossConnectionDiagnostic.js';
 import { createOssMutationGuard, OssMutationBlocked, ossMutationBusy, ossMutationPending, ossMutationCheckpoint, type OssMutationTarget } from './ossMutationGuard.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
@@ -138,6 +139,7 @@ const knownMessages = new Set([
   'WebDAV 权限不足。',
   '文件来源配置无效或无法核验。',
   '系统安全凭据存储不可用，现有来源未更改。',
+  '旧连接凭据需要重新授权，原资料已保留。',
   '文件来源已移除或不存在。',
   '更改 WebDAV 主机时，请重新填写密码。',
   '更改 OSS 区域或端点时，请重新填写访问凭据。',
@@ -232,9 +234,10 @@ function entry(value: unknown): FileManagerEntry {
 }
 function remote(value: unknown): FileManagerRemoteInput {
   const item = object(value);
-  const common = { ...(item.id === undefined ? {} : { id: identifier(item.id) }), name: string(item.name, 128) };
+  if (item.confirmSecureCredentialMigration !== undefined && item.confirmSecureCredentialMigration !== true) fail();
+  const common = { ...(item.id === undefined ? {} : { id: identifier(item.id) }), name: string(item.name, 128), ...(item.confirmSecureCredentialMigration === true ? { confirmSecureCredentialMigration: true as const } : {}) };
   if (item.kind === 'webdav') {
-    exact(item, ['id', 'kind', 'name', 'endpoint', 'username', 'password', 'certificatePem']);
+    exact(item, ['id', 'kind', 'name', 'endpoint', 'username', 'password', 'certificatePem', 'confirmSecureCredentialMigration']);
     return {
       ...common,
       kind: 'webdav',
@@ -263,6 +266,7 @@ function remote(value: unknown): FileManagerRemoteInput {
       'authorizationCode',
       'acceptRequesterPays',
       'confirmEndpoint',
+      'confirmSecureCredentialMigration',
     ]);
     if (
       (item.endpointMode !== undefined && !['public', 'internal', 'cname'].includes(String(item.endpointMode))) ||
@@ -441,6 +445,12 @@ function requestValue(value: unknown): FileManagerRequest {
   if (action === 'save-oss-transfer-settings') {
     exact(x, ['action', 'settings']);
     return { action, settings: decodeOssTransferSettings(x.settings) };
+  }
+  if (action === 'test-oss-source') {
+    exact(x, ['action', 'input', 'confirmed']);
+    const input = remote(x.input);
+    if (input.kind !== 'oss' || x.confirmed !== true) return fail();
+    return { action, input, confirmed: true };
   }
   if (action === 'save-source') {
     exact(x, ['action', 'input']);
@@ -825,6 +835,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
   const issued = new Map<string, Map<string, FileManagerEntry>>();
   const browsed = new Map<string, Set<string>>();
   const previews = new Map<string, AbortController>();
+  const testingConnections = new Map<string, AbortController>();
   function currentBrowseScope(id: string) {
     const revision = adapterProfileRevisions.get(id);
     if (!revision) fail(changedError);
@@ -1130,6 +1141,8 @@ export function createFileManagerService(options: { root: string; store?: Store;
   }
 
   async function assertVersionWriteClear(sourceId: string, loc: FileManagerLocation): Promise<void> {
+    // If a legacy checkpoint could not be authenticated, its precise object keys are unknown.
+    if (records.some((record) => record.resumable && !checkpoints.has(record.id) && (record.sourceId === sourceId || record.destinationSourceId === sourceId))) throw new OssMutationBlocked(ossMutationCheckpoint);
     const p = await store.get(sourceId);
     if (!p.configRevision || !p.credentialEpoch || !p.oss) fail(changedError);
     const scope: OssVersionScope = { sourceId, bucket: loc.container, prefix: p.oss.prefix, configRevision: p.configRevision, credentialEpoch: p.credentialEpoch };
@@ -1137,6 +1150,8 @@ export function createFileManagerService(options: { root: string; store?: Store;
   }
   // 版本写入与既有断点任务双向互斥；只读任务和已确认结束的项目不占用对象。
   function assertVersionCheckpointClear(sourceId: string, loc: FileManagerLocation) {
+    if (records.some((record) => record.resumable && !checkpoints.has(record.id) && (record.sourceId === sourceId || record.destinationSourceId === sourceId))) throw new OssMutationBlocked(ossMutationCheckpoint);
+
     const exact = (candidate: FileManagerLocation | undefined) => candidate?.container === loc.container && candidate.path === loc.path;
     for (const cp of checkpoints.values()) {
       if (cp.direction === 'download') continue;
@@ -1537,7 +1552,27 @@ export function createFileManagerService(options: { root: string; store?: Store;
   async function perform(raw: unknown, dialogs: FileManagerDialogs, ownerId: string): Promise<FileManagerResponse> {
     await initialized;
     if (closing) fail();
-    const req = requestValue(raw);
+    let req: FileManagerRequest;
+    try {
+      req = requestValue(raw);
+    } catch (error) {
+      // 仅对已辨认的 OSS 配置表单回传常量分类；其他非法 IPC 保持原拒绝。
+      if (
+        raw &&
+        typeof raw === 'object' &&
+        !Array.isArray(raw) &&
+        'action' in raw &&
+        (raw.action === 'save-source' || raw.action === 'test-oss-source') &&
+        'input' in raw &&
+        raw.input &&
+        typeof raw.input === 'object' &&
+        'kind' in raw.input &&
+        raw.input.kind === 'oss'
+      ) {
+        return { kind: 'oss-connection-diagnostic', stage: raw.action === 'save-source' ? 'save' : 'test', code: 'configuration' };
+      }
+      throw error;
+    }
     switch (req.action) {
       case 'sources':
         return store.list();
@@ -1551,7 +1586,34 @@ export function createFileManagerService(options: { root: string; store?: Store;
         return root ? store.addLocal(root) : null;
       }
       case 'save-source':
-        return configure(req.input.id, () => store.saveRemote(req.input));
+        if (req.input.kind !== 'oss') return configure(req.input.id, () => store.saveRemote(req.input));
+        try {
+          return await configure(req.input.id, () => store.saveRemote(req.input));
+        } catch (error) {
+          const code = connectionConfigCode(error);
+          return { kind: 'oss-connection-diagnostic', stage: 'save', code: error instanceof Error && error.message === checkpointBusy ? 'busy' : code };
+        }
+      case 'test-oss-source': {
+        if (testingConnections.has(ownerId) || testingConnections.size >= 3) return { kind: 'oss-connection-diagnostic', stage: 'test', code: 'busy' };
+        const controller = new AbortController();
+        testingConnections.set(ownerId, controller);
+        const deadline = setTimeout(() => controller.abort(), 20000);
+        deadline.unref();
+        try {
+          const profile = await store.prepareOssTest(req.input);
+          if (controller.signal.aborted) return { kind: 'oss-connection-diagnostic', stage: 'test', code: 'timeout' };
+          const permission = profile.oss?.bucket ? 'list-objects' : 'list-buckets';
+          const ephemeral = (options.createAdapter ?? adapterFor)(profile);
+          const code = ephemeral.testOssConnection ? await ephemeral.testOssConnection(controller.signal) : 'unknown';
+          return { kind: 'oss-connection-diagnostic', stage: 'test', code, permission };
+        } catch (error) {
+          const configCode = connectionConfigCode(error);
+          return { kind: 'oss-connection-diagnostic', stage: 'test', code: configCode !== 'unknown' ? configCode : connectionNetworkCode(error) };
+        } finally {
+          clearTimeout(deadline);
+          testingConnections.delete(ownerId);
+        }
+      }
       case 'remove-source':
         return configure(req.sourceId, async () => {
           await store.remove(req.sourceId);
@@ -2176,9 +2238,11 @@ export function createFileManagerService(options: { root: string; store?: Store;
       }
     },
     cancelPreviews(ownerId: string) {
+      testingConnections.get(ownerId)?.abort();
       for (const [key, controller] of previews) if (key.startsWith(ownerId + ':')) controller.abort();
     },
     async close() {
+      for (const controller of testingConnections.values()) controller.abort();
       for (const controller of previews.values()) controller.abort();
       if (closing) return;
       closing = true;

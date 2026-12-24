@@ -30,12 +30,13 @@ export interface FileManagerSource extends OssConnectionFields {
   region?: string;
   bucket?: string;
   hasCredential: boolean;
+  requiresSecureReauthorization?: boolean;
   hasTrustedCertificate?: boolean;
   /** 不携带凭据的来源配置版本印记，仅用于浏览/收藏隔离。 */
   browseScope?: string;
 }
 export type FileManagerRemoteInput =
-  | { id?: string; kind: 'webdav'; name: string; endpoint: string; username: string; password?: string; certificatePem?: string }
+  | { id?: string; kind: 'webdav'; name: string; endpoint: string; username: string; password?: string; certificatePem?: string; confirmSecureCredentialMigration?: true }
   | ({
       id?: string;
       kind: 'oss';
@@ -49,6 +50,7 @@ export type FileManagerRemoteInput =
       authorizationCode?: string;
       acceptRequesterPays?: true;
       confirmEndpoint?: true;
+      confirmSecureCredentialMigration?: true;
     } & OssConnectionFields);
 
 export interface FileManagerEntry {
@@ -126,10 +128,40 @@ export interface OssTransferSettingsView extends OssTransferSettings {
   kind: 'oss-transfer-settings';
   effective?: { maxActiveJobs: number; maxDownloadRangesPerJob: number };
 }
+export type OssConnectionCode =
+  | 'ok'
+  | 'configuration'
+  | 'region'
+  | 'endpoint'
+  | 'bucket'
+  | 'prefix'
+  | 'credentials'
+  | 'sts'
+  | 'storage'
+  | 'busy'
+  | 'save_unknown'
+  | 'dns'
+  | 'tls'
+  | 'network'
+  | 'timeout'
+  | 'redirect'
+  | 'access_denied'
+  | 'signature'
+  | 'bucket_missing'
+  | 'service'
+  | 'unknown';
+export interface OssConnectionDiagnostic {
+  kind: 'oss-connection-diagnostic';
+  stage: 'save' | 'test';
+  code: OssConnectionCode;
+  permission?: 'list-buckets' | 'list-objects';
+}
+
 export type FileManagerRequest =
   | { action: 'sources' }
   | { action: 'choose-local' }
   | { action: 'save-source'; input: FileManagerRemoteInput }
+  | { action: 'test-oss-source'; input: Extract<FileManagerRemoteInput, { kind: 'oss' }>; confirmed: true }
   | { action: 'remove-source'; sourceId: string }
   | { action: 'browse-favorites' }
   | { action: 'toggle-favorite'; sourceId: string; location: FileManagerLocation; browseScope: string; favorite: boolean }
@@ -165,6 +197,7 @@ export type FileManagerRequest =
   | { action: 'cancel'; jobId: string };
 
 export type FileManagerResponse =
+  | OssConnectionDiagnostic
   | FileManagerFavorites
   | OssTransferSettingsView
   | { kind: 'oss-office-preview'; status: 'opened' | 'cancelled' | 'failed' | 'unknown'; message: string }

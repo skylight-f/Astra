@@ -172,7 +172,7 @@ import { syncConversationResources } from './conversationResources.js';
 import { readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
 import { ConversationSyncProtocol } from './conversationSyncProtocol.js';
 import { type ConversationRealtimeSocket } from './conversationSyncRoutes.js';
-import { classifyConversationEventDurability, conversationEventFlowBudgets, ConversationEventFlowControl } from './eventFlowControl.js';
+import { boundConversationSessionMetricsEvent, classifyConversationEventDurability, conversationEventFlowBudgets, ConversationEventFlowControl } from './eventFlowControl.js';
 import { ExecutionHostMutationAdmissionFence } from './executionHostHandoffApi.js';
 import { ExecutionHostStopCommandApplication } from './executionHostStopCommandApplication.js';
 import { GitCommandApplication } from './gitCommandApplication.js';
@@ -3365,7 +3365,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         (mappedType === 'conversation.submission.accepted' || mappedType === 'conversation.queue.changed' || mappedType === 'conversation.turn.started' || mappedType === 'conversation.turn.completed')
           ? automationAgentContextFromRelation(conversationRuntime.getSubagent(conversationId))?.ownerConversationId
           : undefined;
-      const eventPayload = {
+      let eventPayload: Record<string, unknown> = {
         ...payload,
         ...(operationOwnerConversationId ? { operationOwnerConversationId } : {}),
         ...(transcript ? { transcript } : {}),
@@ -3402,6 +3402,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         ...(typeof payload.threadId === 'string' ? { threadId: payload.threadId } : conversation.providerThreadId ? { threadId: conversation.providerThreadId } : {}),
         generationId,
       } satisfies Record<string, unknown>;
+      if (mappedType === 'conversation.sessionMetrics.changed') eventPayload = boundConversationSessionMetricsEvent(eventPayload);
       if (durability === 'coalescible_process') {
         const key = nativeCoalescingEventKey(mappedType, conversationId, eventPayload);
         if (key) {

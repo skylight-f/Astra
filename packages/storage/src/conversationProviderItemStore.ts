@@ -9,6 +9,23 @@ const schemaMigrationId = '20260821_020_provider_item_ingestion';
 const completedPlanHistoryMigrationId = '20260823_021_completed_plan_history';
 const maximumProjectionTextBytes = 64 * 1024;
 const maximumProjectionPayloadBytes = 128 * 1024;
+/** Hash UTF-16 code units losslessly. UTF-8 would alias an isolated surrogate and U+FFFD. */
+function completeAssistantTextRevision(text: string): string {
+  return createHash('sha256').update(text, 'utf16le').digest('hex');
+}
+
+/** SQLite TEXT length/substr stop at NUL; binding a lone surrogate also replaces it. Use fixed-width code points only for those inputs. */
+function encodeCompleteAssistantText(text: string): { value: string | Buffer; characters: number } {
+  const special = text.includes('\0') || /[\ud800-\udfff]/u.test(text);
+  let characters = 0;
+  const binary = special ? Buffer.allocUnsafe(text.length * 4) : null;
+  for (const character of text) {
+    if (binary) binary.writeUInt32LE(character.codePointAt(0)!, characters * 4);
+    characters += 1;
+  }
+  return { value: binary ? binary.subarray(0, characters * 4) : text, characters };
+}
+
 const compatibilitySnapshotItemIdPattern = /^item-\d+$/u;
 
 /** Codex `thread/read` 兼容快照的 item-N 只在单个 turn 内唯一。 */
@@ -89,6 +106,12 @@ export function migrateConversationProviderItemStoreSchema(db: AstraDatabasePort
       UNIQUE(provider_thread_id, provider_item_id)
     )
   `);
+  /** Large assistant text stays outside bounded Provider projection rows. One current revision per identity. */
+  db.execute(`CREATE TABLE IF NOT EXISTS conversation_provider_item_texts (
+    item_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+    revision TEXT NOT NULL, text_content TEXT NOT NULL, total_bytes INTEGER NOT NULL, total_characters INTEGER NOT NULL
+  )`);
+  db.execute(`CREATE INDEX IF NOT EXISTS idx_provider_item_texts_conversation ON conversation_provider_item_texts(conversation_id)`);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_provider_item_states_conversation ON conversation_provider_item_states(conversation_id, updated_at, id)`);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_provider_item_states_active_turn ON conversation_provider_item_states(turn_id, updated_at DESC, id DESC) WHERE status = 'in_progress'`);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_provider_item_states_turn_plan ON conversation_provider_item_states(turn_id, updated_at DESC, id DESC) WHERE item_type = 'plan' AND status = 'completed'`);
@@ -245,6 +268,11 @@ export class ConversationProviderItemRepository {
     return this.write({ ...input, status: input.status ?? 'completed', textContent: input.textContent, startedAt: existing?.startedAt ?? input.startedAt ?? null });
   }
 
+  /** Repaired legacy previews are compared using complete persisted revision, not their bounded string. */
+  matchesCompleteAssistantText(item: AstraConversationItemRecord, text: string): boolean {
+    const row = this.db.get<{ revision: string }>('SELECT revision FROM conversation_provider_item_texts WHERE item_id=? AND conversation_id=? AND turn_id=?', [item.id, item.conversationId, item.turnId]);
+    return row ? row.revision === completeAssistantTextRevision(text) : item.textContent === text;
+  }
   replaceCompletedPiAgentMessage(input: { providerThreadId: string; providerItemId: string; textContent: string; updatedAt: string }): AstraConversationItemRecord | undefined {
     const existing = this.getByProvider(input.providerThreadId, input.providerItemId);
     if (!existing || existing.itemType !== 'agentMessage' || existing.status !== 'completed' || existing.agentKind !== 'pi') return existing;
@@ -435,14 +463,29 @@ export class ConversationProviderItemRepository {
           conversationProviderItemStoreGeneration,
         ],
       );
+      // Managed runtimes supply complete cumulative text; Codex appendDelta historically uses its bounded preview.
+      // Never relabel a legacy truncated provider projection as complete.
+      const fullTextRevision = input.itemType === 'agentMessage' && text.truncated && input.agentKind && input.agentKind !== 'codex' ? completeAssistantTextRevision(input.textContent) : null;
+      if (fullTextRevision) {
+        const fullText = encodeCompleteAssistantText(input.textContent);
+        // The preview is intentionally bounded, but the exact assistant text and revision are durable in the same transaction.
+        this.db.execute(
+          `INSERT INTO conversation_provider_item_texts(item_id,conversation_id,turn_id,revision,text_content,total_bytes,total_characters)
+           VALUES(?,?,?,?,?,?,?)
+           ON CONFLICT(item_id) DO UPDATE SET revision=excluded.revision,text_content=excluded.text_content,total_bytes=excluded.total_bytes,total_characters=excluded.total_characters`,
+          [id, input.conversationId, input.turnId, fullTextRevision, fullText.value, Buffer.byteLength(input.textContent), fullText.characters],
+        );
+      } else {
+        this.db.execute('DELETE FROM conversation_provider_item_texts WHERE item_id=? AND conversation_id=? AND turn_id=?', [id, input.conversationId, input.turnId]);
+      }
       const record = this.getByProvider(input.providerThreadId, input.providerItemId)!;
-      this.registerTranscript(record);
+      this.registerTranscript(record, fullTextRevision);
       return record;
     });
   }
 
   /** 首次 Provider 可见项确定位置，后续进度和终态只更新来源修订。 */
-  private registerTranscript(record: AstraConversationItemRecord): void {
+  private registerTranscript(record: AstraConversationItemRecord, fullTextRevision: string | null = null): void {
     const segmentId =
       this.db.get<{ id: string }>(
         `SELECT id FROM conversation_runtime_segments
@@ -482,7 +525,7 @@ export class ConversationProviderItemRepository {
       startsStage: facet === 'reasoning_block',
       firstSeenAt: record.startedAt ?? record.updatedAt,
       orderingEvidence: 'provider',
-      contentHash: hashConversationTranscriptContent([record.itemType, record.status, record.phase, record.textContent, record.payloadJson, record.completedAt]),
+      contentHash: hashConversationTranscriptContent([record.itemType, record.status, record.phase, record.textContent, record.payloadJson, record.completedAt, ...(fullTextRevision ? [fullTextRevision] : [])]),
     });
   }
 }

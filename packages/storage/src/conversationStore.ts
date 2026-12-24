@@ -1780,6 +1780,7 @@ export class ConversationRepository {
         'conversation_tool_processes',
         'conversation_subagents',
         'conversation_goal_control',
+        'conversation_provider_item_texts',
         'conversation_provider_item_states',
         'conversation_expert_participants',
         'conversation_expert_executions',

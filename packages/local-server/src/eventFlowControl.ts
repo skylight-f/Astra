@@ -8,6 +8,21 @@ export const conversationEventFlowBudgets = {
   renderer: { maximumPendingBytes: 8 * 1024 * 1024, maximumPendingEvents: 2_048, frameCoalesceMs: 16 },
 } as const;
 
+/** 会话账本指标可按完整只读接口重新计算。历史较长时使用明确的失效通知，不截断轮次或扩大事件预算。 */
+export function boundConversationSessionMetricsEvent(payload: Record<string, unknown>): Record<string, unknown> {
+  const fits = (candidate: Record<string, unknown>) => Buffer.byteLength(JSON.stringify({ type: 'conversation.sessionMetrics.changed', payload: candidate }), 'utf8') <= conversationEventFlowBudgets.sqlite.maximumEventBytes;
+  if (fits(payload)) return payload;
+  const { sessionMetrics, ...identity } = payload;
+  const invalidation = { ...identity, sessionMetricsRefreshRequired: true };
+  if (sessionMetrics && typeof sessionMetrics === 'object' && 'turnUsage' in sessionMetrics) {
+    const sessionMetricsSummary: Record<string, unknown> = { ...sessionMetrics };
+    delete sessionMetricsSummary.turnUsage;
+    const candidate = { ...invalidation, sessionMetricsSummary };
+    if (fits(candidate)) return candidate;
+  }
+  return invalidation;
+}
+
 export interface ConversationEventFlowSnapshot {
   budgets: typeof conversationEventFlowBudgets;
   appendedByDurability: Record<ConversationEventDurabilityLevel, number>;

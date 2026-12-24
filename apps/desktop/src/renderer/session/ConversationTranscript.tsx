@@ -2704,7 +2704,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
   }
   if (row.item.type === 'plan') {
     return (
-      <TranscriptV2ContentBoundary item={row.item} onLoadContent={options.props.onLoadV2Content}>
+      <TranscriptV2ContentBoundary item={row.item} language={options.props.language} onLoadContent={options.props.onLoadV2Content}>
         <PlanSummary
           item={row.item}
           language={options.props.language}
@@ -2718,7 +2718,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
   // 持久思考正文沿用下面的共享过程消息；只有短暂运行摘要使用专门的状态行。
   if (normalizeItemType(row.item.type) === 'reasoning' && !isReasoningProcessText(row.item)) {
     return (
-      <TranscriptV2ContentBoundary item={row.item} onLoadContent={options.props.onLoadV2Content}>
+      <TranscriptV2ContentBoundary item={row.item} language={options.props.language} onLoadContent={options.props.onLoadV2Content}>
         <SessionReasoningSummary
           item={row.item}
           language={options.props.language}
@@ -2755,7 +2755,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
     );
   }
   return (
-    <TranscriptV2ContentBoundary item={row.item} onLoadContent={options.props.onLoadV2Content}>
+    <TranscriptV2ContentBoundary item={row.item} language={options.props.language} onLoadContent={options.props.onLoadV2Content}>
       <ThreadItemView
         item={deliveryItem}
         turnUsage={options.props.state.sessionMetrics?.turnUsage?.[row.item.turnId]}
@@ -2802,10 +2802,16 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
   );
 }
 
-function TranscriptV2ContentBoundary(props: { item: NativeSessionItemBuffer; onLoadContent?: (handle: string) => Promise<void>; children: ReactNode }): ReactNode {
+function TranscriptV2ContentBoundary(props: { item: NativeSessionItemBuffer; language: SessionUiLanguage; onLoadContent?: (handle: string) => Promise<void>; children: ReactNode }): ReactNode {
   const handle = typeof props.item.payload.v2ContentHandle === 'string' && props.item.payload.v2ContentHandle ? props.item.payload.v2ContentHandle : null;
   // 过程展开后规则与思考正文共用全文加载，长规则不截断为预览或要求第二次展开。
-  const truncated = (props.item.payload.v2ContentKind === 'model_history' || isReasoningProcessText(props.item) || normalizeItemType(props.item.type) === 'contextupdate') && props.item.payload.v2ContentTruncated === true;
+  const liveProvider = props.item.payload.v2ContentKind === 'provider_item_text';
+  const truncated =
+    ((liveProvider && props.item.status !== 'in_progress' && props.item.status !== 'running') ||
+      props.item.payload.v2ContentKind === 'model_history' ||
+      isReasoningProcessText(props.item) ||
+      normalizeItemType(props.item.type) === 'contextupdate') &&
+    props.item.payload.v2ContentTruncated === true;
   const canLoad = Boolean(handle && props.onLoadContent);
   const attemptedHandleRef = useRef<string | null>(null);
 
@@ -2820,7 +2826,14 @@ function TranscriptV2ContentBoundary(props: { item: NativeSessionItemBuffer; onL
     void props.onLoadContent(handle).catch(() => undefined);
   }, [canLoad, handle, props.onLoadContent, truncated]);
 
-  return props.children;
+  return liveProvider && props.item.payload.v2ContentTruncated === true && !truncated ? (
+    <>
+      {props.children}
+      <small role="status">{props.language === 'zh-CN' ? '长正文已保存，条目结束后自动加载完整内容。' : 'Large streamed content is saved; full text loads when the item finishes.'}</small>
+    </>
+  ) : (
+    props.children
+  );
 }
 
 function isSamePlanItem(openItem: NativeSessionItemBuffer | null | undefined, item: NativeSessionItemBuffer): boolean {

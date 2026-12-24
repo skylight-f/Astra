@@ -63,7 +63,7 @@ export const conversationSnapshotV2Limits = {
   },
 } as const;
 
-type ConversationContentKind = 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff';
+type ConversationContentKind = 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff' | 'provider_item_text';
 type ConversationPageKind = ConversationSnapshotV2PageKind;
 /** 历史分页保留规则更新的独立过程身份。 */
 type ConversationProcessKind = 'reasoning' | 'tool' | 'command' | 'retry' | 'context_compaction' | 'context_update' | 'waiting' | 'warning';
@@ -2204,6 +2204,22 @@ export class ConversationSnapshotV2Repository {
     return Boolean(this.db.get(`SELECT 1 ${confirmedDialogueRowsSql} LIMIT 1`, [requiredIdentity(conversationId, 'conversationId')]));
   }
 
+  /** A large assistant projection may refer only to its exact current persisted conversation/turn/item revision. */
+  providerItemTextProjection(conversationId: string, turnId: string, itemId: string): BoundedContentProjection | null {
+    const row = this.db.get<{ preview: string; total_bytes: number; total_characters: number; revision: string; status: string }>(
+      `SELECT p.text_projection AS preview,t.total_bytes,t.total_characters,t.revision,p.status
+       FROM conversation_provider_item_texts t JOIN conversation_provider_item_states p ON p.id=t.item_id
+       WHERE t.conversation_id=? AND t.turn_id=? AND t.item_id=? AND p.conversation_id=t.conversation_id AND p.turn_id=t.turn_id AND p.item_type='agentMessage'`,
+      [conversationId, turnId, itemId],
+    );
+    if (!row) return null;
+    return boundedProjection(
+      row.preview,
+      row.total_bytes,
+      this.contentHandle({ kind: 'provider_item_text', conversationId, turnId, identity: itemId, revision: row.revision, totalBytes: row.total_bytes, totalCharacters: row.total_characters }),
+      row.status === 'in_progress',
+    );
+  }
   /** 正文分页保持句柄身份、修订与脱敏校验；对话调用方可收紧内容类型。 */
   readContentPage(input: {
     conversationId: string;
@@ -2237,7 +2253,7 @@ export class ConversationSnapshotV2Repository {
       structureGeneration: conversationSnapshotV2StructureGeneration,
       conversationId,
       kind: payload.kind,
-      mimeType: payload.kind === 'change_file_diff' ? 'text/x-diff; charset=utf-8' : payload.kind === 'model_content' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+      mimeType: payload.kind === 'change_file_diff' ? 'text/x-diff; charset=utf-8' : payload.kind === 'model_content' || payload.kind === 'provider_item_text' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
       text: redacted.text,
       offset,
       nextOffset,
@@ -2449,7 +2465,7 @@ export class ConversationSnapshotV2Repository {
         protocolFamily: row.protocol_family,
         stageId: row.stage_id,
         ...(row.item_type === 'agentMessage' && row.delivery === 'async' ? { questionResponse: this.questionResponse(conversationId, row.provider_item_id, turnId) } : {}),
-        text: activeItemProjection(row.text_preview, row.text_bytes, row.projection_truncated === 1),
+        text: (row.item_type === 'agentMessage' ? this.providerItemTextProjection(conversationId, turnId, row.id) : null) ?? activeItemProjection(row.text_preview, row.text_bytes, row.projection_truncated === 1),
         payload: activeItemProjection(row.payload_preview, row.payload_bytes, row.projection_truncated === 1),
         startedAt: row.started_at,
         completedAt: row.completed_at,
@@ -2826,6 +2842,30 @@ export class ConversationSnapshotV2Repository {
           WHERE conversation_id = ? AND turn_id = ? AND process_sequence = ?`,
         [sliceStart, sliceCharacters, payload.conversationId, payload.turnId, numericIdentity(payload.identity)],
       );
+    }
+    if (payload.kind === 'provider_item_text') {
+      // TEXT and fixed-width BLOB use the same public code-point offset. SQLite never loads the whole BLOB to JS.
+      const row = this.db.get<{ content_slice: string | Uint8Array; total_characters: number; total_bytes: number; revision: string; transitioning: number }>(
+        `SELECT CASE WHEN typeof(t.text_content)='blob' THEN substr(t.text_content,(?-1)*4+1,?*4)
+                     ELSE substr(t.text_content,?,?) END AS content_slice,
+                 t.total_characters,t.total_bytes,t.revision,0 AS transitioning
+          FROM conversation_provider_item_texts t JOIN conversation_provider_item_states p ON p.id=t.item_id
+          WHERE t.conversation_id=? AND t.turn_id=? AND t.item_id=? AND p.conversation_id=t.conversation_id AND p.turn_id=t.turn_id AND p.item_type='agentMessage'`,
+        [sliceStart, sliceCharacters, sliceStart, sliceCharacters, payload.conversationId, payload.turnId, payload.identity],
+      );
+      if (!row) return undefined;
+      if (typeof row.content_slice === 'string') return { ...row, content_slice: row.content_slice };
+      if (!(row.content_slice instanceof Uint8Array) || row.content_slice.byteLength % 4 !== 0 || row.content_slice.byteLength > sliceCharacters * 4) {
+        throw snapshotError('ASTRA_CONVERSATION_SNAPSHOT_V2_CONTENT_CHANGED', '正文分页编码不完整，请重新读取当前正文。', 409);
+      }
+      const bytes = Buffer.from(row.content_slice);
+      const characters: string[] = [];
+      for (let pos = 0; pos < bytes.length; pos += 4) {
+        const value = bytes.readUInt32LE(pos);
+        if (value > 0x10ffff) throw snapshotError('ASTRA_CONVERSATION_SNAPSHOT_V2_CONTENT_CHANGED', '正文分页编码无效，请重新读取当前正文。', 409);
+        characters.push(String.fromCodePoint(value));
+      }
+      return { ...row, content_slice: characters.join('') };
     }
     const changeFile = this.db.get<{
       unified_diff: string;
@@ -3473,7 +3513,7 @@ function requireContentHandle(payload: CursorPayload, conversationId: string): C
   if (
     payload.type !== 'content' ||
     payload.conversationId !== conversationId ||
-    !['timeline_payload', 'model_content', 'process_detail', 'change_file_diff'].includes(payload.kind) ||
+    !['timeline_payload', 'model_content', 'process_detail', 'change_file_diff', 'provider_item_text'].includes(payload.kind) ||
     typeof payload.identity !== 'string' ||
     !payload.identity ||
     (payload.turnId !== null && typeof payload.turnId !== 'string') ||

@@ -90,7 +90,7 @@ const ownershipGroups = [
     owner: 'agent_runtime',
     documentationOwnerLabel: 'Agent Runtime',
     authorityClass: 'mixed',
-    tables: ['provider_event_receipts', 'conversation_provider_item_states', 'agent_capability_snapshots', 'codex_usage_ledger', 'codex_legacy_imports'],
+    tables: ['provider_event_receipts', 'conversation_provider_item_states', 'conversation_provider_item_texts', 'agent_capability_snapshots', 'codex_usage_ledger', 'codex_legacy_imports'],
   },
   {
     owner: 'memory_governance',

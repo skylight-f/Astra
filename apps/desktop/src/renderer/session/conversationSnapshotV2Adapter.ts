@@ -198,7 +198,8 @@ function activeTurnItems(items: readonly NativeConversationActiveItemV2[], provi
         ...(item.questionResponse ? { questionResponse: item.questionResponse } : {}),
         protocolFamily: item.protocolFamily ?? null,
         stageId: item.stageId ?? null,
-        v2ContentKind: contentDetail ? 'process_detail' : 'active_item',
+        v2ContentKind: contentDetail ? 'process_detail' : item.text.contentHandle ? 'provider_item_text' : 'active_item',
+        ...(item.text.contentHandle && !contentDetail ? { v2ContentHandle: item.text.contentHandle, v2ContentTruncated: item.text.truncated, v2ContentBytes: item.text.byteLength, v2ContentRedacted: item.text.redacted } : {}),
         ...(contentDetail
           ? {
               processKind: item.itemType === 'contextUpdate' ? 'context_update' : 'command',

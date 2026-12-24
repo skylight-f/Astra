@@ -803,6 +803,8 @@ export function createSessionController(options: CreateSessionControllerOptions)
   /** 连接换代或销毁时取消所有正在读取的恢复上下文。 */
   const transcriptHydrations = new Set<TranscriptHydrationContext>();
   let sessionMetricsHydrationToken = 0;
+  let sessionMetricsHydrationPending = false;
+  let sessionMetricsHydrationRequested = false;
   /** 同时只允许一个环境读取，连续命令合并为读取后的下一次刷新。 */
   let executionContextHydrationPending = false;
   /** 读取期间有更新时丢弃旧结果，继续取得最新执行目录。 */
@@ -1039,6 +1041,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
   function dispatch(action: Parameters<typeof sessionReducer>[1]): void {
     /** 连接就绪不能等待正文位置，否则续发会读到旧连接状态并失去唤醒；本地输入同样不依赖持久位置。 */
     const immediateAction =
+      action.type === 'session_metrics_hydrated' ||
       action.type === 'transport_changed' ||
       action.type === 'draft_changed' ||
       action.type === 'attachments_changed' ||
@@ -1339,14 +1342,28 @@ export function createSessionController(options: CreateSessionControllerOptions)
 
   async function hydrateSessionMetrics(conversationId: string): Promise<void> {
     const load = options.client.loadNativeConversationSessionMetrics;
-    if (!load) return;
-    const token = ++sessionMetricsHydrationToken;
+    if (!load || disposed) return;
+    sessionMetricsHydrationToken += 1;
+    sessionMetricsHydrationRequested = true;
+    if (sessionMetricsHydrationPending) return;
+    sessionMetricsHydrationPending = true;
     try {
-      const sessionMetrics = await load(options.projectId, conversationId);
-      if (disposed || token !== sessionMetricsHydrationToken || state.snapshot?.id !== conversationId) return;
-      dispatch({ type: 'session_metrics_hydrated', conversationId, sessionMetrics });
-    } catch {
-      // 聚合指标是渐进增强；失败不能遮住已经取得的会话正文，后续稳定事件仍会刷新指标。
+      while (sessionMetricsHydrationRequested && !disposed) {
+        sessionMetricsHydrationRequested = false;
+        const token = sessionMetricsHydrationToken;
+        const connection = connectionToken;
+        try {
+          const sessionMetrics = await load(options.projectId, conversationId);
+          // 指标不应进入正文位置缓冲（长会话的完整账本可能超过该缓冲预算），但须等候之前的失效事件接管。
+          if (placementRecovery) await placementRecovery;
+          if (disposed || token !== sessionMetricsHydrationToken || connection !== connectionToken || state.snapshot?.id !== conversationId) continue;
+          dispatch({ type: 'session_metrics_hydrated', conversationId, sessionMetrics });
+        } catch {
+          // 保留已读指标及失效标记；后续轮次终态、失效通知或重连只重读账本，不重放业务操作。
+        }
+      }
+    } finally {
+      sessionMetricsHydrationPending = false;
     }
   }
 
@@ -1583,6 +1600,14 @@ export function createSessionController(options: CreateSessionControllerOptions)
     }
     const suppressRequestAuthority = event.type === 'conversation.request.created' && requestId !== null && resolvedRequestIds.has(requestId);
     dispatch({ type: 'event_received', event, ...(suppressRequestAuthority ? { suppressRequestAuthority: true } : {}) });
+    if (event.type === 'conversation.sessionMetrics.changed') {
+      if (event.payload.sessionMetricsRefreshRequired === true) void hydrateSessionMetrics(options.conversationId);
+      else {
+        // 完整的新事件已经携带权威事实，不能被先前的只读请求覆盖（同毫秒时间戳也可能相同）。
+        sessionMetricsHydrationToken += 1;
+        sessionMetricsHydrationRequested = false;
+      }
+    } else if (event.type === 'conversation.turn.completed' && state.sessionMetricsRefreshRequired) void hydrateSessionMetrics(options.conversationId);
     if (state.snapshot && (event.type === 'conversation.queue.changed' || event.type === 'conversation.turn.started' || event.type === 'conversation.item.completed')) {
       void reconcilePersistedAcceptance({ ...state.snapshot, submissions: state.queue?.submissions ?? state.snapshot.submissions }).catch(failConversationSync);
     }
@@ -3274,8 +3299,10 @@ export function createSessionController(options: CreateSessionControllerOptions)
         const current = state.snapshot;
         const generation = connectionToken;
         const structureGeneration = current?.snapshotV2?.structureGeneration;
-        const contentItem = current?.items.find((item) => item.payload.v2ContentHandle === handle && (item.payload.v2ContentKind === 'model_history' || item.payload.v2ContentKind === 'process_detail'));
-        const expectedPageKind = contentItem?.payload.v2ContentKind === 'process_detail' ? 'process_detail' : 'model_content';
+        const contentItem =
+          Object.values(state.items).find((item) => item.payload.v2ContentKind === 'provider_item_text' && item.payload.v2ContentHandle === handle) ??
+          current?.items.find((item) => item.payload.v2ContentHandle === handle && (item.payload.v2ContentKind === 'model_history' || item.payload.v2ContentKind === 'process_detail'));
+        const expectedPageKind = contentItem?.payload.v2ContentKind === 'provider_item_text' ? 'provider_item_text' : contentItem?.payload.v2ContentKind === 'process_detail' ? 'process_detail' : 'model_content';
         if (!load || !current?.snapshotV2 || !structureGeneration) throw new Error('当前会话不支持 Snapshot V2 内容分页。');
         if (!contentItem || contentItem.payload.v2ContentTruncated !== true || contentItem.payload.v2ContentCompleteHandle === handle) return;
 
@@ -3327,13 +3354,24 @@ export function createSessionController(options: CreateSessionControllerOptions)
             retryAttempt = 0;
             continue;
           }
-          const latestItem = latest.items.find((item) => item.payload.v2ContentHandle === handle && item.payload.v2ContentKind === contentItem.payload.v2ContentKind);
+          const latestItem =
+            contentItem.payload.v2ContentKind === 'provider_item_text'
+              ? Object.values(state.items).find((item) => item.payload.v2ContentKind === 'provider_item_text' && item.payload.v2ContentHandle === handle)
+              : latest.items.find((item) => item.payload.v2ContentHandle === handle && item.payload.v2ContentKind === contentItem.payload.v2ContentKind);
           if (!latestItem || latestItem.payload.v2ContentTruncated !== true || latestItem.payload.v2ContentCompleteHandle === handle) return;
           dispatch({ type: 'v2_content_loaded', conversationId: options.conversationId, handle, text, redacted });
           return;
-        } catch {
+        } catch (error) {
           if (disposed) return;
-          const latestItem = state.snapshot?.items.find((item) => item.payload.v2ContentHandle === handle && (item.payload.v2ContentKind === 'model_history' || item.payload.v2ContentKind === 'process_detail'));
+          if (contentItem.payload.v2ContentKind === 'provider_item_text' && ['ASTRA_CONVERSATION_SNAPSHOT_V2_CONTENT_CHANGED', 'ASTRA_CONVERSATION_SNAPSHOT_V2_CONTENT_NOT_FOUND'].includes(toSessionError(error, false).code ?? '')) {
+            // Never apply a different revision to the original handle. Re-read authoritative snapshot only; no model dispatch.
+            failConversationSync(new Error('助手正文修订已更新，正在重新读取当前会话。'));
+            return;
+          }
+          const latestItem =
+            contentItem.payload.v2ContentKind === 'provider_item_text'
+              ? Object.values(state.items).find((item) => item.payload.v2ContentKind === 'provider_item_text' && item.payload.v2ContentHandle === handle)
+              : state.snapshot?.items.find((item) => item.payload.v2ContentHandle === handle && (item.payload.v2ContentKind === 'model_history' || item.payload.v2ContentKind === 'process_detail'));
           if (!latestItem || latestItem.payload.v2ContentTruncated !== true || latestItem.payload.v2ContentCompleteHandle === handle) return;
           retryAttempt += 1;
           await waitForCompleteContentRetry(retryAttempt);

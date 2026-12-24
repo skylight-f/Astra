@@ -3,12 +3,10 @@ import { Button } from '../../ui/Button.js';
 import { CornersOutIcon } from '@phosphor-icons/react/dist/csr/CornersOut';
 import { CornersInIcon } from '@phosphor-icons/react/dist/csr/CornersIn';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
+import { clampPanelHeightShare, createPanelResizeDrag, defaultPanelHeightShare, maximumPanelHeightShare, minimumPanelHeightShare, projectPanelRows } from './projectBottomPanelResize.js';
 
 /** 底部面板状态持久化存储键前缀。 */
 const PANEL_STORAGE_KEY_PREFIX = 'astra.terminal-panel-state.';
-const defaultPanelHeightShare = 30;
-const minimumPanelHeightShare = 25;
-const maximumPanelHeightShare = 70;
 /** 从本地存储读取底部面板状态。 */
 function readPanelState(projectId: string): { heightShare: number } {
   try {
@@ -16,7 +14,7 @@ function readPanelState(projectId: string): { heightShare: number } {
     if (!stored) return { heightShare: defaultPanelHeightShare };
     const parsed = JSON.parse(stored);
     return {
-      heightShare: typeof parsed.heightShare === 'number' ? Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, parsed.heightShare)) : defaultPanelHeightShare,
+      heightShare: typeof parsed.heightShare === 'number' ? clampPanelHeightShare(parsed.heightShare) : defaultPanelHeightShare,
     };
   } catch {
     return { heightShare: defaultPanelHeightShare };
@@ -46,18 +44,40 @@ export function ProjectBottomPanel(props: {
   onClose: () => void;
 }) {
   const dock = useRef<HTMLDivElement>(null);
-  const resizeStart = useRef<{ pointer: number; y: number; share: number; height: number } | null>(null);
+  const resizer = useRef<HTMLDivElement>(null);
+  const resizeStart = useRef<ReturnType<typeof createPanelResizeDrag> | null>(null);
   const { active, zh } = props;
   const open = !!active;
   const [heightShare, setHeightShare] = useState(() => readPanelState(props.projectId).heightShare);
-  useEffect(() => {
-    savePanelState(props.projectId, { heightShare });
-  }, [props.projectId, heightShare]);
-  /** 从起点按差值拖动，按下透明热区任意位置都不会让分界跳动。 */
-  function resize(pointer: number, clientY: number): void {
-    const start = resizeStart.current;
-    if (start?.pointer !== pointer) return;
-    setHeightShare(Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, start.share - ((clientY - start.y) / start.height) * 100)));
+  const committedShare = useRef(heightShare);
+
+  /** 只在手势结束或键盘操作时更新 React 与同步本地存储。 */
+  function commitShare(value: number): void {
+    const next = clampPanelHeightShare(value);
+    if (committedShare.current === next) return;
+    committedShare.current = next;
+    setHeightShare(next);
+    savePanelState(props.projectId, { heightShare: next });
+  }
+
+  /** 拖动预览直接调整根布局，避免每个指针事件触发 React 和同步写盘。 */
+  function previewShare(shell: HTMLElement, handle: HTMLElement, share: number): void {
+    const rows = projectPanelRows(share);
+    if (shell.style.getPropertyValue('--project-panel-rows') !== rows) shell.style.setProperty('--project-panel-rows', rows);
+    handle.setAttribute('aria-valuenow', String(Math.round(share)));
+  }
+
+  function stopResize(cancel: boolean, clientY?: number): void {
+    const drag = resizeStart.current;
+    if (!drag) return;
+    resizeStart.current = null;
+    if (cancel) drag.cancel();
+    else commitShare(drag.finish(clientY ?? Number.NaN));
+    const handle = resizer.current;
+    if (handle) {
+      delete handle.dataset.dragging;
+      if (handle.hasPointerCapture(drag.pointer)) handle.releasePointerCapture(drag.pointer);
+    }
   }
 
   // 仅由打开面板的工具决定初始尺寸，切换标签沿用当前尺寸。
@@ -70,20 +90,39 @@ export function ProjectBottomPanel(props: {
   const maximizeLabel = maximized ? (zh ? '还原面板' : 'Restore panel') : zh ? '最大化面板' : 'Maximize panel';
   useLayoutEffect(() => {
     const shell = dock.current?.parentElement;
-    if (!shell || !open) return;
-    // 两行按剩余空间分配，顶部栏和项目标签不计入拖动高度。
-    const share = maximized ? 100 : heightShare;
-    shell.style.setProperty('--project-panel-rows', `minmax(0, ${100 - share}fr) minmax(0, ${share}fr)`);
-    return () => {
+    if (!shell) return;
+    if (!open || maximized) stopResize(true);
+    if (!open) {
       shell.style.removeProperty('--project-panel-rows');
-    };
+      return;
+    }
+    if (!resizeStart.current) {
+      const rows = projectPanelRows(maximized ? 100 : heightShare);
+      if (shell.style.getPropertyValue('--project-panel-rows') !== rows) shell.style.setProperty('--project-panel-rows', rows);
+    }
   }, [open, maximized, heightShare]);
+
+  useLayoutEffect(() => {
+    const shell = dock.current?.parentElement;
+    return () => {
+      resizeStart.current?.dispose();
+      resizeStart.current = null;
+      shell?.style.removeProperty('--project-panel-rows');
+    };
+  }, [props.projectId]);
+
+  useEffect(() => {
+    const cancel = () => stopResize(true);
+    window.addEventListener('blur', cancel);
+    return () => window.removeEventListener('blur', cancel);
+  }, []);
 
   const closeLabel = zh ? '收起底部面板' : 'Hide panel';
   const resizeLabel = zh ? '调整底部面板高度' : 'Resize panel';
   return (
     <div className="project-panel-dock" ref={dock}>
       <div
+        ref={resizer}
         hidden={!open || maximized}
         className="project-panel-resizer astra-pane-divider"
         role="separator"
@@ -93,33 +132,52 @@ export function ProjectBottomPanel(props: {
         aria-valuemax={maximumPanelHeightShare}
         aria-valuenow={Math.round(heightShare)}
         tabIndex={0}
-        onDoubleClick={() => setHeightShare(defaultPanelHeightShare)}
+        onDoubleClick={() => {
+          stopResize(true);
+          commitShare(defaultPanelHeightShare);
+        }}
         onPointerDown={(event) => {
           const bounds = dock.current?.getBoundingClientRect();
-          if (event.button !== 0 || !bounds?.height) return;
+          const shell = dock.current?.parentElement;
+          const handle = event.currentTarget;
+          if (event.button !== 0 || !open || maximized || !bounds?.height || !shell || resizeStart.current) return;
           event.preventDefault();
-          event.currentTarget.focus();
-          resizeStart.current = { pointer: event.pointerId, y: event.clientY, share: heightShare, height: bounds.height };
-          event.currentTarget.setPointerCapture(event.pointerId);
-          event.currentTarget.dataset.dragging = 'true';
+          handle.focus({ preventScroll: true });
+          handle.setPointerCapture(event.pointerId);
+          resizeStart.current = createPanelResizeDrag({
+            pointer: event.pointerId,
+            startY: event.clientY,
+            startShare: committedShare.current,
+            height: bounds.height,
+            requestFrame: (callback) => window.requestAnimationFrame(callback),
+            cancelFrame: (frame) => window.cancelAnimationFrame(frame),
+            preview: (share) => previewShare(shell, handle, share),
+          });
+          handle.dataset.dragging = 'true';
         }}
         onPointerMove={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.pointerId, event.clientY);
+          const drag = resizeStart.current;
+          if (drag?.pointer === event.pointerId && event.currentTarget.hasPointerCapture(event.pointerId)) drag.move(event.clientY);
         }}
         onLostPointerCapture={(event) => {
-          resizeStart.current = null;
-          delete event.currentTarget.dataset.dragging;
+          if (resizeStart.current?.pointer === event.pointerId) stopResize(true);
         }}
         onPointerUp={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          if (resizeStart.current?.pointer === event.pointerId) stopResize(false, event.clientY);
         }}
         onPointerCancel={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          if (resizeStart.current?.pointer === event.pointerId) stopResize(true);
         }}
         onKeyDown={(event) => {
-          if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          if (event.key === 'Escape' && resizeStart.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            stopResize(true);
+            return;
+          }
+          if (resizeStart.current || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
           event.preventDefault();
-          setHeightShare((current) => Math.min(maximumPanelHeightShare, Math.max(minimumPanelHeightShare, current + (event.key === 'ArrowUp' ? 2 : -2))));
+          commitShare(committedShare.current + (event.key === 'ArrowUp' ? 2 : -2));
         }}
       />
       <section className="project-bottom-panel" data-open={open} data-maximized={maximized} aria-label={zh ? '项目工具' : 'Project tools'} hidden={!open} inert={!open}>

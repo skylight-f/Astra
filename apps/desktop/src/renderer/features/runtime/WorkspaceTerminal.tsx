@@ -12,6 +12,7 @@ import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { TerminalPanes, useTerminalSplit } from './TerminalPanes.js';
 import { observeTerminalTheme, terminalDisplayOptions } from './terminalPresentation.js';
 import { TerminalSearchBar, TerminalSearchButton, useTerminalSearch } from './TerminalSearch.js';
+import { createTerminalFitScheduler, createTerminalPtyResizeBatcher, fitTerminalGrid, sameTerminalGrid, type TerminalGrid } from './terminalResizeBatcher.js';
 
 const LazyTerminalTabs = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.TerminalTabs })));
 const LazyProjectTerminalPaneList = lazy(() => import('./TerminalTabs.js').then((module) => ({ default: module.ProjectTerminalPaneList })));
@@ -573,7 +574,6 @@ function TerminalViewport(props: {
     if (!host) return;
     let disposed = false;
     let disposeSearch: (() => void) | undefined;
-    let resizeFrame: number | null = null;
     let disposeBindings: (() => void) | undefined;
     let refreshRunning = false;
     let refreshPending = false;
@@ -581,15 +581,19 @@ function TerminalViewport(props: {
     let hydrating = true;
     let coldTuiRedrawPending = false;
     let redrawTimer: number | null = null;
-    let pendingResize: { cols: number; rows: number } | null = null;
-    let resizeSettleTimer: number | null = null;
     const initialSize = initialSizeRef.current;
-    let lastSentResize: { cols: number; rows: number } | null = initialSize;
+    let lastVisualSize: TerminalGrid | null = null;
     const bufferedEvents: AstraRealtimeEvent[] = [];
     const seenLogIds = new Set<string>();
     const io = createTerminalIoPump(props.client, props.session.id, (ioError) => {
       if (!disposed) onErrorRef.current(ioError);
     });
+    const ptyResize = createTerminalPtyResizeBatcher(
+      { set: (callback, delay) => window.setTimeout(callback, delay), clear: (id) => window.clearTimeout(id), now: () => performance.now() },
+      terminalResizeSettleDelayMs,
+      initialSize,
+      io.resize,
+    );
 
     void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('./xtermStyles.js')])
       .then(([{ Terminal }, { FitAddon }]) => {
@@ -609,12 +613,14 @@ function TerminalViewport(props: {
         terminal.open(hostRef.current);
         terminal.textarea?.setAttribute('aria-label', languageRef.current === 'zh-CN' ? '终端输入' : 'Terminal input');
         disposeSearch = props.bindSearch(props.session.id, terminal);
+        const fitScheduler = createTerminalFitScheduler({ request: (callback) => requestAnimationFrame(callback), cancel: (id) => cancelAnimationFrame(id) }, fit);
         const dataSubscription = terminal.onData((value) => {
           if (terminal.options.disableStdin) return;
-          flushPendingResize();
+          fitScheduler.flush();
+          ptyResize.flush();
           io.input(value);
         });
-        const resizeObserver = new ResizeObserver(() => scheduleFit());
+        const resizeObserver = new ResizeObserver(scheduleFit);
         resizeObserver.observe(hostRef.current);
         const disposeTheme = observeTerminalTheme(terminal, hostRef.current);
 
@@ -630,55 +636,40 @@ function TerminalViewport(props: {
         };
         props.registerSurface(props.session.id, surface);
 
-        function cancelPendingResize(): void {
-          if (resizeSettleTimer !== null) window.clearTimeout(resizeSettleTimer);
-          resizeSettleTimer = null;
-          pendingResize = null;
-        }
-
-        function flushPendingResize(): void {
-          if (resizeSettleTimer !== null) window.clearTimeout(resizeSettleTimer);
-          resizeSettleTimer = null;
-          const next = pendingResize;
-          pendingResize = null;
-          if (!next || (lastSentResize?.cols === next.cols && lastSentResize.rows === next.rows)) return;
-          lastSentResize = next;
-          io.resize(next);
-        }
-
-        function schedulePtyResize(size: { cols: number; rows: number }): void {
-          pendingResize = size;
-          if (resizeSettleTimer !== null) window.clearTimeout(resizeSettleTimer);
-          resizeSettleTimer = window.setTimeout(flushPendingResize, terminalResizeSettleDelayMs);
-        }
-
         function scheduleFit(): void {
+          if (!hydrating) fitScheduler.schedule();
+        }
+
+        function fit(): void {
           if (hydrating) return;
-          if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-          resizeFrame = requestAnimationFrame(() => {
-            resizeFrame = null;
-            if (!host || host.closest('[inert]') || host.clientWidth === 0 || host.clientHeight === 0) {
-              cancelPendingResize();
-              return;
-            }
-            const proposed = fitAddon.proposeDimensions();
-            if (!proposed) return;
-            if (proposed.cols !== terminal.cols || proposed.rows !== terminal.rows) fitAddon.fit();
-            if (coldTuiRedrawPending) {
-              coldTuiRedrawPending = false;
-              bufferedEvents.length = 0;
-              cancelPendingResize();
-              redrawTimer = requestLiveTerminalRedraw(terminal, io, () => disposed);
-              return;
-            }
-            const next = { cols: terminal.cols, rows: terminal.rows };
+          if (!host || host.closest('[inert]') || host.clientWidth === 0 || host.clientHeight === 0) {
+            ptyResize.cancel();
+            return;
+          }
+          const next = fitTerminalGrid(terminal, () => fitAddon.proposeDimensions());
+          if (!next) return;
+          if (!sameTerminalGrid(lastVisualSize, next)) {
+            lastVisualSize = next;
             onSizeChangeRef.current(props.session.id, next);
-            if (lastSentResize?.cols === next.cols && lastSentResize.rows === next.rows) {
-              cancelPendingResize();
-              return;
-            }
-            schedulePtyResize(next);
-          });
+          }
+          if (coldTuiRedrawPending) {
+            coldTuiRedrawPending = false;
+            bufferedEvents.length = 0;
+            ptyResize.cancel();
+            redrawTimer = requestLiveTerminalRedraw(
+              terminal,
+              {
+                resize(size) {
+                  ptyResize.recordSent(size);
+                  io.resize(size);
+                },
+              },
+              () => disposed,
+              () => lastVisualSize ?? next,
+            );
+            return;
+          }
+          ptyResize.offer(next);
         }
 
         async function refresh(reset: boolean): Promise<void> {
@@ -701,7 +692,7 @@ function TerminalViewport(props: {
               coldTuiRedrawPending = true;
             } else {
               const replayedSize = await writeTerminalSnapshot(terminal, snapshot, seenLogIds);
-              if (replayedSize) lastSentResize = replayedSize;
+              if (replayedSize) ptyResize.recordSent(replayedSize);
             }
             onStatusChangeRef.current(snapshot.status);
             hydrating = false;
@@ -740,6 +731,7 @@ function TerminalViewport(props: {
         disposeBindings = () => {
           dataSubscription.dispose();
           resizeObserver.disconnect();
+          fitScheduler.dispose();
           disposeTheme();
         };
       })
@@ -753,8 +745,7 @@ function TerminalViewport(props: {
       disposeSearch?.();
       disposeBindings?.();
       io.dispose();
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      if (resizeSettleTimer !== null) window.clearTimeout(resizeSettleTimer);
+      ptyResize.cancel();
       if (redrawTimer !== null) window.clearTimeout(redrawTimer);
       terminalRef.current?.dispose();
       terminalRef.current = null;
@@ -941,7 +932,7 @@ function terminalSnapshotNeedsLiveRedraw(snapshot: AiRuntimeTerminalSnapshot): b
   return snapshot.logs.some((log) => log.stream !== 'system' && (log.text.includes(synchronizedOutputSequence) || log.text.includes('\u001b[?1049h') || log.text.includes('\u001b[?1047h')));
 }
 
-function requestLiveTerminalRedraw(terminal: import('@xterm/xterm').Terminal, io: { resize(size: { cols: number; rows: number }): void }, disposed: () => boolean): number | null {
+function requestLiveTerminalRedraw(terminal: import('@xterm/xterm').Terminal, io: { resize(size: TerminalGrid): void }, disposed: () => boolean, latestSize: () => TerminalGrid): number | null {
   const cols = terminal.cols;
   const rows = terminal.rows;
   if (cols <= 1 || rows <= 2) {
@@ -955,8 +946,10 @@ function requestLiveTerminalRedraw(terminal: import('@xterm/xterm').Terminal, io
     if (disposed()) return;
     terminal.write(alternateScreenResetSequence, () => {
       if (disposed()) return;
-      terminal.resize(cols, rows);
-      io.resize({ cols, rows });
+      // 重绘等待期间可能继续拖动底栏，不恢复旧的字符尺寸。
+      const size = latestSize();
+      terminal.resize(size.cols, size.rows);
+      io.resize(size);
     });
   }, 250);
 }

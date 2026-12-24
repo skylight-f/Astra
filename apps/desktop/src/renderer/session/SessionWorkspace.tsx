@@ -4369,7 +4369,7 @@ function SessionRuntimeDetails(props: {
       nativeSessionPath: runtimeFact(nativeSession?.path ?? null, props.language === 'zh-CN' ? '暂无会话记录文件位置。' : 'The conversation record file location is unavailable.'),
     },
   };
-  return <RuntimeDetails runtime={runtime} language={props.language} scope="session" onLoadInformation={props.onLoadInformation} />;
+  return <RuntimeDetails runtime={runtime} language={props.language} scope="session" onLoadInformation={props.onLoadInformation} metricsRefreshRequired={props.state.sessionMetricsRefreshRequired} />;
 }
 
 function runtimeFact<T>(value: T | null | undefined, reason: string): NativeRuntimeFact<T> {

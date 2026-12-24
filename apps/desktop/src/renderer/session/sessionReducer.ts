@@ -225,6 +225,7 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
         ...state,
         unifiedUsage: action.sessionMetrics.usage,
         sessionMetrics: action.sessionMetrics,
+        sessionMetricsRefreshRequired: false,
         snapshot: {
           ...state.snapshot,
           usage: action.sessionMetrics.usage,
@@ -762,7 +763,8 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
     providerSettings: snapshot.providerSettings ?? null,
     tokenUsage: snapshot.tokenUsage ?? null,
     unifiedUsage: snapshot.sessionMetrics?.usage ?? snapshot.usage,
-    sessionMetrics: snapshot.sessionMetrics ?? null,
+    sessionMetrics: snapshot.sessionMetrics ?? (state.conversationId === snapshot.id ? state.sessionMetrics : null),
+    sessionMetricsRefreshRequired: !snapshot.sessionMetrics && state.conversationId === snapshot.id && state.sessionMetricsRefreshRequired === true,
     rateLimits: snapshot.rateLimits ?? null,
     mcpStartup: snapshot.mcpStartup ?? null,
     conversationState: requestConversationState(pendingRequests) ?? conversationStateFromSnapshot(snapshot),
@@ -894,6 +896,19 @@ function preserveCompleteContentPayload(payload: Record<string, unknown>, comple
 /** 把完整内容同步写入快照投影与当前 reducer 条目。 */
 function mergeCompleteContent(state: NativeSessionState, action: Extract<NativeSessionAction, { type: 'v2_content_loaded' }>): NativeSessionState {
   if (state.conversationId !== action.conversationId || state.snapshot?.id !== action.conversationId) return state;
+  const liveKeys = state.itemOrder.filter((key) => state.items[key]?.payload.v2ContentKind === 'provider_item_text' && state.items[key]?.payload.v2ContentHandle === action.handle && state.items[key]?.payload.v2ContentTruncated === true);
+  if (liveKeys.length) {
+    const items = { ...state.items };
+    for (const key of liveKeys) {
+      const item = items[key]!;
+      items[key] = {
+        ...item,
+        text: action.text,
+        payload: { ...item.payload, v2ContentTruncated: false, v2TextTruncated: false, v2ContentCompleteHandle: action.handle, v2ContentRedacted: item.payload.v2ContentRedacted === true || action.redacted },
+      };
+    }
+    return { ...state, items, transcriptRevision: state.transcriptRevision + 1 };
+  }
   const matchingKeys = state.itemOrder.filter((key) => {
     const item = state.items[key];
     return (item?.payload.v2ContentKind === 'model_history' || item?.payload.v2ContentKind === 'process_detail') && item.payload.v2ContentHandle === action.handle && item.payload.v2ContentTruncated === true;
@@ -1308,8 +1323,16 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
     case 'conversation.tokenUsage.changed':
       return { ...base, tokenUsage: tokenUsageFrom(payload), unifiedUsage: unifiedUsageFrom(payload.unifiedUsage) ?? base.unifiedUsage };
     case 'conversation.sessionMetrics.changed': {
+      if (payload.sessionMetricsRefreshRequired === true) {
+        const summary = sessionMetricsFrom(payload.sessionMetricsSummary);
+        return {
+          ...base,
+          sessionMetricsRefreshRequired: true,
+          ...(summary ? { sessionMetrics: { ...summary, turnUsage: base.sessionMetrics?.turnUsage }, unifiedUsage: summary.usage } : {}),
+        };
+      }
       const sessionMetrics = sessionMetricsFrom(payload.sessionMetrics);
-      return sessionMetrics ? { ...base, sessionMetrics, unifiedUsage: sessionMetrics.usage } : base;
+      return sessionMetrics ? { ...base, sessionMetrics, sessionMetricsRefreshRequired: false, unifiedUsage: sessionMetrics.usage } : base;
     }
     case 'conversation.rateLimits.changed':
       return { ...base, rateLimits: providerValueFrom(payload) };
@@ -1616,6 +1639,10 @@ function reduceItemEvent(state: NativeSessionState, event: Extract<NativeConvers
     messageCreatedAt: stringValue(incomingPayload?.messageCreatedAt) ?? previous?.messageCreatedAt,
     ...(incomingTranscript || previous?.transcript ? { transcript: incomingTranscript ?? previous?.transcript } : {}),
   };
+  // A terminal/updated assistant may legitimately become shorter; do not keep an obsolete large-content handle.
+  if (previous?.payload.v2ContentKind === 'provider_item_text' && incomingPayload?.v2ContentKind !== 'provider_item_text' && effectiveType === 'agentMessage') {
+    projected.payload = { ...projected.payload, v2ContentKind: 'active_item', v2ContentHandle: null, v2ContentCompleteHandle: null, v2ContentTruncated: false, v2TextTruncated: false, v2RefreshRequired: false };
+  }
   /** 实时、历史与分页共用正文权威判定。 */
   const next = previous ? mergeTranscriptItem(previous, projected) : projected;
   // 详情可能先载入同一条目；实时摘要仍需要取得独立的当前状态所有权。

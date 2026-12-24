@@ -19,6 +19,8 @@ interface RuntimeDetailsProps {
   language: SessionUiLanguage;
   /** 决定累计指标名称与智能体环境补充。 */
   scope: 'session' | 'subagent';
+  /** 账本失效后只展示已读值，不声称是最新事实。 */
+  metricsRefreshRequired?: boolean;
   /** 完整费用与使用记录只在打开后读取。 */
   onLoadInformation?: (signal: AbortSignal) => Promise<ConversationInformation>;
   /** 智能体历史已经读取时直接复用其工具事实。 */
@@ -117,6 +119,7 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
             <X aria-hidden="true" />
           </Button>
         </header>
+        {props.metricsRefreshRequired ? <p role="status">{zh ? '完整用量尚未读取，逐轮明细可能尚未更新。' : 'Full usage has not been loaded yet. Per-turn details may be out of date.'}</p> : null}
         <dl className="session-information-metrics">
           <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
           <RuntimeUsageRow label={zh ? '费用' : 'Cost'} value={costs.length ? `${formatRuntimeCosts(costs, props.language)}${complete ? '' : zh ? ' · 部分' : ' · partial'}` : '—'} hint={costHint} />

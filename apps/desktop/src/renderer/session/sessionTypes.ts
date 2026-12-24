@@ -917,7 +917,7 @@ export interface NativeConversationContentV2Page {
   schemaVersion: 2;
   structureGeneration: typeof conversationSnapshotV2StructureGeneration;
   conversationId: string;
-  kind: 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff';
+  kind: 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff' | 'provider_item_text';
   mimeType: string;
   text: string;
   offset: number;
@@ -1833,7 +1833,11 @@ export type NativeConversationEvent =
   | NativeEvent<'conversation.expert.execution.changed', NativeEventIdentity & { turnId?: string; execution: NativeExpertExecutionProjection }>
   | NativeEvent<'conversation.settings.changed', NativeEventIdentity & { model: string; effort?: string }>
   | NativeEvent<'conversation.tokenUsage.changed', NativeEventIdentity & SharedNativeTokenUsageSnapshot>
-  | NativeEvent<'conversation.sessionMetrics.changed', NativeEventIdentity & { sessionMetrics: NativeSessionMetricsSnapshot }>
+  | NativeEvent<
+      'conversation.sessionMetrics.changed',
+      NativeEventIdentity &
+        ({ sessionMetrics: NativeSessionMetricsSnapshot; sessionMetricsRefreshRequired?: false } | { sessionMetrics?: never; sessionMetricsRefreshRequired: true; sessionMetricsSummary?: Omit<NativeSessionMetricsSnapshot, 'turnUsage'> })
+    >
   | NativeEvent<'conversation.rateLimits.changed', NativeEventIdentity & { value: Record<string, unknown> }>
   | NativeEvent<'conversation.mcpStartup.changed', NativeEventIdentity & { value: Record<string, unknown> }>
   | NativeEvent<'conversation.queue.changed', NativeEventIdentity & { queue: NativeQueueSnapshot }>
@@ -2026,6 +2030,8 @@ export interface NativeSessionState {
   tokenUsage: NativeTokenUsageSnapshot | null;
   unifiedUsage: NativeUnifiedUsageSnapshot | null;
   sessionMetrics: NativeSessionMetricsSnapshot | null;
+  /** 最新账本已失效，保留已读值直到完整只读快照返回。 */
+  sessionMetricsRefreshRequired?: boolean;
   rateLimits: NativeProviderValueSnapshot | null;
   mcpStartup: NativeProviderValueSnapshot | null;
   seenEventIds: Record<string, true>;

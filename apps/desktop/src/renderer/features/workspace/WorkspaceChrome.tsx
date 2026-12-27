@@ -17,7 +17,7 @@ import { Collapsible } from '../../ui/Collapsible.js';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { FileTypeIcon } from '../../code/FileTypeIcon.js';
 import { handleSourceListKeyboardNavigation } from './workspaceSupport.js';
-import { type CSSProperties, type FormEvent, type ReactNode, type UIEvent, lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type FormEvent, type ReactNode, type UIEvent, lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { WarningIcon } from '@phosphor-icons/react/dist/csr/Warning';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
@@ -48,6 +48,7 @@ import { type AutomaticUpdateIndicatorState } from '../../appShellBridge.js';
 import {
   type ConversationTreeRuntimeState,
   type ProjectConversationGroup,
+  type ProjectConversationTreeProps,
   ProjectConversationTree,
   ConversationStatusIcon,
   summarizeProjectConversationStatuses,
@@ -55,7 +56,7 @@ import {
   taskRunStatusFromConversationTreeState,
 } from '../../session/ProjectConversationTree.js';
 import type { NativeConversationChoice } from '../../session/sessionTypes.js';
-import { conversationDisplayTitle } from '../../session/conversationDisplayTitle.js';
+import { buildWorkItemContext, conversationNavigationId, filterSidebarConversationGroups } from '../../session/conversationTreeProjection.js';
 import { type AppLanguage } from './workspaceCopy.js';
 import type { AppShellSettings } from '../settings/settingsContracts.js';
 import { Button } from '../../ui/Button.js';
@@ -1046,6 +1047,32 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
 /** 项目会话列表的开合时序，时长单位为毫秒。 */
 const projectConversationHeightMotion = { enterMs: 280, exitMs: 220, easing: 'cubic-bezier(0.2, 0, 0.2, 1)' };
 
+/** 树的事件代理在提交阶段更新；不允许未提交渲染替换正在交互的处理器。 */
+function useCommittedTreeCallback<Args extends unknown[], Result>(callback: (...args: Args) => Result): (...args: Args) => Result;
+function useCommittedTreeCallback<Args extends unknown[], Result>(callback: ((...args: Args) => Result) | undefined): ((...args: Args) => Result) | undefined;
+function useCommittedTreeCallback<Args extends unknown[], Result>(callback: ((...args: Args) => Result) | undefined): ((...args: Args) => Result) | undefined {
+  const committed = useRef(callback);
+  useLayoutEffect(() => {
+    committed.current = callback;
+  }, [callback]);
+  useLayoutEffect(
+    () => () => {
+      committed.current = undefined;
+    },
+    [],
+  );
+  const invoke = useCallback((...args: Args): Result => {
+    const current = committed.current;
+    // 已撤销的操作不能借助旧菜单回调继续执行或被视作成功。
+    if (!current) throw new Error('会话操作已不可用，请重试。');
+    return current(...args);
+  }, []);
+  return callback ? invoke : undefined;
+}
+
+/** 仅使用 React 默认浅比较。日期边界变化也会使浏览分栏重新计算。 */
+const SidebarConversationTree = memo<ProjectConversationTreeProps & { calendarDay: number }>(ProjectConversationTree);
+
 /** 项目导航保留状态筛选与标题关键词搜索，会话始终平铺。 */
 export function SidebarNav(props: {
   activeNavTarget: WorkspaceViewId;
@@ -1096,6 +1123,16 @@ export function SidebarNav(props: {
   onRenameProject: (projectId: string, displayName: string) => Promise<void>;
   onConfirmProjectDelete: (projectId: string) => void;
 }) {
+  /** 回调身份稳定不代表权限固定；可选入口始终根据本次真实客户端状态显示。 */
+  const onSelectConversation = useCommittedTreeCallback(props.onSelectConversation);
+  const onPrepareConversation = useCommittedTreeCallback(props.onPrepareConversation);
+  const onStartWorkItemConversation = useCommittedTreeCallback(props.onStartWorkItemConversation);
+  const onBatchConversations = useCommittedTreeCallback(props.onBatchConversations);
+  const onArchiveConversation = useCommittedTreeCallback(props.onArchiveConversation);
+  const onRenameConversation = useCommittedTreeCallback(props.onRenameConversation);
+  const onAssignWorkItem = useCommittedTreeCallback(props.onAssignWorkItem);
+  const onMoveConversationToProject = useCommittedTreeCallback(props.onMoveConversationToProject);
+  const onDeleteConversation = useCommittedTreeCallback(props.onDeleteConversation);
   /** 项目右键菜单同一时刻只显示一项，退出动画由 MotionPresence 处理。 */
   const [projectContextMenu, setProjectContextMenu] = useState<{ projectId: string; position: { left: number; top: number } } | null>(null);
   /** 分组收起不改变每个项目原有的展开偏好。 */
@@ -1175,7 +1212,10 @@ export function SidebarNav(props: {
   const showConversationNavigation = (props.activeNavTarget === 'projects' || props.activeNavTarget === 'conversations') && props.activeProjectSection === 'sessions';
   const scopeToCurrentProject = showConversationNavigation && Boolean(props.activeProjectId);
   /** 紧凑会话侧栏跟随顶部选中的项目。 */
-  const scopedConversationGroups = scopeToCurrentProject ? props.conversationGroups.filter((group) => group.projectId === props.activeProjectId) : props.conversationGroups;
+  const scopedConversationGroups = useMemo(
+    () => (scopeToCurrentProject ? props.conversationGroups.filter((group) => group.projectId === props.activeProjectId) : props.conversationGroups),
+    [scopeToCurrentProject, props.conversationGroups, props.activeProjectId],
+  );
   const contextTitle =
     props.activeNavTarget === 'messages'
       ? zh
@@ -1277,18 +1317,9 @@ export function SidebarNav(props: {
   const hasProjectOnlyFilter = activeStatusFilters.includes('project');
   /** 运行状态独立多选，再与其他会话筛选取交集。 */
   const activeRunStatusFilters = activeStatusFilters.filter((value) => value.startsWith('run:'));
-  /** 从当前权威投影派生所属分组，连接、等待等细分状态更新无需额外同步。 */
-  function matchesConversationRunStatus(conversation: NativeConversationChoice): boolean {
-    return (
-      activeRunStatusFilters.length === 0 || activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`)
-    );
-  }
   /** 关键词按界面展示的会话标题匹配，忽略大小写与首尾空白。 */
   const normalizedConversationSearch = conversationSearchQuery.trim().toLocaleLowerCase();
   const hasKeywordFilter = normalizedConversationSearch.length > 0;
-  function matchesConversationKeyword(conversation: NativeConversationChoice, taskTitle?: string | null): boolean {
-    return !hasKeywordFilter || conversationDisplayTitle(conversation.title, taskTitle, props.appLanguage).toLocaleLowerCase().includes(normalizedConversationSearch);
-  }
   /** 状态筛选或同任务去重生效时，漏斗和空项目选项都反映当前筛选。 */
   const hasActiveConversationFilters = hasStatusFilter || hasKeywordFilter;
   const hasConversationFilter = hasActiveConversationFilters || latestConversationOnly;
@@ -1299,28 +1330,73 @@ export function SidebarNav(props: {
         .map((option) => option.label)
         .join(props.appLanguage === 'zh-CN' ? '、' : ', ')
     : copy.allConversations;
-  /** 上游已按用户发起时间倒序；先取每个任务首条，再筛选运行状态和分页，避免旧会话重新出现。 */
-  const filteredConversationGroups = scopedConversationGroups.map((group) => {
-    return {
-      ...group,
-      conversations: group.conversations?.filter((conversation) => matchesConversationRunStatus(conversation) && matchesConversationKeyword(conversation)),
-      tasks: (hasProjectOnlyFilter ? [] : group.tasks).map((task) => {
-        const keywordMatches = task.conversations.filter((conversation) => matchesConversationKeyword(conversation, task.taskTitle));
-        return {
-          ...task,
-          conversations: (latestConversationOnly ? keywordMatches.slice(0, 1) : keywordMatches).filter((conversation) => matchesConversationRunStatus(conversation)),
-        };
-      }),
-    };
-  });
-  /** 空项目是否隐藏由独立显示选项决定；全部模式仍保留空项目。 */
-  const visibleProjects = props.projects.filter((project) => {
-    /** 列表与漏斗共用已筛选的数据，不能由被筛掉的会话撑起空项目。 */
-    const group = filteredConversationGroups.find((candidate) => candidate.projectId === project.id);
-    /** 项目直属会话与符合状态的任务会话。 */
-    const conversations = [...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])];
-    return !(showConversationNavigation && hasConversationFilter && hideEmptyFilteredProjects && conversations.length === 0);
-  });
+  /** 运行态只有在运行筛选生效时才属于目录过滤的依赖。 */
+  const runFilterKey = activeRunStatusFilters.join('|');
+  const runFilterStates = runFilterKey ? props.conversationStates : undefined;
+  const filteredConversationGroups = useMemo(() => {
+    const filters = new Set(runFilterKey.split('|'));
+    return filterSidebarConversationGroups(scopedConversationGroups, {
+      query: normalizedConversationSearch,
+      language: props.appLanguage,
+      projectOnly: hasProjectOnlyFilter,
+      latestOnly: latestConversationOnly,
+      matchesRunStatus: runFilterKey ? (conversation) => filters.has(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, runFilterStates)))}`) : undefined,
+    });
+  }, [scopedConversationGroups, normalizedConversationSearch, props.appLanguage, hasProjectOnlyFilter, latestConversationOnly, runFilterKey, runFilterStates]);
+  const filteredGroupsById = useMemo(() => new Map(filteredConversationGroups.map((group) => [group.projectId, group])), [filteredConversationGroups]);
+  /** 无过滤时按原项目目录展示；只在空项目过滤时检查会话是否存在，不创建临时平铺数组。 */
+  const visibleProjects = useMemo(
+    () =>
+      showConversationNavigation && hasConversationFilter && hideEmptyFilteredProjects
+        ? props.projects.filter((project) => {
+            const group = filteredGroupsById.get(project.id);
+            return Boolean(group?.conversations?.length || group?.tasks.some((task) => task.conversations.length > 0));
+          })
+        : props.projects,
+    [showConversationNavigation, hasConversationFilter, hideEmptyFilteredProjects, props.projects, filteredGroupsById],
+  );
+  /** 工作项关联菜单必须仍包含所有项目；一轮真实目录只构建一次完整索引。 */
+  const workItemContext = useMemo(() => (showConversationNavigation ? buildWorkItemContext(props.conversationGroups) : undefined), [showConversationNavigation, props.conversationGroups]);
+  const projectOptions = useMemo(() => props.projects.filter((project) => !isManagedWorkspaceId(project.id)).map((project) => ({ projectId: project.id, name: project.name, localPath: project.localPath })), [props.projects]);
+  const treeGroupsById = useMemo(
+    () => new Map(filteredConversationGroups.map((group) => [group.projectId, [group.projectId === temporaryWorkspaceId ? { ...group, projectName: copy.withoutProject } : group]])),
+    [filteredConversationGroups, copy.withoutProject],
+  );
+  /** 以树的真实导航身份局部化选中状态；包含折叠、分页未展示的会话，保留键盘回退规则。 */
+  const navigationIdsByProject = useMemo(
+    () =>
+      new Map(
+        [...treeGroupsById].map(([projectId, groups]) => {
+          const ids = new Set<string>();
+          for (const group of groups) {
+            for (const conversation of group.conversations ?? []) ids.add(conversationNavigationId(conversation));
+            for (const task of group.tasks) for (const conversation of task.conversations) ids.add(conversationNavigationId(conversation));
+          }
+          return [projectId, ids] as const;
+        }),
+      ),
+    [treeGroupsById],
+  );
+  /** 每个项目拥有稳定分页入口；以函数式更新读取当前页而非捕获旧计数。 */
+  const showMoreByProject = useMemo(
+    () =>
+      new Map(
+        [...treeGroupsById.keys()].map(
+          (projectId) =>
+            [
+              projectId,
+              () =>
+                setVisibleConversationCountByProject((current) => ({
+                  ...current,
+                  [projectId]: (current[projectId] ?? defaultVisibleConversationCount) + additionalVisibleConversationCount,
+                })),
+            ] as const,
+        ),
+      ),
+    [treeGroupsById],
+  );
+  const now = new Date();
+  const calendarDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const enteringProjectIds = useNewItemMotionIds(props.projects.map((project) => project.id));
   /** macOS 的窗口按钮覆盖应用内容，Windows 的系统标题栏在内容区之外。 */
   const hasTrafficLights = isMacOSPlatform();
@@ -1425,54 +1501,52 @@ export function SidebarNav(props: {
       size="compact"
     />
   );
+  const clearTreeStatusFilters = useCommittedTreeCallback(clearStatusFilters);
+  const treeEmptyState = useMemo(
+    () =>
+      scopeToCurrentProject && hasActiveConversationFilters ? (
+        <>
+          <span role="status">{copy.noConversationMatches}</span>
+          <Button unstyled type="button" onClick={clearTreeStatusFilters}>
+            {copy.clearConversationSelection}
+          </Button>
+        </>
+      ) : scopeToCurrentProject ? (
+        <>
+          <ChatCircleDots size={25} weight="duotone" aria-hidden="true" />
+          <span>{zh ? '暂无对话记录' : 'No conversations yet'}</span>
+        </>
+      ) : undefined,
+    [scopeToCurrentProject, hasActiveConversationFilters, copy.noConversationMatches, copy.clearConversationSelection, clearTreeStatusFilters, zh],
+  );
   function renderConversationGroup(group: ProjectConversationGroup) {
     return (
-      <ProjectConversationTree
+      <SidebarConversationTree
         key={group.projectId}
-        groups={[group.projectId === temporaryWorkspaceId ? { ...group, projectName: copy.withoutProject } : group]}
+        groups={treeGroupsById.get(group.projectId) ?? [group]}
         workItemGroups={props.conversationGroups}
-        selectedConversationId={props.selectedConversationId}
+        workItemContext={workItemContext}
+        selectedConversationId={props.selectedConversationId != null && navigationIdsByProject.get(group.projectId)?.has(props.selectedConversationId) ? props.selectedConversationId : undefined}
+        calendarDay={calendarDay}
         conversationStates={props.conversationStates}
-        onSelectConversation={props.onSelectConversation}
-        onPrepareConversation={props.onPrepareConversation}
-        onStartWorkItemConversation={props.onStartWorkItemConversation}
-        onBatchConversations={props.onBatchConversations}
-        onArchiveConversation={props.onArchiveConversation}
-        onRenameConversation={props.onRenameConversation}
-        onAssignWorkItem={props.onAssignWorkItem}
-        onMoveConversationToProject={props.onMoveConversationToProject}
-        projects={props.projects.filter((project) => !isManagedWorkspaceId(project.id)).map((project) => ({ projectId: project.id, name: project.name, localPath: project.localPath }))}
-        onDeleteConversation={props.onDeleteConversation}
+        onSelectConversation={onSelectConversation}
+        onPrepareConversation={onPrepareConversation}
+        onStartWorkItemConversation={onStartWorkItemConversation}
+        onBatchConversations={onBatchConversations}
+        onArchiveConversation={onArchiveConversation}
+        onRenameConversation={onRenameConversation}
+        onAssignWorkItem={onAssignWorkItem}
+        onMoveConversationToProject={onMoveConversationToProject}
+        projects={projectOptions}
+        onDeleteConversation={onDeleteConversation}
         language={props.appLanguage}
         appearance={props.appearance}
         compactProjectLabel
         query={conversationSearchQuery}
         showEmptyState={scopeToCurrentProject}
-        emptyState={
-          scopeToCurrentProject && hasActiveConversationFilters ? (
-            <>
-              <span role="status">{copy.noConversationMatches}</span>
-              <Button unstyled type="button" onClick={clearStatusFilters}>
-                {copy.clearConversationSelection}
-              </Button>
-            </>
-          ) : scopeToCurrentProject ? (
-            <>
-              <ChatCircleDots size={25} weight="duotone" aria-hidden="true" />
-              <span>{zh ? '暂无对话记录' : 'No conversations yet'}</span>
-            </>
-          ) : undefined
-        }
+        emptyState={treeEmptyState}
         visibleConversationCount={scopeToCurrentProject ? undefined : (visibleConversationCountByProject[group.projectId] ?? defaultVisibleConversationCount)}
-        onShowMore={
-          scopeToCurrentProject
-            ? undefined
-            : () =>
-                setVisibleConversationCountByProject((current) => ({
-                  ...current,
-                  [group.projectId]: (current[group.projectId] ?? defaultVisibleConversationCount) + additionalVisibleConversationCount,
-                }))
-        }
+        onShowMore={scopeToCurrentProject ? undefined : showMoreByProject.get(group.projectId)}
       />
     );
   }
@@ -1571,7 +1645,7 @@ export function SidebarNav(props: {
                 /** 保留关闭动画的视觉表面，输入入口只取当前业务菜单。 */
                 const menuOpen = projectContextMenu?.projectId === project.id;
                 const menuPosition = menuOpen ? projectContextMenu.position : undefined;
-                const conversationGroup = filteredConversationGroups.find((group) => group.projectId === project.id);
+                const conversationGroup = filteredGroupsById.get(project.id);
                 /** 每个项目的整行按钮与会话区域使用同一稳定关联。 */
                 const projectConversationsId = `${projectsListId}-${project.id}`;
                 const projectMorePopover =

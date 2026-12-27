@@ -407,6 +407,20 @@ export interface GitFileStatus {
   category: GitFileStatusCategory;
 }
 
+/** 源码文件树与搜索只消费这份真实文件状态，不读取提交、远端、补丁或分支历史。 */
+export interface ProjectGitFileStatusSnapshot {
+  projectId: string;
+  repositories: Array<{ id: string; relativePath: string; snapshot: { fileStatuses: GitFileStatus[] } }>;
+}
+
+/** 仅在已核验仓库根目录读取与工作台完全相同的 porcelain 状态。 */
+export async function getProjectGitFileStatuses(cwd: string): Promise<GitFileStatus[]> {
+  const topLevel = await requireGitStdout(cwd, ['rev-parse', '--show-toplevel']);
+  if (canonicalFilesystemPath(topLevel) !== canonicalFilesystemPath(cwd)) throw gitCoreError('ASTRA_GIT_REPOSITORY_REQUIRED', 'The selected directory is not a Git repository root.');
+  const porcelain = (await runGit(topLevel, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'])).stdout;
+  return parseGitPorcelainStatus(porcelain).fileStatuses;
+}
+
 export interface GitRecentCommit {
   hash: string;
   shortHash: string;

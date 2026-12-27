@@ -2286,6 +2286,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     conversations,
     execution: conversationExecution,
     now,
+    readStableDatabaseRevision: () => db.readStableDatabaseRevision(),
   });
   let usageRefreshTimer: ReturnType<typeof setInterval> | undefined;
   /** 每个来源独立去重，价格刷新不占用官方额度的刷新槽。 */

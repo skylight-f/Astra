@@ -326,6 +326,22 @@ export class AstraDatabase implements AstraDatabasePort {
     );
   }
 
+  /** 仅为已提交数据库快照提供保守缓存身份，不影响事务或持久化。 */
+  readStableDatabaseRevision(): string | null {
+    try {
+      if (this.db.isTransaction) return null;
+      const localChanges = this.get<{ changes: number }>('SELECT total_changes() AS changes')?.changes;
+      const externalVersion = this.get<{ data_version: number }>('PRAGMA data_version')?.data_version;
+      if (this.db.isTransaction || typeof localChanges !== 'number' || !Number.isSafeInteger(localChanges) || localChanges < 0 || typeof externalVersion !== 'number' || !Number.isSafeInteger(externalVersion) || externalVersion < 0)
+        return null;
+      // total_changes 包含本连接写入（回滚也保守失效）；data_version 捕捉其他连接提交。
+      return JSON.stringify([localChanges, externalVersion]);
+    } catch {
+      // 无法确认稳定身份时继续正常查询，不用不完整的身份命中缓存。
+      return null;
+    }
+  }
+
   countRows(tableName: string): number {
     if (!/^[a-z_]+$/u.test(tableName)) {
       throw new Error(`Invalid Astra table name: ${tableName}`);

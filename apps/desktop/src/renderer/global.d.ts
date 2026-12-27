@@ -213,6 +213,7 @@ declare global {
       /** 按调用窗口身份读取展示快照，不接受其他窗口或本机路径。 */
       loadProjectGitDiffSnapshot: () => Promise<{ filePath: string; diff: import('./apiClient.js').GitDiffSummary }>;
       loadProjectGitWorkbench: (projectId: string, includePatches?: boolean) => Promise<import('./apiClient.js').ProjectGitWorkbenchSnapshot>;
+      loadProjectGitFileStatuses?: (projectId: string) => Promise<import('@astra/git-core').ProjectGitFileStatusSnapshot>;
       /** 读取项目当前分支或本机候选引用。 */
       loadProjectGitBranches: (projectId: string, includeReferences: boolean) => Promise<import('@astra/git-core').ProjectGitBranchSelection>;
       loadProjectGitHistory: (input: {

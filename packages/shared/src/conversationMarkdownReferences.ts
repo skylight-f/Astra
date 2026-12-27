@@ -8,6 +8,8 @@ referenceParser.validateLink = () => true;
 
 /** 服务端登记与前端缺失检测共用引用解析，排除代码示例并支持空说明和引用式图片。 */
 export function conversationMarkdownReferences(text: string): Array<{ label: string; href: string; image: boolean }> {
+  /** 自动识别裸地址已关闭；Markdown 链接、图片和尖括号自动链接至少需要一个原始起始分隔符。 */
+  if (!text.includes('[') && !text.includes('<')) return [];
   /** 与资源单条消息上限一致，避免巨大正文生成无界资源列表。 */
   const links: Array<{ label: string; href: string; image: boolean }> = [];
   /** 按正文顺序读取真实图片、链接及内联子节点。 */

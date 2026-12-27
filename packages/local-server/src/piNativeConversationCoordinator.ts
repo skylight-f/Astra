@@ -1163,7 +1163,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       run = await driver.startRun({
         contextCapacityTokens: submission.executionSnapshotId
           ? ((parseJsonRecord(options.execution.getExecutionSnapshot(submission.executionSnapshotId)?.contextCapacityJson ?? 'null').contextCapacityTokens as number | null) ?? null)
-          : (options.conversations.getById(input.conversationId)?.contextCapacityTokens ?? null),
+          : (options.conversations.getRecordById(input.conversationId)?.contextCapacityTokens ?? null),
         session,
         traceIdentity: runCommand.traceIdentity,
         ...(runtimeKind === 'pi' ? { compactionRequestObserved: createCompactionObserver(submission, input.projectId, input.model, runCommand.traceIdentity) } : {}),
@@ -2358,7 +2358,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** 交接文本沿实际消息身份保存，实时和历史都归入过程。 */
       const operationHandoff = options.isOperationHandoff?.(run.conversationId, run.turnId) === true;
       const itemPayload = { ...providerPresentation, protocolFamily: messageProtocolFamily, stageId: messageStageId, stopReason, ...(operationHandoff ? { operationHandoff: true } : {}) };
-      const previousRevision = options.conversations.getById(run.conversationId)?.attentionRevision ?? 0;
+      const previousRevision = options.conversations.getRecordById(run.conversationId)?.attentionRevision ?? 0;
       let attention: ReturnType<ConversationRepository['markAttentionUnread']> | null = null;
       /** 与完成消息同时保存并发出，避免首屏链接缺资源、刷新后才可预览。 */
       let itemResources: ConversationResource[] = [];
@@ -2696,7 +2696,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               last: turnAccounting ? emptyTokenUsageBreakdown() : (run.lastRequestUsage ?? run.usage),
               lastEstimate: run.priceRequests.at(-1)?.estimate ?? estimate,
               modelContextWindow: run.contextWindow,
-              generationId: options.conversations.getById(run.conversationId)?.nativeSessionId ?? 'pi-sdk',
+              generationId: options.conversations.getRecordById(run.conversationId)?.nativeSessionId ?? 'pi-sdk',
               sequence: eventSequence + 1,
             });
             if (turnAccounting) return saveTurnUsage(run, snapshot, payload.contextUsed);
@@ -3443,7 +3443,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
 
   /** 线程建立前省略线程身份，避免将 undefined 写入耐久会话事件。 */
   function publish(type: string, conversationId: string, extra: Record<string, unknown>): void {
-    const conversation = options.conversations.getById(conversationId);
+    // Realtime envelopes need only the current binding; never hydrate an entire conversation per event.
+    const conversation = options.conversations.getRecordById(conversationId);
     if (!conversation) return;
     options.publish(type, {
       projectId: conversation.projectId,

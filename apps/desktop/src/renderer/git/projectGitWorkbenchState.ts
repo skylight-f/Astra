@@ -1,5 +1,5 @@
-import type { GitFileStatusSummary, ProjectGitRepositoryWorkbenchItem, ProjectGitWorkbenchSnapshot } from '../apiClient.js';
-import type { ProjectGitBranchSelection } from '@astra/git-core';
+import type { GitFileStatusSummary, ProjectGitWorkbenchSnapshot } from '../apiClient.js';
+import type { ProjectGitBranchSelection, ProjectGitFileStatusSnapshot } from '@astra/git-core';
 import { CachedQuery } from '../cachedQuery.js';
 
 /** 工作台只展示可核验的仓库，提示被跳过的相对路径和交付限制。 */
@@ -10,7 +10,7 @@ export function unavailableGitRepositoriesNotice(snapshot: ProjectGitWorkbenchSn
 }
 
 /** 源码与搜索共用项目相对路径，拒绝将上一项目的快照套到当前项目。 */
-export function projectGitFileStatuses(snapshot: ProjectGitWorkbenchSnapshot | null | undefined, projectId: string): Record<string, GitFileStatusSummary['category']> {
+export function projectGitFileStatuses(snapshot: ProjectGitFileStatusSnapshot | null | undefined, projectId: string): Record<string, GitFileStatusSummary['category']> {
   if (snapshot?.projectId !== projectId) return {};
   return Object.fromEntries(
     snapshot.repositories.flatMap((repository) =>
@@ -22,6 +22,7 @@ export function projectGitFileStatuses(snapshot: ProjectGitWorkbenchSnapshot | n
 export interface ProjectGitQueryClient {
   loadProjectGitWorkbench(projectId: string, includePatches?: boolean): Promise<ProjectGitWorkbenchSnapshot>;
   /** 会话读取 HEAD 和候选列表时使用同一项目身份。 */
+  loadProjectGitFileStatuses?(projectId: string): Promise<ProjectGitFileStatusSnapshot>;
   loadProjectGitBranches?(projectId: string, includeReferences: boolean): Promise<ProjectGitBranchSelection>;
 }
 
@@ -31,6 +32,7 @@ type ProjectGitWorkbenchCacheEntry = CachedQuery<ProjectGitWorkbenchSnapshot>;
 /** 分支首读与展开读取共用项目缓存边界，各自保留在途请求。 */
 interface ProjectGitQueryEntries {
   workbench: ProjectGitWorkbenchCacheEntry;
+  fileStatuses: CachedQuery<ProjectGitFileStatusSnapshot> | null;
   heads: CachedQuery<ProjectGitBranchSelection> | null;
   references: CachedQuery<ProjectGitBranchSelection> | null;
 }
@@ -57,6 +59,7 @@ export function projectGitQueryEntries(client: ProjectGitQueryClient, projectId:
   const loadBranches = client.loadProjectGitBranches?.bind(client, projectId);
   const created = {
     workbench: new CachedQuery(() => client.loadProjectGitWorkbench(projectId, false), 2_000),
+    fileStatuses: client.loadProjectGitFileStatuses ? new CachedQuery(() => client.loadProjectGitFileStatuses!(projectId), 2_000) : null,
     heads: loadBranches ? new CachedQuery(() => loadBranches(false), 2_000) : null,
     references: loadBranches ? new CachedQuery(() => loadBranches(true), 2_000) : null,
   };
@@ -77,9 +80,12 @@ export function readCachedProjectGitWorkbench(client: ProjectGitQueryClient, pro
 }
 
 export function requestProjectGitWorkbench(client: ProjectGitQueryClient, projectId: string, force = false): Promise<ProjectGitWorkbenchSnapshot> {
-  const entry = projectGitWorkbenchCacheEntry(client, projectId);
-  if (force) entry.invalidate();
-  return entry.load(force);
+  const entries = projectGitQueryEntries(client, projectId);
+  if (force) {
+    entries.workbench.invalidate();
+    entries.fileStatuses?.invalidate();
+  }
+  return entries.workbench.load(force);
 }
 
 /** 两个工作入口共享失效通知；外部文件变更按短窗口合并，避免频繁闪空列表。 */
@@ -129,7 +135,7 @@ export function notifyProjectGitChanged(projectId: string): void {
 }
 
 /** 已识别的嵌套仓库由自己的分组管理，不把目录占位项作为父仓库的新文件。 */
-export function visibleRepositoryFiles(repository: ProjectGitRepositoryWorkbenchItem, repositories: ProjectGitRepositoryWorkbenchItem[]): GitFileStatusSummary[] {
+export function visibleRepositoryFiles(repository: ProjectGitFileStatusSnapshot['repositories'][number], repositories: ProjectGitFileStatusSnapshot['repositories']): GitFileStatusSummary[] {
   const nestedPaths = new Set(repositories.filter((item) => item.id !== repository.id).map((item) => item.relativePath));
   return repository.snapshot.fileStatuses.filter((file) => {
     if (file.indexStatus !== '?' || !file.path.endsWith('/')) return true;

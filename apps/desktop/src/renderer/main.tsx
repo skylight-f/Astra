@@ -525,6 +525,7 @@ async function hydrateRenderer(): Promise<void> {
       ? {
           projectGitWorkbench: {
             loadWorkbench: window.astra.loadProjectGitWorkbench,
+            loadFileStatuses: window.astra.loadProjectGitFileStatuses,
             loadBranches: window.astra.loadProjectGitBranches,
             loadCommit: (projectId, repositoryId, commitHash) => window.astra!.loadProjectGitCommit({ projectId, repositoryId, commitHash }),
             /** 推送预览与实际操作使用同一桌面仓库解析器。 */

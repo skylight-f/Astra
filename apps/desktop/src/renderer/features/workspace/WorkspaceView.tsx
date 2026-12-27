@@ -10,7 +10,7 @@ import { useProjectTerminalVisibility } from '../runtime/useProjectTerminalVisib
 import { AccentColorContext } from '../../ui/accentColor.js';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { hasDesktopWindowsTitleBar, WindowsTitleBar } from '../../ui/WindowsTitleBar.js';
-import type { ProjectGitWorkbenchSnapshot } from '../git/gitContracts.js';
+import type { ProjectGitFileStatusSnapshot } from '@astra/git-core';
 import type { ProjectSourceWorkspaceHandle } from '../../code/ProjectSourceWorkspace.js';
 import { isMacOSPlatform, platformShortcutLabel } from '../../platform.js';
 import { astraDistribution, astraReleaseBaseUrl, toolPages } from '../../tooling/index.js';
@@ -589,10 +589,20 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const openProjectView: typeof openProjectSection = (project, section, codeMode = 'source') => {
     if (section === 'sessions') {
       const group = nativeConversationGroups.find((item) => item.projectId === project.id);
-      const conversations = [...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])];
-      const available = conversations.filter((conversation) => conversation.projectId === project.id && !conversation.archived);
       const previous = lastConversationByProject.current.get(project.id);
-      const latest = available.find((conversation) => conversation.id === previous) ?? available.sort(compareConversationWorkStartedDesc)[0];
+      let latest: NativeConversationChoice | undefined;
+      // 保持直接会话优先遍历的顺序：历史选中项优先，无历史时只取排序首项，不复制并排序完整列表。
+      for (const conversations of [group?.conversations ?? [], ...(group?.tasks.map((task) => task.conversations) ?? [])]) {
+        for (const conversation of conversations) {
+          if (conversation.projectId !== project.id || conversation.archived) continue;
+          if (conversation.id === previous) {
+            latest = conversation;
+            break;
+          }
+          if (!latest || compareConversationWorkStartedDesc(conversation, latest) < 0) latest = conversation;
+        }
+        if (latest && latest.id === previous) break;
+      }
       if (latest) {
         void selectNativeConversation(latest).then(
           (selected) => {
@@ -789,10 +799,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 标题、项目与任务编号使用相同的检索词。 */
   const normalizedArchiveQuery = archiveQuery.trim().toLocaleLowerCase();
   /** 空检索直接复用列表，不额外生成数组。 */
-  const filteredArchives = archiveItems.filter(
-    ({ conversation, task, project }) =>
-      (!archiveProjectId || conversation.projectId === archiveProjectId) &&
-      (!normalizedArchiveQuery || `${conversation.title} ${task?.title ?? ''} ${task?.taskCode ?? ''} ${project?.name ?? ''}`.toLocaleLowerCase().includes(normalizedArchiveQuery)),
+  const filteredArchives = useMemo(
+    () =>
+      !archiveProjectId && !normalizedArchiveQuery
+        ? archiveItems
+        : archiveItems.filter(
+            ({ conversation, task, project }) =>
+              (!archiveProjectId || conversation.projectId === archiveProjectId) &&
+              (!normalizedArchiveQuery || `${conversation.title} ${task?.title ?? ''} ${task?.taskCode ?? ''} ${project?.name ?? ''}`.toLocaleLowerCase().includes(normalizedArchiveQuery)),
+          ),
+    [archiveItems, archiveProjectId, normalizedArchiveQuery],
   );
   // 删除某个项目最后一条记录后，不保留一个已无法从下拉菜单选择的筛选值。
   useEffect(() => {
@@ -956,7 +972,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 源码继续占用主页面；Git 打开不影响此页面的挂载状态。 */
   const sourceVisible = !!sourceEntry && (activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'code';
   /** 源码目录沿用 Git 工作台的文件状态快照。 */
-  const [projectCodeGitSnapshot, setProjectCodeGitSnapshot] = useState<ProjectGitWorkbenchSnapshot | null>(null);
+  const [projectCodeGitSnapshot, setProjectCodeGitSnapshot] = useState<ProjectGitFileStatusSnapshot | null>(null);
   /** 项目终端按项目共享，同一项目内所有会话共用同一组终端。 */
   const [terminalOpen, setTerminalOpen] = useProjectTerminalVisibility(selectedProject?.id);
   const gitDisabled = gitToolDisabled() || !props.nativeConversationClient;

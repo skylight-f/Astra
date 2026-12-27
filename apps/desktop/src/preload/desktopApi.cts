@@ -307,6 +307,7 @@ export function createDesktopApi(transport: DesktopTransport) {
     loadProjectGitDiffSnapshot: () => transport.invoke('astra:project-git-diff:load-snapshot'),
     /** 读取指定项目的 Git 工作台数据。 */
     loadProjectGitWorkbench: (projectId: string, includePatches = true) => transport.invoke('astra:project-git:load-workbench', projectId, includePatches),
+    loadProjectGitFileStatuses: (projectId: string) => transport.invoke('astra:project-git:load-file-statuses', projectId),
     /** 读取本机当前分支，展开菜单时再带上候选引用。 */
     loadProjectGitBranches: (projectId: string, includeReferences: boolean) => transport.invoke('astra:project-git:load-branches', projectId, includeReferences),
     /** 读取项目 Git 历史记录。 */

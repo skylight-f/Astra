@@ -54,7 +54,7 @@ import { Button } from '../ui/Button.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { useApplicationErrorDialog } from '../ui/ApplicationErrorDialog.js';
 import './projectSourceWorkspace.css';
-import type { ProjectGitWorkbenchSnapshot } from '../features/git/gitContracts.js';
+import type { ProjectGitFileStatusSnapshot } from '@astra/git-core';
 import { Form } from '../ui/Form.js';
 
 const ProjectSourceEditor = lazy(() => import('./ProjectSourceEditor.js').then((module) => ({ default: module.ProjectSourceEditor })));
@@ -114,7 +114,7 @@ export interface ProjectSourceWorkspaceProps {
   /** 顶部目录选择由所属项目提供，编辑根目录仍来自受信工作区身份。 */
   workspaceSelector?: ReactNode;
   /** 文件树复用底部工作台的 Git 快照，不单独读取仓库。 */
-  gitSnapshot?: ProjectGitWorkbenchSnapshot | null;
+  gitSnapshot?: ProjectGitFileStatusSnapshot | null;
   project: { id: string; name: string; localPath: string };
   language: AppLanguage;
   preference?: ProjectCodeWorkspacePreference;

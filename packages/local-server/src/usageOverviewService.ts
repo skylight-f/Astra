@@ -49,6 +49,7 @@ interface CreateUsageOverviewServiceOptions {
   conversations: ConversationRepository;
   execution: ConversationExecutionRepository;
   now?: () => Date;
+  readStableDatabaseRevision?: () => string | null;
 }
 
 /** 一组模型调用的有效吞吐加权计算依据。 */
@@ -74,7 +75,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
   const now = options.now ?? (() => new Date());
 
   /** 账本、日期、连接或运行时账号状态变化时重算最近一次概览。 */
-  let overviewCache: { key: string; snapshot: UsageOverviewSnapshot } | undefined;
+  let overviewCache: { key: string; stableKey?: string; snapshot: UsageOverviewSnapshot } | undefined;
 
   /** API 连接用完整的账本供应商 ID 索引，避免与同名原生账号混用。 */
   const listConnectionsByProviderId = () => new Map(options.modelConnections.listMetadata().map((connection) => [`api:${connection.id}`, connection]));
@@ -93,15 +94,23 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
     /** OpenCode Go 订阅额度同样参与缓存身份，5 小时窗口变化无需等待新会话。 */
     const opencodeGoAccounts = new Map([...connections].map(([providerId, connection]) => [providerId, options.modelConnections.opencodeGoUsage.read(connection)]));
     const revision = options.ledger.readRevision();
-    /** 写入失败没有账本修订，也要参与概览缓存。 */
-    const usageFailures = listUsageFailuresByProvider();
-    /** 请求计时不属于费用账本修订，必须纳入缓存身份才能及时显示新速率。 */
-    const outputMeasurements = options.execution.listOutputRateMeasurements();
-    const key =
+    // 保留既有全部非数据库身份（包括 OpenCode Go），每次都读取；没有安全修订令牌则走原路径。
+    const contextKey =
       JSON.stringify([...connections.values()].map((connection) => options.modelConnections.pricing.read(connection))) +
       JSON.stringify(pricingStatus) +
-      JSON.stringify([revision, localDate(readAt), readAt.getTimezoneOffset(), [...connections], [...nativeProviders], [...kiloAccounts], [...opencodeGoAccounts], outputMeasurements, [...usageFailures]]);
-    if (revision !== null && overviewCache?.key === key) return { ...overviewCache.snapshot, updatedAt: readAt.toISOString() };
+      JSON.stringify([revision, localDate(readAt), readAt.getTimezoneOffset(), [...connections], [...nativeProviders], [...kiloAccounts], [...opencodeGoAccounts]]);
+    const dbRevision = options.readStableDatabaseRevision?.() ?? null;
+    const stableKey = dbRevision !== null && revision !== null ? JSON.stringify([contextKey, dbRevision]) : undefined;
+    if (stableKey !== undefined && overviewCache?.stableKey === stableKey) return { ...overviewCache.snapshot, updatedAt: readAt.toISOString() };
+    /** 写入失败与请求计时不属于费用账本修订，任何数据库变化都继续纳入完整缓存身份。 */
+    const usageFailures = listUsageFailuresByProvider();
+    const outputMeasurements = options.execution.listOutputRateMeasurements();
+    const key = contextKey + JSON.stringify([outputMeasurements, [...usageFailures]]);
+    const stableKeyAfterRead = () => (stableKey !== undefined && options.readStableDatabaseRevision?.() === dbRevision ? stableKey : undefined);
+    if (revision !== null && overviewCache?.key === key) {
+      overviewCache.stableKey = stableKeyAfterRead();
+      return { ...overviewCache.snapshot, updatedAt: readAt.toISOString() };
+    }
     const outputRateByTurn = indexOutputRateMeasurements(outputMeasurements);
     /** 快捷时间范围和价格周期都基于完整账本，返回值只包含轻量汇总。 */
     const allRows = options.ledger.list();
@@ -149,7 +158,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
       .filter((provider) => !provider.deleted)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
     const snapshot: UsageOverviewSnapshot = { providers, providerCoverage: 'all-recorded', updatedAt: readAt.toISOString() };
-    overviewCache = revision === null ? undefined : { key, snapshot };
+    overviewCache = revision === null ? undefined : { key, stableKey: stableKeyAfterRead(), snapshot };
     return snapshot;
   }
 

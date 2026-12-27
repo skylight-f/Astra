@@ -833,9 +833,9 @@ export class ConversationRepository {
     return new Set(
       this.db
         .select<{ conversation_id: string }>(
-          `SELECT DISTINCT m.conversation_id FROM conversation_messages m
-             JOIN conversations c ON c.id = m.conversation_id
-            WHERE c.project_id = ?`,
+          `SELECT c.id AS conversation_id FROM conversations c
+            WHERE c.project_id = ?
+              AND EXISTS (SELECT 1 FROM conversation_messages m WHERE m.conversation_id = c.id)`,
           [projectId],
         )
         .map((row) => row.conversation_id),
@@ -2720,16 +2720,20 @@ export class ConversationSubmissionRepository {
   /** 项目目录批量读取每条会话的最早提交；排序口径与单条读取一致。 */
   listEarliestByProject(projectId: string): Map<string, AstraConversationSubmissionRecord> {
     const rows = this.db.select<DbConversationSubmissionRow>(
-      `SELECT submission.* FROM conversation_submissions submission
-         JOIN conversations c ON c.id = submission.conversation_id
+      `SELECT submission.* FROM conversations c
+         JOIN conversation_submissions submission ON submission.id = (
+           SELECT s.id FROM conversation_submissions s
+            WHERE s.conversation_id = c.id ORDER BY s.created_at, s.id LIMIT 1
+         )
         WHERE c.project_id = ?
         ORDER BY submission.created_at, submission.id`,
       [projectId],
     );
     const earliest = new Map<string, AstraConversationSubmissionRecord>();
+    // 每个会话只读取首条真实提交，避免把全部历史输入正文复制到 JS 内存。
     for (const row of rows) {
       const submission = mapConversationSubmissionRow(row);
-      if (!earliest.has(submission.conversationId)) earliest.set(submission.conversationId, submission);
+      earliest.set(submission.conversationId, submission);
     }
     return earliest;
   }

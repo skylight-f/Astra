@@ -4,7 +4,7 @@ import type { ConversationSystemMessage, ConversationSystemMessageInput, Convers
 import { systemMessageScope, useConversationSystemMessages, recordSystemMessage, recoverSystemMessage, setSystemMessageAnchor } from './conversationSystemMessages.js';
 import type { ConversationProcessGroup } from '@astra/shared';
 import { matchingInlineResource } from './ConversationMarkdown.js';
-import { inlineResourceRequestSignature } from './conversationResourceProjection.js';
+import { cachedConversationMarkdownReferences, inlineResourceRequestSignature } from './conversationResourceProjection.js';
 import { createTranscriptProjection, reuseTranscriptRows, reuseTranscriptTurnRows, updateTranscriptProjection, type TranscriptProjection } from './transcriptProjection.js';
 import { asyncQuestionAnswerHistory, AsyncQuestionMessage } from './AsyncQuestionMessage.js';
 import { classifyAssistantMessage, conversationNavigationExcerpt, conversationQuestionNavigationExcerpt, type ConversationNavigationSnapshot, type AsyncQuestionAnswer } from '@astra/shared';
@@ -40,7 +40,6 @@ import type {
 } from './sessionTypes.js';
 import { isAssistantDeliverableItem } from './sessionTypes.js';
 import {
-  conversationMarkdownReferences,
   conversationResourceRecoveryBatchLimit,
   type ConversationFileLocation,
   type ConversationOpenTarget,
@@ -209,7 +208,7 @@ function imageAttachmentDescriptors(item: NativeSessionItemBuffer): Array<{ name
 function itemNeedsInlineResources(item: NativeSessionItemBuffer): boolean {
   /** 与服务端共用引用解析，代码示例和页内锚点不触发补载。 */
   if (
-    conversationMarkdownReferences(transcriptItemText(item)).some(({ label, href, image }) => {
+    cachedConversationMarkdownReferences(item, transcriptItemText(item)).some(({ label, href, image }) => {
       if (!image && href.startsWith('#')) return false;
       const resource = matchingInlineResource(item.resources, label, href, image ? 'image' : 'link');
       return !resource || (image && !isImageResource(resource));
@@ -311,17 +310,8 @@ export function ConversationTranscript(props: ConversationTranscriptProps) {
   );
 }
 
-/** 离开会话时只记录阅读锚点和最新条目标识，不复制消息正文。 */
-interface TranscriptReadingPosition {
-  /** 可见条目在容器内的像素偏移。 */
-  anchor: TranscriptViewportAnchor;
-  /** 离开时最新消息的稳定身份。 */
-  latestItem: string;
-  /** 深历史锚点所属轮次，空值表示没有可补读轮次。 */
-  turnId: string | null;
-  /** 是否仍由最新内容跟随器控制滚动。 */
-  following: boolean;
-}
+/** 离开会话时只保存将用于恢复的位置；跟随最新消息不需要读取旧 DOM 坐标。 */
+type TranscriptReadingPosition = { following: true; latestItem: string; anchor: null; turnId: null } | { following: false; latestItem: string; anchor: TranscriptViewportAnchor; turnId: string | null };
 
 /** 渲染会话正文、渐进资源、完整目录和历史定位。 */
 function ConversationTranscriptContent(props: ConversationTranscriptProps) {
@@ -660,13 +650,15 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const visibleItems = showActiveStatus && activeStatusKind === 'compacting' ? items.filter((item) => item.turnId !== activeTurnId || normalizeItemType(item.type) !== 'contextcompaction' || item.status !== 'in_progress') : items;
     return reuseTranscriptRows(previousProjection.current?.rows ?? [], projectTranscriptRows(visibleItems, answeredRequests, activeTurnId, props.historyOnly, props.state.terminalTurnIds));
   }, [activeStatusKind, activeTurnId, answeredRequests, items, props.historyOnly, props.state.terminalTurnIds, showActiveStatus]);
+  /** 正文与轮次交付锚点复用同一份有序资源投影，不重复扫描整段历史。 */
+  const deliverableRows = useMemo(() => projectDeliverablesAfterFinalAnswer(transcriptRows), [transcriptRows]);
   const processAvailableTurnIds = useMemo(() => availableTurnProcessIds(props.state.snapshot), [props.state.snapshot?.snapshotV2]);
   const closedTurnChangeSetIds = useMemo(() => availableClosedTurnChangeSetIds(props.state.snapshot), [props.state.snapshot?.snapshotV2]);
   const baseTurnRows = useMemo(
     () =>
       contentProjection?.turnRows ??
-      reuseTranscriptTurnRows(previousProjection.current?.turnRows ?? [], projectTranscriptTurnRows(transcriptRows, activeTurnId, props.state.terminalTurnIds, processAvailableTurnIds, navigation.snapshot?.processGroups)),
-    [activeTurnId, processAvailableTurnIds, props.state.terminalTurnIds, transcriptRows, navigation.snapshot?.processGroups],
+      reuseTranscriptTurnRows(previousProjection.current?.turnRows ?? [], projectOrderedTranscriptTurnRows(deliverableRows, activeTurnId, props.state.terminalTurnIds, processAvailableTurnIds, navigation.snapshot?.processGroups ?? [])),
+    [activeTurnId, processAvailableTurnIds, props.state.terminalTurnIds, deliverableRows, navigation.snapshot?.processGroups],
   );
   previousProjection.current = contentProjection ?? createTranscriptProjection(props.state, projectionContext, items, transcriptRows, baseTurnRows);
 
@@ -799,11 +791,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const container = containerRef.current;
     return () => {
       if (!container || !readingCaptureRef.current.historyPositioned) return;
-      /** 锚点同时记录内部条目和外层虚拟行。 */
+      const latestItem = readingCaptureRef.current.latestReadingSignature;
+      /** 跟随最新消息的恢复分支总是重新贴底，读取未使用的所有条目坐标会强制同步布局。 */
+      if (scrollController.getState().mode !== 'static') {
+        savedReading.current = { following: true, latestItem, anchor: null, turnId: null };
+        return;
+      }
+      /** 静态阅读锚点同时记录内部条目和外层虚拟行。 */
       const anchor = captureTranscriptViewportAnchor(container);
       /** 轮次身份用于缓存失效后的按需补读。 */
       const row = anchor.rowKey ? readingCaptureRef.current.turnRowsByKey.get(anchor.rowKey) : undefined;
-      savedReading.current = { anchor, latestItem: readingCaptureRef.current.latestReadingSignature, turnId: row ? transcriptTurnRowTurnId(row) : null, following: scrollController.getState().mode !== 'static' };
+      savedReading.current = { following: false, anchor, latestItem, turnId: row ? transcriptTurnRowTurnId(row) : null };
     };
   }, [savedReading, scrollController]);
   const activeTurnRowKeys = useMemo(() => new Set(turnRows.filter((row) => activeTurnId && transcriptTurnRowTurnId(row) === activeTurnId).map((row) => row.key)), [activeTurnId, turnRows]);
@@ -865,7 +863,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   );
   /** 整轮耗时和当前阶段只由最后一段过程呈现，避免插话分段后重复提示。 */
   const projectedTurnWorkKeyByTurn = useMemo(() => new Map(turnRows.filter((row): row is TranscriptTurnWorkRow => row.kind === 'turn_work').map((row) => [row.turnId, row.key])), [turnRows]);
-  const completionAnchorKeyByTurn = useMemo(() => turnArtifactAnchorKeyByTurn(transcriptRows), [transcriptRows]);
+  const completionAnchorKeyByTurn = useMemo(() => turnArtifactAnchorKeyByTurn(transcriptRows, deliverableRows), [transcriptRows, deliverableRows]);
   /** 耗时入口优先锚定最终正文；资源交付仍沿用原有的轮次收尾位置。 */
   const turnSummaryAnchorKeyByTurn = useMemo(() => {
     /** 没有最终正文的轮次保留计划、图片或最后记录作为展示位置。 */
@@ -933,7 +931,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   );
   /** 完整链接、权威身份和完成状态决定补载；正文逐字变化不会触发循环请求。 */
   const inlineResourceSignature = useMemo(
-    () => inlineResourceRequestSignature(itemsNeedingInlineResources.map((item) => ({ key: item.key, turnId: item.turnId, providerItemId: item.providerItemId, status: item.status, text: transcriptItemText(item) }))),
+    () => inlineResourceRequestSignature(itemsNeedingInlineResources.map((item) => ({ key: item.key, turnId: item.turnId, providerItemId: item.providerItemId, status: item.status, text: transcriptItemText(item), referenceOwner: item }))),
     [itemsNeedingInlineResources],
   );
   const assistantDeliverablesAvailable = Boolean(props.state.snapshot?.snapshotV2?.collections.resources.assistantDeliverablesAvailable);
@@ -1115,9 +1113,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       /** 底部留白仍属于最后一次发言。 */
       let next = rowKey ? (navigationKeyByRow.get(rowKey) ?? null) : (navigationEntries.at(-1)?.rowKey ?? null);
       /** 展开的过程只检查当前已挂载卡片，滚动时同步对应刻度。 */
+      let navigationTop: number | undefined;
       for (const child of container.querySelectorAll<HTMLElement>('[data-navigation-row-key]')) {
         if (child.closest<HTMLElement>('[data-transcript-row-key]')?.dataset.transcriptRowKey !== rowKey) continue;
-        if (child.getBoundingClientRect().top > container.getBoundingClientRect().top + 25) break;
+        navigationTop ??= container.getBoundingClientRect().top + 25;
+        if (child.getBoundingClientRect().top > navigationTop) break;
         const key = child.dataset.navigationRowKey;
         if (key && navigationRowKeys.has(key)) next = key;
       }
@@ -1323,7 +1323,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const conversationId = props.state.conversationId;
     if (!container || !historyHydrated || !conversationId || positionedConversationIdRef.current === conversationId) return;
     /** 没有新消息时恢复阅读点；首次打开和新消息仍沿用最新内容入口。 */
-    const restore = initialReading && initialReading.latestItem === latestReadingSignature && !initialReading.following;
+    const restore = initialReading?.following === false && initialReading.latestItem === latestReadingSignature;
     if (restore && initialReading.anchor.rowKey && !turnRowsByKey.has(initialReading.anchor.rowKey) && initialReading.turnId && props.onLoadNavigationTurn && !readingTurnLoaded) return;
     positionedConversationIdRef.current = conversationId;
     clearUserScrollIntent();
@@ -3280,7 +3280,16 @@ export function projectTranscriptTurnRows(
   processAvailableTurnIds: ReadonlySet<string> = new Set(),
   processGroups: readonly ConversationProcessGroup[] = [],
 ): TranscriptTurnRow[] {
-  const orderedRows = projectDeliverablesAfterFinalAnswer(rows);
+  return projectOrderedTranscriptTurnRows(projectDeliverablesAfterFinalAnswer(rows), activeTurnId, terminalTurnIds, processAvailableTurnIds, processGroups);
+}
+
+function projectOrderedTranscriptTurnRows(
+  orderedRows: readonly TranscriptRow[],
+  activeTurnId: string | null,
+  terminalTurnIds: Readonly<Record<string, 'completed' | 'interrupted' | 'failed'>>,
+  processAvailableTurnIds: ReadonlySet<string>,
+  processGroups: readonly ConversationProcessGroup[],
+): TranscriptTurnRow[] {
   const completionOutputTurnIds = new Set(orderedRows.flatMap((row) => (row.kind === 'item' && isTurnCompletionOutputItem(row.item) ? [row.item.turnId] : [])));
   /** 活动轮次和已结束轮次共用消息边界，展开与收起都不能改变沟通顺序。 */
   const projectedTurnIds = new Set([...completionOutputTurnIds, ...Object.keys(terminalTurnIds), ...processGroups.flatMap((group) => [group.turnId, group.providerTurnId ?? group.turnId]), ...(activeTurnId ? [activeTurnId] : [])]);
@@ -3506,7 +3515,7 @@ function projectDeliverablesAfterFinalAnswer(rows: readonly TranscriptRow[]): re
     /** 同轮多个正文段落共用资源身份，不合并正文内容。 */
     const refs = inlineImageRefsByTurn.get(row.item.turnId) ?? new Set<string>();
     /** 与 Markdown 图片节点使用同一套受信资源匹配规则。 */
-    for (const match of conversationMarkdownReferences(transcriptItemText(row.item))) {
+    for (const match of cachedConversationMarkdownReferences(row.item, transcriptItemText(row.item))) {
       if (!match.image) continue;
       /** 标签与地址共同选择当前真正显示的图片。 */
       const resource = matchingInlineResource(row.item.resources, match.label, match.href, 'image');
@@ -3781,10 +3790,10 @@ function lastVisibleItemKeyByTurn(rows: readonly TranscriptRow[]): Record<string
 }
 
 /** 交付卡跟随该轮最终产物：优先在正文后的显式交付资源下方，无正文时才退回时间线末项。 */
-function turnArtifactAnchorKeyByTurn(rows: readonly TranscriptRow[]): Record<string, string> {
+function turnArtifactAnchorKeyByTurn(rows: readonly TranscriptRow[], orderedRows: readonly TranscriptRow[]): Record<string, string> {
   const result = lastVisibleItemKeyByTurn(rows);
   const turnsWithFinalAnswer = new Set<string>();
-  for (const row of projectDeliverablesAfterFinalAnswer(rows)) {
+  for (const row of orderedRows) {
     if (row.kind !== 'item') continue;
     if (isFinalAnswerItem(row.item)) {
       turnsWithFinalAnswer.add(row.item.turnId);

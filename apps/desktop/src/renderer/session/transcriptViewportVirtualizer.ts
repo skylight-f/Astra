@@ -267,11 +267,11 @@ export interface TranscriptViewportAnchor {
 }
 
 /** 解析视口首条真实内容和它所在的虚拟行。 */
-function findTranscriptViewportAnchor(container: HTMLElement) {
-  const containerRect = container.getBoundingClientRect();
+function findTranscriptViewportAnchor(container: HTMLElement, readRect = (element: HTMLElement) => element.getBoundingClientRect()) {
+  const containerRect = readRect(container);
   /** 先锚定过程组内的真实条目，找不到时再退回虚拟行。 */
   const visible = (element: HTMLElement): boolean => {
-    const rect = element.getBoundingClientRect();
+    const rect = readRect(element);
     return rect.bottom >= containerRect.top && rect.top <= containerRect.bottom;
   };
   const itemElements = container.querySelectorAll<HTMLElement>('[data-transcript-item-key]');
@@ -292,20 +292,27 @@ export function transcriptViewportReadingRowKey(container: HTMLElement): string 
 
 /** 记录一次恢复所需的条目身份和屏内坐标。 */
 export function captureTranscriptViewportAnchor(container: HTMLElement): TranscriptViewportAnchor {
-  const { containerRect, itemElements: nodes, itemElement, anchorElement, rowElement } = findTranscriptViewportAnchor(container);
+  /** 一次同步测量期间没有 DOM 写入，首个可见条目扫描过的坐标同时用于邻居恢复。 */
+  const rects = new Map<HTMLElement, DOMRect>();
+  const readRect = (element: HTMLElement): DOMRect => {
+    const cached = rects.get(element);
+    if (cached) return cached;
+    const rect = element.getBoundingClientRect();
+    rects.set(element, rect);
+    return rect;
+  };
+  const { containerRect, itemElements: nodes, itemElement, anchorElement, rowElement } = findTranscriptViewportAnchor(container, readRect);
   const itemElements = Array.from(nodes);
   const itemIndex = itemElement ? itemElements.indexOf(itemElement) : -1;
   return {
     itemKey: itemElement?.dataset.transcriptItemKey ?? null,
     rowKey: rowElement?.dataset.transcriptRowKey ?? null,
-    topOffset: anchorElement ? anchorElement.getBoundingClientRect().top - containerRect.top : null,
-    rowTopOffset: rowElement ? rowElement.getBoundingClientRect().top - containerRect.top : null,
+    topOffset: anchorElement ? readRect(anchorElement).top - containerRect.top : null,
+    rowTopOffset: rowElement ? readRect(rowElement).top - containerRect.top : null,
     scrollHeight: container.scrollHeight,
     scrollTop: container.scrollTop,
     neighbors:
-      itemIndex < 0
-        ? []
-        : [...itemElements.slice(itemIndex + 1), ...itemElements.slice(0, itemIndex).reverse()].map((element) => ({ itemKey: element.dataset.transcriptItemKey!, topOffset: element.getBoundingClientRect().top - containerRect.top })),
+      itemIndex < 0 ? [] : [...itemElements.slice(itemIndex + 1), ...itemElements.slice(0, itemIndex).reverse()].map((element) => ({ itemKey: element.dataset.transcriptItemKey!, topOffset: readRect(element).top - containerRect.top })),
   };
 }
 

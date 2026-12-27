@@ -1,9 +1,25 @@
 import { conversationMarkdownReferences, type ConversationFileIconKind, type ConversationResource } from '@astra/shared';
 import type { NativeConversationSnapshot, NativeConversationResourceV2Item, NativeItemSnapshot, NativeSessionItemBuffer } from './sessionTypes.js';
 
+/** 只缓存纯 Markdown 引用，不缓存资源匹配结果或权限；消息释放时随弱键回收。 */
+const parsedReferences = new WeakMap<object, { text: string; references: ReturnType<typeof conversationMarkdownReferences> }>();
+/** 热缓存不额外保留超长派生正文或重复引用展开；超限仍使用原始完整解析结果。 */
+const maximumCachedReferenceCharacters = 64 * 1024;
+
+/** 同一显示正文在交付排序、资源补载和签名阶段使用一次解析结果。 */
+export function cachedConversationMarkdownReferences(owner: object, text: string): ReadonlyArray<{ label: string; href: string; image: boolean }> {
+  const cached = parsedReferences.get(owner);
+  if (cached?.text === text) return cached.references;
+  const references = conversationMarkdownReferences(text);
+  if (text.length <= maximumCachedReferenceCharacters && references.reduce((length, reference) => length + reference.label.length + reference.href.length, 0) <= maximumCachedReferenceCharacters) {
+    parsedReferences.set(owner, { text, references });
+  } else parsedReferences.delete(owner);
+  return references;
+}
+
 /** 汇总待补载正文的链接身份与完成状态，旧消息失败不挡住新回复，普通文字增量不重试。 */
-export function inlineResourceRequestSignature(items: readonly { key: string; turnId: string; providerItemId?: string | null; status?: string | null; text: string }[]): string {
-  return JSON.stringify(items.map((item) => [item.turnId, item.providerItemId ?? item.key, item.status ?? '', conversationMarkdownReferences(item.text)]));
+export function inlineResourceRequestSignature(items: readonly { key: string; turnId: string; providerItemId?: string | null; status?: string | null; text: string; referenceOwner?: object }[]): string {
+  return JSON.stringify(items.map((item) => [item.turnId, item.providerItemId ?? item.key, item.status ?? '', cachedConversationMarkdownReferences(item.referenceOwner ?? item, item.text)]));
 }
 
 /** 资源元数据到会话项的投影，不持有订阅、重连或发送状态。 */

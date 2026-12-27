@@ -1,7 +1,7 @@
 import type { ReadOnlyGitClient } from '../git/readOnlyGitBridge.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { ProjectRecord } from '../../apiClient.js';
-import type { ProjectGitWorkbenchSnapshot } from '../git/gitContracts.js';
+import type { ProjectGitFileStatusSnapshot } from '@astra/git-core';
 import { developmentGitEntry, useOfficialWorkbench } from '../git/officialWorkbench.js';
 import { GitWorkbenchFrame } from '../git/GitWorkbenchFrame.js';
 import { observeProjectGitStatus } from '../git/observeProjectGitStatus.js';
@@ -25,7 +25,7 @@ interface ProjectToolsWorkspaceProps {
   /** Git 能力复用现有项目工作台接口。 */
   gitClient?: ReadOnlyGitClient;
   /** 源码文件状态继续读取同一 Git 快照。 */
-  onSnapshot(snapshot: ProjectGitWorkbenchSnapshot | null): void;
+  onSnapshot(snapshot: ProjectGitFileStatusSnapshot | null): void;
   /** 终端与 Git 共用底部覆盖区域，避免原生网页遮挡面板。 */
   terminalOpen: boolean;
   /** 会话内容主动打开时收起底部工具。 */

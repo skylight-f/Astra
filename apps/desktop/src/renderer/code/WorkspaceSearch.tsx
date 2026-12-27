@@ -13,7 +13,7 @@ import { MotionPresence } from '../ui/MotionPresence.js';
 import { FileTypeIcon } from './FileTypeIcon.js';
 import type { KnowledgeApiClient } from '../features/knowledge/knowledgeApiClient.js';
 import { projectGitFileStatuses } from '../git/projectGitWorkbenchState.js';
-import type { ProjectGitWorkbenchSnapshot } from '../features/git/gitContracts.js';
+import type { ProjectGitFileStatusSnapshot } from '@astra/git-core';
 import './projectCodeSearch.css';
 import { Button } from '../ui/Button.js';
 
@@ -78,7 +78,7 @@ interface WorkspaceSearchProps {
   /** 本机知识库检索与知识库目录。 */
   knowledgeClient?: KnowledgeApiClient;
   /** 文件状态仅使用当前已有的真实快照。 */
-  gitSnapshot?: ProjectGitWorkbenchSnapshot | null;
+  gitSnapshot?: ProjectGitFileStatusSnapshot | null;
   /** 搜索弹窗开关。 */
   open: boolean;
   /** 应用显示语言。 */

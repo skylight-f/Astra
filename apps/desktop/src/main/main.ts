@@ -2289,6 +2289,10 @@ function setupIpc(): void {
     if (typeof projectId !== 'string' || typeof includePatches !== 'boolean') throw new TypeError('项目 Git 工作台请求缺少项目身份或读取范围无效。');
     return requireProjectGitWorkbench(event, false, projectId).loadWorkbench(projectId, includePatches);
   });
+  ipcMain.handle('astra:project-git:load-file-statuses', (event, projectId: unknown) => {
+    if (typeof projectId !== 'string') throw new TypeError('项目 Git 文件状态请求缺少项目身份。');
+    return requireProjectGitWorkbench(event, false, projectId).loadFileStatuses(projectId);
+  });
   /** 分支查询沿用项目 Git 的可信窗口与项目归属校验。 */
   ipcMain.handle('astra:project-git:load-branches', (event, projectId: unknown, includeReferences: unknown) => {
     if (typeof projectId !== 'string' || typeof includeReferences !== 'boolean') throw new TypeError('项目 Git 分支请求缺少项目身份或读取范围无效。');

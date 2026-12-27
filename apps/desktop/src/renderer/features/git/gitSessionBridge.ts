@@ -1,6 +1,6 @@
 import { preferredGitModel } from '../../git/gitCommitModels.js';
 import { officialWorkbench } from './officialWorkbench.js';
-import { requestProjectGitWorkbench } from '../../git/projectGitWorkbenchState.js';
+import { notifyProjectGitChanged, requestProjectGitWorkbench } from '../../git/projectGitWorkbenchState.js';
 import type { ReadOnlyGitClient } from './readOnlyGitBridge.js';
 
 /** 工作台不能选择项目、端口或版本。顶层页面为本次挂载绑定这些信息。 */
@@ -67,6 +67,7 @@ export function bindGitSession(port: MessagePort, client: ReadOnlyGitClient, pro
         if (!live) return;
         port.postMessage({ id, result });
         if (method === 'git' && value?.verb !== 'GET' && value?.path?.includes('/git/') && !/preview|line-diff|code-review|commit-message/.test(value.path)) {
+          notifyProjectGitChanged(projectId);
           void requestProjectGitWorkbench(client, projectId, true).catch(() => undefined);
         }
       })

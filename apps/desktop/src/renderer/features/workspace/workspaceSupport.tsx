@@ -404,6 +404,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'updateTaskBoard'
     | 'moveTaskBoardTask'
     | 'loadProjectGitWorkbench'
+    | 'loadProjectGitFileStatuses'
     | 'loadProjectGitBranches'
     // 控制台与 Git 工作台通过同一个原生客户端读取耐久历史。
     | 'loadProjectGitCommit'

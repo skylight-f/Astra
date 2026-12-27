@@ -16,6 +16,8 @@ import {
   getProjectGitComparisonDiff,
   getProjectGitBranchSnapshot,
   getProjectGitRepositorySnapshot,
+  getProjectGitFileStatuses,
+  type ProjectGitFileStatusSnapshot,
   redactGitOutput,
   type DiscoveredGitRepository,
   type GitDiffSummary,
@@ -95,6 +97,20 @@ export class ProjectGitWorkbenchService {
         const [navigation, snapshot] = await Promise.all([loadNavigationMetadata(repository.localPath), getProjectGitRepositorySnapshot(repository.localPath, includePatches, repository.context)]);
         return { ...navigation, id: projectGitRepositoryId(project.id, repository.relativePath), name: repository.name, relativePath: repository.relativePath, snapshot };
       }),
+    };
+  }
+
+  /** 源码树与搜索沿用同一可信发现范围，只查询实际文件分类。 */
+  async loadFileStatuses(projectId: string): Promise<ProjectGitFileStatusSnapshot> {
+    const project = await this.requireProject(projectId);
+    const repositories = await discoverGitRepositoryRoots(project.localPath);
+    return {
+      projectId: project.id,
+      repositories: await mapWithConcurrency(repositories, async (repository) => ({
+        id: projectGitRepositoryId(project.id, repository.relativePath),
+        relativePath: repository.relativePath,
+        snapshot: { fileStatuses: await getProjectGitFileStatuses(repository.localPath) },
+      })),
     };
   }
 

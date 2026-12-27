@@ -71,6 +71,37 @@ interface MarkdownComposerEditorProps {
   onBlur?(value: string): void;
 }
 
+/** 初始化和后续配置事务共用选项，首次创建时无需先构造空配置的视图。 */
+function composerOptions(props: MarkdownComposerEditorProps) {
+  return [
+    EditorState.readOnly.of(Boolean(props.disabled)),
+    EditorView.editable.of(!props.disabled),
+    props.maxLength === undefined ? [] : EditorState.changeFilter.of((transaction) => transaction.newDoc.length <= props.maxLength!),
+    placeholder(props.suggestion ?? props.placeholder),
+    EditorView.contentAttributes.of({
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': props.ariaLabel,
+      /** placeholder 不属于正文；辅助技术通过描述读出建议及采纳方法。 */
+      'aria-description': props.completion
+        ? props.language === 'zh-CN'
+          ? `补全：${props.completion} 按 Tab 追加到正文，按 Escape 清除。`
+          : `Completion: ${props.completion} Press Tab to append, or Escape to dismiss.`
+        : props.suggestion
+          ? props.language === 'zh-CN'
+            ? `输入建议：${props.suggestion} 按 Tab 采纳后编辑，按 Escape 忽略。`
+            : `Input suggestion: ${props.suggestion} Press Tab to accept and edit, or Escape to dismiss.`
+          : '',
+      'aria-keyshortcuts': props.ariaKeyShortcuts ?? '',
+      'aria-disabled': String(Boolean(props.disabled)),
+      'aria-autocomplete': props.listboxId ? 'list' : props.completion || props.suggestion ? 'inline' : 'none',
+      'aria-expanded': String(Boolean(props.listboxId)),
+      'aria-controls': props.listboxId ?? '',
+      'aria-activedescendant': props.activeDescendant ?? '',
+    }),
+  ];
+}
+
 /** 同一个编辑器持续保存原文、撤销和输入法状态，外部草稿仅在实际变化时写入。 */
 export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   /** React 更新回调时不重建正在输入的编辑器。 */
@@ -86,6 +117,9 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   const options = useRef(new Compartment());
   /** 发送清空时移除旧消息的撤销记录。 */
   const undoSlot = useRef(new Compartment());
+  /** 创建时已经应用选项、正文和引用，不再立即重复更新同一视图。 */
+  const initialOptions = useRef(false);
+  const initialDraft = useRef(false);
   /** 标识外部草稿回写，避免再次通知调用方。 */
   const applying = useRef(false);
   /** 从原生组合输入开始到最终文本收取期间，保持 Markdown 装饰的 DOM 边界。 */
@@ -119,7 +153,7 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
       parent: hostRef.current,
       scrollTo: restored?.scrollTo,
       state:
-        restored?.state ??
+        restored?.state.update({ effects: options.current.reconfigure(composerOptions(latest.current)) }).state ??
         EditorState.create({
           doc: latest.current.value,
           extensions: [
@@ -138,7 +172,7 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
               () => composing.current,
             ),
             composerInlineCompletion(() => ({ draft: latest.current.value, text: latest.current.completion, menuOpen: Boolean(latest.current.listboxId), onActiveChange: latest.current.onCompletionActiveChange })),
-            options.current.of([]),
+            options.current.of(composerOptions(latest.current)),
             EditorView.updateListener.of((update) => {
               if (applying.current) return;
               if (update.docChanged) {
@@ -150,6 +184,8 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
           ],
         }),
     });
+    initialOptions.current = true;
+    initialDraft.current = true;
     viewRef.current = view;
     /** 光标接口以原文偏移为准，结构化标签和附件恢复沿用同一坐标。 */
     const handle: ComposerInputHandle = {
@@ -198,7 +234,11 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
       },
     };
     latest.current.inputRef.current = handle;
-    if (latest.current.autoFocus) view.focus();
+    if (latest.current.autoFocus) {
+      view.focus();
+      // 焦点插件必须立即收到变化；使用无事务视图更新，不重复计算正文装饰。
+      if (view.hasFocus) view.update([]);
+    }
     return () => {
       finishComposition(view);
       retainedEditor.current = { state: view.state, scrollTo: view.scrollSnapshot() };
@@ -209,40 +249,20 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   }, []);
 
   useLayoutEffect(() => {
-    /** 禁用和菜单语义同步到实际可编辑节点。 */
-    viewRef.current?.dispatch({
-      effects: options.current.reconfigure([
-        EditorState.readOnly.of(Boolean(props.disabled)),
-        EditorView.editable.of(!props.disabled),
-        props.maxLength === undefined ? [] : EditorState.changeFilter.of((transaction) => transaction.newDoc.length <= props.maxLength!),
-        placeholder(props.suggestion ?? props.placeholder),
-        EditorView.contentAttributes.of({
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': props.ariaLabel,
-          /** placeholder 不属于正文；辅助技术通过描述读出建议及采纳方法。 */
-          'aria-description': props.completion
-            ? props.language === 'zh-CN'
-              ? `补全：${props.completion} 按 Tab 追加到正文，按 Escape 清除。`
-              : `Completion: ${props.completion} Press Tab to append, or Escape to dismiss.`
-            : props.suggestion
-              ? props.language === 'zh-CN'
-                ? `输入建议：${props.suggestion} 按 Tab 采纳后编辑，按 Escape 忽略。`
-                : `Input suggestion: ${props.suggestion} Press Tab to accept and edit, or Escape to dismiss.`
-              : '',
-          'aria-keyshortcuts': props.ariaKeyShortcuts ?? '',
-          'aria-disabled': String(Boolean(props.disabled)),
-          'aria-autocomplete': props.listboxId ? 'list' : props.completion || props.suggestion ? 'inline' : 'none',
-          'aria-expanded': String(Boolean(props.listboxId)),
-          'aria-controls': props.listboxId ?? '',
-          'aria-activedescendant': props.activeDescendant ?? '',
-        }),
-      ]),
-    });
+    /** 首次创建或恢复已包含最新选项，后续变更仍同步实际可编辑节点。 */
+    if (initialOptions.current) {
+      initialOptions.current = false;
+      return;
+    }
+    viewRef.current?.dispatch({ effects: options.current.reconfigure(composerOptions(props)) });
   }, [props.disabled, props.maxLength, props.placeholder, props.suggestion, props.completion, props.language, props.ariaLabel, props.ariaKeyShortcuts, props.listboxId, props.activeDescendant]);
 
   useLayoutEffect(() => {
     /** 本地输入的回显不替换文档；发送清空同时清理撤销，避免下一轮撤销恢复已发消息。 */
+    if (initialDraft.current) {
+      initialDraft.current = false;
+      return;
+    }
     const view = viewRef.current;
     if (!view || composing.current || view.composing) return;
     if (view.state.doc.toString() === props.value) {

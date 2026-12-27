@@ -74,6 +74,7 @@ export interface GitApiClient {
   ) => Promise<{ message: string; model: string; truncated?: boolean }>;
   loadGitDiff: () => Promise<GitDiffSummary>;
   loadProjectGitWorkbench: (projectId: string, includePatches?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
+  loadProjectGitFileStatuses?: ProjectGitWorkbenchBridge['loadFileStatuses'];
   /** 普通项目的新对话分支选择使用桌面查询。 */
   loadProjectGitBranches?: ProjectGitWorkbenchBridge['loadBranches'];
   loadConversationGitHistory: (projectId: string, repositoryId: string, offset: number, ref?: string) => Promise<{ commits: NonNullable<GitStatusSummary['recentCommits']>; hasMore: boolean }>;
@@ -104,6 +105,7 @@ export interface GitApiClient {
 export function createGitApiClient(transport: LocalApiTransport, bridge: () => ProjectGitWorkbenchBridge | undefined, conversationId?: string): GitApiClient {
   /** 会话工作树有独立仓库身份，不借用普通项目的来源读取。 */
   const loadProjectGitBranches = conversationId ? undefined : bridge()?.loadBranches;
+  const loadProjectGitFileStatuses = conversationId ? undefined : bridge()?.loadFileStatuses;
   /** 会话操作只能使用当前会话的仓库身份。 */
   const scopedRepositoryId = (repositoryId: string): string => {
     if (conversationId && repositoryId !== `conversation:${conversationId}` && !repositoryId.startsWith(`conversation:${conversationId}:`)) throw new Error('会话工作树身份不匹配，请重新打开代码交付。');
@@ -126,6 +128,7 @@ export function createGitApiClient(transport: LocalApiTransport, bridge: () => P
   };
   return {
     ...(loadProjectGitBranches ? { loadProjectGitBranches } : {}),
+    ...(loadProjectGitFileStatuses ? { loadProjectGitFileStatuses } : {}),
     loadGitEnvironmentStatus: (projectId, scope, signal) => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value);

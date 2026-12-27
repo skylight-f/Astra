@@ -53,8 +53,8 @@ export function isCriticalSessionState(state: NativeSessionState): boolean {
  */
 export function rememberSessionHotState(cache: SessionHotCache, conversationId: string, state: NativeSessionState, options: { ordinaryLimit?: number; totalByteLimit?: number; entryByteLimit?: number; cachedAt?: number } = {}): boolean {
   if (!state.snapshot || state.conversationId !== conversationId || state.snapshot.id !== conversationId) return false;
-  const estimatedBytes = estimateSessionHotStateBytes(state);
   const entryByteLimit = options.entryByteLimit ?? sessionHotCacheEntryByteLimit;
+  const estimatedBytes = estimateSessionHotStateBytes(state, entryByteLimit);
   if (!Number.isFinite(estimatedBytes) || estimatedBytes > entryByteLimit) {
     cache.delete(conversationId);
     return false;
@@ -104,12 +104,81 @@ export function needsSessionHotStateMeasurement(entry: SessionHotCacheEntry): bo
 }
 
 /** 仅在稳定边界估算进程内状态的 UTF-16 上界。 */
-function estimateSessionHotStateBytes(state: NativeSessionState): number {
+function estimateSessionHotStateBytes(state: NativeSessionState, entryByteLimit: number): number {
   try {
+    const aliasedBytes = estimateAliasedSessionMetricsBytes(state, entryByteLimit);
+    if (aliasedBytes !== null) return aliasedBytes;
     return JSON.stringify(state).length * 2;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
+}
+
+/** 水合后的同一份完整账本同时供会话状态、快照和 V2 快照读取。 */
+function estimateAliasedSessionMetricsBytes(state: NativeSessionState, entryByteLimit: number): number | null {
+  try {
+    // 只检查自有可枚举的数据字段，避免为了判断快速路径而调用访问器。
+    const metrics = ownSessionJsonField(state, 'sessionMetrics') as NativeSessionState['sessionMetrics'];
+    const snapshot = ownSessionJsonField(state, 'snapshot') as NativeSessionState['snapshot'];
+    const turnUsage = ownSessionJsonField(metrics, 'turnUsage');
+    if (
+      !metrics ||
+      !snapshot ||
+      ownSessionJsonField(snapshot, 'sessionMetrics') !== metrics ||
+      !turnUsage ||
+      typeof turnUsage !== 'object' ||
+      Object.keys(turnUsage).length < 256 ||
+      Object.hasOwn(Object.prototype, 'toJSON') ||
+      Object.hasOwn(Array.prototype, 'toJSON') ||
+      !isPlainSessionJsonData(state)
+    )
+      return null;
+    const snapshotV2 = ownSessionJsonField(snapshot, 'snapshotV2') as NonNullable<NativeSessionState['snapshot']>['snapshotV2'];
+    const v2Alias = ownSessionJsonField(snapshotV2, 'sessionMetrics') === metrics;
+    // 只在本次同步测量内合并重复序列化，绝不跨状态缓存可变引用。
+    const serializedMetrics = JSON.stringify(metrics).length;
+    const aliases = v2Alias ? 3 : 2;
+    // 已知这些独立字段本身超过单条预算，无需再序列化其他正文；此条会直接被淘汰，不存近似值。
+    if (serializedMetrics * aliases * 2 > entryByteLimit) return Number.POSITIVE_INFINITY;
+    const measuredState = {
+      ...state,
+      sessionMetrics: null,
+      snapshot: {
+        ...snapshot,
+        sessionMetrics: null,
+        ...(v2Alias ? { snapshotV2: { ...snapshotV2, sessionMetrics: null } } : {}),
+      },
+    };
+    // null 的 JSON 长度恒为 4；扣除占位符、补回完整账本，仍为原 JSON 的精确字符数。
+    return (JSON.stringify(measuredState).length + (serializedMetrics - 4) * aliases) * 2;
+  } catch {
+    // 复杂或过深的资料无法证明快速路径等价时，交回原 JSON 序列化。
+    return null;
+  }
+}
+
+function ownSessionJsonField(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== 'object') return undefined;
+  const property = Object.getOwnPropertyDescriptor(value, key);
+  return property?.enumerable && 'value' in property ? property.value : undefined;
+}
+
+/** 只对普通 JSON 资料采用别名合并；自定义序列化、访问器或特殊对象仍走原始估算。 */
+function isPlainSessionJsonData(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'undefined') return true;
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return true;
+  seen.add(value);
+  const prototype: unknown = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (Object.hasOwn(value, 'toJSON') || (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null)) return false;
+  const keys = Object.keys(value);
+  if (array && (keys.length !== value.length || keys.some((key, index) => key !== String(index)))) return false;
+  for (const key of keys) {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (!property || !('value' in property) || !isPlainSessionJsonData(property.value, seen)) return false;
+  }
+  return true;
 }
 
 /**

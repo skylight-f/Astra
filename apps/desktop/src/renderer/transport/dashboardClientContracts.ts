@@ -21,6 +21,7 @@ export interface ReadOnlyValidationIdentity {
 
 export interface ProjectGitWorkbenchBridge {
   loadWorkbench: (projectId: string, includePatches?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
+  loadFileStatuses?: (projectId: string) => Promise<import('@astra/git-core').ProjectGitFileStatusSnapshot>;
   /** 项目当前分支与候选引用由当前桌面进程读取。 */
   loadBranches?: (projectId: string, includeReferences: boolean) => Promise<import('@astra/git-core').ProjectGitBranchSelection>;
   loadCommit: (projectId: string, repositoryId: string, commitHash: string) => Promise<ProjectGitCommitDetail>;

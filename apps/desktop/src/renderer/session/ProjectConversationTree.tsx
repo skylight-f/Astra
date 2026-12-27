@@ -4,7 +4,7 @@ import { CheckSquareIcon as CheckSquare } from '@phosphor-icons/react/dist/csr/C
 import { SquareIcon as Square } from '@phosphor-icons/react/dist/csr/Square';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { GitBranchIcon as GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
-import { type AnimationEvent, Fragment, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type AnimationEvent, Fragment, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveIcon as Archive } from '@phosphor-icons/react/dist/csr/Archive';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
@@ -22,16 +22,16 @@ import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/c
 import type { NativeConversationChoice, NativeSessionState } from './sessionTypes.js';
 import { hasUnfinishedConversationTurn } from './conversationQueuePresentation.js';
 import { selectConversationQueueIssue } from './sessionSelectors.js';
-import { compareConversationWorkStartedDesc, parseModelRef } from '@astra/shared';
+import { parseModelRef } from '@astra/shared';
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import { conversationDisplayTitle } from './conversationDisplayTitle.js';
+import { buildWorkItemContext, buildWorkItemConversationLayout, conversationNavigationId, flattenProjectConversations, type FlattenedConversation, type WorkItemContext } from './conversationTreeProjection.js';
 import { hasPendingAsyncQuestion } from './asyncQuestionState.js';
 import { useListReorderMotion } from '../ui/useListReorderMotion.js';
 import { useNewItemMotionIds } from '../ui/useNewItemMotion.js';
 import type { TaskAgentRunStatus } from '../apiClient.js';
 import { taskAgentRunStatusLabels } from '../task/TaskRunStatusChip.js';
 import { beginConversationNavigationTrace } from '../performanceTraceContext.js';
-import { ConversationContextMenu, type ConversationContextMenuLanguage, type ConversationProjectOption, type ConversationWorkItemOption } from './ConversationContextMenu.js';
+import { ConversationContextMenu, type ConversationContextMenuLanguage, type ConversationProjectOption } from './ConversationContextMenu.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
 import type { AppShellSettings } from '../features/settings/settingsContracts.js';
@@ -61,6 +61,8 @@ export interface ProjectConversationTreeProps {
   groups: ProjectConversationGroup[];
   /** 全部项目分组：工作项分组与关联菜单跨项目解析工作项时使用。 */
   workItemGroups?: ProjectConversationGroup[];
+  /** 同一个侧栏的所有树共享完整工作项索引。 */
+  workItemContext?: WorkItemContext;
   selectedConversationId?: string | null;
   conversationStates?: Record<string, ConversationTreeRuntimeState>;
   onSelectConversation: (conversation: NativeConversationChoice) => void;
@@ -163,11 +165,6 @@ function conversationDateGroupKey(conversation: Pick<NativeConversationChoice, '
   return 'earlier';
 }
 
-interface FlattenedConversation {
-  conversation: NativeConversationChoice;
-  displayTitle: string;
-}
-
 /** 按会话更新时间平铺项目内容，键盘导航只包含当前可见项。 */
 export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   const copy = labels[props.language];
@@ -186,32 +183,37 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
     position: { x: number; y: number };
   } | null>(null);
   const normalizedQuery = props.query?.trim().toLocaleLowerCase() ?? '';
+  /** 全目录排序只由原始项目数据与语言决定；搜索、选中或运行态刷新复用结果。 */
+  const flattenedAllGroups = useMemo(() => props.groups.map((project) => ({ project, conversations: flattenProjectConversations(project, '', props.language) })), [props.groups, props.language]);
+  /** 搜索模式不限制数量，运行图标刷新无需重做完整可见分组。 */
+  const statesForLimit = normalizedQuery || props.visibleConversationCount === undefined ? undefined : props.conversationStates;
   /** 搜索命中全部展示；数量限制只折叠普通会话，进行中的会话始终保留。 */
-  const flattenedGroups = props.groups.map((project) => {
-    /** 过滤后的完整列表同时作为“展开更多”的计数依据。 */
-    const conversations = flattenProjectConversations(project, normalizedQuery, props.language);
-    /** 每个项目单独计算普通会话额度，展开更多仍追加相同数量的普通会话。 */
-    let ordinaryConversationCount = 0;
-    return {
-      project,
-      conversations,
-      visibleConversations:
-        normalizedQuery || props.visibleConversationCount === undefined
-          ? conversations
-          : conversations.filter(({ conversation }) => {
-              /** 与侧栏运行图标一致，执行、排队及连接阶段都不能被数量限制隐藏。 */
-              const runStatus = taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates));
-              if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
-              return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
-            }),
-    };
-  });
+  const flattenedGroups = useMemo(
+    () =>
+      flattenedAllGroups.map(({ project, conversations: all }) => {
+        const conversations = normalizedQuery ? all.filter((entry) => entry.displayTitle.toLocaleLowerCase().includes(normalizedQuery)) : all;
+        let ordinaryConversationCount = 0;
+        return {
+          project,
+          conversations,
+          visibleConversations:
+            normalizedQuery || props.visibleConversationCount === undefined
+              ? conversations
+              : conversations.filter(({ conversation }) => {
+                  const runStatus = taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, statesForLimit));
+                  if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
+                  return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
+                }),
+        };
+      }),
+    [flattenedAllGroups, normalizedQuery, props.visibleConversationCount, statesForLimit],
+  );
   /** 焦点和上下键导航沿用实际展示的顺序。 */
-  const visibleConversations = flattenedGroups.flatMap((group) => group.visibleConversations);
-  const conversationIds = visibleConversations.map((entry) => conversationNavigationId(entry.conversation));
+  const visibleConversations = useMemo(() => flattenedGroups.flatMap((group) => group.visibleConversations), [flattenedGroups]);
+  const conversationIds = useMemo(() => visibleConversations.map((entry) => conversationNavigationId(entry.conversation)), [visibleConversations]);
   /** 仅在可见成员或顺序变化时平移原有行，状态图标刷新不重启动效。 */
   const conversationListRef = useListReorderMotion<HTMLElement>(JSON.stringify(conversationIds));
-  const allConversationIds = props.groups.flatMap((project) => flattenProjectConversations(project, '', props.language).map((entry) => conversationNavigationId(entry.conversation)));
+  const allConversationIds = useMemo(() => flattenedAllGroups.flatMap((group) => group.conversations.map((entry) => conversationNavigationId(entry.conversation))), [flattenedAllGroups]);
   const enteringConversationIds = useNewItemMotionIds(allConversationIds);
   const fallbackTabStopId = props.selectedConversationId && conversationIds.includes(props.selectedConversationId) ? null : (conversationIds[0] ?? null);
 
@@ -452,7 +454,11 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   }
 
   const workItemGroups = props.workItemGroups?.length ? props.workItemGroups : props.groups;
-  const workItemContext = buildWorkItemContext(workItemGroups);
+  const workItemContext = useMemo(() => props.workItemContext ?? buildWorkItemContext(workItemGroups), [props.workItemContext, workItemGroups]);
+  const workItemLayouts = useMemo(
+    () => (props.compactProjectLabel && !normalizedQuery ? new Map(flattenedGroups.map((group) => [group.project.projectId, buildWorkItemConversationLayout(group.visibleConversations, workItemContext.workItems)])) : null),
+    [flattenedGroups, workItemContext, props.compactProjectLabel, normalizedQuery],
+  );
   const contextMenuWorkItemId = contextMenuState ? contextMenuState.conversation.workItemId : null;
 
   return (
@@ -477,7 +483,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
         )}
         {flattenedGroups.map(({ project, conversations, visibleConversations }) => {
           /** 当前项目视图把已关联工作项的会话按工作项成组，其余会话按时间平铺，两类按最近活跃混排。 */
-          const workItemLayout = props.compactProjectLabel && !normalizedQuery ? buildWorkItemConversationLayout(visibleConversations, workItemContext.workItems) : null;
+          const workItemLayout = workItemLayouts?.get(project.projectId) ?? null;
           return (
             <section className="session-conversation-project-group" key={project.projectId} aria-label={project.projectName}>
               {!props.compactProjectLabel && props.onStartConversation ? <ProjectConversationHeader project={project} language={props.language} onStartConversation={props.onStartConversation} /> : null}
@@ -599,16 +605,6 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   );
 }
 
-interface WorkItemConversationGroup {
-  id: string;
-  title: string;
-  /** 工作项类型（任务/需求/缺陷/优化），用于分组标题展示。 */
-  kind: string;
-  conversations: FlattenedConversation[];
-}
-
-type WorkItemConversationLayoutItem = { kind: 'workItem'; group: WorkItemConversationGroup } | { kind: 'conversation'; entry: FlattenedConversation };
-
 /** 工作项类型缩写：任务/需求/缺陷/优化。 */
 function workItemKindLabel(kind: string, language: SessionUiLanguage): string {
   if (language === 'zh-CN') {
@@ -621,58 +617,6 @@ function workItemKindLabel(kind: string, language: SessionUiLanguage): string {
   if (kind === 'defect') return 'Bug';
   if (kind === 'optimization') return 'Opt';
   return 'Task';
-}
-
-/** 关联工作项索引：跨项目汇总工作项，供分组解析与归属菜单选择。 */
-function buildWorkItemContext(projects: readonly ProjectConversationGroup[]) {
-  const workItems = new Map<string, { task: ProjectConversationTaskGroup; project: ProjectConversationGroup }>();
-  const options: ConversationWorkItemOption[] = [];
-  for (const project of projects) {
-    for (const task of project.tasks) {
-      if (!workItems.has(task.taskId)) workItems.set(task.taskId, { task, project });
-      options.push({
-        workItemId: task.taskId,
-        projectName: project.projectName,
-        taskCode: task.taskCode,
-        title: task.taskTitle,
-      });
-    }
-  }
-  options.sort((left, right) => (left.projectName ?? '').localeCompare(right.projectName ?? '') || (left.taskCode ?? '').localeCompare(right.taskCode ?? '', undefined, { numeric: true }));
-  return { workItems, options };
-}
-
-/** 已关联工作项的会话按工作项成组（可跨项目）；未关联的会话保持单条平铺，二者按最近活跃时间混排。 */
-function buildWorkItemConversationLayout(conversations: FlattenedConversation[], workItems: ReadonlyMap<string, { task: ProjectConversationTaskGroup; project: ProjectConversationGroup }>): WorkItemConversationLayoutItem[] {
-  const groups = new Map<string, WorkItemConversationGroup>();
-  const items: WorkItemConversationLayoutItem[] = [];
-  for (const entry of conversations) {
-    const workItemId = entry.conversation.workItemId;
-    const resolved = workItemId ? workItems.get(workItemId) : undefined;
-    if (!workItemId || !resolved) {
-      items.push({ kind: 'conversation', entry });
-      continue;
-    }
-    let group = groups.get(workItemId);
-    if (!group) {
-      const { task: workItem } = resolved;
-      group = {
-        id: workItemId,
-        title: workItem.taskTitle,
-        kind: workItem.taskType ?? 'task',
-        conversations: [],
-      };
-      groups.set(workItemId, group);
-      items.push({ kind: 'workItem', group });
-    }
-    group.conversations.push(entry);
-  }
-  const conversationOf = (item: WorkItemConversationLayoutItem): NativeConversationChoice => (item.kind === 'workItem' ? item.group.conversations[0]!.conversation : item.entry.conversation);
-  return items.sort((left, right) => compareConversationWorkStartedDesc(conversationOf(left), conversationOf(right)));
-}
-
-function conversationNavigationId(conversation: NativeConversationChoice): string {
-  return conversation.navigationId ?? conversation.id;
 }
 
 function ProjectConversationHeader(props: { project: ProjectConversationGroup; language: SessionUiLanguage; onStartConversation: (taskId: string) => void }) {
@@ -881,24 +825,6 @@ export function resolveConversationTreeRuntimeState(conversation: NativeConversa
   const runtimeState = conversationStates?.[conversationNavigationId(conversation)] ?? conversationStates?.[conversation.id] ?? conversationTreeRuntimeStateFromConversation(conversation);
   if (conversation.hasPendingAsyncQuestion && runtimeState !== 'pending_approval') return 'pending_user_input';
   return conversation.operationAgentRunning && runtimeState === 'ready' ? 'streaming' : runtimeState;
-}
-
-/** 合并项目直属与任务会话，按显示标题搜索，再按最近创建或主动输入时间排序。 */
-function flattenProjectConversations(project: ProjectConversationGroup, normalizedQuery: string, language: 'zh-CN' | 'en-US'): FlattenedConversation[] {
-  /** 同一会话只保留一条；工作项归属的结果覆盖项目直属旧副本，避免归属切换瞬间重复展示。 */
-  const byNavigationId = new Map<string, FlattenedConversation>();
-  for (const conversation of project.conversations ?? []) {
-    byNavigationId.set(conversationNavigationId(conversation), { conversation, displayTitle: conversationDisplayTitle(conversation.title, undefined, language) });
-  }
-  for (const task of project.tasks) {
-    for (const conversation of task.conversations) {
-      byNavigationId.set(conversationNavigationId(conversation), {
-        conversation,
-        displayTitle: conversationDisplayTitle(conversation.title, task.taskTitle, language),
-      });
-    }
-  }
-  return [...byNavigationId.values()].filter((entry) => !normalizedQuery || entry.displayTitle.toLocaleLowerCase().includes(normalizedQuery)).sort((left, right) => compareConversationWorkStartedDesc(left.conversation, right.conversation));
 }
 
 /** 将当前已连接 controller 的权威状态映射为全局 source tree 的可读状态。 */

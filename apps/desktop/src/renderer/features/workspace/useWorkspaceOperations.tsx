@@ -3,7 +3,8 @@ import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWork
 import { gitToolDisabled, sourceToolDisabled } from '../git/officialWorkbench.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
-import { useCallback, useState, lazy, Suspense, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, lazy, Suspense, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { isWindowsPlatform } from '../../platform.js';
 import { isManagedWorkspaceId } from '@astra/shared';
 import { notifyMainAppShellSettingsChanged, openAutomaticUpdateIndicatorInMain } from '../../appShellBridge.js';
 import { readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities } from '../../session/sessionWorkspaceSupport.js';
@@ -59,6 +60,27 @@ const LazyTaskDetailPaneContent = lazy(() => import('../../task/TaskDetailPaneCo
 /** 自动化页眉与团队进展只在对应会话出现时加载。 */
 const LazyAutomationConversationHeader = lazy(() => import('../automations/AutomationConversationHeader.js').then((module) => ({ default: module.AutomationConversationHeader })));
 const LazyTaskDigitalTeamProgress = lazy(() => import('../digital-teams/TaskDigitalTeamProgress.js').then((module) => ({ default: module.TaskDigitalTeamProgress })));
+
+/** 首次进入项目时先绘制会话列表，随后挂载默认空白编辑器。显式新建、已有输入框和选中的会话不等待。 */
+function ProjectDraftLanding(props: { immediate: boolean; loading: boolean; children: ReactNode }) {
+  const [ready, setReady] = useState(props.immediate || !props.loading);
+  useEffect(() => {
+    if (ready) return;
+    if (props.immediate) {
+      setReady(true);
+      return;
+    }
+    // 目录读取缓慢、窗口被遮挡时也能独立进入编辑器。
+    const timer = window.setTimeout(() => setReady(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [ready, props.immediate]);
+  useEffect(() => {
+    if (ready || props.loading) return;
+    const idle = window.requestIdleCallback(() => setReady(true));
+    return () => window.cancelIdleCallback(idle);
+  }, [ready, props.loading]);
+  return ready || props.immediate ? props.children : null;
+}
 
 export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions: WorkspaceDomainActions) {
   const {
@@ -1362,6 +1384,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     }
     /** 统一导航状态和地址，不把命令弹窗作为页面模式。 */
     const navigate = () => {
+      if (section === 'sessions' && project.id !== activeProjectIdRef.current) state.beginProjectNavigationLoad(project.id);
       activeProjectIdRef.current = project.id;
       setProjectDetail(project);
       setConversationDraftOpen(false);
@@ -1829,7 +1852,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       );
       return targetWorkspace;
     }
-    return (
+    const workspace = (
       <Suspense fallback={null}>
         <LazySessionWorkspace
           followUpBehavior={appShellSettings.followUpBehavior}
@@ -1893,6 +1916,14 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           }}
         />
       </Suspense>
+    );
+    return (
+      <ProjectDraftLanding
+        immediate={!isWindowsPlatform() || Boolean(selectedNativeConversation || conversationDraftOpen || embeddedInTask || nativeSessionOwner?.kind !== 'project')}
+        loading={nativeSessionChoiceTaskState?.status === 'loading' && !nativeSessionChoiceTaskState.choicesKnown}
+      >
+        {workspace}
+      </ProjectDraftLanding>
     );
   }
 

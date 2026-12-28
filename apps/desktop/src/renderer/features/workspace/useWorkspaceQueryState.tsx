@@ -19,6 +19,7 @@ import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import { reuseConversationQueryValue } from '../conversations/conversationQueryReuse.js';
 import type { GlobalAgentSettingsHandle } from '../../settings/GlobalAgentSettingsPane.js';
 import { type AutomaticUpdateIndicatorState, loadAutomaticUpdateIndicatorFromMain } from '../../appShellBridge.js';
+import { isWindowsPlatform } from '../../platform.js';
 import {
   type ConversationTreeRuntimeState,
   conversationTreeRuntimeStateFromConversation,
@@ -1658,9 +1659,27 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     [mergeTaskSummaries, nativeConversationChoiceLoadCoordinator, nativeProjectConversationChoiceLoadCoordinator, props.nativeConversationClient, reconcileNativeConversationProjectionStates],
   );
 
+  /** Windows 首次切入项目时，让目录读取与页面挂载并行。只合并同一客户端正在进行的导航读取。 */
+  const pendingNavigationLoad = useRef<{ projectId: string; load: typeof reconcileNativeConversationProjectSnapshot } | null>(null);
+  function beginProjectNavigationLoad(projectId: string) {
+    if (!isWindowsPlatform() || !props.nativeConversationClient || nativeConversationChoicesByProjectRef.current[projectId]) return;
+    const pending = { projectId, load: reconcileNativeConversationProjectSnapshot };
+    pendingNavigationLoad.current = pending;
+    void pending
+      .load(projectId, true)
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingNavigationLoad.current === pending) pendingNavigationLoad.current = null;
+      });
+  }
+
   useEffect(() => {
     /** 项目切换只读取该物理目录；响应由请求序号保护，不再替换其他项目的同一工作项。 */
-    for (const projectId of JSON.parse(conversationChoiceScopeSignature) as string[]) void reconcileNativeConversationProjectSnapshot(projectId, true).catch(() => undefined);
+    for (const projectId of JSON.parse(conversationChoiceScopeSignature) as string[]) {
+      const pending = pendingNavigationLoad.current;
+      if (pending?.projectId === projectId && pending.load === reconcileNativeConversationProjectSnapshot) continue;
+      void reconcileNativeConversationProjectSnapshot(projectId, true).catch(() => undefined);
+    }
   }, [conversationChoiceScopeSignature, reconcileNativeConversationProjectSnapshot]);
 
   const nativeSessionTaskRecordSource = selectedNativeConversation?.workItemId
@@ -1904,6 +1923,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     projectWorkspaceConfigError,
     projectedRuntimeLogOutput,
     projectedTaskConversationChoices,
+    beginProjectNavigationLoad,
     reconcileNativeConversationProjectSnapshot,
     reconcileNativeConversationProjectionStates,
     reloadProjects,

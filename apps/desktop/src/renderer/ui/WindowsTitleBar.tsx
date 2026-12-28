@@ -12,21 +12,24 @@ type WindowTitleBarMenuItem = {
 /** 应用标识使用透明底星形图标，与 VS Code 标题栏左侧图标保持同一视觉重量。 */
 const titleBarAppIconUrl = new URL('../../../assets/startup-mark.png', import.meta.url).href;
 
+/** 启动页与工作台共用最近一次原生菜单，交接首帧无需再等一次 IPC 才能点击。 */
+let currentMenu: WindowTitleBarMenuItem[] = [];
+
 /** 只有 Electron 桌面宿主在 Windows 上使用自定义标题栏。 */
 export function hasDesktopWindowsTitleBar(): boolean {
   return typeof window !== 'undefined' && isWindowsPlatform() && window.astra?.desktopWindowChrome === true && typeof window.astra.getWindowTitleBarMenuModel === 'function';
 }
 
 /** Windows 标题栏菜单：左侧应用图标和文字菜单，右侧窗口按钮由原生覆盖层绘制。 */
-export function WindowsTitleBar(props: { appearance: 'light' | 'dark' | 'system'; language: 'zh-CN' | 'en-US' }) {
-  const [items, setItems] = useState<WindowTitleBarMenuItem[]>([]);
+export function WindowsTitleBar(props: { appearance: 'light' | 'dark' | 'system'; language: 'zh-CN' | 'en-US'; startup?: boolean }) {
+  const [items, setItems] = useState(currentMenu);
   const bridge = window.astra;
   const menus = useRef<HTMLElement>(null);
 
   // 原生菜单随语言和字体变化，按实际宽度给同一行的导航按钮留位。
   useLayoutEffect(() => {
     const nav = menus.current;
-    if (!nav) return;
+    if (!nav || props.startup) return;
     const root = nav.ownerDocument.documentElement;
     const measure = () => root.style.setProperty('--astra-windows-menu-width', nav.offsetWidth + 'px');
     const observer = new ResizeObserver(measure);
@@ -36,21 +39,28 @@ export function WindowsTitleBar(props: { appearance: 'light' | 'dark' | 'system'
       observer.disconnect();
       root.style.removeProperty('--astra-windows-menu-width');
     };
-  }, []);
+  }, [props.startup]);
 
   useEffect(() => {
     if (!bridge?.getWindowTitleBarMenuModel) return;
     let active = true;
+    let receivedUpdate = false;
+    const apply = (model: WindowTitleBarMenuItem[]) => {
+      if (!active || !Array.isArray(model)) return;
+      currentMenu = model;
+      setItems(model);
+    };
+    // 设置就绪时会重建菜单，不能被启动阶段较早发出的查询覆盖。
+    const unsubscribe = bridge.onWindowTitleBarMenuModelChanged?.((model) => {
+      receivedUpdate = true;
+      apply(model);
+    });
     void bridge
       .getWindowTitleBarMenuModel()
       .then((model) => {
-        if (active && Array.isArray(model)) setItems(model);
+        if (!receivedUpdate) apply(model);
       })
       .catch(() => undefined);
-    /** 语言或设置变化会重建原生菜单，标题栏同步新的标签。 */
-    const unsubscribe = bridge.onWindowTitleBarMenuModelChanged?.((model) => {
-      if (Array.isArray(model)) setItems(model);
-    });
     return () => {
       active = false;
       unsubscribe?.();

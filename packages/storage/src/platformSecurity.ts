@@ -66,7 +66,19 @@ export function windowsSecurityBatchSync<T = unknown>(requests: ReadonlyArray<Re
   if (requests.length === 0) return [];
   if (requests.length === 1) return [windowsSecurityRequest<unknown>(requests[0]!)] as T[];
   const result = windowsSecurityRequest<{ results?: unknown }>({ operation: 'batch', requests });
-  if (!Array.isArray(result.results) || result.results.length !== requests.length) {
+  return checkedBatchResults<T>(result, requests.length);
+}
+
+/** 宿主发现阶段等待原生校验时，桌面主线程仍能处理窗口与菜单消息。 */
+export async function windowsSecurityBatchAsync<T = unknown>(requests: ReadonlyArray<Readonly<Record<string, unknown>>>): Promise<T[]> {
+  if (requests.length === 0) return [];
+  if (requests.length === 1) return [await windowsSecurityRequestAsync<T>(requests[0]!)];
+  const result = await windowsSecurityRequestAsync<{ results?: unknown }>({ operation: 'batch', requests });
+  return checkedBatchResults<T>(result, requests.length);
+}
+
+function checkedBatchResults<T>(result: { results?: unknown }, count: number): T[] {
+  if (!Array.isArray(result?.results) || result.results.length !== count) {
     throw Object.assign(new Error('Windows 安全组件返回了无效结果。'), { code: 'ASTRA_WINDOWS_SECURITY_PROTOCOL_INVALID', failClosed: true });
   }
   return result.results as T[];
@@ -108,6 +120,12 @@ export function ensurePrivatePathsSync(entries: ReadonlyArray<{ path: string; ki
   for (let offset = 0; offset < entries.length; offset += 512) {
     windowsSecurityBatchSync(entries.slice(offset, offset + 512).map((entry) => ({ operation: 'ensure-private', path: entry.path, kind: entry.kind })));
   }
+}
+
+/** 桌面异步路径与同步路径使用相同的原子发布操作，写入结果未知时不重试。 */
+export async function writePrivateFileContent(input: { directory: string; target: string; content: string; replace: boolean }): Promise<void> {
+  if (process.platform !== 'win32') return writePrivateFileContentSync(input);
+  await windowsSecurityRequestAsync({ operation: 'write-private-file', directory: input.directory, target: input.target, content: input.content, replace: input.replace });
 }
 
 /** Windows 单次原生请求完成私有目录准备、临时文件写穿透和原子发布；POSIX 复用既有逐项原子写入。 */
@@ -185,9 +203,21 @@ export function assertPrivatePathSync(path: string, kind: PrivatePathKind): void
   if ((lstatSync(path).mode & 0o077) !== 0) throw Object.assign(new Error('安全文件或目录权限范围过宽。'), { code: 'ASTRA_PRIVATE_PATH_UNSAFE', failClosed: true });
 }
 
+/** 读取运行中宿主的私有元数据，沿用相同的原生句柄校验和读取上限。 */
+export async function readPrivateFile(path: string, maximumBytes: number): Promise<Buffer> {
+  if (process.platform !== 'win32') return readPrivateFileSync(path, maximumBytes);
+  assertPrivateFileReadLimit(maximumBytes);
+  const result = await windowsSecurityRequestAsync<{ bytes: string }>({ operation: 'read-private', path, maximumBytes });
+  return Buffer.from(result.bytes, 'base64');
+}
+
+function assertPrivateFileReadLimit(maximumBytes: number): void {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0 || maximumBytes > 4 * 1024 * 1024) throw new Error('安全文件读取上限无效。');
+}
+
 /** Windows 使用拒绝写入/删除的原生句柄读取私有文件。 */
 export function readPrivateFileSync(path: string, maximumBytes: number): Buffer {
-  if (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0 || maximumBytes > 4 * 1024 * 1024) throw new Error('安全文件读取上限无效。');
+  assertPrivateFileReadLimit(maximumBytes);
   if (process.platform === 'win32') return Buffer.from(windowsSecurityRequest<{ bytes: string }>({ operation: 'read-private', path, maximumBytes }).bytes, 'base64');
   assertPrivatePathSync(path, 'file');
   /** 路径检查与句柄必须指向同一个私有普通文件。 */
@@ -235,10 +265,17 @@ export function openRegularFileNoFollowSync(path: string, flags: number): number
 }
 
 /** 异步大文件流同样复核实际句柄身份，避免只检查路径名称。 */
-export async function openRegularFileNoFollow(path: string, flags: number, options: { validatePath?: boolean } = {}): Promise<FileHandle> {
+export async function openRegularFileNoFollow(path: string, flags: number, options: { validatePath?: boolean; windowsPrivateFile?: boolean } = {}): Promise<FileHandle> {
   if (process.platform !== 'win32') return open(path, flags | constants.O_NOFOLLOW);
-  const validatePath = options.validatePath !== false;
-  if (validatePath) await windowsSecurityRequestAsync({ operation: 'inspect-path', path });
+  const validatePath = options.windowsPrivateFile || options.validatePath !== false;
+  if (options.windowsPrivateFile) {
+    // 将父目录、文件权限和打开前的路径校验合为一次请求。打开后仍单独检查实际句柄和当前路径。
+    await windowsSecurityBatchAsync([
+      { operation: 'assert-private', path: dirname(path), kind: 'directory' },
+      { operation: 'assert-private', path, kind: 'file' },
+      { operation: 'inspect-path', path },
+    ]);
+  } else if (validatePath) await windowsSecurityRequestAsync({ operation: 'inspect-path', path });
   /** 打开前记录普通目录项身份，打开后必须仍是同一文件。 */
   const before = await lstat(path, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink()) throw new Error('文件读取目标必须是普通文件。');

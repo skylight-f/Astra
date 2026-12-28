@@ -13,6 +13,7 @@ import { ApplicationErrorDialogHost, reportApplicationError } from './ui/Applica
 import { RendererPerformanceCollector } from './rendererPerformanceObservability.js';
 import { installIconTooltips } from '../preload/iconTooltip.js';
 import { installFilePathActions } from './ui/filePathActions.js';
+import { hasDesktopWindowsTitleBar, WindowsTitleBar } from './ui/WindowsTitleBar.js';
 import { installMarkdownListInput } from '../preload/markdownListInput.js';
 // 启动失败可能早于工作台模块加载，恢复页样式必须随入口就绪。
 import './styles.css';
@@ -488,6 +489,32 @@ function gitOperationReason(operation: string): string {
   return reasons[operation] ?? '用户从 Git Diff 面板请求执行 Git 高风险操作';
 }
 
+/** Windows 的应用菜单由 Main 提前建好，启动页可直接使用，不需要读取项目或等待迁移。 */
+function mountStartupTitleBar(): void {
+  if (!hasDesktopWindowsTitleBar() || new URLSearchParams(window.location.search).has('surface')) return;
+  const root = document.getElementById('root');
+  if (!root?.querySelector('.astra-startup-loader')) return;
+  // 启动进度层禁用了鼠标事件，菜单必须是它的兄弟节点。
+  const container = document.createElement('div');
+  root.append(container);
+  const titleBar = createRoot(container);
+  // 成功、维护页和失败页均会替换启动页。只观察根直属节点，避免干扰进度文字更新。
+  const observer = new MutationObserver(() => {
+    if (container.isConnected) return;
+    observer.disconnect();
+    titleBar.unmount();
+  });
+  observer.observe(root, { childList: true });
+  const theme = document.documentElement.dataset.astraTheme;
+  titleBar.render(<WindowsTitleBar startup appearance={theme === 'light' || theme === 'dark' ? theme : 'system'} language={startupLanguage} />);
+  // 在等待本地宿主期间利用空闲时间加载会话代码，不发起业务请求。设置窗口仍按需加载。
+  if (!new URLSearchParams(window.location.search).has('settingsWindow')) {
+    window.requestIdleCallback(() => {
+      void import('./session/SessionWorkspace.js').catch(() => undefined);
+    });
+  }
+}
+
 async function hydrateRenderer(): Promise<void> {
   if (!window.astra?.getLocalServerConfig) throw new Error('Electron 本地桥接未就绪');
   const parameters = new URLSearchParams(window.location.search);
@@ -712,6 +739,7 @@ const startupElapsedTimer = window.setInterval(() => {
   elapsed.textContent = startupLanguage === 'zh-CN' ? `已等待 ${seconds} 秒` : `${seconds} s elapsed`;
 }, 1_000);
 
+mountStartupTitleBar();
 hydrateRendererWithExecutionHostRecovery()
   .catch((error: unknown) => {
     const surface = new URLSearchParams(window.location.search).get('surface');

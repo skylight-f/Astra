@@ -2,7 +2,9 @@ import { defaultKeymap, history, historyKeymap, insertNewline, invertedEffects, 
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Compartment, EditorState, StateEffect, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
-import { type ClipboardEventHandler, type KeyboardEventHandler, type RefObject, useLayoutEffect, useRef } from 'react';
+import { type ClipboardEventHandler, type KeyboardEventHandler, type RefObject, useContext, useLayoutEffect, useRef } from 'react';
+import { isWindowsPlatform } from '../platform.js';
+import { ConversationControllerRetentionContext } from './ConversationWorkspaceCache.js';
 import type { StructuredToken } from './StructuredComposerInput.js';
 import { composerMarkdownPreview } from './composerMarkdownPreview.js';
 import { canAppendCompletion, composerInlineCompletion } from './composerInlineCompletion.js';
@@ -111,7 +113,9 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   /** 编辑器实例用于同步草稿和恢复光标。 */
   const viewRef = useRef<EditorView | null>(null);
-  /** Activity 隐藏时释放视图，选区、撤销历史和滚动位置只跟随当前编辑器实例。 */
+  const owner = useContext(ConversationControllerRetentionContext);
+  /** 只有会话页面可保留视图，其他输入框或正在组词的编辑器仍通过快照恢复。 */
+  const hiddenEditors = isWindowsPlatform() ? owner?.hiddenEditors : undefined;
   const retainedEditor = useRef<{ state: EditorState; scrollTo: ReturnType<EditorView['scrollSnapshot']> } | null>(null);
   /** 可变属性通过配置事务更新，保留撤销栈。 */
   const options = useRef(new Compartment());
@@ -142,15 +146,15 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
     latest.current.onCompositionEnd(view.state.doc.toString(), caret);
   }
 
-  useLayoutEffect(() => {
-    if (!hostRef.current) return;
+  function createEditor(host: HTMLElement): EditorView {
     const retained = retainedEditor.current;
     retainedEditor.current = null;
     // 隐藏期间可能已发送、清空或替换草稿，届时必须从新的正文建立编辑历史。
     const restored = retained?.state.doc.toString() === latest.current.value ? retained : null;
     /** 会话按键在 React 捕获阶段处理，CodeMirror 继续管理普通编辑与撤销。 */
+    // 先在文档外构造视图，再一次性挂载，避免初始化选区时强制整个会话重排。
     const view = new EditorView({
-      parent: hostRef.current,
+      ...(hiddenEditors ? { root: host.ownerDocument } : { parent: host }),
       scrollTo: restored?.scrollTo,
       state:
         restored?.state.update({ effects: options.current.reconfigure(composerOptions(latest.current)) }).state ??
@@ -174,7 +178,7 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
             composerInlineCompletion(() => ({ draft: latest.current.value, text: latest.current.completion, menuOpen: Boolean(latest.current.listboxId), onActiveChange: latest.current.onCompletionActiveChange })),
             options.current.of(composerOptions(latest.current)),
             EditorView.updateListener.of((update) => {
-              if (applying.current) return;
+              if (applying.current || update.view !== viewRef.current) return;
               if (update.docChanged) {
                 /** 只有明确润色及其撤销、重做携带标签恢复效果。 */
                 const replacement = update.transactions.flatMap((transaction) => transaction.effects).find((effect) => effect.is(composerTokenReplacement));
@@ -184,9 +188,23 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
           ],
         }),
     });
-    initialOptions.current = true;
+    if (hiddenEditors) host.append(view.dom);
+    return view;
+  }
+
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    // 只认同一会话、同一挂载节点的视图。隐藏期间草稿被发送或替换时必须丢弃旧撤销历史。
+    const hidden = hiddenEditors?.get(host);
+    hiddenEditors?.delete(host);
+    const reusable = hidden?.dom.parentElement === host && hidden.state.doc.toString() === latest.current.value;
+    if (hidden && !reusable) hidden.destroy();
+    const view = reusable ? hidden : createEditor(host);
+    initialOptions.current = !reusable;
     initialDraft.current = true;
     viewRef.current = view;
+    if (reusable) view.requestMeasure();
     /** 光标接口以原文偏移为准，结构化标签和附件恢复沿用同一坐标。 */
     const handle: ComposerInputHandle = {
       get value() {
@@ -233,23 +251,35 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
         view.dispatch({ selection: { anchor: Math.max(0, Math.min(start ?? 0, view.state.doc.length)), head: Math.max(0, Math.min(end ?? 0, view.state.doc.length)) }, scrollIntoView: true });
       },
     };
-    latest.current.inputRef.current = handle;
+    const inputRef = latest.current.inputRef;
+    inputRef.current = handle;
     if (latest.current.autoFocus) {
       view.focus();
       // 焦点插件必须立即收到变化；使用无事务视图更新，不重复计算正文装饰。
       if (view.hasFocus) view.update([]);
     }
     return () => {
+      const wasComposing = compositionPending.current || view.composing;
       finishComposition(view);
-      retainedEditor.current = { state: view.state, scrollTo: view.scrollSnapshot() };
-      if (latest.current.inputRef.current === handle) latest.current.inputRef.current = null;
+      if (inputRef.current === handle) inputRef.current = null;
       viewRef.current = null;
-      view.destroy();
+      if (!hiddenEditors || wasComposing) {
+        retainedEditor.current = { state: view.state, scrollTo: view.scrollSnapshot() };
+        view.destroy();
+        return;
+      }
+      hiddenEditors.set(host, view);
+      // Activity 隐藏保留节点。若只是页面内的输入框卸载，在本次提交移除节点后立即释放。
+      queueMicrotask(() => {
+        if (host.isConnected || hiddenEditors.get(host) !== view) return;
+        hiddenEditors.delete(host);
+        view.destroy();
+      });
     };
-  }, []);
+  }, [hiddenEditors]);
 
   useLayoutEffect(() => {
-    /** 首次创建或恢复已包含最新选项，后续变更仍同步实际可编辑节点。 */
+    /** 新建视图已有最新配置，复用时重新同步只读、补全、标签和辅助属性。 */
     if (initialOptions.current) {
       initialOptions.current = false;
       return;

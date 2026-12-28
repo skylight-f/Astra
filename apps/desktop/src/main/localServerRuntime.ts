@@ -34,6 +34,7 @@ import {
   type ExecutionHostWorkStatus,
   type IncompatibleExecutionHostIdentity,
   inspectExecutionHostKernelLease,
+  inspectExecutionHostKernelLeaseAsync,
   readExecutionHostLockIdentity,
   readExecutionHostLockObservation,
   readExecutionHostRendezvous,
@@ -1263,7 +1264,7 @@ export interface ExecutionHostOwnerState {
 }
 
 export async function readExecutionHostOwnerState(userDataPath: string, expectedDataRootIdentity: AstraDataRootHostIdentity, expectedValidationIdentity?: ReadOnlyValidationIdentity): Promise<ExecutionHostOwnerState> {
-  const kernelLeaseHeld = inspectExecutionHostKernelLease(userDataPath, expectedDataRootIdentity) === 'held';
+  const kernelLeaseHeld = (await inspectExecutionHostKernelLeaseAsync(userDataPath, expectedDataRootIdentity)) === 'held';
   const lock = await readExecutionHostLockObservation(userDataPath);
   const rendezvous = await readExecutionHostRendezvous(userDataPath);
   const lockPid = lock.kind === 'current' || lock.kind === 'legacy' ? lock.identity.pid : null;
@@ -1421,7 +1422,7 @@ async function waitForExecutionHostRelease(userDataPath: string, instanceId: str
 }
 
 async function readHealthyExecutionHost(userDataPath: string, expectedDataRootIdentity: AstraDataRootHostIdentity, expectedValidationIdentity?: ReadOnlyValidationIdentity): Promise<ExecutionHostRendezvous | null> {
-  const kernelLeaseHeld = inspectExecutionHostKernelLease(userDataPath, expectedDataRootIdentity) === 'held';
+  const kernelLeaseHeld = (await inspectExecutionHostKernelLeaseAsync(userDataPath, expectedDataRootIdentity)) === 'held';
   const lock = await readExecutionHostLockObservation(userDataPath);
   const rendezvous = await readExecutionHostRendezvous(userDataPath);
   if (!rendezvous || rendezvous.protocolVersion !== executionHostProtocolVersion) return null;

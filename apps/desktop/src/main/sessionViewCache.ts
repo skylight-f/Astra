@@ -59,11 +59,10 @@ export async function readSessionViewCache(root: string, identity: unknown): Pro
   try {
     const directory = await lstat(root);
     if (!directory.isDirectory() || directory.isSymbolicLink() || (process.platform !== 'win32' && (directory.mode & 0o777) !== 0o700) || (typeof process.getuid === 'function' && directory.uid !== process.getuid())) return null;
-    if (process.platform === 'win32') {
-      await windowsSecurityRequestAsync({ operation: 'assert-private', path: root, kind: 'directory' });
-      await windowsSecurityRequestAsync({ operation: 'assert-private', path: cachePath(root, identity), kind: 'file' });
-    }
-    const file = await openRegularFileNoFollow(cachePath(root, identity), constants.O_RDONLY);
+    const path = cachePath(root, identity);
+    // 首次打开还没有本地缓存，直接返回未命中，不为不存在的文件启动 Windows 安全组件。
+    if (process.platform === 'win32' && !(await lstat(path)).isFile()) return null;
+    const file = await openRegularFileNoFollow(path, constants.O_RDONLY, { windowsPrivateFile: true });
     try {
       const metadata = await file.stat();
       if (

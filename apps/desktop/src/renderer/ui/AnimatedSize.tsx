@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { isWindowsPlatform } from '../platform.js';
 
 /** 内容更新保留原有语义与组件身份，只在调用方标记的真实变化间平滑调整整体高度。 */
 export function AnimatedSize({ changeKey, children }: { changeKey: unknown; children: ReactNode }) {
@@ -12,13 +13,15 @@ export function AnimatedSize({ changeKey, children }: { changeKey: unknown; chil
     const element = ref.current;
     if (!element) return;
     /** 内容自然增长只更新测量，不触发额外入场。 */
-    const observer = new ResizeObserver(() => {
-      previousHeight.current = element.getBoundingClientRect().height;
+    const observer = new ResizeObserver(([entry]) => {
+      const height = isWindowsPlatform() ? entry?.borderBoxSize?.[0]?.blockSize : undefined;
+      previousHeight.current = height ?? element.getBoundingClientRect().height;
     });
     observer.observe(element);
     return () => {
       observer.disconnect();
       animationRef.current?.cancel();
+      if (isWindowsPlatform()) previousHeight.current = null;
     };
   }, []);
   useLayoutEffect(() => {
@@ -26,6 +29,8 @@ export function AnimatedSize({ changeKey, children }: { changeKey: unknown; chil
     if (!element) return;
     const from = previousHeight.current;
     animationRef.current?.cancel();
+    // 首次显示或从隐藏恢复时没有可用于动画的前一帧高度，交由尺寸观察器记录基准。
+    if (from === null && isWindowsPlatform()) return;
     const to = element.getBoundingClientRect().height;
     previousHeight.current = to;
     if (from === null || Math.abs(from - to) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;

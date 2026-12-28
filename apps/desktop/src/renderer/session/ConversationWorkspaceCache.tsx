@@ -1,16 +1,24 @@
+import type { EditorView } from '@codemirror/view';
 import { Activity, createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ordinarySessionHotCacheLimit } from './sessionHotCache.js';
 import type { SessionController } from './useSessionController.js';
 
 /** 主页面控制器由保留页面持有；子会话仍沿用自身的挂载生命周期。 */
-export const ConversationControllerRetentionContext = createContext<{ conversationId: string; controllers: Set<SessionController> } | null>(null);
+export const ConversationControllerRetentionContext = createContext<{
+  conversationId: string;
+  controllers: Set<SessionController>;
+  /** 隐藏时已经清理了布局副作用，淘汰页面时由外层所有者释放仍在保留的编辑器。 */
+  hiddenEditors: Map<HTMLElement, EditorView>;
+} | null>(null);
 
 /** 控制器的所有者位于 Activity 外部，隐藏只暂停界面副作用，淘汰才释放后台状态。 */
 function RetainedConversationView(props: { conversationId?: string; visible: boolean; children: ReactNode }) {
   /** 真实身份更换时释放旧控制器，稳定导航别名不混用其运行状态。 */
-  const owner = useMemo(() => (props.conversationId ? { conversationId: props.conversationId, controllers: new Set<SessionController>() } : null), [props.conversationId]);
+  const owner = useMemo(() => (props.conversationId ? { conversationId: props.conversationId, controllers: new Set<SessionController>(), hiddenEditors: new Map<HTMLElement, EditorView>() } : null), [props.conversationId]);
   useEffect(
     () => () => {
+      for (const view of owner?.hiddenEditors.values() ?? []) view.destroy();
+      owner?.hiddenEditors.clear();
       for (const controller of owner?.controllers ?? []) controller.dispose();
       owner?.controllers.clear();
     },

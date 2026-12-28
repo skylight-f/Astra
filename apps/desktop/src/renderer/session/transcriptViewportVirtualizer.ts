@@ -1,4 +1,5 @@
 import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isWindowsPlatform } from '../platform.js';
 
 export const transcriptViewportEstimatedRowHeightPx = 132;
 export const transcriptViewportRowGapPx = 14;
@@ -135,11 +136,14 @@ export class TranscriptViewportLayout {
     const overscan = nonNegativeMetric(input.overscanPx, transcriptViewportOverscanPx);
     const maximumWindowRows = positiveInteger(input.maximumWindowRows, transcriptViewportMaximumWindowRows);
     const scrollTop = input.scrollTop === null ? Math.max(0, estimatedTotalHeight - viewportHeight) : Math.min(Math.max(0, input.scrollTop), Math.max(0, estimatedTotalHeight - viewportHeight));
-    const targetStart = Math.max(0, scrollTop - overscan);
+    // 跟随最新消息时只需预留半屏历史，进入回看后恢复双向缓冲。
+    const leadingOverscan = input.scrollTop === null && input.overscanPx === undefined && isWindowsPlatform() ? Math.min(overscan, viewportHeight / 2) : overscan;
+    const targetStart = Math.max(0, scrollTop - leadingOverscan);
     const targetEnd = Math.min(estimatedTotalHeight, scrollTop + viewportHeight + overscan);
-    // 已在 DOM 预算内的短会话完整保留，滚动不能反复重建图片、图表和读取失败状态。
-    let windowStartIndex = rowCount <= maximumWindowRows ? 0 : this.firstIndexEndingAtOrAfter(targetStart);
-    let windowEndIndex = rowCount <= maximumWindowRows ? rowCount - 1 : this.lastIndexStartingAtOrBefore(targetEnd);
+    // Windows 的首份历史常刚好落在 48 行内，富文本仍可能占几十屏。真正短小的会话继续完整保留图片、图表和错误状态。
+    const keepAllRows = rowCount <= maximumWindowRows && (!isWindowsPlatform() || estimatedTotalHeight <= viewportHeight + 2 * overscan);
+    let windowStartIndex = keepAllRows ? 0 : this.firstIndexEndingAtOrAfter(targetStart);
+    let windowEndIndex = keepAllRows ? rowCount - 1 : this.lastIndexStartingAtOrBefore(targetEnd);
     if (windowEndIndex < windowStartIndex) windowEndIndex = windowStartIndex;
     if (windowEndIndex - windowStartIndex + 1 > maximumWindowRows) {
       const centerIndex = this.firstIndexEndingAtOrAfter(scrollTop + viewportHeight / 2);
@@ -361,6 +365,8 @@ export function useTranscriptViewportVirtualizer(input: {
   const cacheRef = useRef(conversationMeasurementCache(input.scopeKey).measurements);
   const layoutRef = useRef(new TranscriptViewportLayout());
   const bindingsRef = useRef(new Map<string, RowBinding>());
+  /** 同一提交里新挂载的行等子树布局完成后一起测量，避免每挂一行就重新读取滚动高度。 */
+  const pendingMeasurements = useRef(new Set<HTMLElement>());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
   const windowElementRef = useRef<HTMLElement | null>(null);
   const windowObserverRef = useRef<ResizeObserver | null>(null);
@@ -373,6 +379,7 @@ export function useTranscriptViewportVirtualizer(input: {
   if (scopeRef.current !== input.scopeKey) {
     rowObserverRef.current?.disconnect();
     bindingsRef.current.clear();
+    pendingMeasurements.current.clear();
     cacheRef.current = conversationMeasurementCache(input.scopeKey).measurements;
     layoutRef.current = new TranscriptViewportLayout();
     scopeRef.current = input.scopeKey;
@@ -447,7 +454,7 @@ export function useTranscriptViewportVirtualizer(input: {
 
   useLayoutEffect(() => {
     const container = input.containerRef.current;
-    if (!container) return;
+    if (!container || (isWindowsPlatform() && !input.rowKeys.length)) return;
     const cached = conversationMeasurementCache(input.scopeKey);
     const width = container.clientWidth;
     const style = getComputedStyle(container);
@@ -486,10 +493,22 @@ export function useTranscriptViewportVirtualizer(input: {
     }
   }, [input.containerRef, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, notifyFollowingGeometryChange]);
 
+  // 宽度或字体变化会使旧缓存失效，在检查完成后再写入本批高度。
+  useLayoutEffect(() => {
+    const pending = pendingMeasurements.current;
+    if (!pending.size) return;
+    let changed = false;
+    for (const element of pending) {
+      if (measureElement(element)) changed = true;
+    }
+    pending.clear();
+    if (changed) notifyFollowingGeometryChange();
+  });
+
   // 流式文本会更新行签名，容器尺寸观察只随会话和行集合调整，避免逐字重建观察器。
   useLayoutEffect(() => {
     const container = input.containerRef.current;
-    if (!container) return;
+    if (!container || (isWindowsPlatform() && !input.rowKeys.length)) return;
     const updateViewportHeight = () => {
       const height = container.clientHeight;
       setViewport((current) => {
@@ -550,7 +569,10 @@ export function useTranscriptViewportVirtualizer(input: {
       const binding: RowBinding = {
         element: null,
         callback: (element) => {
-          if (binding.element) rowObserverRef.current?.unobserve(binding.element);
+          if (binding.element) {
+            rowObserverRef.current?.unobserve(binding.element);
+            pendingMeasurements.current.delete(binding.element);
+          }
           binding.element = element;
           if (!element) {
             bindingsRef.current.delete(rowKey);
@@ -559,7 +581,8 @@ export function useTranscriptViewportVirtualizer(input: {
           bindingsRef.current.set(rowKey, binding);
           // 恢复已有行时先复用有效测量，尺寸观察会在实际高度变化后更新；不逐行强制布局。
           if (cacheRef.current.peek(rowKey) === undefined || (layoutSignatureRef.current && conversationMeasurementCache(scopeRef.current).signatures.get(rowKey) !== layoutSignatureRef.current(rowKey))) {
-            if (measureElement(element)) notifyFollowingGeometryChange();
+            if (isWindowsPlatform()) pendingMeasurements.current.add(element);
+            else if (measureElement(element)) notifyFollowingGeometryChange();
           }
           rowObserverRef.current?.observe(element);
         },

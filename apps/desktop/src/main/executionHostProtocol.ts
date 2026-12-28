@@ -1,4 +1,14 @@
-import { assertPrivatePathSync, ensurePrivatePathSync, publishFileSync, readPrivateFileSync, securePrivatePublishSync, windowsSecurityBatchSync, writePrivateFileContentSync } from '@astra/storage/platform-security';
+import {
+  assertPrivatePathSync,
+  ensurePrivatePathSync,
+  publishFileSync,
+  readPrivateFile,
+  securePrivatePublishSync,
+  windowsSecurityBatchAsync,
+  windowsSecurityBatchSync,
+  writePrivateFileContent,
+  writePrivateFileContentSync,
+} from '@astra/storage/platform-security';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, existsSync, lstatSync, mkdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { link, mkdir, open, unlink, writeFile } from 'node:fs/promises';
@@ -345,41 +355,9 @@ export function acquireExecutionHostKernelLease(userDataPath: string, dataRootId
   const directory = executionHostDirectory(userDataPath);
   const path = executionHostKernelLeasePath(userDataPath);
   if (process.platform === 'win32') {
-    // Windows 合并目录与租约文件的权限请求，避免每次探测都多次同步拉起安全组件。
     const leaseExists = existsSync(path);
-    const requests: Array<Record<string, unknown>> = [{ operation: 'ensure-private', path: directory, kind: 'directory' }];
-    if (leaseExists) requests.push({ operation: 'ensure-private', path, kind: 'file' }, { operation: 'assert-private', path, kind: 'file' });
-    windowsSecurityBatchSync(requests);
-    if (realpathSync(directory) !== directory) throw executionHostLockError('ASTRA_EXECUTION_HOST_PATH_DRIFT', 'Astra execution-host 目录包含符号链接或规范路径漂移。');
-    const database = new DatabaseSync(path);
-    let acquired = false;
-    try {
-      if (!leaseExists) {
-        windowsSecurityBatchSync([
-          { operation: 'ensure-private', path, kind: 'file' },
-          { operation: 'assert-private', path, kind: 'file' },
-        ]);
-      }
-      database.exec(`PRAGMA busy_timeout = ${purpose === 'host' ? 1000 : 0}; BEGIN EXCLUSIVE`);
-      acquired = true;
-      return createKernelLease(
-        userDataPath,
-        dataRootIdentity,
-        database,
-        () => acquired,
-        (value) => {
-          acquired = value;
-        },
-      );
-    } catch (error) {
-      database.close();
-      if (isSqliteBusy(error)) {
-        throw Object.assign(new Error('Astra execution-host kernel lease is already held.'), {
-          code: 'ASTRA_EXECUTION_HOST_LEASE_HELD' as const,
-        });
-      }
-      throw error;
-    }
+    windowsSecurityBatchSync(windowsLeaseChecks(directory, path, leaseExists));
+    return openWindowsKernelLease(userDataPath, dataRootIdentity, purpose, directory, path, leaseExists);
   }
   if (existsSync(directory)) assertSecureLeasePath(directory, 'directory');
   else ensurePrivatePathSync(directory, 'directory');
@@ -392,6 +370,46 @@ export function acquireExecutionHostKernelLease(userDataPath: string, dataRootId
   try {
     ensurePrivatePathSync(path, 'file');
     assertSecureLeasePath(path, 'file');
+    database.exec(`PRAGMA busy_timeout = ${purpose === 'host' ? 1000 : 0}; BEGIN EXCLUSIVE`);
+    acquired = true;
+    return createKernelLease(
+      userDataPath,
+      dataRootIdentity,
+      database,
+      () => acquired,
+      (value) => {
+        acquired = value;
+      },
+    );
+  } catch (error) {
+    database.close();
+    if (isSqliteBusy(error)) {
+      throw Object.assign(new Error('Astra execution-host kernel lease is already held.'), {
+        code: 'ASTRA_EXECUTION_HOST_LEASE_HELD' as const,
+      });
+    }
+    throw error;
+  }
+}
+
+// 宿主的同步获取和桌面的异步探测使用完全相同的目录、文件权限检查。
+function windowsLeaseChecks(directory: string, path: string, leaseExists: boolean) {
+  const requests: Array<Record<string, unknown>> = [{ operation: 'ensure-private', path: directory, kind: 'directory' }];
+  if (leaseExists) requests.push({ operation: 'ensure-private', path, kind: 'file' }, { operation: 'assert-private', path, kind: 'file' });
+  return requests;
+}
+
+function openWindowsKernelLease(userDataPath: string, dataRootIdentity: AstraDataRootHostIdentity, purpose: 'host' | 'probe', directory: string, path: string, leaseExists: boolean): ExecutionHostKernelLease {
+  if (realpathSync(directory) !== directory) throw executionHostLockError('ASTRA_EXECUTION_HOST_PATH_DRIFT', 'Astra execution-host 目录包含符号链接或规范路径漂移。');
+  const database = new DatabaseSync(path);
+  let acquired = false;
+  try {
+    if (!leaseExists) {
+      windowsSecurityBatchSync([
+        { operation: 'ensure-private', path, kind: 'file' },
+        { operation: 'assert-private', path, kind: 'file' },
+      ]);
+    }
     database.exec(`PRAGMA busy_timeout = ${purpose === 'host' ? 1000 : 0}; BEGIN EXCLUSIVE`);
     acquired = true;
     return createKernelLease(
@@ -438,8 +456,31 @@ function createKernelLease(userDataPath: string, dataRootIdentity: AstraDataRoot
 
 /** 只探测内核租约，不读取或修改业务数据库，也不删除任何发现文件。 */
 export function inspectExecutionHostKernelLease(userDataPath: string, dataRootIdentity: AstraDataRootHostIdentity): ExecutionHostKernelLeaseState {
+  return probeKernelLease(() => acquireExecutionHostKernelLease(userDataPath, dataRootIdentity, 'probe'));
+}
+
+/** 桌面发现宿主时异步等待 Windows 权限检查，拿到租约后仍在同一轮同步释放。 */
+export async function inspectExecutionHostKernelLeaseAsync(userDataPath: string, dataRootIdentity: AstraDataRootHostIdentity): Promise<ExecutionHostKernelLeaseState> {
+  if (process.platform !== 'win32') return inspectExecutionHostKernelLease(userDataPath, dataRootIdentity);
+  verifyAstraDataRootHostIdentity({ rootPath: userDataPath, expected: dataRootIdentity });
+  const directory = executionHostDirectory(userDataPath);
+  const path = executionHostKernelLeasePath(userDataPath);
+  const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  await windowsSecurityBatchAsync(windowsLeaseChecks(directory, path, Boolean(before)));
+  // 等待期间目录或租约文件可能被替换，不能把旧路径的校验结果用于新文件。
+  verifyAstraDataRootHostIdentity({ rootPath: userDataPath, expected: dataRootIdentity });
+  if (before) {
+    const after = lstatSync(path, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || !after.isFile() || after.isSymbolicLink()) {
+      throw executionHostLockError('ASTRA_EXECUTION_HOST_PATH_DRIFT', 'Astra execution-host 租约文件在权限检查期间发生变化。');
+    }
+  }
+  return probeKernelLease(() => openWindowsKernelLease(userDataPath, dataRootIdentity, 'probe', directory, path, Boolean(before)));
+}
+
+function probeKernelLease(acquire: () => ExecutionHostKernelLease): ExecutionHostKernelLeaseState {
   try {
-    const lease = acquireExecutionHostKernelLease(userDataPath, dataRootIdentity, 'probe');
+    const lease = acquire();
     lease.close();
     return 'available';
   } catch (error) {
@@ -514,7 +555,8 @@ async function replaceRecoverableStaleExecutionHostLock(input: { userDataPath: s
   try {
     if (process.platform === 'win32') {
       // Windows 隔离副本通过已安全读取的内容发布；原文件仍由下方 CAS 检查保护。
-      const quarantineTemporary = `${quarantinePath}.${randomUUID()}.tmp`;
+      // 临时名不重复包含目标散列，避免深层数据目录下 MoveFileEx 超过路径长度限制。
+      const quarantineTemporary = join(quarantineDirectory, `.${randomUUID()}.tmp`);
       try {
         await writeFile(quarantineTemporary, staleSnapshot.serialized, { flag: 'wx', mode: 0o600 });
         ensurePrivatePathSync(quarantineTemporary, 'file');
@@ -693,7 +735,7 @@ export async function writeExecutionHostBootstrap(userDataPath: string, input: E
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (realpathSync(directory) !== directory) throw new Error('Astra execution-host bootstrap directory must be canonical and must not traverse symbolic links.');
   const path = join(directory, `bootstrap-${input.requestedInstanceId}-${randomUUID()}.json`);
-  writePrivateFileContentSync({ directory, target: path, content: `${JSON.stringify(input)}\n`, replace: false });
+  await writePrivateFileContent({ directory, target: path, content: `${JSON.stringify(input)}\n`, replace: false });
   return path;
 }
 
@@ -807,7 +849,7 @@ async function readSecureJsonFile(path: string): Promise<string> {
 async function readSecureJsonFileSnapshot(path: string): Promise<SecureExecutionHostMetadataSnapshot> {
   if (process.platform === 'win32') {
     const before = lstatSync(path, { bigint: true });
-    const serialized = readPrivateFileSync(path, maximumExecutionHostMetadataBytes).toString('utf8');
+    const serialized = (await readPrivateFile(path, maximumExecutionHostMetadataBytes)).toString('utf8');
     const after = lstatSync(path, { bigint: true });
     if (!sameSecureMetadataIdentity({ serialized, stats: before }, { serialized, stats: after })) throw new Error('Astra execution-host metadata changed while reading.');
     return { serialized, stats: after };

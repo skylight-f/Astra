@@ -45,6 +45,14 @@ export function createDesktopApi(transport: DesktopTransport) {
   transport.subscribe<boolean>('astra:quit-state-changed', (state) => {
     quitting = state;
   });
+  // Windows 启动菜单先于工作台可用。迁移页也会报告启动就绪，等实际的草稿监听器接手再投递。
+  let pendingNewConversation = false;
+  let stopStartupListener =
+    transport.kind === 'electron-ipc' && process.platform === 'win32'
+      ? transport.subscribe('astra:native-new-conversation', () => {
+          pendingNewConversation = true;
+        })
+      : undefined;
   /** 主进程命令已支持的授权范围。 */
   type MainCommandScopeKind = 'project' | 'product_conversation' | 'approval' | 'git_repository' | 'artifact' | 'settings' | 'execution_host';
 
@@ -673,8 +681,14 @@ export function createDesktopApi(transport: DesktopTransport) {
     onWindowTitleBarMenuModelChanged: (listener: (model: unknown) => void) => transport.subscribe('astra:window-titlebar:menu-model-changed', listener),
     /** 接收原生菜单新建会话请求。 */
     onNativeNewConversation: (listener: () => void) => {
-      const handler = () => listener();
-      return transport.subscribe('astra:native-new-conversation', handler);
+      const unsubscribe = transport.subscribe('astra:native-new-conversation', () => listener());
+      stopStartupListener?.();
+      stopStartupListener = undefined;
+      if (pendingNewConversation && !quitting) {
+        pendingNewConversation = false;
+        listener();
+      }
+      return unsubscribe;
     },
     /** 终端与浏览器使用独立关闭事件，避免一次快捷键关闭两个标签。 */
     onNativeCloseActiveTerminalTab: (listener: () => void) => {

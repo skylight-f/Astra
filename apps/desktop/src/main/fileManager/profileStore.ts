@@ -2,6 +2,7 @@ import { OssConnectionFailure, checkedConnection } from './ossConnectionDiagnost
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { lstat, open, realpath, readdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { assertPrivatePathSync, ensurePrivatePathSync, publishPrivateFile, readPrivateFileSync } from '@astra/storage/platform-security';
 import type { FileManagerFavorite, FileManagerRemoteInput, FileManagerSource } from '@astra/shared';
 import type { SecretStore } from '@astra/local-server/security-core';
@@ -191,9 +192,11 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
     });
     return next;
   }
-  async function ensureRoot() {
+  async function ensureRoot(readOnly = false) {
     if (!isAbsolute(options.root)) throw invalid();
-    ensurePrivatePathSync(options.root, 'directory');
+    // 测试已有连接只核验目录权限，不能创建目录、调整权限或迁移资料。
+    if (readOnly) assertPrivatePathSync(options.root, 'directory');
+    else ensurePrivatePathSync(options.root, 'directory');
     const stat = await lstat(options.root, { bigint: true }),
       path = await realpath(options.root);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw invalid();
@@ -205,11 +208,11 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
     if (!idPattern.test(id)) throw missing();
     return join(root, `${id}.json`);
   }
-  async function record(id: string, migrate = true): Promise<RecordFile> {
-    const root = await ensureRoot();
+  async function record(id: string, readOnly = false): Promise<RecordFile> {
+    const root = await ensureRoot(readOnly);
     try {
       const loaded = decodeRecord(readPrivateFileSync(filePath(root, id), maxFile), id);
-      if (migrate && !isLegacy(loaded) && (!loaded.configRevision || !loaded.credentialEpoch)) {
+      if (!readOnly && !isLegacy(loaded) && (!loaded.configRevision || !loaded.credentialEpoch)) {
         const migrated = { ...loaded, configRevision: loaded.configRevision ?? randomUUID(), credentialEpoch: loaded.credentialEpoch ?? randomUUID() };
         await persist(migrated, true);
         return migrated;
@@ -364,11 +367,24 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       }
     }
   }
+  // 在串行保存时分配显示名，不使用 AccessKey 或令牌片段。只读测试不枚举资料。
+  async function nextOssName(profileIds: string[]) {
+    const used = new Set<string>();
+    for (const id of profileIds) {
+      const { source } = await record(id, true);
+      if (source.kind === 'oss') used.add(source.name.toLowerCase());
+    }
+    if (!used.has('oss')) return 'OSS';
+    let suffix = 2;
+    while (used.has('oss ' + suffix)) suffix++;
+    return 'OSS ' + suffix;
+  }
   async function prepareRemote(input: FileManagerRemoteInput, test: boolean) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !['webdav', 'oss'].includes(String(input.kind))) throw invalid();
-    const existing = input.id === undefined ? undefined : await record(input.id, !test);
+    const existing = input.id === undefined ? undefined : await record(input.id, test);
     if (existing && existing.source.kind !== input.kind) throw invalid();
-    if (!existing && (await ids()).length >= maxProfiles) throw invalid();
+    const profileIds = !test && !existing ? await ids() : [];
+    if (profileIds.length >= maxProfiles) throw invalid();
     if ((!test || existing) && !(await cipher.available())) throw unavailable();
     const legacy = Boolean(existing && isLegacy(existing));
     if (legacy && !test && input.confirmSecureCredentialMigration !== true) throw reauthorizationRequired();
@@ -378,7 +394,7 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
     if (legacy && input.kind === 'webdav' && !input.password && input.username) throw reauthorizationRequired();
     const old = existing && !legacy ? await unlock(existing, !test) : undefined,
       id = existing?.source.id ?? randomUUID(),
-      name = text(input.name, 200).trim();
+      name = input.kind === 'oss' && input.name === undefined ? (existing?.source.name ?? (await nextOssName(profileIds))) : text(input.name, 200).trim();
     let source: FileManagerSource, secret: Record<string, unknown>;
     let configChanged = !old,
       credentialChanged = !old;
@@ -399,10 +415,13 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       const prior = old?.oss;
       if (imported && (input.confirmEndpoint !== true || input.endpointMode === undefined)) throw new Error('导入授权码前请选择并确认 OSS HTTPS 连接方式；不会自动信任授权码中的地址。');
       if (imported && (input.accessKeyId || input.accessKeySecret || input.stsToken)) throw invalid();
-      const zone = checkedConnection('region', () => ossRegion(imported?.region ?? input.region)),
-        container = imported?.bucket ?? checkedConnection('bucket', () => optional(input.bucket, bucket)),
+      const container = imported?.bucket ?? checkedConnection('bucket', () => optional(input.bucket, bucket)),
         prefix = imported ? imported.prefix : checkedConnection('prefix', () => ossPrefix(input.prefix === undefined ? prior?.prefix : input.prefix));
       if (prefix && !container) throw new OssConnectionFailure('prefix');
+      // 无预设路径的公网账号用 SDK 默认地域为 ListBuckets 签名。进入 Bucket 后由列表回执决定实际地域。
+      const listAccount = !container && !input.endpoint && (input.endpointMode ?? 'public') === 'public';
+      const entryRegion = listAccount ? (!existing?.source.bucket && existing?.source.region) || 'oss-cn-hangzhou' : undefined;
+      const zone = checkedConnection('region', () => ossRegion(imported?.region ?? input.region ?? entryRegion));
       if (imported && ((input.bucket && input.bucket !== container) || (input.prefix !== undefined && ossPrefix(input.prefix) !== prefix) || (input.region && ossRegion(input.region) !== zone))) throw invalid();
       const url = checkedConnection('endpoint', () => optional(input.endpoint, (v) => endpoint(v, true)));
       const selected = checkedConnection('endpoint', () => ossEndpoint({ region: zone, endpoint: url, bucket: container, endpointMode: input.endpointMode }));
@@ -538,9 +557,11 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
         if (source.kind !== 'oss') throw invalid();
         return { source, oss: secret as unknown as OssAccountConfig, configRevision, credentialEpoch } satisfies FileManagerStoredProfile;
       }),
-    saveRemote: (input: FileManagerRemoteInput) =>
+    saveRemote: (input: FileManagerRemoteInput, verifiedOss?: OssAccountConfig) =>
       serial(async () => {
         const { source, secret, configRevision, credentialEpoch, replace, legacy } = await prepareRemote(input, false);
+        // 探测在资料锁外执行。再次读取后只允许保存实际验证过的凭据和范围，新建时忽略两次分配的本地 ID。
+        if (source.kind === 'oss' && (!verifiedOss || !isDeepStrictEqual(secret, { ...verifiedOss, id: source.id, kind: 'oss' }))) throw new OssConnectionFailure('configuration');
         if (!options.crypto) {
           try {
             await secureCipher.initialize(legacy);

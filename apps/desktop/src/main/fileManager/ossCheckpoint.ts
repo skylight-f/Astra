@@ -1,12 +1,14 @@
+import { numberedName, reviewOssWrite, writePaused, writeSkipped, type WriteReview } from './ossWriteReview.js';
 import { OssMutationBlocked } from './ossMutationGuard.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { lstat, mkdir, open, realpath, readdir, link, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, readdir, link, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { assertPrivatePathSync, ensurePrivatePathSync, publishPrivateFile, readPrivateFileSync } from '@astra/storage/platform-security';
-import type { FileManagerEntry, FileManagerLocation, FileManagerTransferItem, FileManagerTransferStatus } from '@astra/shared';
-import type { FileManagerAdapter, OssPart } from './adapter.js';
+import { ossTransferEntryLimit } from '@astra/shared';
+import type { FileManagerEntry, FileManagerLocation, FileManagerTransferItem, FileManagerTransferStatus, OssVersioning } from '@astra/shared';
+import type { FileManagerAdapter, OssPart, OssTransferPort } from './adapter.js';
 import { throwIfAborted } from './adapter.js';
 
 const maxParts = 10000,
@@ -15,6 +17,7 @@ const maxParts = 10000,
   maxItems = 100,
   maxCheckpoint = 4 * 1024 ** 2;
 const noFollow = constants.O_NOFOLLOW ?? 0;
+export const transferEntryLimitError = '单次传输最多支持 10,000 个 OSS 对象，请分目录选择。';
 export const checkpointError = 'OSS 断点或对象身份无法核验，已保留记录；请核对来源与目标。';
 export const checkpointUnknown = 'OSS 写入结果无法确认，已冻结断点；请核对远端或原目标，禁止自动重复写入。';
 export const checkpointStoreError = '系统安全断点存储不可用，未继续传输。';
@@ -123,7 +126,15 @@ function validatedCheckpoint(raw: unknown, id: string): OssCheckpoint {
   const value = raw as unknown as OssCheckpoint;
   if (value.direction === 'copy') {
     const dest = value.destinationBinding;
-    if (!dest || !bounded(dest.sourceId, 160) || !bounded(dest.configRevision, 128) || !bounded(dest.credentialEpoch, 128) || dest.sourceId === value.binding.sourceId || typeof value.move !== 'boolean') fail(checkpointStoreError);
+    if (
+      !dest ||
+      !bounded(dest.sourceId, 160) ||
+      !bounded(dest.configRevision, 128) ||
+      !bounded(dest.credentialEpoch, 128) ||
+      (dest.sourceId === value.binding.sourceId && !sameBinding(dest, value.binding)) ||
+      typeof value.move !== 'boolean'
+    )
+      fail(checkpointStoreError);
   } else if (value.destinationBinding || value.move !== undefined) fail(checkpointStoreError);
 
   if (value.downloadPartConcurrency !== undefined && (!Number.isInteger(value.downloadPartConcurrency) || value.downloadPartConcurrency < 1 || value.downloadPartConcurrency > 100 || value.direction !== 'download'))
@@ -162,6 +173,7 @@ function validatedCheckpoint(raw: unknown, id: string): OssCheckpoint {
       if (value.direction === 'copy') {
         if (item.local || !item.entry || item.entry.kind !== 'file' || item.entry.size !== view.total || !bounded(item.entry.identity, 1024) || !bounded(item.entry.location.container, 63)) fail(checkpointStoreError);
         safeKey(item.entry.location.path);
+        if (item.entry.location.container === view.location.container && (item.entry.location.path === view.location.path || value.destinationBinding?.sourceId === value.binding.sourceId)) fail(checkpointStoreError);
         if (
           item.copiedEntry &&
           (item.copiedEntry.kind !== 'file' ||
@@ -332,17 +344,36 @@ function newItem(name: string, location: FileManagerLocation, total: number): Os
   partSize(total);
   return { view: { id: randomUUID(), name, location, status: 'queued', transferred: 0, total }, phase: 'planned', parts: [], ranges: [] };
 }
-function collisionKey(path: string) {
+export function collisionKey(path: string) {
   return path.normalize('NFC').toLocaleLowerCase('en-US');
 }
-export async function planOssUpload(paths: string[], directory: boolean, location: FileManagerLocation, binding: CheckpointBinding, partSizeMiB = 8): Promise<OssCheckpoint> {
+/** 每个断点独立加密，剥离整棵目录的分片数和单个断点的限制。 */
+export function splitOssCheckpoint(plan: OssCheckpoint): OssCheckpoint[] {
+  if (!plan.items.length || plan.items.length > ossTransferEntryLimit) fail(transferEntryLimitError);
+  const chunks: OssCheckpoint[] = [];
+  let count = 0;
+  for (const item of plan.items) {
+    const parts = Math.ceil(item.view.total / partSize(item.view.total, plan.partSizeMiB));
+    let current = chunks.at(-1);
+    if (!current || current.items.length >= maxItems || count + parts > maxParts) {
+      current = { ...plan, id: chunks.length ? randomUUID() : plan.id, items: [] };
+      chunks.push(current);
+      count = 0;
+    }
+    current.items.push(item);
+    count += parts;
+  }
+  return chunks;
+}
+export async function planOssUpload(paths: string[], directory: boolean | 'drop', location: FileManagerLocation, binding: CheckpointBinding, partSizeMiB = 8): Promise<OssCheckpoint> {
   if (!location.container || (location.path && !location.path.endsWith('/'))) fail();
   const items: OssCheckpointItem[] = [],
     seen = new Set<string>();
   function add(relative: string, local?: LocalRef, marker = false) {
     const key = safeKey(location.path + relative),
       collision = collisionKey(key);
-    if (seen.has(collision) || items.length >= maxItems) fail();
+    if (items.length >= ossTransferEntryLimit) fail(transferEntryLimitError);
+    if (seen.has(collision)) fail('所选文件中有重名或仅大小写不同的目标，请分别上传。');
     seen.add(collision);
     const item = newItem(relative, { container: location.container, path: key }, local ? Number(local.identity.size) : 0);
     item.local = local;
@@ -351,14 +382,15 @@ export async function planOssUpload(paths: string[], directory: boolean, locatio
   }
   let visited = 0;
   async function walk(root: LocalRef, relative: string) {
-    if (++visited > 1000 || relative.split('/').length > 100 || Buffer.byteLength(relative) > 1023) fail();
+    if (++visited > ossTransferEntryLimit * 2) fail(transferEntryLimitError);
+    if (relative.split('/').length > 100 || Buffer.byteLength(relative) > 1023) fail();
     await verifyLocalDirectory(root);
     const children = await readdir(root.path, { withFileTypes: true });
     if (!children.length) {
       add(relative + '/', undefined, true);
       return;
     }
-    if (children.length > maxItems) fail();
+    if (children.length > ossTransferEntryLimit) fail(transferEntryLimitError);
     const names = new Set<string>();
     for (const child of children) {
       const part = segment(child.name),
@@ -373,15 +405,14 @@ export async function planOssUpload(paths: string[], directory: boolean, locatio
     }
     await verifyLocalDirectory(root);
   }
-  if (directory) {
-    if (paths.length !== 1) fail();
-    const root = await localDirectory(paths[0]!);
-    await walk(root, segment(basename(root.path)));
-  } else {
-    if (!paths.length || paths.length > maxItems) fail();
-    for (const path of paths) add(segment(basename(path)), await localFile(path));
+  if (!paths.length || (directory === true && paths.length !== 1)) fail();
+  if (paths.length > ossTransferEntryLimit) fail(transferEntryLimitError);
+  for (const path of paths) {
+    if (directory === true || (directory === 'drop' && (await lstat(path)).isDirectory())) {
+      const root = await localDirectory(path);
+      await walk(root, segment(basename(root.path)));
+    } else add(segment(basename(path)), await localFile(path));
   }
-  if (items.reduce((sum, item) => sum + Math.ceil(item.view.total / partSize(item.view.total, partSizeMiB)), 0) > maxParts) fail('单批 OSS 分片数超过安全断点上限，请拆分任务。');
   return { version: 1, id: randomUUID(), binding, direction: 'upload', partSizeMiB, items };
 }
 export async function planOssDownload(
@@ -393,10 +424,11 @@ export async function planOssDownload(
   downloadPartConcurrency = 1,
 ): Promise<OssCheckpoint> {
   if (!Number.isInteger(downloadPartConcurrency) || downloadPartConcurrency < 1 || downloadPartConcurrency > 100) fail();
-  if (!inputs.length || inputs.length > maxItems || (!directory && inputs.length !== 1)) fail();
+  if (!inputs.length || inputs.length > ossTransferEntryLimit || (!directory && inputs.length !== 1)) fail();
   const root = await localDirectory(directory ? output : dirname(output)),
     items: OssCheckpointItem[] = [],
-    seen = new Map<string, string>();
+    seen = new Map<string, string>(),
+    parents = new Set<string>();
   for (const { entry, relative, historicalVersionId } of inputs) {
     if (historicalVersionId !== undefined && (!validVersionId(historicalVersionId, true) || entry.versionId !== historicalVersionId || entry.location.path.endsWith('/'))) fail(checkpointError);
     if (entry.size === null || !entry.identity || /^W\//iu.test(entry.identity) || entry.kind !== 'file') fail();
@@ -409,6 +441,7 @@ export async function planOssDownload(
         prior = seen.get(fold);
       if (prior && prior !== key) fail();
       seen.set(fold, key);
+      if (i < parts.length) parents.add(fold);
     }
     const item = newItem(parts.join('/'), entry.location, entry.size);
     item.target = { root, relative: parts };
@@ -420,11 +453,9 @@ export async function planOssDownload(
   const names = new Set<string>();
   for (const item of items) {
     const key = collisionKey(item.target!.relative.join('/'));
-    if (names.has(key)) fail();
+    if (names.has(key) || (!item.marker && parents.has(key))) fail();
     names.add(key);
   }
-  if (items.some((item) => !item.marker && items.some((other) => other !== item && collisionKey(other.target!.relative.join('/')).startsWith(collisionKey(item.target!.relative.join('/')) + '/')))) fail();
-  if (items.reduce((sum, item) => sum + Math.ceil(item.view.total / partSize(item.view.total, partSizeMiB)), 0) > maxParts) fail('单批 OSS 分片数超过安全断点上限，请拆分任务。');
   return { version: 1, id: randomUUID(), binding, direction: 'download', partSizeMiB, downloadPartConcurrency, items };
 }
 async function destination(item: OssCheckpointItem) {
@@ -445,14 +476,46 @@ async function destination(item: OssCheckpointItem) {
   await verifyLocalDirectory(root);
   return item.marker ? parent : join(parent, segment(relative.at(-1)!));
 }
-async function absent(path: string) {
+async function existingTarget(path: string) {
   try {
-    await lstat(path);
-  } catch (err) {
-    if (missing(err)) return;
-    throw err;
+    return await lstat(path, { bigint: true });
+  } catch (error) {
+    if (missing(error)) return undefined;
+    throw error;
   }
-  fail('同名文件或目录已存在，未覆盖。');
+}
+async function reviewDownload(item: OssCheckpointItem, path: string, control: Control) {
+  const current = await existingTarget(path);
+  if (!current) return { path };
+  const choice = await control.review({
+    mode: 'local',
+    target: path,
+    exists: true,
+    canRename: true,
+    canReplace: regular(current),
+    size: Number(current.size),
+    modified: current.mtime.toISOString(),
+  });
+  if (choice === 'skip') return null;
+  if (choice === 'replace' && regular(current)) return { path, replace: identity(current) };
+  if (choice !== 'keep-both') throw new OssMutationBlocked(writePaused);
+  const relative = item.target!.relative;
+  const original = relative.at(-1)!;
+  for (let n = 1; n <= 1000; n++) {
+    const name = segment(numberedName(original, n));
+    const candidate = join(dirname(path), name);
+    const key = collisionKey([...relative.slice(0, -1), name].join('/'));
+    if ((await existingTarget(candidate)) || control.reserved.has(key)) continue;
+    control.reserved.add(key);
+    relative[relative.length - 1] = name;
+    item.view.name = relative.join('/');
+    return { path: candidate };
+  }
+  throw new OssMutationBlocked(writePaused);
+}
+async function checkDownloadTarget(path: string, replace?: Identity) {
+  const target = await existingTarget(path);
+  if (replace ? !target || !regular(target) || !same(replace, target) : Boolean(target)) throw new OssMutationBlocked('本地目标已变化，请重新确认后继续。');
 }
 function rangeStream(fd: FileHandle, start: number, size: number, signal: AbortSignal, hash: ReturnType<typeof createHash>): Readable {
   return Readable.from(
@@ -490,7 +553,7 @@ export function checkpointTotal(value: OssCheckpoint) {
 export function sameBinding(left: CheckpointBinding, right: CheckpointBinding) {
   return left.sourceId === right.sourceId && left.configRevision === right.configRevision && left.credentialEpoch === right.credentialEpoch;
 }
-type Control = { signal: AbortSignal; pause: () => boolean; cancel: () => boolean; save: () => Promise<void> };
+type Control = { review: WriteReview; reserved: Set<string>; signal: AbortSignal; pause: () => boolean; cancel: () => boolean; save: () => Promise<void> };
 const rangeLimit = 32;
 let activeRanges = 0;
 const rangeWaiters = new Set<() => void>();
@@ -587,6 +650,32 @@ async function downloadRangeGroup(fd: FileHandle, entry: FileManagerEntry, offse
   }
   return { confirmed, failed: results.some((result) => result.status === 'rejected') };
 }
+async function prepareUpload(item: OssCheckpointItem, port: OssTransferPort, control: Control) {
+  const check = await reviewOssWrite(port, item.view.location, control.signal, control.review, !item.uploadId, control.reserved);
+  if (control.cancel() || control.pause()) throw new OssMutationBlocked(writePaused);
+  if (check) {
+    if (check.location.path !== item.view.location.path) {
+      item.view.location = check.location;
+      item.view.name = check.location.path;
+      await control.save();
+    }
+    return check;
+  }
+  if (item.uploadId) {
+    item.phase = 'abort-pending';
+    await control.save();
+    await port.abortUpload(item.view.location, item.uploadId, control.signal);
+  }
+  await skipItem(item, control);
+  return null;
+}
+async function skipItem(item: OssCheckpointItem, control: Control) {
+  item.phase = 'cancelled';
+  item.view.status = 'cancelled';
+  item.view.skipped = true;
+  item.view.error = writeSkipped;
+  await control.save();
+}
 export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileManagerAdapter, control: Control): Promise<'completed' | 'paused' | 'cancelled' | 'interrupted' | 'failed'> {
   const port = adapter.ossTransfer;
   if (!port || !checkpointCanResume(value)) return 'interrupted';
@@ -643,14 +732,15 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
         return 'paused';
       }
       throwIfAborted(signal);
+      delete item.view.error;
       await save(item, undefined, 'running');
       try {
         if (value.direction === 'upload') {
+          const check = await prepareUpload(item, port, control);
+          if (!check) continue;
           if (item.marker) {
-            const path = item.view.location.path.slice(0, -1),
-              index = path.lastIndexOf('/');
             await save(item, 'completing');
-            await adapter.mkdir({ container: item.view.location.container, path: index < 0 ? '' : path.slice(0, index + 1) }, path.slice(index + 1), signal);
+            await adapter.write(item.view.location, { stream: Readable.from([]), size: 0, signal, ossCheck: check });
             await save(item, 'done', 'completed');
             continue;
           }
@@ -661,14 +751,14 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
             await verifyFile(ref, fd);
             if (!size) {
               await save(item, 'completing');
-              await adapter.write(item.view.location, { stream: Readable.from([]), size: 0, signal });
+              await adapter.write(item.view.location, { stream: Readable.from([]), size: 0, signal, ossCheck: check });
               await verifyFile(ref, fd);
               await save(item, 'done', 'completed');
               continue;
             }
             if (item.phase === 'planned') {
               await save(item, 'beginning');
-              item.uploadId = await port.beginUpload(item.view.location, signal);
+              item.uploadId = await port.beginUpload(item.view.location, signal, check);
               await save(item, 'upload-open');
             }
             await verifyParts(item);
@@ -709,7 +799,7 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
             }
             await verifyFile(ref, fd);
             await save(item, 'completing');
-            const receipt = await port.completeUpload(item.view.location, item.uploadId!, item.parts, signal);
+            const receipt = await port.completeUpload(item.view.location, item.uploadId!, item.parts, signal, check);
             if (receipt.entry.identity === null || receipt.entry.size !== size || receipt.entry.location.path !== item.view.location.path || receipt.entry.location.container !== item.view.location.container) fail();
             await save(item, 'done', 'completed');
           } finally {
@@ -724,15 +814,30 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
               read.stream.destroy();
             }
           }
-          const path = await destination(item);
+          const initialPath = await destination(item);
           if (item.marker) {
             await save(item, 'done', 'completed');
             continue;
           }
+          const reviewed = await reviewDownload(item, initialPath, control);
+          if (control.cancel()) return await cancelAll();
+          if (control.pause()) {
+            await save(item, undefined, 'paused');
+            return 'paused';
+          }
+          if (!reviewed) {
+            if (item.temporary) {
+              const expected = join(dirname(initialPath), '.astra-oss-download-' + item.view.id);
+              if (item.temporary.path !== expected) fail();
+              await removeOwned(expected, item.temporary.identity);
+            }
+            await skipItem(item, control);
+            continue;
+          }
+          const { path, replace } = reviewed;
           const total = item.view.total,
             entry = item.entry!;
           if (item.phase === 'planned') {
-            await absent(path);
             const tempPath = join(dirname(path), '.astra-oss-download-' + item.view.id);
             await save(item, 'publishing');
             const fd = await open(tempPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | noFollow, 0o600);
@@ -744,7 +849,7 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
               await fd.close();
             }
           }
-          await absent(path);
+          await checkDownloadTarget(path, replace);
           const temporary = item.temporary!;
           const fd = await open(temporary.path, constants.O_RDWR | noFollow);
           try {
@@ -809,22 +914,25 @@ export async function executeOssCheckpoint(value: OssCheckpoint, adapter: FileMa
             if (!same(temporary.identity, final, false) || final.size !== BigInt(total)) fail();
             await fd.sync();
             if ((await destination(item)) !== path) fail();
-            await absent(path);
+            await checkDownloadTarget(path, replace);
             const before = await lstat(temporary.path, { bigint: true });
             if (!same(temporary.identity, before, false)) fail();
             await save(item, 'publishing');
-            await link(temporary.path, path);
+            await checkDownloadTarget(path, replace);
+            if (replace) await rename(temporary.path, path);
+            else await link(temporary.path, path);
             await save(item, 'done', 'completed');
-            await removeOwned(temporary.path, temporary.identity);
+            if (!replace) await removeOwned(temporary.path, temporary.identity);
           } finally {
             await fd.close().catch(() => {});
           }
         }
       } catch (error) {
-        // 互斥或旧版本结果待核对在网络写请求前拒绝；恢复到已核验阶段，不虚报未知。
-        if (error instanceof OssMutationBlocked && value.direction === 'upload') {
+        // 确认被拒绝或写入冲突时，没有已生效的写入。保留已核验的分片，响应等待期间的取消请求。
+        if (error instanceof OssMutationBlocked) {
           item.view.error = error.message;
-          await save(item, item.uploadId ? 'upload-open' : 'planned', 'paused');
+          await save(item, item.temporary ? 'download-open' : item.uploadId ? 'upload-open' : 'planned', 'paused');
+          if (control.cancel()) return await cancelAll();
           return 'paused';
         }
         // 在任何远端写或本地临时文件创建前的确定失败，不会阻塞其余项目。
@@ -863,18 +971,26 @@ export function planOssCopy(
   move: boolean,
   partSizeMiB: number,
 ): OssCheckpoint {
-  if (!destination.container || (destination.path && !destination.path.endsWith('/')) || !inputs.length || inputs.length > maxItems || binding.sourceId === destinationBinding.sourceId) fail();
+  if (
+    !destination.container ||
+    (destination.path && !destination.path.endsWith('/')) ||
+    !inputs.length ||
+    inputs.length > ossTransferEntryLimit ||
+    (binding.sourceId === destinationBinding.sourceId && !sameBinding(binding, destinationBinding))
+  )
+    fail();
   const keys = new Set<string>();
+  const sourceKeys = new Set(inputs.filter(({ entry }) => entry.location.container === destination.container).map(({ entry }) => entry.location.path));
+  if (binding.sourceId === destinationBinding.sourceId && sourceKeys.size) fail();
   const items = inputs.map(({ entry, relative, attributeDigest }) => {
     if (entry.kind !== 'file' || entry.size === null || !entry.identity || /^W\//iu.test(entry.identity) || (move && (!attributeDigest || !/^[a-f0-9]{64}$/u.test(attributeDigest)))) fail();
     const path = safeKey(destination.path + relative),
       folded = collisionKey(path);
-    if (keys.has(folded)) fail();
+    if (keys.has(folded) || sourceKeys.has(path)) fail();
     keys.add(folded);
     // Object keys are kept exact. Directory markers are zero-byte objects.
     return { ...newItem(relative, { container: destination.container, path }, entry.size), entry: structuredClone(entry), ...(attributeDigest ? { sourceAttributeDigest: attributeDigest } : {}) };
   });
-  if (items.reduce((sum, item) => sum + Math.ceil(item.view.total / partSize(item.view.total, partSizeMiB)), 0) > maxParts) fail('单批 OSS 分片数超过安全断点上限，请拆分任务。');
   return { version: 1, id: randomUUID(), binding, destinationBinding, direction: 'copy', move, partSizeMiB, items };
 }
 async function hashRemote(adapter: FileManagerAdapter, entry: FileManagerEntry, start: number, length: number, signal: AbortSignal): Promise<string> {
@@ -911,14 +1027,14 @@ async function verifyCopiedObject(item: OssCheckpointItem, dst: FileManagerAdapt
 export const checkpointMoveReview = (cp: OssCheckpoint) =>
   cp.direction === 'copy' &&
   cp.move === true &&
-  cp.items.every((item) => item.phase === 'done') &&
+  cp.items.every((item) => item.phase === 'done' || (item.phase === 'cancelled' && item.view.skipped)) &&
   cp.items.some((item) => item.sourceDeletion === 'pending') &&
-  cp.items.every((item) => ['pending', 'deleted'].includes(item.sourceDeletion ?? ''));
+  cp.items.every((item) => (item.phase === 'cancelled' && item.view.skipped) || ['pending', 'deleted'].includes(item.sourceDeletion ?? ''));
 /** Explicit two-stage move: independently re-read all destinations BEFORE any source mutation. */
 export async function confirmOssCopyMove(cp: OssCheckpoint, src: FileManagerAdapter, dst: FileManagerAdapter, signal: AbortSignal, save: () => Promise<void>): Promise<void> {
   if (!checkpointMoveReview(cp) || !src.manage || !src.ossTransfer?.stat || !src.ossTransfer.attributeDigest) fail();
   const pending = cp.items.filter((item) => item.sourceDeletion === 'pending');
-  const operations: Array<{ item: OssCheckpointItem; versioned: boolean }> = [];
+  const operations: Array<{ item: OssCheckpointItem; mode: OssVersioning }> = [];
   for (const item of pending) {
     await verifyCopiedObject(item, dst, signal);
     const source = item.entry!,
@@ -930,12 +1046,10 @@ export async function confirmOssCopyMove(cp: OssCheckpoint, src: FileManagerAdap
       offset += part.size;
     }
     if (!item.view.total) await hashRemote(src, source, 0, 0, signal);
-    const info = await src.manage({ kind: 'bucket-info', bucket: source.location.container }, signal);
-    if (info.kind !== 'bucket-info' || !['disabled', 'enabled'].includes(info.versioning)) fail();
-    if (info.versioning === 'enabled' && (!source.versionId || source.versionId === 'null')) fail();
-    operations.push({ item, versioned: info.versioning === 'enabled' });
+    const { versioning } = await src.ossTransfer.bucketState(source.location.container, signal);
+    operations.push({ item, mode: versioning });
   }
-  for (const { item, versioned } of operations) {
+  for (const { item, mode } of operations) {
     // Never retry after a possibly sent deletion; preserve exact per-item outcome.
     await verifyCopiedObject(item, dst, signal);
     const source = await src.ossTransfer!.stat!(item.entry!.location, signal);
@@ -943,7 +1057,7 @@ export async function confirmOssCopyMove(cp: OssCheckpoint, src: FileManagerAdap
     item.sourceDeletion = 'deleting';
     await save();
     try {
-      const result = await src.manage!({ kind: versioned ? 'hide-versioned' : 'delete', entry: item.entry!, confirmed: true, acceptNonAtomic: true }, signal);
+      const result = await src.manage!({ kind: mode === 'enabled' ? 'hide-versioned' : 'delete', entry: item.entry!, confirmed: true, acceptNonAtomic: true }, signal, { deletion: mode });
       if (result.kind !== 'mutation' || result.status !== 'completed') fail(checkpointUnknown);
       item.sourceDeletion = 'deleted';
       await save();
@@ -995,16 +1109,19 @@ export async function executeOssCopyCheckpoint(value: OssCheckpoint, src: FileMa
         step = partSize(size, value.partSizeMiB ?? 8);
       const before = await src.ossTransfer.stat?.(source.location, signal);
       if (!before || before.identity !== source.identity || before.size !== source.size || before.versionId !== source.versionId) fail();
+      delete item.view.error;
       await save(undefined, 'running');
+      const check = await prepareUpload(item, port, control);
+      if (!check) continue;
       if (!size) {
         await hashRemote(src, source, 0, 0, signal);
         await save('completing');
-        await dst.write(item.view.location, { stream: Readable.from([]), size: 0, signal });
+        await dst.write(item.view.location, { stream: Readable.from([]), size: 0, signal, ossCheck: check });
         item.copiedEntry = await port.stat!(item.view.location, signal);
       } else {
         if (item.phase === 'planned') {
           await save('beginning');
-          item.uploadId = await port.beginUpload(item.view.location, signal);
+          item.uploadId = await port.beginUpload(item.view.location, signal, check);
           await save('upload-open');
         }
         let cursor: number | null = null,
@@ -1071,7 +1188,7 @@ export async function executeOssCopyCheckpoint(value: OssCheckpoint, src: FileMa
           return 'paused';
         }
         await save('completing');
-        item.copiedEntry = (await port.completeUpload(item.view.location, item.uploadId!, item.parts, signal)).entry;
+        item.copiedEntry = (await port.completeUpload(item.view.location, item.uploadId!, item.parts, signal, check)).entry;
       }
       await verifyCopiedObject(item, dst, signal);
       if (value.move) item.sourceDeletion = 'pending';
@@ -1082,6 +1199,7 @@ export async function executeOssCopyCheckpoint(value: OssCheckpoint, src: FileMa
     if (item && error instanceof OssMutationBlocked) {
       item.view.error = error.message;
       await save(item.uploadId ? 'upload-open' : 'planned', 'paused');
+      if (control.cancel()) return await cancelAll();
       return 'paused';
     }
     if (item && !['planned', 'upload-open', 'done', 'cancelled', 'failed'].includes(item.phase)) {

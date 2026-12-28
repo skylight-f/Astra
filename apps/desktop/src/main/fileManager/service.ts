@@ -1,4 +1,6 @@
-import { connectionConfigCode, connectionNetworkCode } from './ossConnectionDiagnostic.js';
+import { createWriteReview, reviewNewOssWrite, reviewOssWrite, targetChanged, writeUnverified, writePaused, type AskWrite, type WriteReview } from './ossWriteReview.js';
+import { ossBatchEntryLimit, ossTransferEntryLimit } from '@astra/shared';
+import { connectionConfigCode, connectionNetworkCode, OssConnectionFailure } from './ossConnectionDiagnostic.js';
 import { createOssMutationGuard, OssMutationBlocked, ossMutationBusy, ossMutationPending, ossMutationCheckpoint, type OssMutationTarget } from './ossMutationGuard.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
@@ -53,6 +55,9 @@ import {
   planOssCopy,
   planOssDownload,
   planOssUpload,
+  splitOssCheckpoint,
+  collisionKey,
+  transferEntryLimitError,
   sameBinding,
   type CheckpointBinding,
   type OssCheckpoint,
@@ -62,6 +67,8 @@ import { createOssTransferSettingsStore, decodeOssTransferSettings, defaultOssTr
 
 type Store = ReturnType<typeof createFileManagerProfileStore>;
 export interface FileManagerDialogs {
+  askWrite?: AskWrite;
+  confirmDroppedFiles?(target: FileManagerLocation): Promise<string[]>;
   chooseRoot(): Promise<string | null>;
   confirmOfficePreview?(sourceId: string, entry: FileManagerEntry): Promise<boolean>;
   openOfficePreview?(sourceId: string, preview: { url: string; region: string; identity: string }, signal: AbortSignal): Promise<{ status: 'opened' | 'failed' | 'unknown'; message: string }>;
@@ -70,13 +77,14 @@ export interface FileManagerDialogs {
   chooseUploadDirectory?(): Promise<string | null>;
   chooseDownloadDirectory?(): Promise<string | null>;
 }
-const maxJobs = 100;
+const maxJobs = 200;
+const transferQueueFull = '传输队列剩余容量不足，请清理已结束的记录或减少本次选择。';
 const maxConcurrent = 2;
 const maxTransfer = 1024 * 1024 * 1024;
 const maxFileCount = 32;
 const maxImage = 4 * 1024 * 1024;
 const maxText = 256 * 1024;
-const maxJobFile = 512 * 1024;
+const maxJobFile = 2 * 1024 * 1024;
 const noFollow = constants.O_NOFOLLOW ?? 0;
 const genericError = '文件操作未完成，请检查来源、权限和资源状态后重试。';
 const uncertainError = '传输已中断或无法确认写入结果，请核对目标文件；不会自动重试。';
@@ -121,7 +129,12 @@ const knownMessages = new Set([
   ossTextEditUnavailable,
   ossRestoreInvalid,
   transferSettingsStorageError,
-  '单批 OSS 分片数超过安全断点上限，请拆分任务。',
+  transferEntryLimitError,
+  transferQueueFull,
+  targetChanged,
+  writeUnverified,
+  writePaused,
+  '所选文件中有重名或仅大小写不同的目标，请分别上传。',
   checkpointBusy,
   checkpointError,
   checkpointStoreError,
@@ -183,6 +196,23 @@ function safeError(error: unknown): string {
   if (error instanceof Error && knownMessages.has(error.message)) return error.message;
   return genericError;
 }
+// 这里只处理未进入写入阶段的传输和批量计划，避免向界面透传 SDK 异常。
+const planErrors = new Map<string, Extract<FileManagerResponse, { kind: 'oss-plan-failure' }>['code']>([
+  [writePaused, 'cancelled'],
+  [transferEntryLimitError, 'transfer_limit'],
+  [ossBatchLimit, 'batch_limit'],
+  [transferQueueFull, 'queue_full'],
+  ['所选文件中有重名或仅大小写不同的目标，请分别上传。', 'name_conflict'],
+  [changedError, 'changed'],
+  [targetChanged, 'changed'],
+  [ossMutationBusy, 'busy'],
+  [ossMutationPending, 'busy'],
+  [ossMutationCheckpoint, 'busy'],
+  [checkpointBusy, 'busy'],
+  ['OSS 对象属性无法完整核验，不能移动源对象。', 'attributes'],
+  [checkpointStoreError, 'storage'],
+  [writeUnverified, 'unverified'],
+]);
 function knownConflict(error: unknown): boolean {
   const message = safeError(error);
   return message === '同名文件或目录已存在，未覆盖。' || message === 'WebDAV 目标已存在或源版本已变化，未请求覆盖。' || message === 'OSS 目标已存在或写入冲突，未覆盖现有对象。';
@@ -235,12 +265,13 @@ function entry(value: unknown): FileManagerEntry {
 function remote(value: unknown): FileManagerRemoteInput {
   const item = object(value);
   if (item.confirmSecureCredentialMigration !== undefined && item.confirmSecureCredentialMigration !== true) fail();
-  const common = { ...(item.id === undefined ? {} : { id: identifier(item.id) }), name: string(item.name, 128), ...(item.confirmSecureCredentialMigration === true ? { confirmSecureCredentialMigration: true as const } : {}) };
+  const common = { ...(item.id === undefined ? {} : { id: identifier(item.id) }), ...(item.confirmSecureCredentialMigration === true ? { confirmSecureCredentialMigration: true as const } : {}) };
   if (item.kind === 'webdav') {
     exact(item, ['id', 'kind', 'name', 'endpoint', 'username', 'password', 'certificatePem', 'confirmSecureCredentialMigration']);
     return {
       ...common,
       kind: 'webdav',
+      name: string(item.name, 128),
       endpoint: string(item.endpoint, 2048),
       username: string(item.username, 512, true),
       ...(item.password === undefined ? {} : { password: string(item.password, 8192, true) }),
@@ -279,7 +310,8 @@ function remote(value: unknown): FileManagerRemoteInput {
     return {
       ...common,
       kind: 'oss',
-      region: string(item.region, 128, Boolean(item.authorizationCode)),
+      ...(item.name === undefined ? {} : { name: string(item.name, 128) }),
+      ...(item.region === undefined ? {} : { region: string(item.region, 128, Boolean(item.authorizationCode)) }),
       ...(item.endpoint === undefined ? {} : { endpoint: string(item.endpoint, 2048, true) }),
       ...(item.bucket === undefined ? {} : { bucket: string(item.bucket, 255, true) }),
       ...(item.accessKeyId === undefined ? {} : { accessKeyId: string(item.accessKeyId, 512, true) }),
@@ -348,8 +380,9 @@ function ossOperation(raw: unknown): OssManagementRequest {
       if (x.acl !== 'private' && x.acceptPublicExposure !== true) fail();
       return { kind, bucket: ossBucket(x.bucket), acl: x.acl, confirmed: confirm(), ...exposure() };
     case 'search':
-      exact(x, ['kind', 'location', 'cursor']);
-      return { kind, location: location(x.location), cursor: x.cursor == null ? null : string(x.cursor, maxOssPageCursorLength) };
+      exact(x, ['kind', 'location', 'cursor', 'delimiter']);
+      if (x.delimiter !== undefined && x.delimiter !== '/') fail();
+      return { kind, location: location(x.location), cursor: x.cursor == null ? null : string(x.cursor, maxOssPageCursorLength), delimiter: x.delimiter };
     case 'object-info':
       exact(x, ['kind', 'entry']);
       return { kind, entry: entry(x.entry) };
@@ -411,7 +444,7 @@ function ossBatchOperation(raw: unknown): OssBatchRequest {
   switch (x.kind) {
     case 'plan':
       exact(x, ['kind', 'action', 'entries', 'destination', 'renameTo']);
-      if ((x.action !== 'copy' && x.action !== 'move' && x.action !== 'delete') || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > 100) fail();
+      if ((x.action !== 'copy' && x.action !== 'move' && x.action !== 'delete') || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > ossBatchEntryLimit) fail();
       return {
         kind: x.kind,
         action: x.action,
@@ -544,7 +577,7 @@ function requestValue(value: unknown): FileManagerRequest {
       return { action, sourceId, entries: x.entries.map(entry), days: restoreDays(x.days), ...(x.priority === undefined ? {} : { priority: restorePriority(x.priority) }), confirmed: true, acceptCosts: true };
     case 'oss-transfer-copy':
       exact(x, ['action', 'sourceId', 'entries', 'destinationSourceId', 'destination', 'name', 'move', 'confirmed', 'acceptCosts']);
-      if (x.confirmed !== true || x.acceptCosts !== true || typeof x.move !== 'boolean' || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > 100) fail();
+      if (x.confirmed !== true || x.acceptCosts !== true || typeof x.move !== 'boolean' || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > ossTransferEntryLimit) fail();
       return {
         action,
         sourceId,
@@ -557,23 +590,32 @@ function requestValue(value: unknown): FileManagerRequest {
         acceptCosts: true,
       };
     case 'oss-upload':
-      exact(x, ['action', 'sourceId', 'location', 'selection']);
-      if (x.selection !== 'directory' && x.selection !== 'files') fail();
-      return { action, sourceId, location: location(x.location), selection: x.selection };
+      exact(x, ['action', 'sourceId', 'location', 'selection', 'browseScope']);
+      if (x.selection !== 'directory' && x.selection !== 'files' && x.selection !== 'drop') fail();
+      return { action, sourceId, location: location(x.location), selection: x.selection, browseScope: scope(x.browseScope) };
     case 'oss-download':
       exact(x, ['action', 'sourceId', 'entries', 'selection']);
-      if ((x.selection !== 'directory' && x.selection !== 'file') || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > 100) fail();
+      if ((x.selection !== 'directory' && x.selection !== 'file') || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > ossTransferEntryLimit) fail();
       return { action, sourceId, entries: x.entries.map(entry), selection: x.selection };
     case 'oss-grant':
-      exact(x, ['action', 'sourceId', 'roleArn', 'location', 'ttlSeconds', 'permission', 'confirmed']);
+      exact(x, ['action', 'sourceId', 'roleArn', 'directory', 'browseScope', 'ttlSeconds', 'permission', 'confirmed']);
       if (x.confirmed !== true || !Number.isInteger(x.ttlSeconds) || !['read', 'read-write', 'read-write-delete'].includes(String(x.permission))) fail();
-      return { action, sourceId, roleArn: string(x.roleArn, 128), location: location(x.location), ttlSeconds: x.ttlSeconds as number, permission: x.permission as 'read' | 'read-write' | 'read-write-delete', confirmed: true };
+      return {
+        action,
+        sourceId,
+        roleArn: string(x.roleArn, 128),
+        directory: entry(x.directory),
+        browseScope: scope(x.browseScope),
+        ttlSeconds: x.ttlSeconds as number,
+        permission: x.permission as 'read' | 'read-write' | 'read-write-delete',
+        confirmed: true,
+      };
     case 'oss-batch':
       exact(x, ['action', 'sourceId', 'operation']);
       return { action, sourceId, operation: ossBatchOperation(x.operation) };
     case 'oss-manage':
-      exact(x, ['action', 'sourceId', 'operation']);
-      return { action, sourceId, operation: ossOperation(x.operation) };
+      exact(x, ['action', 'sourceId', 'operation', 'expectedBrowseScope']);
+      return { action, sourceId, operation: ossOperation(x.operation), ...(x.expectedBrowseScope === undefined ? {} : { expectedBrowseScope: scope(x.expectedBrowseScope) }) };
     case 'remove-source':
       exact(x, ['action', 'sourceId']);
       return { action, sourceId };
@@ -782,6 +824,8 @@ type Job = {
   lastPersist: number;
   ready: boolean;
   checkpoint?: OssCheckpoint;
+  review?: WriteReview;
+  reserved?: Set<string>;
   pauseRequested?: boolean;
   cancelRequested?: boolean;
 };
@@ -1140,13 +1184,15 @@ export function createFileManagerService(options: { root: string; store?: Store;
     return { kind: 'oss-version-result', status: unknown ? 'unknown' : 'failed', message: unknown ? 'OSS 版本操作结果待核对，已冻结自动重放。' : safeError(error) };
   }
 
-  async function assertVersionWriteClear(sourceId: string, loc: FileManagerLocation): Promise<void> {
+  async function assertVersionWriteClear(sourceId: string, input: FileManagerLocation | FileManagerLocation[]): Promise<void> {
     // If a legacy checkpoint could not be authenticated, its precise object keys are unknown.
     if (records.some((record) => record.resumable && !checkpoints.has(record.id) && (record.sourceId === sourceId || record.destinationSourceId === sourceId))) throw new OssMutationBlocked(ossMutationCheckpoint);
     const p = await store.get(sourceId);
     if (!p.configRevision || !p.credentialEpoch || !p.oss) fail(changedError);
-    const scope: OssVersionScope = { sourceId, bucket: loc.container, prefix: p.oss.prefix, configRevision: p.configRevision, credentialEpoch: p.credentialEpoch };
-    if (await versionFence.pending?.(scope, loc.path)) fail('此对象存在尚未核对的 OSS 版本操作，禁止再次写入。');
+    for (const loc of Array.isArray(input) ? input : [input]) {
+      const scope: OssVersionScope = { sourceId, bucket: loc.container, prefix: p.oss.prefix, configRevision: p.configRevision, credentialEpoch: p.credentialEpoch };
+      if (await versionFence.pending?.(scope, loc.path)) fail(ossMutationPending);
+    }
   }
   // 版本写入与既有断点任务双向互斥；只读任务和已确认结束的项目不占用对象。
   function assertVersionCheckpointClear(sourceId: string, loc: FileManagerLocation) {
@@ -1170,7 +1216,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
       return operation();
     });
   }
-  async function manageOss(id: string, src: FileManagerAdapter, original: OssManagementRequest, signal: AbortSignal): Promise<OssManagementResponse> {
+  async function manageOss(id: string, src: FileManagerAdapter, original: OssManagementRequest, signal: AbortSignal, ask?: AskWrite): Promise<OssManagementResponse> {
     const scope = ossScopes.get(id);
     if (!scope || !src.manage) fail('当前资源无法安全执行此操作。');
     if (original.kind === 'delete-version') return { kind: 'mutation', operation: original.kind, status: 'failed', message: '请在版本历史中核对并确认单项永久删除。' };
@@ -1212,7 +1258,17 @@ export function createFileManagerService(options: { root: string; store?: Store;
       fail(checkpointBusy);
 
     // 旧对象管理入口不能绕过版本待核对屏障；另一个 key 与历史只读仍可用。
-    const result = await mutationGuard.adapter(id, src).manage!(operation, signal);
+    let check;
+    if (operation.kind === 'copy') {
+      if (!src.ossTransfer || keyFor(operation.entry.location) === keyFor(operation.destination)) fail(changedError);
+      check = await reviewOssWrite(src.ossTransfer, operation.destination, signal, createWriteReview(ask), true, new Set([operation.entry.location.path]));
+      if (!check) return { kind: 'mutation', operation: 'copy', status: 'failed', message: '已跳过同名目标，原文件保留。' };
+      operation = { ...operation, destination: check.location };
+    } else if (operation.kind === 'symlink') {
+      if (!src.ossTransfer) fail(changedError);
+      check = await reviewNewOssWrite(src.ossTransfer, operation.location, signal, createWriteReview(ask));
+    }
+    const result = await mutationGuard.adapter(id, src).manage!(operation, signal, check ? { write: check } : undefined);
     if (result.kind === 'search') remember(id, result.entries);
     if (result.kind === 'object-info') {
       if (result.versionId) scope.versions.set(keyFor(result.entry.location), { versionId: result.versionId, identity: result.entry.identity });
@@ -1246,9 +1302,9 @@ export function createFileManagerService(options: { root: string; store?: Store;
     }
     return result;
   }
-  async function ossBatchContext(sourceId: string, src: FileManagerAdapter): Promise<OssBatchContext> {
+  async function ossBatchContext(sourceId: string, src: FileManagerAdapter, askWrite?: AskWrite): Promise<OssBatchContext> {
     const scope = ossScopes.get(sourceId);
-    if (!scope || !src.manage) fail('当前资源无法安全执行此操作。');
+    if (!scope || !src.manage || !src.ossTransfer) fail('当前资源无法安全执行此操作。');
     const profile = await store.get(sourceId);
     if (profile.source.id !== sourceId || profile.source.kind !== 'oss' || !profile.oss) fail(changedError);
     assertOssCredentialCurrent(profile.oss);
@@ -1258,14 +1314,16 @@ export function createFileManagerService(options: { root: string; store?: Store;
       .digest('hex');
     return {
       binding,
+      port: src.ossTransfer,
+      review: createWriteReview(askWrite),
       authorizeBucket(bucket) {
         if (scope.fixedBucket ? scope.fixedBucket !== bucket : !scope.buckets.has(bucket)) fail(changedError);
       },
       trusted(input) {
         return trustedEntry(sourceId, input, 'oss-batch');
       },
-      manage(operation, signal) {
-        return mutationGuard.adapter(sourceId, src).manage!(operation, signal);
+      manage(operation, signal, review) {
+        return mutationGuard.adapter(sourceId, src).manage!(operation, signal, review);
       },
       withMutation(locations, work) {
         return mutationGuard.run(
@@ -1334,56 +1392,80 @@ export function createFileManagerService(options: { root: string; store?: Store;
     update(job, { items: checkpointItems(cp), transferred: cp.items.reduce((sum, item) => sum + item.view.transferred, 0) });
     await persist();
   }
-  async function queueCheckpoint(cp: OssCheckpoint, existing?: FileManagerTransfer, cancel = false): Promise<FileManagerTransfer> {
+  async function queueCheckpoint(dialogs: FileManagerDialogs, plan: OssCheckpoint, existing?: FileManagerTransfer, cancel = false): Promise<FileManagerTransfer> {
     currentTransferSettings();
-    if (historyMutation || persistenceFailed || closing || checkpointLocks.has(cp.id) || live.has(cp.id)) fail(checkpointBusy);
-    if (!existing && records.length >= maxJobs) fail('传输记录已达上限。');
-    if (!checkpointCanResume(cp)) fail(checkpointUnknown);
-    const sourceIds = [cp.binding.sourceId, ...(cp.destinationBinding ? [cp.destinationBinding.sourceId] : [])];
-    const release = retain(sourceIds);
-    checkpointLocks.add(cp.id);
+    const chunks = existing ? [plan] : splitOssCheckpoint(plan);
+    const full = () => !existing && records.length + chunks.length > maxJobs;
+    if (historyMutation || persistenceFailed || closing || chunks.some((cp) => checkpointLocks.has(cp.id) || live.has(cp.id))) fail(checkpointBusy);
+    if (full()) fail(transferQueueFull);
+    if (!checkpointCanResume(plan)) fail(checkpointUnknown);
+    const sourceIds = [...new Set([plan.binding.sourceId, ...(plan.destinationBinding ? [plan.destinationBinding.sourceId] : [])])];
     const prior = existing && cloneJob(existing);
-    const view = existing ?? {
-      id: cp.id,
-      title: cp.items.length === 1 ? cp.items[0]!.view.name.slice(0, 512) : `${cp.items.length} 个 OSS 项目`,
-      sourceId: cp.binding.sourceId,
-      destinationSourceId: cp.destinationBinding?.sourceId,
-      direction: cp.direction,
-      status: 'queued' as const,
-      transferred: 0,
-      total: checkpointTotal(cp),
-      createdAt: now(),
-      updatedAt: now(),
-      resumable: true,
-    };
-    const job: Job = { view, sources: sourceIds, controller: new AbortController(), work: async () => {}, writing: false, published: false, lastPersist: 0, ready: false, checkpoint: cp, cancelRequested: cancel };
+    const review = createWriteReview(dialogs.askWrite, true);
+    const reserved = new Set(plan.items.map((item) => (plan.direction === 'download' ? collisionKey(item.target!.relative.join('/')) : item.view.location.path)));
+    if (plan.direction === 'copy') {
+      for (const item of plan.items) if (item.entry?.location.container === item.view.location.container) reserved.add(item.entry.location.path);
+    }
+    const jobs = chunks.map((cp, index): Job => {
+      const title = cp.items.length === 1 ? cp.items[0]!.view.name : `${cp.items.length} 个 OSS 项目`;
+      const view = existing ?? {
+        id: cp.id,
+        title: (chunks.length > 1 ? `[${index + 1}/${chunks.length}] ${title}` : title).slice(0, 512),
+        sourceId: cp.binding.sourceId,
+        destinationSourceId: cp.destinationBinding?.sourceId,
+        direction: cp.direction,
+        status: 'queued',
+        transferred: 0,
+        total: checkpointTotal(cp),
+        createdAt: now(),
+        updatedAt: now(),
+        resumable: true,
+      };
+      return { view, sources: sourceIds, controller: new AbortController(), work: async () => {}, writing: false, published: false, lastPersist: 0, ready: false, checkpoint: cp, review, reserved, cancelRequested: cancel };
+    });
+    const release = jobs.map(() => retain(sourceIds));
+    for (const cp of chunks) checkpointLocks.add(cp.id);
+    const saved: string[] = [];
     try {
-      const src = await adapter(cp.binding.sourceId);
-      await verifyCheckpointScope(cp, src, job.controller.signal);
-      if (closing) fail(checkpointBusy);
-      if (!existing) await checkpointStore.put(cp);
-      if (closing || (!existing && records.length >= maxJobs)) fail(closing ? checkpointBusy : '传输记录已达上限。');
-      checkpoints.set(cp.id, cp);
-      Object.assign(view, { status: 'queued', resumable: true, items: checkpointItems(cp), transferred: cp.items.reduce((sum, item) => sum + item.view.transferred, 0), error: undefined, updatedAt: now() });
-      if (!existing) records.unshift(view);
-      live.set(view.id, job);
-      await persist();
-      job.ready = true;
-      queueMicrotask(pump);
-      return cloneJob(view);
-    } catch (error) {
-      live.delete(view.id);
-      if (prior) Object.assign(view, prior);
-      else {
-        const index = records.indexOf(view);
-        if (index >= 0) records.splice(index, 1);
-        await checkpointStore.remove(cp.id).catch(() => {});
-        checkpoints.delete(cp.id);
+      const src = await adapter(plan.binding.sourceId);
+      await verifyCheckpointScope(plan, src, jobs[0]!.controller.signal);
+      // 所有分批断点和队列索引持久化成功后才能执行，避免部分提交。
+      if (!existing)
+        for (const cp of chunks) {
+          if (closing) fail(checkpointBusy);
+          await checkpointStore.put(cp);
+          saved.push(cp.id);
+        }
+      if (closing || persistenceFailed) fail(checkpointBusy);
+      if (full()) fail(transferQueueFull);
+      for (const job of jobs) {
+        const cp = job.checkpoint!;
+        checkpoints.set(cp.id, cp);
+        Object.assign(job.view, { status: 'queued', resumable: true, items: checkpointItems(cp), transferred: cp.items.reduce((sum, item) => sum + item.view.transferred, 0), error: undefined, updatedAt: now() });
+        live.set(cp.id, job);
       }
-      release();
+      if (!existing) records.unshift(...jobs.map((job) => job.view));
+      await persist();
+      for (const job of jobs) job.ready = true;
+      queueMicrotask(pump);
+      const response = cloneJob(jobs[0]!.view);
+      if (chunks.length > 1) response.queuedIds = chunks.map((cp) => cp.id);
+      return response;
+    } catch (error) {
+      for (const job of jobs) {
+        live.delete(job.view.id);
+        if (prior) Object.assign(job.view, prior);
+        else {
+          const index = records.indexOf(job.view);
+          if (index >= 0) records.splice(index, 1);
+          checkpoints.delete(job.view.id);
+        }
+      }
+      for (const id of saved) await checkpointStore.remove(id).catch(() => {});
+      for (const done of release) done();
       throw error;
     } finally {
-      checkpointLocks.delete(cp.id);
+      for (const cp of chunks) checkpointLocks.delete(cp.id);
     }
   }
   function update(job: Job, changes: Partial<FileManagerTransfer>) {
@@ -1433,7 +1515,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
         const cp = job.checkpoint,
           src = await adapter(cp.binding.sourceId);
         await verifyCheckpointScope(cp, src, signal);
-        const control = { signal, pause: () => Boolean(job.pauseRequested || closing), cancel: () => Boolean(job.cancelRequested), save: () => syncCheckpoint(job, cp) };
+        const control = { signal, review: job.review!, reserved: job.reserved!, pause: () => Boolean(job.pauseRequested || closing), cancel: () => Boolean(job.cancelRequested), save: () => syncCheckpoint(job, cp) };
         const guardedSrc = mutationGuard.adapter(cp.binding.sourceId, src);
         const status =
           cp.direction === 'copy'
@@ -1443,7 +1525,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
           status,
           moveReview: checkpointMoveReview(cp),
           items: checkpointItems(cp),
-          ...(status === 'interrupted' ? { error: checkpointUnknown } : status === 'paused' && cp.items.some((item) => item.view.error) ? { error: checkpointError } : { error: undefined }),
+          ...(status === 'interrupted' ? { error: checkpointUnknown } : status === 'paused' ? { error: cp.items.find((item) => item.view.status === 'paused')?.view.error } : { error: undefined }),
         });
         return;
       }
@@ -1549,6 +1631,28 @@ export function createFileManagerService(options: { root: string; store?: Store;
       if (sourceId) changing.delete(sourceId);
     }
   }
+  async function probeOss(input: Extract<FileManagerRemoteInput, { kind: 'oss' }>, ownerId: string) {
+    if (testingConnections.has(ownerId) || testingConnections.size >= 3) throw new OssConnectionFailure('busy');
+    const controller = new AbortController();
+    testingConnections.set(ownerId, controller);
+    const deadline = setTimeout(() => controller.abort(), 20000);
+    deadline.unref();
+    try {
+      const profile = await store.prepareOssTest(input);
+      if (controller.signal.aborted || closing) throw new OssConnectionFailure('timeout');
+      const ephemeral = (options.createAdapter ?? adapterFor)(profile);
+      const code = await ephemeral.testOssConnection?.(controller.signal);
+      if (controller.signal.aborted || closing) throw new OssConnectionFailure('timeout');
+      if (code !== 'ok' || !profile.oss) throw new OssConnectionFailure(code ?? 'unknown');
+      return profile.oss;
+    } catch (error) {
+      const configCode = connectionConfigCode(error);
+      throw new OssConnectionFailure(configCode !== 'unknown' ? configCode : connectionNetworkCode(error));
+    } finally {
+      clearTimeout(deadline);
+      testingConnections.delete(ownerId);
+    }
+  }
   async function perform(raw: unknown, dialogs: FileManagerDialogs, ownerId: string): Promise<FileManagerResponse> {
     await initialized;
     if (closing) fail();
@@ -1586,32 +1690,23 @@ export function createFileManagerService(options: { root: string; store?: Store;
         return root ? store.addLocal(root) : null;
       }
       case 'save-source':
-        if (req.input.kind !== 'oss') return configure(req.input.id, () => store.saveRemote(req.input));
-        try {
-          return await configure(req.input.id, () => store.saveRemote(req.input));
-        } catch (error) {
-          const code = connectionConfigCode(error);
-          return { kind: 'oss-connection-diagnostic', stage: 'save', code: error instanceof Error && error.message === checkpointBusy ? 'busy' : code };
-        }
       case 'test-oss-source': {
-        if (testingConnections.has(ownerId) || testingConnections.size >= 3) return { kind: 'oss-connection-diagnostic', stage: 'test', code: 'busy' };
-        const controller = new AbortController();
-        testingConnections.set(ownerId, controller);
-        const deadline = setTimeout(() => controller.abort(), 20000);
-        deadline.unref();
+        const input = req.input;
+        if (input.kind !== 'oss') return configure(input.id, () => store.saveRemote(input));
+        let stage: 'test' | 'save' = 'test';
+        const permission = input.bucket || input.authorizationCode ? 'list-objects' : 'list-buckets';
         try {
-          const profile = await store.prepareOssTest(req.input);
-          if (controller.signal.aborted) return { kind: 'oss-connection-diagnostic', stage: 'test', code: 'timeout' };
-          const permission = profile.oss?.bucket ? 'list-objects' : 'list-buckets';
-          const ephemeral = (options.createAdapter ?? adapterFor)(profile);
-          const code = ephemeral.testOssConnection ? await ephemeral.testOssConnection(controller.signal) : 'unknown';
-          return { kind: 'oss-connection-diagnostic', stage: 'test', code, permission };
+          if (req.action === 'test-oss-source') {
+            await probeOss(input, ownerId);
+            return { kind: 'oss-connection-diagnostic', stage, code: 'ok', permission };
+          }
+          return await configure(input.id, async () => {
+            const checked = await probeOss(input, ownerId);
+            stage = 'save';
+            return store.saveRemote(input, checked);
+          });
         } catch (error) {
-          const configCode = connectionConfigCode(error);
-          return { kind: 'oss-connection-diagnostic', stage: 'test', code: configCode !== 'unknown' ? configCode : connectionNetworkCode(error) };
-        } finally {
-          clearTimeout(deadline);
-          testingConnections.delete(ownerId);
+          return { kind: 'oss-connection-diagnostic', stage, code: error instanceof Error && error.message === checkpointBusy ? 'busy' : connectionConfigCode(error), permission };
         }
       }
       case 'remove-source':
@@ -1698,7 +1793,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
         const record = records.find((item) => item.id === req.jobId);
         const cp = checkpoints.get(req.jobId);
         if (!record?.resumable || record.status !== 'paused' || !cp) fail(checkpointError);
-        return queueCheckpoint(cp, record);
+        return queueCheckpoint(dialogs, cp, record);
       }
       case 'cancel': {
         const existing = records.find((item) => item.id === req.jobId);
@@ -1711,7 +1806,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
           }
           const cp = checkpoints.get(req.jobId);
           if (!cp || existing.status !== 'paused') fail(checkpointError);
-          return queueCheckpoint(cp, existing, true);
+          return queueCheckpoint(dialogs, cp, existing, true);
         }
         if (!job || !job.ready) fail('当前资源无法安全执行此操作。');
         job.controller.abort();
@@ -1732,7 +1827,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
         break;
     }
     const ids = req.action === 'copy' || req.action === 'oss-transfer-copy' ? [req.sourceId, req.destinationSourceId] : [req.sourceId];
-    return withSources(ids, async (signal) => {
+    const operation = withSources<FileManagerResponse>(ids, async (signal) => {
       const src = await adapter(req.sourceId);
       switch (req.action) {
         case 'oss-office-preview': {
@@ -1803,6 +1898,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
             };
             const settings = currentTransferSettings();
             return queueCheckpoint(
+              dialogs,
               await planOssDownload([{ entry, relative: name, historicalVersionId: found.versionId }], selected, false, await currentCheckpointBinding(req.sourceId), settings.partSizeMiB, settings.downloadPartConcurrency),
             );
           }
@@ -1924,13 +2020,15 @@ export function createFileManagerService(options: { root: string; store?: Store;
           const dest = src.child(req.destination, req.name, 'file');
           if (keyFor(dest) === keyFor(original.location)) fail(ossTextEditUnavailable);
           await assertVersionWriteClear(req.sourceId, dest);
+          if (!src.ossTransfer) fail(ossTextEditUnavailable);
+          const check = await reviewNewOssWrite(src.ossTransfer, dest, signal, createWriteReview(dialogs.askWrite));
           const claim = ossText.claim(req.editId, binding, req.text);
           let attempted = false;
           try {
             ossText.verifyOriginal(claim, await readEditable(src, original, signal));
             throwIfAborted(signal);
             attempted = true;
-            const saved = await mutationGuard.adapter(req.sourceId, src).ossWriteText!(original, dest, claim.bytes, signal);
+            const saved = await mutationGuard.adapter(req.sourceId, src).ossWriteText!(original, dest, claim.bytes, signal, check);
             if (saved.kind !== 'oss-text-save') fail(genericError);
             if (saved.status === 'completed' && saved.entry) remember(req.sourceId, [saved.entry]);
             return saved;
@@ -1968,9 +2066,15 @@ export function createFileManagerService(options: { root: string; store?: Store;
         }
 
         case 'oss-transfer-copy': {
-          if (!src.ossTransfer?.stat || req.destinationSourceId === req.sourceId) fail(checkpointError);
+          if (!src.ossTransfer?.stat) fail(checkpointError);
           const dst = await adapter(req.destinationSourceId);
           if (!dst.ossTransfer?.stat) fail(checkpointError);
+          if (req.destinationSourceId === req.sourceId) {
+            const targetRegion = dst.ossTransfer.bucketRegion(req.destination.container);
+            for (const bucket of new Set(req.entries.map((entry) => entry.location.container))) {
+              if (targetRegion === src.ossTransfer.bucketRegion(bucket)) fail(checkpointError);
+            }
+          }
           const context = await ossBatchContext(req.sourceId, src);
           const inputs = await enumerateOssDownload(context, req.entries, signal);
           if (req.name !== undefined && (inputs.length !== 1 || req.entries[0]?.kind !== 'file')) fail(checkpointError);
@@ -1984,18 +2088,30 @@ export function createFileManagerService(options: { root: string; store?: Store;
           }
           const cp = planOssCopy(verified, req.destination, await currentCheckpointBinding(req.sourceId), await currentCheckpointBinding(req.destinationSourceId), req.move, currentTransferSettings().partSizeMiB);
           await verifyCheckpointScope(cp, src, signal);
-          for (const item of cp.items) await assertVersionWriteClear(req.destinationSourceId, item.view.location);
-          return queueCheckpoint(cp);
+          await assertVersionWriteClear(
+            req.destinationSourceId,
+            cp.items.map((item) => item.view.location),
+          );
+          return queueCheckpoint(dialogs, cp);
         }
         case 'oss-upload': {
           if (!src.ossTransfer) fail(checkpointError);
+          if (currentBrowseScope(req.sourceId) !== req.browseScope || !browsed.get(req.sourceId)?.has(keyFor(req.location))) fail(changedError);
           const scope = ossScopes.get(req.sourceId);
           if (!scope || (scope.fixedBucket ? req.location.container !== scope.fixedBucket : !scope.buckets.has(req.location.container)) || (scope.prefix && !req.location.path.startsWith(scope.prefix))) fail(checkpointError);
-          const paths = req.selection === 'directory' ? [await dialogs.chooseUploadDirectory?.()].filter((path): path is string => Boolean(path)) : await dialogs.chooseUploadFiles();
+          const paths =
+            req.selection === 'drop'
+              ? ((await dialogs.confirmDroppedFiles?.(req.location)) ?? fail())
+              : req.selection === 'directory'
+                ? [await dialogs.chooseUploadDirectory?.()].filter((path): path is string => Boolean(path))
+                : await dialogs.chooseUploadFiles();
           if (!paths.length) return null;
-          const cp = await planOssUpload(paths, req.selection === 'directory', req.location, await currentCheckpointBinding(req.sourceId), currentTransferSettings().partSizeMiB);
-          for (const item of cp.items) await assertVersionWriteClear(req.sourceId, item.view.location);
-          return queueCheckpoint(cp);
+          const cp = await planOssUpload(paths, req.selection === 'drop' ? 'drop' : req.selection === 'directory', req.location, await currentCheckpointBinding(req.sourceId), currentTransferSettings().partSizeMiB);
+          await assertVersionWriteClear(
+            req.sourceId,
+            cp.items.map((item) => item.view.location),
+          );
+          return queueCheckpoint(dialogs, cp);
         }
         case 'oss-download': {
           if (!src.ossTransfer) fail(checkpointError);
@@ -2004,30 +2120,34 @@ export function createFileManagerService(options: { root: string; store?: Store;
           if (req.selection === 'file' && (input.length !== 1 || req.entries[0]?.kind !== 'file')) fail(checkpointError);
           const selected = req.selection === 'directory' ? await dialogs.chooseDownloadDirectory?.() : await dialogs.chooseDownload(input[0]!.entry.name.split('/').at(-1) ?? 'download');
           if (!selected) return null;
-          return queueCheckpoint(await planOssDownload(input, selected, req.selection === 'directory', await currentCheckpointBinding(req.sourceId), currentTransferSettings().partSizeMiB, currentTransferSettings().downloadPartConcurrency));
+          return queueCheckpoint(
+            dialogs,
+            await planOssDownload(input, selected, req.selection === 'directory', await currentCheckpointBinding(req.sourceId), currentTransferSettings().partSizeMiB, currentTransferSettings().downloadPartConcurrency),
+          );
         }
         case 'oss-grant': {
           const scope = ossScopes.get(req.sourceId),
             profile = await store.get(req.sourceId);
-          if (!scope || !profile.oss || !src.manage || profile.source.id !== req.sourceId) fail(changedError);
-          const bucket = req.location.container || scope.fixedBucket;
-          if (!bucket || (scope.fixedBucket ? scope.fixedBucket !== bucket : !scope.buckets.has(bucket))) fail(changedError);
-          const path = req.location.path || scope.prefix || '';
-          if (scope.prefix && !path.startsWith(scope.prefix)) fail(changedError);
-          const info = await src.manage({ kind: 'bucket-info', bucket }, signal);
-          if (info.kind !== 'bucket-info' || info.bucket !== bucket) fail(changedError);
-          return (options.createGrant ?? createOssAuthorizationCode)({ ...profile.oss, region: info.region }, { ...req, location: { container: bucket, path } }, signal);
+          if (!scope || !profile.oss || !src.ossTransfer || profile.source.id !== req.sourceId) fail(changedError);
+          // 只为列表签发的单个目录授权，禁止将缺失、空白或不匹配的目录回退为桶根。
+          if (profile.oss.stsToken || currentBrowseScope(req.sourceId) !== req.browseScope) fail(changedError);
+          const directory = trustedEntry(req.sourceId, req.directory, 'oss-batch');
+          const { container: bucket, path } = directory.location;
+          if (directory.kind !== 'directory' || !path.endsWith('/') || (scope.fixedBucket ? scope.fixedBucket !== bucket : !scope.buckets.has(bucket))) fail(changedError);
+          const region = src.ossTransfer.bucketRegion(bucket);
+          return (options.createGrant ?? createOssAuthorizationCode)({ ...profile.oss, region }, { roleArn: req.roleArn, ttlSeconds: req.ttlSeconds, permission: req.permission, location: directory.location }, signal);
         }
         case 'oss-batch': {
           const operation = req.operation;
           if (operation.kind === 'status' || operation.kind === 'cancel') return fail();
-          const context = await ossBatchContext(req.sourceId, src);
+          const context = await ossBatchContext(req.sourceId, src, dialogs.askWrite);
           if (operation.kind === 'plan') return ossBatch.prepare(req.sourceId, operation, context, signal);
           if (operation.kind === 'execute') return ossBatch.execute(req.sourceId, operation, context, signal);
           return ossBatch.confirmMoveDelete(req.sourceId, operation, context, signal);
         }
         case 'oss-manage':
-          return manageOss(req.sourceId, src, req.operation, signal);
+          if (req.expectedBrowseScope && currentBrowseScope(req.sourceId) !== req.expectedBrowseScope) fail(changedError);
+          return manageOss(req.sourceId, src, req.operation, signal, dialogs.askWrite);
         case 'toggle-favorite': {
           if (currentBrowseScope(req.sourceId) !== req.browseScope || (req.favorite && !browsed.get(req.sourceId)?.has(keyFor(req.location)))) fail(changedError);
           return { kind: 'browse-favorites', items: await store.toggleFavorite({ sourceId: req.sourceId, location: req.location, browseScope: req.browseScope }, req.favorite) };
@@ -2075,9 +2195,16 @@ export function createFileManagerService(options: { root: string; store?: Store;
             previews.delete(id);
           }
         }
-        case 'mkdir':
-          await mutationGuard.adapter(req.sourceId, src).mkdir(req.location, req.name, signal);
+        case 'mkdir': {
+          const guarded = mutationGuard.adapter(req.sourceId, src);
+          if (guarded.ossTransfer) {
+            const target = guarded.child(req.location, req.name, 'directory');
+            const check = await reviewOssWrite(guarded.ossTransfer, target, signal, createWriteReview(dialogs.askWrite), false);
+            if (!check) fail('同名文件或目录已存在，未覆盖。');
+            await guarded.write(target, { stream: Readable.from([]), size: 0, signal, ossCheck: check });
+          } else await guarded.mkdir(req.location, req.name, signal);
           return { ok: true };
+        }
         case 'rename':
           await src.rename(trustedEntry(req.sourceId, req.entry, 'rename'), req.name, signal);
           issued.get(req.sourceId)?.delete(keyFor(req.entry.location));
@@ -2195,10 +2322,13 @@ export function createFileManagerService(options: { root: string; store?: Store;
         }
         case 'copy': {
           const item = trustedEntry(req.sourceId, req.entry, 'copy');
-          if (item.size === null || item.size > maxTransfer) fail('文件大小超过传输限制。');
           const dest = await adapter(req.destinationSourceId);
+          if (item.size === null || (item.size > maxTransfer && !(src.ossTransfer && dest.ossTransfer))) fail('文件大小超过传输限制。');
           if (src.ossTransfer && dest.ossTransfer && req.sourceId !== req.destinationSourceId) fail(checkpointError);
           const target = dest.child(req.destination, req.name, 'file');
+          if (src.ossTransfer && dest.ossTransfer && keyFor(item.location) === keyFor(target)) fail('同名文件或目录已存在，未覆盖。');
+          const check = dest.ossTransfer ? await reviewOssWrite(dest.ossTransfer, target, signal, createWriteReview(dialogs.askWrite), true, new Set([item.location.path])) : undefined;
+          if (check === null) return null;
           return enqueue({
             sourceId: req.sourceId,
             direction: 'copy',
@@ -2206,6 +2336,17 @@ export function createFileManagerService(options: { root: string; store?: Store;
             total: item.size,
             sources: ids,
             work: async (job) => {
+              if (src.ossTransfer && check) {
+                const result = await mutationGuard.adapter(req.sourceId, src).manage!({ kind: 'copy', entry: item, destination: check.location, confirmed: true }, job.controller.signal, { write: check });
+                if (result.kind !== 'mutation' || result.status !== 'completed') {
+                  job.writing = result.kind !== 'mutation' || result.status === 'unknown';
+                  fail(job.writing ? uncertainError : genericError);
+                }
+                job.published = true;
+                if (result.copiedEntry) remember(req.sourceId, [result.copiedEntry]);
+                progress(job, item.size!);
+                return;
+              }
               const read = await src.read(item, job.controller.signal);
               if (read.size !== null && read.size !== item.size) {
                 read.stream.destroy();
@@ -2214,7 +2355,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
               const stream = counted(job, read.stream, item.size);
               try {
                 job.writing = true;
-                await mutationGuard.adapter(req.destinationSourceId, dest).write(target, { stream, size: item.size!, signal: job.controller.signal });
+                await mutationGuard.adapter(req.destinationSourceId, dest).write(check?.location ?? target, { stream, size: item.size!, signal: job.controller.signal, ossCheck: check });
                 job.published = true;
                 if (job.view.transferred !== item.size) fail('文件传输长度发生变化，请核对来源。');
               } finally {
@@ -2228,6 +2369,25 @@ export function createFileManagerService(options: { root: string; store?: Store;
           return fail();
       }
     });
+    // 浏览只能返回固定分类。不要将 SDK 错误、签名头或原始响应带入 IPC，也不能把写入失败当成可重试的读取。
+    if (req.action === 'list' || (req.action === 'oss-manage' && ['search', 'bucket-info', 'object-info', 'multipart-list'].includes(req.operation.kind))) {
+      return operation.catch((error: unknown): FileManagerResponse => {
+        if (error instanceof OssConnectionFailure) return { kind: 'browse-failure', code: error.diagnostic };
+        if (error instanceof Error && error.message === changedError) return { kind: 'browse-failure', code: 'location_changed' };
+        if (error instanceof Error && error.message === ossPageScopeChanged) return { kind: 'browse-failure', code: 'page_changed' };
+        const code = connectionConfigCode(error);
+        if (code === 'sts' || code === 'storage' || code === 'credentials') return { kind: 'browse-failure', code };
+        throw error;
+      });
+    }
+    if (req.action === 'oss-upload' || req.action === 'oss-download' || req.action === 'oss-transfer-copy' || (req.action === 'oss-batch' && req.operation.kind === 'plan')) {
+      return operation.catch((error: unknown): FileManagerResponse => {
+        const code = planErrors.get(safeError(error));
+        if (code) return { kind: 'oss-plan-failure', code };
+        throw error;
+      });
+    }
+    return operation;
   }
   return {
     async request(raw: unknown, dialogs: FileManagerDialogs, ownerId = 'fixture'): Promise<FileManagerResponse> {

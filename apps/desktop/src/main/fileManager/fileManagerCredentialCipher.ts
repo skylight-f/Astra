@@ -12,8 +12,9 @@ export const isSecureFileManagerCiphertext = (value: Buffer): boolean => value.s
 
 /** 独立资料根随机密钥，禁止 Chromium safeStorage / mock 后端。 */
 export function createFileManagerCredentialCipher(root: string, secrets?: SecretStore) {
-  async function context() {
-    ensurePrivatePathSync(root, 'directory');
+  async function context(allowInitialize: boolean) {
+    if (allowInitialize) ensurePrivatePathSync(root, 'directory');
+    else assertPrivatePathSync(root, 'directory');
     const canonical = await realpath(root);
     const namespace = createHash('sha256').update(canonical).digest('hex');
     return { canonical, account: `file-manager.credentials.v2.${namespace}`, aad: Buffer.from(`astra:file-manager:v2:${namespace}`) };
@@ -78,7 +79,7 @@ export function createFileManagerCredentialCipher(root: string, secrets?: Secret
   }
   async function readKey(allowInitialize = false, allowLegacy = false) {
     if (!secrets) throw error();
-    const c = await context();
+    const c = await context(allowInitialize);
     const marker = await readMarker(c.canonical);
     if (!marker && !allowInitialize) throw error();
     let stored = await secrets.getSecret(c.account);

@@ -1,17 +1,20 @@
+import { ossBatchEntryLimit, ossTransferEntryLimit } from '@astra/shared';
+import { transferEntryLimitError } from './ossCheckpoint.js';
+import { numberedName, reviewOssWrite, writePaused, type OssWriteCheck, type OssMutationReview, type WriteReview } from './ossWriteReview.js';
+import type { OssTransferPort } from './adapter.js';
 import { OssMutationBlocked } from './ossMutationGuard.js';
 import { randomUUID } from 'node:crypto';
 import type { FileManagerEntry, FileManagerLocation, OssBatchAction, OssBatchItemView, OssBatchRequest, OssBatchView, OssManagementRequest, OssManagementResponse, OssVersioning } from '@astra/shared';
 
 const ttl = 10 * 60_000;
 const maxPlans = 20;
-const maxObjects = 1000;
-const maxPages = 100;
+const maxObjects = ossBatchEntryLimit;
 export const ossBatchInvalid = 'OSS 批量操作范围或复核凭据无效、已使用或已过期，请重新预检。';
 export const ossBatchLimit = 'OSS 批量预检超过安全上限，请缩小选择范围后重试。';
 type ObjectEvidence = Extract<OssManagementResponse, { kind: 'object-info' }>;
-type BucketEvidence = Extract<OssManagementResponse, { kind: 'bucket-info' }>;
+type BucketEvidence = { region: string; versioning: OssVersioning };
 type Mutation = Extract<OssManagementResponse, { kind: 'mutation' }>;
-type Item = { entry: FileManagerEntry; destination?: FileManagerLocation; source?: ObjectEvidence; target?: ObjectEvidence; view: OssBatchItemView };
+type Item = { check?: OssWriteCheck; entry: FileManagerEntry; destination?: FileManagerLocation; source?: ObjectEvidence; target?: ObjectEvidence; view: OssBatchItemView };
 type Plan = {
   sourceId: string;
   binding: string;
@@ -31,7 +34,9 @@ export interface OssBatchContext {
   binding: string;
   authorizeBucket(bucket: string): void;
   trusted(input: FileManagerEntry): FileManagerEntry;
-  manage(operation: OssManagementRequest, signal: AbortSignal): Promise<OssManagementResponse>;
+  port: OssTransferPort;
+  review: WriteReview;
+  manage(operation: OssManagementRequest, signal: AbortSignal, review?: OssMutationReview): Promise<OssManagementResponse>;
   withMutation?<T>(locations: FileManagerLocation[], work: () => Promise<T>): Promise<T>;
   remember(entry: FileManagerEntry): void;
   invalidate(location: FileManagerLocation): void;
@@ -114,13 +119,14 @@ function view(plan: Plan): OssBatchView {
   };
 }
 /** 批量与目录下载共用同一受限前缀分页核验。 */
-async function scanOssPrefix(ctx: OssBatchContext, location: FileManagerLocation, signal: AbortSignal, budget: { pages: number }): Promise<FileManagerEntry[]> {
+async function scanOssPrefix(ctx: OssBatchContext, location: FileManagerLocation, signal: AbortSignal, budget: { pages: number }, limit = maxObjects): Promise<FileManagerEntry[]> {
+  const exceeded = limit === maxObjects ? ossBatchLimit : transferEntryLimitError;
   let cursor: string | null = null;
   const seen = new Set<string>(),
     keys = new Set<string>(),
     result: FileManagerEntry[] = [];
   do {
-    if (++budget.pages > maxPages) reject(ossBatchLimit);
+    if (++budget.pages > limit) reject(exceeded);
     assertSignal(signal);
     const page = await ctx.manage({ kind: 'search', location, cursor }, signal);
     if (page.kind !== 'search' || page.entries.some((item) => item.location.container !== location.container || !item.location.path.startsWith(location.path))) reject();
@@ -129,7 +135,7 @@ async function scanOssPrefix(ctx: OssBatchContext, location: FileManagerLocation
       if (keys.has(id)) reject();
       keys.add(id);
       result.push(entry);
-      if (result.length > maxObjects) reject(ossBatchLimit);
+      if (result.length > limit) reject(exceeded);
     }
     cursor = page.nextCursor;
     if (cursor) {
@@ -139,17 +145,27 @@ async function scanOssPrefix(ctx: OssBatchContext, location: FileManagerLocation
   } while (cursor !== null);
   return result;
 }
-export async function enumerateOssDownload(ctx: OssBatchContext, entries: FileManagerEntry[], signal: AbortSignal): Promise<{ entry: FileManagerEntry; relative: string }[]> {
-  if (!entries.length || entries.length > 100) reject();
-  const selected = entries
-    .map((item) => ctx.trusted(item))
+function selectedRoots(ctx: OssBatchContext, entries: FileManagerEntry[]) {
+  const seen = new Set<string>();
+  const folders = new Set<string>();
+  return entries
+    .map((entry) => ctx.trusted(entry))
     .sort((a, b) => a.location.path.length - b.location.path.length)
-    .filter(
-      (item, index, all) =>
-        !all
-          .slice(0, index)
-          .some((earlier) => earlier.location.container === item.location.container && (key(earlier.location) === key(item.location) || (earlier.kind === 'directory' && item.location.path.startsWith(earlier.location.path)))),
-    );
+    .filter((item) => {
+      const { container, path } = item.location;
+      const id = key(item.location);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        if (folders.has(key({ container, path: path.slice(0, i + 1) }))) return false;
+      }
+      if (item.kind === 'directory') folders.add(id);
+      return true;
+    });
+}
+export async function enumerateOssDownload(ctx: OssBatchContext, entries: FileManagerEntry[], signal: AbortSignal): Promise<{ entry: FileManagerEntry; relative: string }[]> {
+  if (!entries.length || entries.length > ossTransferEntryLimit) reject(transferEntryLimitError);
+  const selected = selectedRoots(ctx, entries);
   const result: { entry: FileManagerEntry; relative: string }[] = [],
     budget = { pages: 0 };
   for (const selection of selected) {
@@ -159,13 +175,13 @@ export async function enumerateOssDownload(ctx: OssBatchContext, entries: FileMa
     if (!rawValid(raw) || !['directory', 'file'].includes(selection.kind) || (folder && !raw.endsWith('/'))) reject();
     const marker = raw.endsWith('/') && selection.size === 0,
       base = (folder || marker ? raw.slice(0, -1) : raw).split('/').at(-1)!;
-    const objects = folder ? await scanOssPrefix(ctx, selection.location, signal, budget) : [selection];
+    const objects = folder ? await scanOssPrefix(ctx, selection.location, signal, budget, ossTransferEntryLimit) : [selection];
     if (!objects.length) reject();
     for (const entry of objects) {
       if (entry.kind !== 'file' || !entry.canRead || !entry.identity || entry.size === null || !rawValid(entry.location.path)) reject();
       ctx.remember(entry);
       result.push({ entry, relative: folder ? base + '/' + entry.location.path.slice(raw.length) : base + (marker ? '/' : '') });
-      if (result.length > 100) reject(ossBatchLimit);
+      if (result.length > ossTransferEntryLimit) reject(transferEntryLimitError);
     }
   }
   return result;
@@ -188,19 +204,14 @@ export function createOssBatchManager(clock: () => number = Date.now) {
   }
   async function getBucket(ctx: OssBatchContext, bucket: string, signal: AbortSignal): Promise<BucketEvidence> {
     ctx.authorizeBucket(bucket);
-    const result = await ctx.manage({ kind: 'bucket-info', bucket }, signal);
-    if (result.kind !== 'bucket-info' || result.bucket !== bucket || !result.region || result.versioning === 'unknown') reject();
+    const result = await ctx.port.bucketState(bucket, signal);
+    if (!result.region) reject();
     return result;
   }
   async function inspection(ctx: OssBatchContext, entry: FileManagerEntry, signal: AbortSignal): Promise<ObjectEvidence> {
     const response = await ctx.manage({ kind: 'object-info', entry }, signal);
     if (response.kind !== 'object-info' || !sameListed(entry, response)) reject();
     return structuredClone(response);
-  }
-  async function query(ctx: OssBatchContext, location: FileManagerLocation, cursor: string | null, signal: AbortSignal) {
-    const response = await ctx.manage({ kind: 'search', location, cursor }, signal);
-    if (response.kind !== 'search' || response.entries.some((item) => item.location.container !== location.container || !item.location.path.startsWith(location.path))) reject();
-    return response;
   }
   async function prepare(sourceId: string, request: Extract<OssBatchRequest, { kind: 'plan' }>, ctx: OssBatchContext, signal: AbortSignal): Promise<OssBatchView> {
     for (const plan of plans.values()) expire(plan);
@@ -209,16 +220,9 @@ export function createOssBatchManager(clock: () => number = Date.now) {
       if (!prior) reject(ossBatchLimit);
       plans.delete(prior.id);
     }
-    if (!request.entries.length || request.entries.length > 100 || (request.action === 'delete' ? Boolean(request.destination || request.renameTo) : !request.destination) || (request.renameTo && request.entries.length !== 1)) reject();
-    const validated = request.entries.map((item) => ctx.trusted(item));
-    const selected = validated
-      .sort((a, b) => a.location.path.length - b.location.path.length)
-      .filter(
-        (item, index, all) =>
-          !all
-            .slice(0, index)
-            .some((earlier) => earlier.location.container === item.location.container && ((earlier.kind === 'directory' && item.location.path.startsWith(earlier.location.path)) || key(earlier.location) === key(item.location))),
-      );
+    if (!request.entries.length || request.entries.length > maxObjects || (request.action === 'delete' ? Boolean(request.destination || request.renameTo) : !request.destination) || (request.renameTo && request.entries.length !== 1))
+      reject();
+    const selected = selectedRoots(ctx, request.entries);
     for (const item of selected) {
       ctx.authorizeBucket(item.location.container);
       if (!rawValid(item.location.path) || !['file', 'link', 'directory'].includes(item.kind) || (item.kind === 'directory' && !item.location.path.endsWith('/'))) reject();
@@ -231,11 +235,14 @@ export function createOssBatchManager(clock: () => number = Date.now) {
     const plan: Plan = { sourceId, binding: ctx.binding, id: randomUUID(), action: request.action, selected: request.entries.length, state: 'review', expires: clock() + ttl, warnings: [], items: [], buckets: new Map() };
     for (const bucket of new Set(selected.map((x) => x.location.container).concat(destination?.container ?? []))) plan.buckets.set(bucket, await getBucket(ctx, bucket, signal));
     const targetBucket = destination && plan.buckets.get(destination.container);
-    if (targetBucket && targetBucket.versioning !== 'disabled') reject();
-    if (request.action !== 'copy' && [...new Set(selected.map((x) => x.location.container))].some((bucket) => !['disabled', 'enabled'].includes(plan.buckets.get(bucket)!.versioning))) reject();
-    plan.warnings.push('批量复核仅在本次应用运行内有效；如退出或中断，请刷新实际对象核对，系统不会自动重放写入。');
-    if (request.action !== 'copy') plan.warnings.push('OSS 当前对象的删除不是原子条件删除。版本已启用时仅创建删除标记，不删除历史版本；版本未启用时不可恢复。');
-    if (request.action === 'move') plan.warnings.push('移动分两次确认：第一次只复制，第二次才删除已确认复制且仍未变化的源对象。');
+    if (targetBucket?.versioning === 'enabled') plan.warnings.push('目标已启用版本控制，复制会写入新版本。');
+    if (request.action !== 'copy') {
+      const modes = new Set(selected.map((x) => plan.buckets.get(x.location.container)!.versioning));
+      if (modes.has('enabled')) plan.warnings.push('已启用版本控制的源文件会添加删除标记，历史版本保留。');
+      if (modes.has('disabled')) plan.warnings.push('源文件未启用版本控制，删除后无法恢复。');
+      if (modes.has('suspended')) plan.warnings.push('源 Bucket 已暂停版本控制，删除将覆盖已有的 null 版本，此操作无法撤销。');
+      if (modes.has('unknown')) plan.warnings.push('没有读取源 Bucket 版本状态的权限，删除可能永久移除文件或覆盖 null 版本。');
+    }
     const objects = new Map<string, { entry: FileManagerEntry; target?: FileManagerLocation }>();
     const targets = new Map<string, string>();
     const budget = { pages: 0 };
@@ -244,7 +251,9 @@ export function createOssBatchManager(clock: () => number = Date.now) {
       const folder = selection.kind === 'directory';
       const raw = selection.location.path;
       const markerSelection = !folder && raw.endsWith('/') && selection.size === 0;
-      const base = request.renameTo ?? (folder || markerSelection ? raw.slice(0, -1) : raw).split('/').at(-1)!;
+      const name = (folder || markerSelection ? raw.slice(0, -1) : raw).split('/').at(-1)!;
+      const sameFolder = destination && selection.location.container === destination.container && raw === destination.path + name + (folder || markerSelection ? '/' : '');
+      const base = request.renameTo ?? (sameFolder && request.action === 'copy' ? (folder ? name + ' (1)' : numberedName(name, 1)) : name);
       const destRoot = destination ? destination.path + base + (folder || markerSelection ? '/' : '') : undefined;
       if (destination && targetBucket?.region !== plan.buckets.get(selection.location.container)?.region) reject();
       if (folder && destination && selection.location.container === destination.container && destRoot?.startsWith(raw)) reject();
@@ -270,6 +279,13 @@ export function createOssBatchManager(clock: () => number = Date.now) {
       else add(selection);
     }
     if (!objects.size) reject();
+    // 不允许一次操作覆盖另一项的源键，包括同一目录中的交叉重命名。
+    const reserved = new Set<string>();
+    for (const { entry, target } of objects.values()) {
+      if (target && objects.has(key(target))) reject();
+      if (target) reserved.add(target.path);
+      if (entry.location.container === destination?.container) reserved.add(entry.location.path);
+    }
     for (const { entry, target } of objects.values()) {
       assertSignal(signal);
       const item: Item = {
@@ -302,14 +318,21 @@ export function createOssBatchManager(clock: () => number = Date.now) {
         continue;
       }
       if (target) {
-        // 精确键前缀检查为预检提示；执行仍依赖 OSS 原生禁止覆盖。
         try {
-          const page = await query(ctx, target, null, signal);
-          if (page.entries.some((candidate) => key(candidate.location) === key(target)) || page.nextCursor) {
-            skip('目标已存在或无法证明目标不存在，未覆盖。');
-          }
-        } catch {
+          const check = await reviewOssWrite(ctx.port, target, signal, ctx.review, true, reserved);
           assertSignal(signal);
+          if (!check) {
+            skip('已跳过同名目标，源对象保留。');
+            continue;
+          }
+          if (targetBucket?.versioning !== check.versioning || objects.has(key(check.location))) reject();
+          item.check = check;
+          item.destination = check.location;
+          item.view.destination = check.location;
+          if (check.existing) item.view.message = check.versioning === 'enabled' ? '将生成新版本' : '将替换同名文件';
+        } catch (error) {
+          assertSignal(signal);
+          if (error instanceof OssMutationBlocked && error.message === writePaused) throw error;
           skip('目标无法核验，未复制。');
         }
       }
@@ -349,7 +372,7 @@ export function createOssBatchManager(clock: () => number = Date.now) {
     const kind = mode === 'enabled' ? 'hide-versioned' : 'delete';
     item.view.deleteStatus = 'running';
     try {
-      const result = mutation(await ctx.manage({ kind, entry: item.source.entry, confirmed: true, acceptNonAtomic: true }, signal), kind);
+      const result = mutation(await ctx.manage({ kind, entry: item.source.entry, confirmed: true, acceptNonAtomic: true }, signal, { deletion: mode }), kind);
       item.view.deleteStatus = result.status;
       item.view.message = result.status === 'completed' ? 'OSS 已确认删除或隐藏当前对象。' : result.status === 'unknown' ? '删除结果未知，请核对；不会自动重试。' : 'OSS 拒绝删除，源对象未确认移除。';
       if (result.status !== 'failed') ctx.invalidate(item.entry.location);
@@ -365,7 +388,7 @@ export function createOssBatchManager(clock: () => number = Date.now) {
     }
   }
   async function copy(plan: Plan, item: Item, ctx: OssBatchContext, signal: AbortSignal) {
-    if (!item.source || !item.destination || signal.aborted) {
+    if (!item.source || !item.destination || !item.check || signal.aborted) {
       item.view.copyStatus = signal.aborted ? 'cancelled' : 'skipped';
       return;
     }
@@ -382,11 +405,11 @@ export function createOssBatchManager(clock: () => number = Date.now) {
     }
     item.view.copyStatus = 'running';
     try {
-      const result = mutation(await ctx.manage({ kind: 'copy', entry: item.source.entry, destination: item.destination, confirmed: true }, signal), 'copy');
+      const result = mutation(await ctx.manage({ kind: 'copy', entry: item.source.entry, destination: item.destination, confirmed: true }, signal, { write: item.check }), 'copy');
       if (result.status !== 'completed') {
         item.view.copyStatus = result.status;
         if (result.status === 'unknown') ctx.invalidate(item.destination);
-        item.view.message = result.status === 'unknown' ? '复制结果未知，源对象保留且不会重试。' : '复制被拒绝，源对象保留。';
+        item.view.message = result.status === 'unknown' ? '复制结果未知，源对象保留且不会重试。' : result.message;
         return;
       }
       if (!result.copiedEntry || key(result.copiedEntry.location) !== key(item.destination) || result.copiedEntry.size !== item.source.entry.size) reject();

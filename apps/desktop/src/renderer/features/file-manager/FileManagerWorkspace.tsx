@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type MouseEvent } from 'react';
+import { OssContextMenu, type OssMenuAction, type OssMenuState } from './OssContextMenu.js';
+import { ossBatchEntryLimit, ossTransferEntryLimit } from '@astra/shared';
+import { DotsThreeIcon } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { ClipboardTextIcon } from '@phosphor-icons/react/dist/csr/ClipboardText';
 import type {
   FileManagerEntry,
   FileManagerFavorite,
@@ -12,9 +16,9 @@ import type {
   FileManagerSourceKind,
   FileManagerTransfer,
   OssBatchAction,
-  OssEndpointMode,
-  OssConnectionCode,
 } from '@astra/shared';
+import { BrowseFailure, browseFailureText, canTransferOss, canDeleteOss, ossAddress, planFailureText, storageName } from './fileBrowse.js';
+import { OssConnectionDialog } from './OssConnectionDialog.js';
 import { FolderIcon } from '@phosphor-icons/react/dist/csr/Folder';
 import { ListBulletsIcon } from '@phosphor-icons/react/dist/csr/ListBullets';
 import { GridFourIcon } from '@phosphor-icons/react/dist/csr/GridFour';
@@ -23,6 +27,17 @@ import { HardDriveIcon } from '@phosphor-icons/react/dist/csr/HardDrive';
 import { CloudIcon } from '@phosphor-icons/react/dist/csr/Cloud';
 import { ArrowLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
+import { GearSixIcon } from '@phosphor-icons/react/dist/csr/GearSix';
+import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { PlusIcon } from '@phosphor-icons/react/dist/csr/Plus';
+import { StarIcon } from '@phosphor-icons/react/dist/csr/Star';
+import { WarningCircleIcon } from '@phosphor-icons/react/dist/csr/WarningCircle';
+import { XIcon } from '@phosphor-icons/react/dist/csr/X';
+import { UploadSimpleIcon } from '@phosphor-icons/react/dist/csr/UploadSimple';
+import { ArrowsDownUpIcon } from '@phosphor-icons/react/dist/csr/ArrowsDownUp';
+import { OssPathBar } from './OssPathBar.js';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
 import { SourceListRow } from '../../ui/SourceListRow.js';
@@ -37,7 +52,14 @@ import './ossWorkspace.css';
 type Language = 'zh-CN' | 'en-US';
 type Request = (request: FileManagerRequest) => Promise<FileManagerResponse>;
 type Visit = { sourceId: string; location: FileManagerLocation; label: string; browseScope?: string };
-type SortKey = 'name' | 'size' | 'modifiedAt' | 'kind';
+type SortKey = 'name' | 'size' | 'modifiedAt' | 'kind' | 'createdAt' | 'region' | 'storageClass';
+type PrefixQuery = { prefix: string; recursive: boolean };
+type PageOptions = { query?: PrefixQuery | null; cursor?: string };
+type ListingIssue = {
+  visit: Visit;
+  code: BrowseFailure['code'];
+  action: { kind: 'navigate'; index: number | null; reset: boolean } | { kind: 'load'; query: PrefixQuery | null; cursor?: string };
+};
 type Layout = 'list' | 'tiles';
 type ProfileEditor = { kind: 'webdav' | 'oss'; source?: FileManagerSource };
 type NamedAction = { kind: 'mkdir' | 'rename' | 'copy'; sourceId: string; location: FileManagerLocation; entry?: FileManagerEntry; copied?: { sourceId: string; entry: FileManagerEntry } };
@@ -54,7 +76,33 @@ const statusNames: Record<FileManagerTransfer['status'], [string, string]> = {
   cancelled: ['已取消', 'Cancelled'],
   interrupted: ['已中断', 'Interrupted'],
 };
-const officePreviewExtension = /\.(?:doc|dot|wps|wpt|docx|dotx|docm|dotm|rtf|ppt|pptx|pptm|ppsx|ppsm|pps|potx|potm|dpt|dps|xls|xlt|et|xlsx|xltx|csv|xlsm|xltm|pdf)$/iu;
+function TransferDetails({ items, zh }: { items: NonNullable<FileManagerTransfer['items']>; zh: boolean }) {
+  const [open, setOpen] = useState(false);
+  const skipped = items.filter((item) => item.skipped).length;
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        {items.length} {zh ? '项传输明细' : 'transfer items'}
+        {skipped ? (zh ? ' · 已跳过 ' + skipped + ' 项' : ' · ' + skipped + ' skipped') : ''}
+      </summary>
+      {open &&
+        items.map((item) => (
+          <small key={item.id}>
+            {item.name} · {item.skipped ? (zh ? '已跳过' : 'Skipped') : statusNames[item.status][zh ? 0 : 1]} · {bytes(item.transferred)} / {bytes(item.total)} {item.skipped ? '' : (item.error ?? '')}
+            {item.sourceDeletion
+              ? ' · ' +
+                {
+                  pending: zh ? '源待确认删除' : 'Source awaiting deletion',
+                  deleting: zh ? '源删除待核对' : 'Source deletion pending',
+                  deleted: zh ? '源删除已确认' : 'Source deletion confirmed',
+                  unknown: zh ? '源删除结果未知' : 'Source deletion unknown',
+                }[item.sourceDeletion]
+              : ''}
+          </small>
+        ))}
+    </details>
+  );
+}
 function entryKey(item: FileManagerEntry) {
   return JSON.stringify([item.location.container, item.location.path, item.kind]);
 }
@@ -74,9 +122,22 @@ function dateText(value: string | null, language: Language) {
   if (!value || !Number.isFinite(Date.parse(value))) return '—';
   return new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
 }
-function listingOf(response: FileManagerResponse): FileManagerListing {
-  if (response && typeof response === 'object' && !Array.isArray(response) && 'entries' in response && 'canUpload' in response && Array.isArray(response.entries)) return response;
-  throw new Error('invalid listing');
+async function readListing(request: Request, visit: Visit, { query = null, cursor }: PageOptions = {}): Promise<FileManagerListing> {
+  const scope = { sourceId: visit.sourceId, expectedBrowseScope: visit.browseScope };
+  const response = await request(
+    query === null
+      ? { ...scope, action: 'list', location: visit.location, cursor }
+      : { ...scope, action: 'oss-manage', operation: { kind: 'search', location: { container: visit.location.container, path: query.prefix }, delimiter: query.recursive ? undefined : '/', cursor } },
+  );
+  if (response && !Array.isArray(response)) {
+    if ('kind' in response && response.kind === 'browse-failure') throw new BrowseFailure(response.code);
+    if (query !== null && 'kind' in response && response.kind === 'search') return { entries: response.entries, nextCursor: response.nextCursor, canCreateDirectory: false, canUpload: false, browseScope: visit.browseScope };
+    if (query === null && 'canUpload' in response && Array.isArray(response.entries)) {
+      if (visit.browseScope && response.browseScope !== visit.browseScope) throw new BrowseFailure('location_changed');
+      return response;
+    }
+  }
+  throw new BrowseFailure('unknown');
 }
 function sourceOf(response: FileManagerResponse): FileManagerSource | null {
   if (response === null) return null;
@@ -99,70 +160,32 @@ function safeImage(preview: FileManagerPreview): string | null {
 function sourceIcon(kind: FileManagerSourceKind) {
   return kind === 'local' ? <HardDriveIcon size={16} aria-hidden="true" /> : <CloudIcon size={16} aria-hidden="true" />;
 }
+function sourceDetail(item: FileManagerSource, zh: boolean) {
+  if (item.kind === 'oss' && !item.bucket) return zh ? '按 Bucket 自动选择地域' : 'Automatic region per bucket';
+  return item.detail;
+}
 
-const ossConnectionMessages: Record<OssConnectionCode, [string, string]> = {
-  ok: ['只读列表请求成功。连接与对应读取权限已验证；未保存配置，未验证写权限。', 'Read-only list request succeeded. Configuration was not saved; write permission was not tested.'],
-  configuration: ['连接配置无法核验，请检查授权码、连接方式及确认项。', 'Check the grant code, connection mode and confirmations.'],
-  region: ['地域格式不正确，请填写 OSS 地域，如 oss-cn-hangzhou；内网由连接方式选择。', 'Use an OSS region such as oss-cn-hangzhou; select Internal separately.'],
-  endpoint: ['Endpoint 与地域或连接方式不匹配。公网可留空（自动选择地域地址）；内网或 CNAME 需指定 Bucket。', 'Endpoint must match region and mode. Leave public endpoint blank for the region default; Internal/CNAME require a bucket.'],
-  bucket: ['Bucket 名称格式不正确，请检查小写字母、数字与连字符。', 'Check the bucket name (lowercase letters, digits and hyphens).'],
-  prefix: ['授权前缀必须指定 Bucket，以 / 结尾且不以前导 / 开头。', 'A prefix needs a bucket, a trailing slash and no leading slash.'],
-  credentials: ['访问密钥无效、含首尾空格或需要重新填写。', 'Access keys are invalid, have surrounding spaces, or must be re-entered.'],
-  sts: ['未提供有效的 STS Token 或过期时间，或与永久密钥混用。', 'STS token or expiry is missing/invalid, or mixed with permanent keys.'],
-  storage: ['本机安全存储不可用，请检查系统钥匙串和 Astra 数据目录权限。', 'Secure local storage unavailable. Check system keychain and Astra data-directory permissions.'],
-  busy: ['该来源正在使用，或存在尚未核对的旧传输；请先处理传输记录，系统不会自动重发。', 'The source is busy or has unresolved transfers. Review the transfer history first; operations are not replayed automatically.'],
-  save_unknown: ['本机配置写入结果未确认。请关闭弹窗后刷新来源核对，不要直接重复保存。', 'Local save result is unconfirmed. Close and refresh sources before trying again.'],
-  dns: ['DNS 无法解析端点，请检查网络和连接方式。', 'DNS lookup failed. Check networking and connection mode.'],
-  tls: ['HTTPS 证书未通过校验；检查端点和系统信任，不要关闭证书校验。', 'HTTPS certificate verification failed. Check endpoint and system trust; do not disable verification.'],
-  network: ['无法建立或维持网络连接；内网端点需要可达的授权网络。', 'Network connection failed. Internal endpoints require an authorized reachable network.'],
-  timeout: ['连接测试超时，未确认连接成功。', 'Connection test timed out; success is unconfirmed.'],
-  redirect: ['端点返回重定向，已停止请求。请检查地域与连接方式。', 'Endpoint redirected. Request stopped; check region and mode.'],
-  access_denied: ['OSS 拒绝当前读取操作。', 'OSS denied the requested read operation.'],
-  signature: ['OSS 签名不匹配或系统时间异常，请核对密钥、地域和系统时间。', 'OSS signature mismatch or clock skew. Check keys, region and system time.'],
-  bucket_missing: ['指定 Bucket 不存在或未能访问，请核对名称与地域。', 'Bucket missing or inaccessible. Check bucket and region.'],
-  service: ['OSS 服务暂未完成请求，请稍后手动测试。', 'OSS service could not finish the request. Test again later.'],
-  unknown: ['结果未确认，请核对配置或本机权限。未自动重复请求。', 'Result unconfirmed. Check configuration or local permissions. No automatic retry.'],
-};
-
-function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor: ProfileEditor; zh: boolean; request: Request; onClose(): void; onSaved(source: FileManagerSource): void }) {
-  const old = editor.source;
+function WebDavProfileDialog({ source: old, zh, request, onClose, onSaved }: { source?: FileManagerSource; zh: boolean; request: Request; onClose(): void; onSaved(source: FileManagerSource): void }) {
   const [form, setForm] = useState({
     name: old?.name ?? '',
     endpoint: old?.endpoint ?? '',
     username: old?.username ?? '',
-    region: old?.region ?? '',
-    bucket: old?.bucket ?? '',
     password: '',
     certificatePem: '',
-    accessKeyId: '',
-    accessKeySecret: '',
-    stsToken: '',
-    prefix: old?.prefix ?? '',
-    endpointMode: old?.endpointMode ?? 'public',
-    expiresAt: old?.requiresSecureReauthorization ? '' : (old?.expiresAt ?? ''),
-    authorizationCode: '',
   });
   const [removeCertificate, setRemoveCertificate] = useState(false);
-  const [requesterPays, setRequesterPays] = useState(old?.requesterPays ?? false);
-  const [importCode, setImportCode] = useState(false);
   const initial = useRef(JSON.stringify(form));
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(''),
-    [testSuccess, setTestSuccess] = useState('');
-  const [saveUnknown, setSaveUnknown] = useState(false);
-  const [testing, setTesting] = useState(false);
+    [error, setError] = useState('');
   const submitting = useRef(false);
   function set(key: keyof typeof form, value: string) {
     setForm((current) => ({ ...current, [key]: value }));
     setError('');
-    setTestSuccess('');
   }
   function close() {
-    if (!busy && ((JSON.stringify(form) === initial.current && !removeCertificate && requesterPays === (old?.requesterPays ?? false)) || window.confirm(zh ? '连接配置尚未保存，确认放弃？' : 'Discard unsaved connection configuration?')))
-      onClose();
+    if (!busy && ((JSON.stringify(form) === initial.current && !removeCertificate) || window.confirm(zh ? '连接配置尚未保存，确认放弃？' : 'Discard unsaved connection configuration?'))) onClose();
   }
-  function validHttps(input: string, optional = false) {
-    if (!input.trim()) return optional;
+  function validHttps(input: string) {
     try {
       const url = new URL(input);
       return url.protocol === 'https:' && !url.username && !url.password && !url.hash && !url.search;
@@ -170,41 +193,19 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
       return false;
     }
   }
-  const web = editor.kind === 'webdav';
   let webHostChanged = false;
   try {
-    webHostChanged = Boolean(web && old?.endpoint && validHttps(form.endpoint) && new URL(old.endpoint).origin !== new URL(form.endpoint).origin);
+    webHostChanged = Boolean(old?.endpoint && validHttps(form.endpoint) && new URL(old.endpoint).origin !== new URL(form.endpoint).origin);
   } catch {
-    /* invalid input is blocked */
+    /* 无效地址不能提交。 */
   }
-  const ossHostChanged = Boolean(
-    !web &&
-    old &&
-    (form.region.trim() !== old.region ||
-      form.endpoint.trim() !== (old.endpoint ?? '') ||
-      form.bucket.trim() !== (old.bucket ?? '') ||
-      form.prefix !== (old.prefix ?? '') ||
-      form.endpointMode !== (old.endpointMode ?? 'public') ||
-      requesterPays !== (old.requesterPays ?? false)),
-  );
   const reauthorize = old?.requiresSecureReauthorization === true;
   const needWebPassword = webHostChanged || reauthorize;
-  const needOssKeys = reauthorize || !old?.hasCredential || ossHostChanged;
-  const needSts = Boolean(reauthorize && old?.credentialKind === 'sts');
-  const freshOssKeys = Boolean(form.accessKeyId.trim() && form.accessKeySecret.trim() && (!needSts || (form.stsToken.trim() && form.expiresAt.trim())) && (!form.stsToken || form.expiresAt.trim()));
-
-  const valid = Boolean(
-    form.name.trim() &&
-    (web
-      ? validHttps(form.endpoint) && (!needWebPassword || form.password || (reauthorize && !form.username.trim()))
-      : validHttps(form.endpoint, true) &&
-        (importCode ? Boolean(form.authorizationCode) : form.region.trim() && ((!needOssKeys && !form.accessKeyId && !form.accessKeySecret && !form.stsToken && form.expiresAt === (old?.expiresAt ?? '')) || freshOssKeys))),
-  );
-  async function connect(test = false) {
-    if (!valid || submitting.current || (!test && saveUnknown)) return;
+  const valid = Boolean(form.name.trim() && validHttps(form.endpoint) && (!needWebPassword || form.password || (reauthorize && !form.username.trim())));
+  async function connect() {
+    if (!valid || submitting.current) return;
     if (
       reauthorize &&
-      !test &&
       !window.confirm(
         zh
           ? '旧凭据不再可信。确认使用重新填写的凭据？旧记录将保留在受保护的备份中；旧断点必须人工核对，不会自动恢复。'
@@ -212,78 +213,28 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
       )
     )
       return;
-    if (
-      !web &&
-      (importCode || form.endpointMode === 'cname') &&
-      !window.confirm(zh ? '确认该 HTTPS OSS 连接方式和地址由你授权；不会自动信任授权码内地址。' : 'Confirm that this HTTPS OSS connection method and address are authorized. Addresses in a grant code are not automatically trusted.')
-    )
-      return;
-    if (!web && requesterPays && !old?.requesterPays && !window.confirm(zh ? '启用请求者付费可能产生 OSS 请求与流量费用，确认？' : 'Requester Pays may incur OSS request and traffic charges. Enable?')) return;
-    if (
-      test &&
-      !window.confirm(
-        zh ? '向当前配置的 OSS HTTPS 端点发起一次只读列表请求（可能产生请求费），不保存凭据，确认？' : 'Send a read-only list request to the configured OSS HTTPS endpoint (request charges may apply), without saving credentials?',
-      )
-    )
-      return;
     submitting.current = true;
-    setTesting(test);
     setBusy(true);
     setError('');
-    setTestSuccess('');
-    const input: FileManagerRemoteInput = web
-      ? {
-          id: old?.id,
-          ...(reauthorize && !test ? { confirmSecureCredentialMigration: true as const } : {}),
-          kind: 'webdav',
-          name: form.name.trim(),
-          endpoint: form.endpoint.trim(),
-          username: form.username.trim(),
-          ...(form.password || reauthorize ? { password: form.password } : {}),
-          ...(removeCertificate ? { certificatePem: '' } : form.certificatePem.trim() ? { certificatePem: form.certificatePem.trim() } : {}),
-        }
-      : {
-          id: old?.id,
-          ...(reauthorize && !test ? { confirmSecureCredentialMigration: true as const } : {}),
-          kind: 'oss',
-          name: form.name.trim(),
-          region: importCode ? '' : form.region.trim(),
-          endpoint: form.endpoint.trim() || undefined,
-          endpointMode: form.endpointMode as OssEndpointMode,
-          requesterPays,
-          ...(requesterPays ? { acceptRequesterPays: true as const } : {}),
-          ...(importCode || form.endpointMode === 'cname' ? { confirmEndpoint: true as const } : {}),
-          ...(importCode
-            ? { authorizationCode: form.authorizationCode }
-            : {
-                bucket: form.bucket.trim() || '',
-                prefix: form.prefix,
-                ...(form.accessKeyId ? { accessKeyId: form.accessKeyId, accessKeySecret: form.accessKeySecret, stsToken: form.stsToken, expiresAt: form.stsToken ? form.expiresAt : undefined } : {}),
-              }),
-        };
+    const input: FileManagerRemoteInput = {
+      id: old?.id,
+      ...(reauthorize ? { confirmSecureCredentialMigration: true as const } : {}),
+      kind: 'webdav',
+      name: form.name.trim(),
+      endpoint: form.endpoint.trim(),
+      username: form.username.trim(),
+      ...(form.password || reauthorize ? { password: form.password } : {}),
+      ...(removeCertificate ? { certificatePem: '' } : form.certificatePem.trim() ? { certificatePem: form.certificatePem.trim() } : {}),
+    };
     try {
-      const response = await request(test && input.kind === 'oss' ? { action: 'test-oss-source', input, confirmed: true } : { action: 'save-source', input });
-      if (response && typeof response === 'object' && !Array.isArray(response) && 'kind' in response && response.kind === 'oss-connection-diagnostic') {
-        let message = ossConnectionMessages[response.code]?.[zh ? 0 : 1] ?? ossConnectionMessages.unknown[zh ? 0 : 1];
-        if (response.permission === 'list-buckets') message += zh ? ' 检查权限：ListBuckets；若仅授权某个 Bucket，请指定该 Bucket。' : ' Permission tested: ListBuckets. For bucket-only RAM grants, specify the bucket.';
-        if (response.permission === 'list-objects') message += zh ? ' 检查权限：指定范围的 ListObjects。' : ' Permission tested: ListObjects within the configured scope.';
-        if (test && response.code === 'ok') setTestSuccess(message);
-        else {
-          if (!test && (response.code === 'save_unknown' || response.code === 'unknown')) setSaveUnknown(true);
-          setError(message);
-        }
-        return;
-      }
-      if (test) throw new Error('test result not confirmed');
+      const response = await request({ action: 'save-source', input });
       const source = sourceOf(response);
       if (!source) throw new Error('not saved');
       onSaved(source);
     } catch {
-      if (!test && !web) setSaveUnknown(true);
-      setError(test ? (zh ? '测试结果未确认，没有自动重复测试。' : 'Test result unconfirmed. No automatic retry.') : zh ? '保存结果未确认。请刷新来源核对，不要直接重复保存。' : 'Save result unconfirmed. Refresh sources before retrying.');
+      setError(zh ? '保存结果未确认。请刷新来源核对，不要直接重复保存。' : 'Save result unconfirmed. Refresh sources before retrying.');
     } finally {
       submitting.current = false;
-      setTesting(false);
       setBusy(false);
     }
   }
@@ -297,7 +248,7 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
     <FormDialog
       zh={zh}
       className="file-manager-profile-dialog"
-      title={(old ? (zh ? '编辑' : 'Edit ') : zh ? '添加' : 'Add ') + names[editor.kind][zh ? 0 : 1]}
+      title={(old ? (zh ? '编辑' : 'Edit ') : zh ? '添加' : 'Add ') + names.webdav[zh ? 0 : 1]}
       description={
         reauthorize
           ? zh
@@ -308,129 +259,42 @@ function RemoteProfileDialog({ editor, zh, request, onClose, onSaved }: { editor
             : 'Credentials are managed by the local host. Leave password or keys blank to retain existing credentials. No file transfer occurs automatically.'
       }
       busy={busy}
-      submitBusy={busy && !testing}
       submitBusyLabel={zh ? '正在保存…' : 'Saving…'}
       submitLabel={zh ? '保存连接' : 'Save connection'}
-      submitDisabled={!valid || saveUnknown || testing}
-      footerLeading={
-        !web ? (
-          <Button type="button" disabled={!valid || busy} busy={testing} busyLabel={zh ? '正在测试…' : 'Testing…'} onClick={() => void connect(true)}>
-            {zh ? '测试连接（只读）' : 'Test connection (read-only)'}
-          </Button>
-        ) : undefined
-      }
+      submitDisabled={!valid}
       footerStatus={
-        error || saveUnknown || testSuccess ? (
+        error ? (
           <div className="file-manager-connection-feedback">
-            {saveUnknown ? (
-              <p role="alert" className="file-manager-error">
-                {zh ? '无法确认上次保存；请关闭弹窗并刷新来源后再编辑，避免重复创建。' : 'Previous save unconfirmed. Close and refresh sources before editing to avoid duplicates.'}
-              </p>
-            ) : null}
-            {testSuccess ? (
-              <p role="status" className="file-manager-connection-success">
-                {testSuccess}
-              </p>
-            ) : null}
-            {error ? (
-              <p role="alert" className="file-manager-error">
-                {error}
-              </p>
-            ) : null}
+            <p role="alert" className="file-manager-error">
+              {error}
+            </p>
           </div>
         ) : undefined
       }
       onClose={close}
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        void connect();
-      }}
+      onSubmit={connect}
     >
       <div className="file-manager-form">
         {label(zh ? '名称' : 'Name', 'name', 'text', '', true)}
-        {web ? (
-          <>
-            {label(zh ? 'HTTPS 地址' : 'HTTPS endpoint', 'endpoint', 'url', 'https://nas.example.invalid/dav', true)}
-            {label(zh ? '用户名（可选）' : 'Username (optional)', 'username')}
-            {label(zh ? '密码' : 'Password', 'password', 'password', old?.hasCredential ? (zh ? '已保存，留空保留' : 'Saved; leave blank to retain') : '', needWebPassword)}
-            <label>
-              <span>{zh ? '信任的 PEM CA 证书（可选）' : 'Trusted PEM CA certificate (optional)'}</span>
-              <textarea
-                value={form.certificatePem}
-                placeholder={old?.hasTrustedCertificate ? (zh ? '已有证书，留空保留' : 'Certificate saved; leave blank to retain') : '-----BEGIN CERTIFICATE-----'}
-                onChange={(event) => set('certificatePem', event.target.value)}
-                rows={4}
-              />
-            </label>
-          </>
-        ) : (
-          <>
-            <label className="file-manager-checkbox">
-              <input
-                type="checkbox"
-                checked={importCode}
-                onChange={(e) => {
-                  setImportCode(e.target.checked);
-                  setTestSuccess('');
-                  setError('');
-                }}
-              />
-              {zh ? '通过临时授权码连接' : 'Connect with temporary grant code'}
-            </label>
-            <label>
-              {zh ? '连接方式' : 'Endpoint mode'}
-              <select value={form.endpointMode} onChange={(e) => set('endpointMode', e.target.value)}>
-                <option value="public">{zh ? '公网' : 'Public'}</option>
-                <option value="internal">{zh ? '内网' : 'Internal'}</option>
-                <option value="cname">{zh ? '自定义域名（CNAME）' : 'Custom domain (CNAME)'}</option>
-              </select>
-            </label>
-            {label(zh ? 'HTTPS Endpoint（可选）' : 'HTTPS endpoint (optional)', 'endpoint', 'url')}
-            <small>
-              {zh ? '公网建议留空，根据 Region 自动选择；不要填写 Bucket 子域名。内网或自定义域需指定 Bucket。' : 'For public access leave blank to use Region. Do not enter a bucket subdomain. Internal/custom domains require a bucket.'}
-            </small>
-            {importCode ? (
-              label(zh ? '临时授权码' : 'Temporary grant code', 'authorizationCode', 'password')
-            ) : (
-              <>
-                {label(zh ? '地域 Region' : 'Region', 'region', 'text', 'oss-cn-hangzhou', true)}
-                {label(zh ? '指定 Bucket（可选）' : 'Bucket (optional)', 'bucket')}
-                {label(zh ? '授权前缀（可选，原始 Key）' : 'Authorized prefix (optional, exact key)', 'prefix')}
-                {label('AccessKey ID', 'accessKeyId', 'password', old?.hasCredential && !reauthorize ? (zh ? '已保存，留空保留' : 'Saved; leave blank to retain') : '', needOssKeys)}
-                {label('AccessKey Secret', 'accessKeySecret', 'password', '', needOssKeys)}
-                {label(needSts ? (zh ? 'STS Token（必填）' : 'STS token (required)') : zh ? 'STS Token（可选，更换密钥时填写）' : 'STS token (optional, with new keys)', 'stsToken', 'password', '', needSts)}
-                {label(zh ? 'STS 过期时间（ISO 8601）' : 'STS expiry (ISO 8601)', 'expiresAt', 'text', '2026-12-31T12:00:00Z', needSts || Boolean(form.stsToken))}
-              </>
-            )}
-            <label className="file-manager-checkbox">
-              <input
-                type="checkbox"
-                checked={requesterPays}
-                onChange={(e) => {
-                  setRequesterPays(e.target.checked);
-                  setTestSuccess('');
-                  setError('');
-                }}
-              />
-              {zh ? '请求者付费（可能产生费用）' : 'Requester Pays (may incur charges)'}
-            </label>
-            {old?.credentialKind ? (
-              <small>
-                {old.credentialKind.toUpperCase()}
-                {old.expiresAt ? ' · ' + old.expiresAt : ''}
-              </small>
-            ) : null}
-          </>
-        )}
-        {web && old?.hasTrustedCertificate ? (
+        {label(zh ? 'HTTPS 地址' : 'HTTPS endpoint', 'endpoint', 'url', 'https://nas.example.invalid/dav', true)}
+        {label(zh ? '用户名（可选）' : 'Username (optional)', 'username')}
+        {label(zh ? '密码' : 'Password', 'password', 'password', old?.hasCredential ? (zh ? '已保存，留空保留' : 'Saved; leave blank to retain') : '', needWebPassword)}
+        <label>
+          <span>{zh ? '信任的 PEM CA 证书（可选）' : 'Trusted PEM CA certificate (optional)'}</span>
+          <textarea
+            value={form.certificatePem}
+            placeholder={old?.hasTrustedCertificate ? (zh ? '已有证书，留空保留' : 'Certificate saved; leave blank to retain') : '-----BEGIN CERTIFICATE-----'}
+            onChange={(event) => set('certificatePem', event.target.value)}
+            rows={4}
+          />
+        </label>
+        {old?.hasTrustedCertificate ? (
           <label className="file-manager-checkbox">
             <input type="checkbox" checked={removeCertificate} onChange={(event) => setRemoveCertificate(event.target.checked)} />
             {zh ? '移除已保存的 CA 证书' : 'Remove saved CA certificate'}
           </label>
         ) : null}
         {needWebPassword ? <p className="file-manager-muted">{zh ? '变更 WebDAV 主机时必须重新填写密码。' : 'Enter the password again when changing the WebDAV host.'}</p> : null}
-        {ossHostChanged ? <p className="file-manager-muted">{zh ? '更改 OSS 区域或端点时必须重新填写访问凭据。' : 'Enter access keys again when changing the OSS region or endpoint.'}</p> : null}
-        {!web && form.accessKeyId ? <p className="file-manager-muted">{zh ? '更换访问密钥时留空 STS Token 将清除旧临时令牌。' : 'Leaving STS token empty when replacing keys clears the old temporary token.'}</p> : null}
       </div>
     </FormDialog>
   );
@@ -528,7 +392,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   currentRef.current = current;
   const [listing, setListing] = useState<FileManagerListing | null>(null),
     [loading, setLoading] = useState(false),
-    [listError, setListError] = useState('');
+    [listError, setListError] = useState<ListingIssue | null>(null);
   useEffect(() => {
     thumbnailCacheEpoch.current++;
     thumbnailCache.current.clear();
@@ -538,8 +402,14 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     };
   }, [listing, current?.sourceId, current?.browseScope, thumbnails, request]);
   const [layout, setLayout] = useState<Layout>('list');
-  const [search, setSearch] = useState(''),
-    [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'name', desc: false });
+  const [search, setSearch] = useState('');
+  const [objectSort, setObjectSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'name', desc: false });
+  const [bucketSort, setBucketSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'name', desc: false });
+  const oss = source?.kind === 'oss';
+  const bucketList = oss && !current?.location.container;
+  const inBucket = oss && !bucketList;
+  const sort = bucketList ? bucketSort : objectSort;
+  const setSort = bucketList ? setBucketSort : setObjectSort;
   const [selected, setSelected] = useState<FileManagerEntry | null>(null),
     [preview, setPreview] = useState<FileManagerPreview | null>(null),
     [previewLoading, setPreviewLoading] = useState(false);
@@ -551,13 +421,23 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   const [textEdit, setTextEdit] = useState<FileManagerEntry | null>(null);
   const [restoreBatch, setRestoreBatch] = useState<FileManagerEntry[] | null>(null);
   const [ossDialog, setOssDialog] = useState<OssDialogTarget | null>(null);
-  const [batch, setBatch] = useState<{ action: OssBatchAction; entries: FileManagerEntry[] } | null>(null);
+  const [batch, setBatch] = useState<{ action: OssBatchAction; entries: FileManagerEntry[]; intent?: 'paste' | 'rename'; destination?: FileManagerLocation } | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const ProfileDialog = profile?.kind === 'oss' ? OssConnectionDialog : WebDavProfileDialog;
   const [prefixDraft, setPrefixDraft] = useState(''),
-    [prefixSearch, setPrefixSearch] = useState<string | null>(null);
-  const prefixRef = useRef<string | null>(null);
+    [recursive, setRecursive] = useState(false),
+    [prefixSearch, setPrefixSearch] = useState<PrefixQuery | null>(null);
+  const prefixRef = useRef<PrefixQuery | null>(null);
   const [copied, setCopied] = useState<{ sourceId: string; entry: FileManagerEntry } | null>(null);
-  const [crossSelection, setCrossSelection] = useState<{ sourceId: string; entries: FileManagerEntry[]; move: boolean } | null>(null);
+  const [ossClipboard, setOssClipboard] = useState<{ sourceId: string; browseScope: string; region?: string; entries: FileManagerEntry[]; move: boolean } | null>(null);
+  const [menu, setMenu] = useState<OssMenuState | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const selectionAnchor = useRef<string | null>(null);
+  const listingRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (inBucket && document.activeElement === document.body) listingRef.current?.focus({ preventScroll: true });
+  }, [current, inBucket]);
+  const cutKeys = useMemo(() => new Set(ossClipboard?.move ? ossClipboard.entries.map(entryKey) : []), [ossClipboard]);
   const [busy, setBusy] = useState(false),
     [actionError, setActionError] = useState(''),
     [notice, setNotice] = useState('');
@@ -597,19 +477,22 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     if (!request) return;
     const seq = ++listEpoch.current;
     setLoading(true);
-    setListError('');
+    setListError(null);
     setActionError('');
     setNotice('');
     try {
-      const next = listingOf(await request({ action: 'list', sourceId: visit.sourceId, location: visit.location, ...(visit.browseScope ? { expectedBrowseScope: visit.browseScope } : {}) }));
+      const next = await readListing(request, visit);
       if (seq !== listEpoch.current || disposed.current) return;
-      if (visit.browseScope && next.browseScope !== visit.browseScope) throw Error('source changed');
       const actual = { ...visit, browseScope: next.browseScope };
+      selectionAnchor.current = null;
+      setMenu(null);
+      setDragging(false);
       if (currentRef.current?.sourceId !== actual.sourceId || currentRef.current?.browseScope !== actual.browseScope) setThumbnails(false);
       setChecked(new Set());
       prefixRef.current = null;
       setPrefixSearch(null);
       setPrefixDraft(actual.location.path);
+      setRecursive(false);
       clearPreview();
       setSearch('');
       setListing(next);
@@ -625,9 +508,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         setHistory(nextHistory);
         setPosition(nextHistory.length - 1);
       }
-    } catch {
-      if (seq === listEpoch.current) void reloadSources();
-      if (seq === listEpoch.current) setListError(zh ? '目标位置无法读取，仍保留上次成功浏览的位置。' : 'Could not open the target. The last successfully browsed folder is retained.');
+    } catch (error) {
+      if (seq !== listEpoch.current || disposed.current) return;
+      const code = error instanceof BrowseFailure ? error.code : 'unknown';
+      setListError({ visit, code, action: { kind: 'navigate', index, reset } });
+      if (code === 'location_changed' || code === 'unknown') void reloadSources();
     } finally {
       if (seq === listEpoch.current) setLoading(false);
     }
@@ -640,7 +525,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     const visit = history[index],
       currentSource = sources.find((s) => s.id === visit.sourceId);
     if (!currentSource || (visit.browseScope && currentSource.browseScope !== visit.browseScope)) {
-      setListError(zh ? '来源配置已变化，请从资源来源重新打开。' : 'Source settings changed. Open it from Sources again.');
+      setListError({ visit, code: 'location_changed', action: { kind: 'navigate', index, reset: false } });
       return;
     }
     void navigate(visit, index);
@@ -706,6 +591,9 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         setHistory([]);
         setPosition(-1);
         setListing(null);
+        prefixRef.current = null;
+        setPrefixSearch(null);
+        setPrefixDraft('');
         setLoading(false);
         setSelected(null);
         setPreview(null);
@@ -713,6 +601,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         setCopied(null);
         setChecked(new Set());
       }
+      setOssClipboard((stored) => (stored && next.some((source) => source.id === stored.sourceId && source.browseScope === stored.browseScope) ? stored : null));
       setSources(next);
       void refreshFavorites();
     } catch {
@@ -730,55 +619,54 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     return () => window.removeEventListener('focus', refresh);
   }, [reloadSources]);
   const load = useCallback(
-    async (visit: Visit, append = false, cursor?: string) => {
-      if (!request) return;
+    async (visit: Visit, { query = prefixRef.current, cursor }: PageOptions = {}) => {
+      if (!request || !sameVisit(currentRef.current, visit)) return;
       const seq = ++listEpoch.current;
-      if (!append) {
-        setChecked(new Set());
-        previewEpoch.current++;
-        cancelPreview();
-        setSelected(null);
-        setPreview(null);
-        setPreviewLoading(false);
-      }
       setLoading(true);
-      setListError('');
+      setListError(null);
       try {
-        const query = prefixRef.current;
-        const raw = await request(
-          query !== null
-            ? { action: 'oss-manage', sourceId: visit.sourceId, operation: { kind: 'search', location: { container: visit.location.container, path: query }, cursor: append ? cursor : undefined } }
-            : { action: 'list', sourceId: visit.sourceId, location: visit.location, cursor: append ? cursor : undefined, ...(visit.browseScope ? { expectedBrowseScope: visit.browseScope } : {}) },
-        );
-        const next =
-          query !== null && raw && typeof raw === 'object' && !Array.isArray(raw) && 'kind' in raw && raw.kind === 'search'
-            ? { entries: raw.entries, nextCursor: raw.nextCursor, canCreateDirectory: false, canUpload: false }
-            : listingOf(raw);
-        if (seq !== listEpoch.current || !sameVisit(currentRef.current, visit)) return;
-        if (query === null && visit.browseScope && next.browseScope !== visit.browseScope) throw Error('source changed');
+        const next = await readListing(request, visit, { query, cursor });
+        if (seq !== listEpoch.current || disposed.current || !sameVisit(currentRef.current, visit)) return;
+        // 查询和列表同时切换，失败时保留原结果及其翻页范围。
+        if (!cursor) {
+          setChecked(new Set());
+          selectionAnchor.current = null;
+          setMenu(null);
+          setDragging(false);
+          cancelPreview();
+          previewEpoch.current++;
+          setSelected(null);
+          setPreview(null);
+          setPreviewLoading(false);
+          if (query !== prefixRef.current) {
+            prefixRef.current = query;
+            setPrefixSearch(query);
+            setPrefixDraft(query?.prefix ?? visit.location.path);
+            if (query) setRecursive(query.recursive);
+            setSearch('');
+          }
+        }
         setListing((previous) => {
-          if (!append || !previous) return next;
+          if (!cursor || !previous) return query ? { ...next, region: previous?.region } : next;
           const merged = new Map(previous.entries.map((item) => [entryKey(item), item]));
           for (const item of next.entries) merged.set(entryKey(item), item);
           return { ...next, entries: [...merged.values()], nextCursor: next.nextCursor === cursor ? null : next.nextCursor };
         });
-      } catch {
-        if (seq === listEpoch.current) void reloadSources();
-        if (seq === listEpoch.current && sameVisit(currentRef.current, visit))
-          setListError(zh ? '读取目录失败，请检查连接或权限后重试。已读取结果不会被其他来源覆盖。' : 'Could not read folder. Check connection and access; existing results are preserved.');
+      } catch (error) {
+        if (seq !== listEpoch.current || disposed.current || !sameVisit(currentRef.current, visit)) return;
+        const code = error instanceof BrowseFailure ? error.code : 'unknown';
+        setListError({ visit, code, action: { kind: 'load', query, cursor } });
+        if (code === 'location_changed' || code === 'unknown') void reloadSources();
       } finally {
         if (seq === listEpoch.current) setLoading(false);
       }
     },
-    [request, zh, cancelPreview, reloadSources],
+    [request, cancelPreview, reloadSources],
   );
-  useEffect(() => {
-    if (current && !source && !sourceLoading && !sourceError) {
-      setHistory([]);
-      setPosition(-1);
-      clearPreview();
-    }
-  }, [current, source, sourceLoading, sourceError]);
+  function retryListing({ visit, code, action }: ListingIssue) {
+    if (action.kind === 'navigate') void navigate(visit, action.index, action.reset);
+    else void load(visit, { query: action.query, cursor: code === 'page_changed' ? undefined : action.cursor });
+  }
   const reloadJobs = useCallback(async () => {
     if (!request || historyActive.current) return;
     const epoch = ++jobEpoch.current;
@@ -821,17 +709,22 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   }, [jobs, current, load]);
   const entries = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
+    const compare = new Intl.Collator(language, { numeric: true });
     return (listing?.entries ?? [])
-      .filter((item) => !term || item.name.toLocaleLowerCase().includes(term))
+      .filter((item) => !term || item.name.toLocaleLowerCase().includes(term) || item.region?.includes(term))
       .sort((a, b) => {
+        if (inBucket && a.kind !== b.kind) {
+          if (a.kind === 'directory') return -1;
+          if (b.kind === 'directory') return 1;
+        }
         const left = a[sort.key],
           right = b[sort.key];
-        if (left === null) return right === null ? 0 : 1;
-        if (right === null) return -1;
-        const result = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right), language, { numeric: true });
-        return sort.desc ? -result : result;
+        if (left == null) return right == null ? compare.compare(a.name, b.name) : 1;
+        if (right == null) return -1;
+        const result = typeof left === 'number' && typeof right === 'number' ? left - right : compare.compare(String(left), String(right));
+        return (sort.desc ? -result : result) || compare.compare(a.name, b.name);
       });
-  }, [listing, search, sort, language]);
+  }, [listing, search, sort, language, inBucket]);
   function toggleSort(key: SortKey) {
     setSort((previous) => ({ key, desc: previous.key === key ? !previous.desc : false }));
   }
@@ -862,15 +755,19 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       if (seq === previewEpoch.current) setPreviewLoading(false);
     }
   }
-  async function operation(action: FileManagerRequest, visit?: Visit, kind: 'mutation' | 'transfer' | 'other' = 'other') {
+  async function operation(action: FileManagerRequest, visit?: Visit, kind: 'mutation' | 'transfer' | 'other' = 'other', dropped?: File[]) {
     if (!request || actionActive.current) return false;
     actionActive.current = true;
     setBusy(true);
     setActionError('');
     setNotice('');
     try {
-      const result = await request(action);
+      const result = dropped && action.action === 'oss-upload' && window.astra?.fileManagerOssDrop ? await window.astra.fileManagerOssDrop(action, dropped) : await request(action);
       if (disposed.current) return false;
+      if (result && !Array.isArray(result) && 'kind' in result && result.kind === 'oss-plan-failure') {
+        setActionError(planFailureText(result.code, zh));
+        return false;
+      }
       if (kind === 'mutation') {
         statusOk(result);
         if (visit && sameVisit(visit, currentRef.current)) {
@@ -881,10 +778,14 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       } else if (kind === 'transfer') {
         const job = transferOf(result);
         if (job) {
-          if (visit) transferTargets.current.set(job.id, visit);
+          if (visit) for (const id of job.queuedIds ?? [job.id]) transferTargets.current.set(id, visit);
           setJobsOpen(true);
           void reloadJobs();
-          setNotice(fail('已加入传输队列，可查看真实进度。', 'Added to transfer queue. Check actual progress.'));
+          setNotice(
+            job.queuedIds
+              ? fail(`已分成 ${job.queuedIds.length} 批加入传输队列，可分别暂停或继续。`, `Queued ${job.queuedIds.length} transfers. Each can be paused or resumed separately.`)
+              : fail('已加入传输队列。', 'Added to transfer queue.'),
+          );
         } else setNotice(fail('已取消选择，未创建传输任务。', 'Selection cancelled; no transfer created.'));
       } else if (action.action === 'oss-office-preview') {
         if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-office-preview') throw Error('invalid Office preview receipt');
@@ -971,7 +872,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     if (!window.confirm(fail('移除连接配置“' + item.name + '”？不会删除来源中的任何文件。', 'Remove connection configuration “' + item.name + '”? No source files will be deleted.'))) return;
     if (await operation({ action: 'remove-source', sourceId: item.id })) {
       if (copied?.sourceId === item.id) setCopied(null);
-      if (crossSelection?.sourceId === item.id) setCrossSelection(null);
+      if (ossClipboard?.sourceId === item.id) setOssClipboard(null);
       if (currentRef.current?.sourceId === item.id) {
         setHistory([]);
         setPosition(-1);
@@ -989,23 +890,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         : named.kind === 'rename'
           ? { action: 'rename', sourceId: named.sourceId, entry: named.entry!, name }
           : { action: 'copy', sourceId: named.copied!.sourceId, entry: named.copied!.entry, destinationSourceId: named.sourceId, destination: named.location, name };
-    const cross =
-      named.kind === 'copy' && named.copied && named.copied.sourceId !== named.sourceId && sources.find((item) => item.id === named.copied!.sourceId)?.kind === 'oss' && sources.find((item) => item.id === named.sourceId)?.kind === 'oss';
-    if (
-      cross &&
-      !window.confirm(
-        fail(
-          '确认跨 OSS 来源复制？将由本机读取源数据并写入目标，额外产生网络流量、请求与存储费用；目标不会覆盖。仅复制对象字节，不保留原 ACL、标签、元数据、存储类型。',
-          'Copy between OSS sources? Data streams through this computer, incurring request, transfer and storage charges; existing objects will not be overwritten. Only object bytes are copied, not original attributes.',
-        ),
-      )
-    )
-      return;
-    const effective: FileManagerRequest = cross
-      ? { action: 'oss-transfer-copy', sourceId: named.copied!.sourceId, entries: [named.copied!.entry], destinationSourceId: named.sourceId, destination: named.location, name, move: false, confirmed: true, acceptCosts: true }
-      : action;
-    if (await operation(effective, visit, named.kind === 'copy' ? 'transfer' : 'mutation')) {
-      if (named.kind === 'copy') setCopied(null);
+    if (await operation(action, visit, named.kind === 'copy' ? 'transfer' : 'mutation')) {
+      if (named.kind === 'copy') {
+        setCopied(null);
+        setOssClipboard(null);
+      }
       setNamed(null);
     }
   }
@@ -1024,55 +913,283 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         ? fail('正在处理另一项操作。', 'Another operation is in progress.')
         : '';
   const clearHistoryDisabledReason = historyDisabledReason || (!hasFinished ? fail('没有可清理的已结束记录。', 'No eligible finished records to clear.') : '');
-  const checkedEntries = (listing?.entries ?? []).filter((item) => checked.has(entryKey(item)));
-  const oss = source?.kind === 'oss';
-  const nameColumn = zh ? '名称' : 'Name';
-  const sortColumns: [SortKey, string][] = [
-    ['name', nameColumn],
-    ['size', zh ? '大小' : 'Size'],
-    ['modifiedAt', zh ? '修改时间' : 'Modified'],
-    ['kind', zh ? '类型' : 'Type'],
-  ];
+  const checkedEntries = entries.filter((item) => checked.has(entryKey(item)));
+  const canUploadHere = Boolean(inBucket && listing?.canUpload && current?.browseScope && prefixSearch === null);
+  const canPasteOss = Boolean(ossClipboard && (canUploadHere || (!oss && !ossClipboard.move && ossClipboard.entries.length === 1 && ossClipboard.entries[0]?.kind === 'file' && listing?.canUpload)));
+  function parentOf(entry: FileManagerEntry) {
+    const key = entry.location.path.replace(/\/$/u, '');
+    return { container: entry.location.container, path: key.slice(0, key.lastIndexOf('/') + 1) };
+  }
+  function copyOss(items: FileManagerEntry[], move: boolean) {
+    if (!current?.browseScope || !inBucket || !canTransferOss(items)) return;
+    setCopied(null);
+    setNotice('');
+    setActionError('');
+    setOssClipboard({ sourceId: current.sourceId, browseScope: current.browseScope, region: listing?.region, entries: items, move });
+  }
+  async function pasteHere() {
+    if (!current || busy || loading || !listing?.canUpload || prefixSearch !== null) return;
+    if (copied) {
+      setNamed({ kind: 'copy', sourceId: current.sourceId, location: current.location, copied });
+      return;
+    }
+    if (!canPasteOss || !ossClipboard) return;
+    const { sourceId, entries: items, move, browseScope, region } = ossClipboard;
+    if (!sources.some((entry) => entry.id === sourceId && entry.browseScope === browseScope)) {
+      setOssClipboard(null);
+      setActionError(fail('来源已更改，请重新选择文件。', 'The source changed. Select the files again.'));
+      return;
+    }
+    if (!oss) {
+      setNamed({ kind: 'copy', sourceId: current.sourceId, location: current.location, copied: { sourceId, entry: items[0]! } });
+      return;
+    }
+    if (items.some((item) => item.location.container === current.location.container && item.kind === 'directory' && current.location.path.startsWith(item.location.path))) {
+      setActionError(fail('目标不能是所选目录本身或其子目录。', 'The destination cannot be inside a selected folder.'));
+      return;
+    }
+    const sameFolder = items.every((item) => ossAddress(parentOf(item)) === ossAddress(current.location));
+    if (sameFolder && move) {
+      setActionError(fail('已在此目录中，请选择其他目录或直接重命名。', 'Already in this folder. Choose another folder or rename the item.'));
+      return;
+    }
+    if (sourceId === current.sourceId && (!listing.region || !region || region === listing.region)) {
+      if (items.length > ossBatchEntryLimit) {
+        setActionError(fail('同地域服务端复制每批最多 1,000 项，请减少选择。', 'Select up to 1,000 entries per server-side copy.'));
+        return;
+      }
+      setBatch({ action: move ? 'move' : 'copy', entries: items, intent: 'paste', destination: current.location });
+      return;
+    }
+    if (
+      !window.confirm(
+        fail(
+          '确认传输到 ' + ossAddress(current.location) + '？跨连接或跨地域复制会经由本机，可能产生出网流量、请求和存储费用。只复制文件内容，不保留 ACL、标签和元数据。移动后需另行确认删除源文件。',
+          'Transfer to ' +
+            ossAddress(current.location) +
+            '? Cross-connection or cross-region copies stream via this computer and may incur egress, request and storage costs. Only file contents are copied. Deleting the originals requires separate confirmation.',
+        ),
+      )
+    )
+      return;
+    if (await operation({ action: 'oss-transfer-copy', sourceId, entries: items, destinationSourceId: current.sourceId, destination: current.location, move, confirmed: true, acceptCosts: true }, current, 'transfer')) setOssClipboard(null);
+  }
+  function uploadOss(selection: 'files' | 'directory' | 'drop', files?: File[]) {
+    if (!current?.browseScope || !canUploadHere || loading || busy) return;
+    void operation({ action: 'oss-upload', sourceId: current.sourceId, browseScope: current.browseScope, location: current.location, selection }, current, 'transfer', files);
+  }
+  function ossAction(action: OssMenuAction, items: FileManagerEntry[]) {
+    if (busy || loading || !current || !source || !oss) return;
+    const item = items[0];
+    switch (action) {
+      case 'new-bucket':
+        return setOssDialog({ kind: 'create' });
+      case 'new-folder':
+        return setNamed({ kind: 'mkdir', sourceId: current.sourceId, location: current.location });
+      case 'upload':
+        return uploadOss('files');
+      case 'upload-folder':
+        return uploadOss('directory');
+      case 'refresh':
+        return void load(current);
+      case 'paste':
+        return void pasteHere();
+    }
+    if (!item) return;
+    switch (action) {
+      case 'open':
+        return openEntry(item);
+      case 'manage':
+        return setOssDialog({ kind: item.kind === 'bucket' ? 'bucket' : 'object', entry: item });
+      case 'download':
+        return void operation({ action: 'oss-download', sourceId: current.sourceId, entries: items, selection: items.length === 1 && item.kind === 'file' ? 'file' : 'directory' }, current, 'transfer');
+      case 'rename':
+        return setBatch({ action: 'move', entries: [item], intent: 'rename', destination: parentOf(item) });
+      case 'copy':
+      case 'cut':
+        return copyOss(items, action === 'cut');
+      case 'move-to':
+      case 'copy-to':
+      case 'delete':
+        return setBatch({ action: action === 'delete' ? 'delete' : action === 'move-to' ? 'move' : 'copy', entries: items });
+      case 'grant':
+        return setOssDialog({ kind: 'grant', entry: item });
+      case 'versions':
+        return setOssDialog({ kind: 'versions', entry: item });
+      case 'office':
+        return void operation({ action: 'oss-office-preview', sourceId: current.sourceId, entry: item, confirmed: true, acceptCosts: true });
+      case 'edit':
+        return setTextEdit(item);
+      case 'restore':
+        return setRestoreBatch(items);
+      case 'copy-path':
+        return void navigator.clipboard.writeText(ossAddress(item.location)).then(
+          () => setNotice(fail('已复制 OSS 路径。', 'OSS path copied.')),
+          () => setActionError(fail('无法复制路径。', 'Could not copy path.')),
+        );
+    }
+  }
+  function shortcuts(event: KeyboardEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    if (
+      !inBucket ||
+      busy ||
+      loading ||
+      event.defaultPrevented ||
+      !event.currentTarget.contains(target) ||
+      target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable="true"],[role="dialog"],[role="menu"]') ||
+      event.altKey ||
+      event.shiftKey ||
+      menu ||
+      window.getSelection()?.toString()
+    )
+      return;
+    const items = checkedEntries.length ? checkedEntries : selected && entries.includes(selected) ? [selected] : [];
+    const key = event.key.toLowerCase();
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && key === 'a') {
+      if (selected) clearPreview();
+      setChecked(new Set(entries.map(entryKey)));
+    } else if (mod && (key === 'c' || key === 'x') && canTransferOss(items)) copyOss(items, key === 'x');
+    else if (mod && key === 'v' && (copied || canPasteOss)) void pasteHere();
+    else if (!mod && key === 'f2' && items.length === 1 && canTransferOss(items)) ossAction('rename', items);
+    else if (!mod && key === 'delete' && canDeleteOss(items)) ossAction('delete', items);
+    else if (key === 'escape' && (checked.size || ossClipboard || copied)) {
+      if (checked.size) setChecked(new Set());
+      else {
+        setOssClipboard(null);
+        setCopied(null);
+      }
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function changeSelection(item: FileManagerEntry, add: boolean, range: boolean, exclusive = false) {
+    const key = entryKey(item);
+    const start = range ? entries.findIndex((candidate) => entryKey(candidate) === selectionAnchor.current) : -1;
+    const end = entries.indexOf(item);
+    const affected = start >= 0 && end >= 0 ? entries.slice(Math.min(start, end), Math.max(start, end) + 1) : [item];
+    if (start < 0) selectionAnchor.current = key;
+    if (selected) clearPreview();
+    setChecked((old) => {
+      const next = new Set(exclusive ? [] : old);
+      for (const entry of affected) {
+        if (add) next.add(entryKey(entry));
+        else next.delete(entryKey(entry));
+      }
+      return next;
+    });
+  }
+  function showMenu(event: MouseEvent<HTMLElement>, item?: FileManagerEntry, anchor?: HTMLElement) {
+    if (!oss || loading || busy || !current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const multi = item && checked.has(entryKey(item)) && checkedEntries.length > 1;
+    const items = multi ? checkedEntries : item ? [item] : [];
+    if (inBucket && item && !multi) changeSelection(item, true, false, true);
+    if (!anchor) event.currentTarget.focus({ preventScroll: true });
+    const rect = anchor?.getBoundingClientRect();
+    setMenu({ x: rect ? rect.right - 200 : event.clientX, y: rect ? rect.bottom + 4 : event.clientY, entries: items, anchor });
+  }
+  function entryEvents(item: FileManagerEntry) {
+    if (!oss) return {};
+    return {
+      tabIndex: -1,
+      'data-cut': (ossClipboard?.move && ossClipboard.sourceId === current?.sourceId && cutKeys.has(entryKey(item))) || undefined,
+      onContextMenu: (event: MouseEvent<HTMLElement>) => showMenu(event, item),
+      onClick: (event: MouseEvent<HTMLElement>) => {
+        if (!inBucket || busy || loading || (event.target as HTMLElement).closest('button,input,a,select,summary')) return;
+        event.currentTarget.focus({ preventScroll: true });
+        const toggle = event.metaKey || event.ctrlKey;
+        changeSelection(item, event.shiftKey || !toggle || !checked.has(entryKey(item)), event.shiftKey, !toggle && !event.shiftKey);
+      },
+      onDoubleClick: (event: MouseEvent<HTMLElement>) => {
+        if (!(event.target as HTMLElement).closest('button,input,a,select,summary') && !loading && !busy) openEntry(item);
+      },
+    };
+  }
+  function dragOss(event: DragEvent<HTMLElement>) {
+    if (!oss || !event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const enabled = canUploadHere && !busy && !loading && Boolean(window.astra?.fileManagerOssDrop);
+    event.dataTransfer.dropEffect = enabled ? 'copy' : 'none';
+    if (event.type === 'drop') {
+      setDragging(false);
+      if (!enabled) return;
+      const files = Array.from(event.dataTransfer.files);
+      if (!files.length || files.length > ossTransferEntryLimit) setActionError(fail('请选择 1 到 10,000 个本机文件或目录。', 'Choose between 1 and 10,000 local files or folders.'));
+      else uploadOss('drop', files);
+    } else setDragging(enabled);
+  }
+
+  const sortColumns: [SortKey, string][] = bucketList
+    ? [
+        ['name', zh ? 'Bucket 名称' : 'Bucket name'],
+        ['region', zh ? '地域' : 'Region'],
+        ['storageClass', zh ? '存储类型' : 'Storage class'],
+        ['createdAt', zh ? '创建时间' : 'Created'],
+      ]
+    : [
+        ['name', zh ? '名称' : 'Name'],
+        ['size', zh ? '大小' : 'Size'],
+        ['modifiedAt', zh ? '修改时间' : 'Modified'],
+        ['kind', zh ? '类型' : 'Type'],
+      ];
+  const filterLabel = bucketList ? fail('筛选 Bucket 名称或地域', 'Filter buckets by name or region') : fail('筛选已加载文件', 'Filter loaded files');
+  const failedSource = listError && sources.find((item) => item.id === listError.visit.sourceId && (!listError.visit.browseScope || item.browseScope === listError.visit.browseScope));
+  const failedQuery = listError?.action.kind === 'load' ? listError.action.query : null;
+  const failedPath = listError && (failedSource?.kind === 'oss' && listError.visit.location.container ? ossAddress({ ...listError.visit.location, path: failedQuery?.prefix ?? listError.visit.location.path }) : listError.visit.label);
+  const errorPermission = failedSource?.kind === 'oss' ? (listError?.visit.location.container ? 'ListObjects' : 'ListBuckets') : undefined;
   function selectVisibleCheckbox() {
     return (
       <input
         type="checkbox"
         aria-label={zh ? '全选已显示对象' : 'Select visible objects'}
         checked={entries.length > 0 && entries.every((item) => checked.has(entryKey(item)))}
-        onChange={(e) =>
+        onChange={(event) => {
+          const added = event.currentTarget.checked;
+          if (selected) clearPreview();
+          selectionAnchor.current = null;
           setChecked((old) => {
             const next = new Set(old);
             for (const item of entries) {
-              if (e.target.checked) next.add(entryKey(item));
+              if (added) next.add(entryKey(item));
               else next.delete(entryKey(item));
             }
             return next;
-          })
-        }
+          });
+        }}
       />
     );
   }
   function entryCheckbox(item: FileManagerEntry) {
-    return (
-      <input
-        type="checkbox"
-        aria-label={(zh ? '选择 ' : 'Select ') + item.name}
-        checked={checked.has(entryKey(item))}
-        onChange={(e) =>
-          setChecked((old) => {
-            const next = new Set(old);
-            if (e.target.checked) next.add(entryKey(item));
-            else next.delete(entryKey(item));
-            return next;
-          })
-        }
-      />
-    );
+    return <input type="checkbox" aria-label={(zh ? '选择 ' : 'Select ') + item.name} checked={checked.has(entryKey(item))} onChange={(e) => changeSelection(item, e.target.checked, (e.nativeEvent as globalThis.MouseEvent).shiftKey)} />;
   }
   function entryName(item: FileManagerEntry, current: Visit) {
     return (
-      <button className="file-manager-file-name" type="button" title={item.name} onClick={() => (item.kind === 'directory' || item.kind === 'bucket' ? openEntry(item) : select(item))}>
-        {item.kind === 'directory' || item.kind === 'bucket' ? (
+      <button
+        className="file-manager-file-name"
+        data-kind={item.kind}
+        type="button"
+        title={item.name}
+        disabled={loading || busy}
+        onClick={(event) => {
+          if (inBucket && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+            changeSelection(item, event.shiftKey || !checked.has(entryKey(item)), event.shiftKey);
+            return;
+          }
+          if (inBucket) {
+            setChecked(new Set());
+            selectionAnchor.current = entryKey(item);
+          }
+          if (item.kind === 'directory' || item.kind === 'bucket' || (oss && item.canRead)) openEntry(item);
+          else select(item);
+        }}
+      >
+        {item.kind === 'bucket' ? (
+          <DatabaseIcon size={18} weight="duotone" aria-hidden="true" />
+        ) : item.kind === 'directory' ? (
           <FolderIcon size={17} aria-hidden="true" />
         ) : thumbnails && current ? (
           <FileManagerThumbnail request={request ? thumbnailRequest : undefined} entry={item} sourceId={current.sourceId} browseScope={current.browseScope} enabled={!loading && !profile} />
@@ -1083,75 +1200,61 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       </button>
     );
   }
-  function entryActions(item: FileManagerEntry, current: Visit, source: FileManagerSource) {
+  function entryActions(item: FileManagerEntry, current: Visit) {
+    const copy = () => {
+      setOssClipboard(null);
+      setCopied({ sourceId: current.sourceId, entry: item });
+      setNotice(fail('已选择待复制文件。', 'File selected for copying.'));
+    };
+    if (item.kind === 'bucket')
+      return (
+        <div className="file-manager-row-actions">
+          <Button unstyled className="oss-bucket-manage" disabled={busy || loading} aria-label={(zh ? '管理 ' : 'Manage ') + item.name} onClick={() => setOssDialog({ kind: 'bucket', entry: item })}>
+            <GearSixIcon size={14} aria-hidden="true" />
+            {zh ? '管理' : 'Manage'}
+          </Button>
+        </div>
+      );
+    const folder = item.kind === 'directory';
+    const readable = item.kind === 'file' && item.canRead;
     return (
       <div className="file-manager-row-actions">
-        {oss && (item.kind === 'bucket' || (item.kind === 'file' && item.identity)) ? (
-          <>
-            {item.kind === 'file' ? (
-              <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'versions', entry: item })}>
-                {zh ? '版本' : 'Versions'}
-              </Button>
-            ) : null}
-            <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: item.kind === 'bucket' ? 'bucket' : 'object', entry: item })}>
-              {zh ? '管理 / 属性' : 'Manage / properties'}
-            </Button>
-          </>
-        ) : null}
-        {oss && item.kind === 'file' && item.canRead && item.identity && officePreviewExtension.test(item.location.path) ? (
-          <Button
-            size="compact"
-            disabled={busy || loading || source.endpointMode !== 'cname' || Boolean(source.requesterPays) || item.size === null || item.size > 200_000_000}
-            title={
-              source.endpointMode !== 'cname'
-                ? zh
-                  ? '需配置同地域 IMM 及 OSS HTTPS 自定义域名'
-                  : 'Requires same-region IMM and custom HTTPS OSS domain'
-                : source.requesterPays
-                  ? zh
-                    ? '请求者付费来源暂不支持在线预览'
-                    : 'Requester Pays sources do not support online preview'
-                  : item.size === null || item.size > 200_000_000
-                    ? zh
-                      ? '仅支持已核验且不超过 200 MB 的对象'
-                      : 'Requires a verified object of at most 200 MB'
-                    : zh
-                      ? '通过 IMM 只读在线预览；可能产生费用，需明确确认'
-                      : 'Read-only IMM online preview; may incur charges, confirmation required'
-            }
-            onClick={() => operation({ action: 'oss-office-preview', sourceId: current.sourceId, entry: item, confirmed: true, acceptCosts: true })}
-          >
-            {zh ? 'Office / PDF 在线预览' : 'Office / PDF online preview'}
-          </Button>
-        ) : null}
-        {oss && item.kind === 'file' && item.canRead && item.identity && item.size !== null && item.size <= 5 * 1024 * 1024 ? (
-          <Button size="compact" disabled={busy || loading} onClick={() => setTextEdit(item)}>
-            {zh ? '文本编辑 / 另存' : 'Text edit / save as'}
-          </Button>
-        ) : null}
-        {item.kind === 'file' && item.canRead ? (
-          <Button size="compact" disabled={busy} onClick={() => void view(item)}>
+        {readable ? (
+          <Button size="compact" disabled={busy || loading} onClick={() => void view(item)}>
             {zh ? '预览' : 'Preview'}
           </Button>
         ) : null}
-        {item.kind === 'file' && item.canRead ? (
+        {readable || (oss && folder && item.canRead) ? (
           <Button
             size="compact"
-            disabled={busy}
-            onClick={() => void operation(oss ? { action: 'oss-download', sourceId: current.sourceId, entries: [item], selection: 'file' } : { action: 'download', sourceId: current.sourceId, entry: item }, current, 'transfer')}
+            disabled={busy || loading}
+            onClick={() =>
+              void operation(oss ? { action: 'oss-download', sourceId: current.sourceId, entries: [item], selection: folder ? 'directory' : 'file' } : { action: 'download', sourceId: current.sourceId, entry: item }, current, 'transfer')
+            }
           >
             {zh ? '下载' : 'Download'}
           </Button>
         ) : null}
-        {item.canCopy === true ? (
+        {oss && item.kind === 'file' && item.identity ? (
+          <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'object', entry: item })}>
+            {zh ? '属性' : 'Properties'}
+          </Button>
+        ) : null}
+        {oss && (folder || readable || item.kind === 'link') ? (
           <Button
-            size="compact"
-            disabled={busy}
-            onClick={() => {
-              setCopied({ sourceId: current.sourceId, entry: item });
-              setNotice(fail('已选择待复制文件。', 'File selected for copying.'));
-            }}
+            unstyled
+            className="file-manager-icon"
+            aria-label={fail('更多操作', 'More actions') + ' · ' + item.name}
+            title={fail('更多操作', 'More actions')}
+            aria-haspopup="menu"
+            disabled={busy || loading}
+            onClick={(event) => showMenu(event, item, event.currentTarget)}
           >
+            <DotsThreeIcon size={18} weight="bold" />
+          </Button>
+        ) : null}
+        {!oss && item.canCopy === true ? (
+          <Button size="compact" disabled={busy} onClick={copy}>
             {zh ? '复制' : 'Copy'}
           </Button>
         ) : null}
@@ -1177,11 +1280,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     );
   }
   return (
-    <section className="file-manager-workspace" aria-label={zh ? '文件管理' : 'File manager'}>
+    <section className="file-manager-workspace" onKeyDown={shortcuts} aria-label={zh ? '文件管理' : 'File manager'}>
       <aside className="file-manager-sidebar" aria-label={zh ? '文件来源' : 'File sources'}>
         <div className="file-manager-sidebar-head">
           <h2>{zh ? '资源来源' : 'Sources'}</h2>
-          <Button size="compact" aria-label={zh ? '刷新来源' : 'Refresh sources'} busy={sourceLoading} onClick={() => void reloadSources()}>
+          <Button unstyled className="file-manager-icon" title={zh ? '刷新来源' : 'Refresh sources'} aria-label={zh ? '刷新来源' : 'Refresh sources'} busy={sourceLoading} onClick={() => void reloadSources()}>
             <ArrowClockwiseIcon size={15} />
           </Button>
         </div>
@@ -1194,7 +1297,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           <section className="file-manager-source-group file-manager-favorites">
             <header>
               <strong>{zh ? '收藏夹' : 'Favorites'}</strong>
-              <Button size="compact" disabled={favoriteBusy} onClick={() => void refreshFavorites()} aria-label={zh ? '刷新收藏' : 'Refresh favorites'}>
+              <Button unstyled className="file-manager-icon" title={zh ? '刷新收藏' : 'Refresh favorites'} disabled={favoriteBusy} onClick={() => void refreshFavorites()} aria-label={zh ? '刷新收藏' : 'Refresh favorites'}>
                 <ArrowClockwiseIcon size={14} />
               </Button>
             </header>
@@ -1246,6 +1349,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               <header>
                 <strong>{names[kind][zh ? 0 : 1]}</strong>
                 <Button size="compact" disabled={!request || busy} onClick={() => (kind === 'local' ? void chooseLocal() : setProfile({ kind }))}>
+                  <PlusIcon size={13} aria-hidden="true" />
                   {zh ? '添加' : 'Add'}
                 </Button>
               </header>
@@ -1261,8 +1365,8 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                       label={
                         <span className="file-manager-source-copy">
                           <strong>{item.name}</strong>
-                          <small title={item.detail}>
-                            {item.detail}
+                          <small title={sourceDetail(item, zh)}>
+                            {sourceDetail(item, zh)}
                             {item.requiresSecureReauthorization ? (zh ? ' · 需重新授权' : ' · Reauthorize') : ''}
                           </small>
                         </span>
@@ -1292,89 +1396,143 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         </div>
       </aside>
       <PaneSeparator name="file-manager-sidebar" label={zh ? '调整资源栏宽度' : 'Resize sources'} zh={zh} unit="px" initial={248} min={180} max={360} keyboardBounds />
-      <section className="file-manager-main">
+      <section className="file-manager-main" data-storage={bucketList ? 'buckets' : inBucket ? 'objects' : undefined}>
         <header className="file-manager-toolbar">
           <div className="file-manager-navigation">
-            <Button size="compact" disabled={loading || backIndex === undefined} aria-label={zh ? '返回上个位置' : 'Back'} onClick={() => backIndex !== undefined && move(backIndex)}>
+            <Button
+              unstyled
+              className="file-manager-icon"
+              title={zh ? '返回上个位置' : 'Back'}
+              disabled={loading || backIndex === undefined}
+              aria-label={zh ? '返回上个位置' : 'Back'}
+              onClick={() => backIndex !== undefined && move(backIndex)}
+            >
               <ArrowLeftIcon size={15} />
             </Button>
-            <Button size="compact" disabled={loading || forwardIndex === undefined} aria-label={zh ? '前进' : 'Forward'} onClick={() => forwardIndex !== undefined && move(forwardIndex)}>
-              →
+            <Button
+              unstyled
+              className="file-manager-icon"
+              title={zh ? '前进' : 'Forward'}
+              disabled={loading || forwardIndex === undefined}
+              aria-label={zh ? '前进' : 'Forward'}
+              onClick={() => forwardIndex !== undefined && move(forwardIndex)}
+            >
+              <ArrowRightIcon size={15} />
             </Button>
-            <Button size="compact" disabled={!current || !source} busy={loading} aria-label={zh ? '刷新目录' : 'Refresh folder'} onClick={() => current && void load(current)}>
+            <Button
+              unstyled
+              className="file-manager-icon"
+              title={zh ? '刷新目录' : 'Refresh folder'}
+              disabled={!current || !source}
+              busy={loading}
+              aria-label={zh ? '刷新目录' : 'Refresh folder'}
+              onClick={() => current && void load(current)}
+            >
               <ArrowClockwiseIcon size={15} />
             </Button>
+            {oss && source && current ? (
+              <OssPathBar
+                key={JSON.stringify([source.id, current.location])}
+                zh={zh}
+                source={source}
+                location={current.location}
+                disabled={busy || loading}
+                onOpen={(visit) => go({ ...visit, sourceId: current.sourceId, browseScope: current.browseScope })}
+              />
+            ) : null}
+            {inBucket && listing?.region && (
+              <span className="oss-current-region" title={listing.region}>
+                {listing.region}
+              </span>
+            )}
             {current?.browseScope && listing ? (
               <Button
                 size="compact"
+                unstyled={oss}
+                className={oss ? 'file-manager-icon oss-bookmark' : undefined}
+                title={currentFavorite ? fail('取消收藏', 'Remove favorite') : fail('收藏目录', 'Bookmark folder')}
+                aria-label={currentFavorite ? fail('取消收藏', 'Remove favorite') : fail('收藏目录', 'Bookmark folder')}
                 disabled={favoriteBusy || loading}
                 aria-pressed={currentFavorite}
                 onClick={() => void toggleFavorite({ sourceId: current.sourceId, location: current.location, browseScope: current.browseScope! }, !currentFavorite)}
               >
-                {currentFavorite ? (zh ? '取消收藏' : 'Remove favorite') : zh ? '收藏目录' : 'Bookmark'}
+                {oss ? <StarIcon size={17} weight={currentFavorite ? 'fill' : 'regular'} /> : currentFavorite ? zh ? '取消收藏' : 'Remove favorite' : zh ? '收藏目录' : 'Bookmark'}
               </Button>
             ) : null}
-            <Button
-              size="compact"
-              disabled={!current || loading}
-              aria-pressed={thumbnails}
-              title={zh ? '仅按需读取可见小图片，可能产生流量费用' : 'Load visible small images on demand; transfer charges may apply'}
-              onClick={() => {
-                if (
-                  !thumbnails &&
-                  source?.requesterPays &&
-                  !window.confirm(zh ? '启用缩略图将按需读取可见图片，并可能由请求者承担流量和请求费用。继续吗？' : 'Visible image thumbnails may incur requester-paid traffic and request fees. Enable them?')
-                )
-                  return;
-                setThumbnails((value) => !value);
-              }}
-            >
-              {zh ? '缩略图' : 'Thumbnails'}
-            </Button>
-            <span className="file-manager-location" title={current ? current.location.container + '/' + current.location.path : ''}>
-              {source ? source.name : '—'}
-              {current?.location.container ? ' / ' + current.location.container : ''}
-              {current?.location.path ? ' / ' + current.location.path : ''}
-            </span>
-          </div>
-          <div className="file-manager-actions">
-            <Button
-              variant="primary"
-              size="compact"
-              disabled={!current || !listing?.canUpload || loading || busy}
-              onClick={() =>
-                current &&
-                void operation(
-                  source?.kind === 'oss' ? { action: 'oss-upload', sourceId: current.sourceId, location: current.location, selection: 'files' } : { action: 'upload', sourceId: current.sourceId, location: current.location },
-                  current,
-                  'transfer',
-                )
-              }
-            >
-              {zh ? '上传' : 'Upload'}
-            </Button>
-            {source?.kind === 'oss' && current?.location.container ? (
+            {current && !bucketList ? (
               <Button
                 size="compact"
-                disabled={!listing?.canUpload || loading || busy}
-                onClick={() => void operation({ action: 'oss-upload', sourceId: current.sourceId, location: current.location, selection: 'directory' }, current, 'transfer')}
+                disabled={loading}
+                aria-pressed={thumbnails}
+                title={zh ? '仅按需读取可见小图片，可能产生流量费用' : 'Load visible small images on demand; transfer charges may apply'}
+                onClick={() => {
+                  if (
+                    !thumbnails &&
+                    source?.requesterPays &&
+                    !window.confirm(zh ? '启用缩略图将按需读取可见图片，并可能由请求者承担流量和请求费用。继续吗？' : 'Visible image thumbnails may incur requester-paid traffic and request fees. Enable them?')
+                  )
+                    return;
+                  setThumbnails((value) => !value);
+                }}
               >
-                {zh ? '上传目录' : 'Upload folder'}
+                {zh ? '缩略图' : 'Thumbnails'}
               </Button>
             ) : null}
-            <Button size="compact" disabled={!current || !listing?.canCreateDirectory || loading || busy} onClick={() => current && setNamed({ kind: 'mkdir', sourceId: current.sourceId, location: current.location })}>
-              {zh ? '新建目录' : 'New folder'}
-            </Button>
-            <Button size="compact" disabled={!current || !listing?.canUpload || !copied || busy || loading} onClick={() => current && copied && setNamed({ kind: 'copy', sourceId: current.sourceId, location: current.location, copied })}>
-              {zh ? '粘贴副本' : 'Paste copy'}
-            </Button>
+            {!oss && (
+              <span className="file-manager-location" title={current ? current.location.container + '/' + current.location.path : ''}>
+                {source ? source.name : '—'}
+                {current?.location.container ? ' / ' + current.location.container : ''}
+                {current?.location.path ? ' / ' + current.location.path : ''}
+              </span>
+            )}
+          </div>
+          <div className="file-manager-actions">
+            {bucketList && !source?.bucket && !source?.prefix ? (
+              <Button size="compact" variant="primary" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'create' })}>
+                <PlusIcon size={15} aria-hidden="true" />
+                {zh ? '创建 Bucket' : 'Create bucket'}
+              </Button>
+            ) : null}
+            {current && !bucketList && prefixSearch === null ? (
+              <>
+                <Button
+                  variant="primary"
+                  size="compact"
+                  disabled={!current || !listing?.canUpload || loading || busy}
+                  onClick={() => (oss ? uploadOss('files') : void operation({ action: 'upload', sourceId: current.sourceId, location: current.location }, current, 'transfer'))}
+                >
+                  <UploadSimpleIcon size={15} aria-hidden="true" />
+                  {zh ? '上传文件' : 'Upload files'}
+                </Button>
+                {source?.kind === 'oss' && current?.location.container ? (
+                  <Button size="compact" disabled={!listing?.canUpload || loading || busy} onClick={() => uploadOss('directory')}>
+                    {zh ? '上传目录' : 'Upload folder'}
+                  </Button>
+                ) : null}
+                <Button size="compact" disabled={!current || !listing?.canCreateDirectory || loading || busy} onClick={() => current && setNamed({ kind: 'mkdir', sourceId: current.sourceId, location: current.location })}>
+                  {zh ? '新建目录' : 'New folder'}
+                </Button>
+                {copied || canPasteOss ? (
+                  <Button size="compact" disabled={!listing?.canUpload || busy || loading} onClick={() => void pasteHere()}>
+                    <ClipboardTextIcon size={15} aria-hidden="true" />
+                    {fail('粘贴', 'Paste')}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            {oss ? (
+              <Button unstyled className="file-manager-icon" aria-label={zh ? '传输设置' : 'Transfer settings'} title={zh ? '传输设置' : 'Transfer settings'} disabled={busy} onClick={() => setOssDialog({ kind: 'settings' })}>
+                <GearSixIcon size={17} />
+              </Button>
+            ) : null}
             <Button size="compact" aria-pressed={jobsOpen} onClick={() => setJobsOpen((value) => !value)}>
+              <ArrowsDownUpIcon size={15} aria-hidden="true" />
               {zh ? '传输队列' : 'Transfers'}
               {running ? ' (' + running + ')' : ''}
             </Button>
           </div>
         </header>
-        {current ? (
+        {current && !oss ? (
           <nav className="file-manager-breadcrumbs" aria-label={zh ? '目录访问路径' : 'Visited folder path'}>
             {history.slice(0, position + 1).map((item, index) =>
               item.sourceId === current.sourceId && history.slice(index, position + 1).every((entry) => entry.sourceId === current.sourceId) ? (
@@ -1384,6 +1542,35 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               ) : null,
             )}
           </nav>
+        ) : null}
+        {listError ? (
+          <div className="file-manager-read-error" role="alert">
+            <WarningCircleIcon aria-hidden="true" size={17} />
+            <div>
+              <strong title={failedPath ?? undefined}>
+                {listError.action.kind === 'load' && listError.action.cursor
+                  ? fail('加载下一页失败', 'Cannot load the next page')
+                  : listError.action.kind === 'load' && listError.action.query !== null
+                    ? fail('前缀搜索失败', 'Prefix search failed')
+                    : fail('无法打开', 'Cannot open')}{' '}
+                {failedPath}
+              </strong>
+              <span>{browseFailureText(listError.code, zh, errorPermission)}</span>
+            </div>
+            {failedSource && listError.code !== 'location_changed' && (
+              <Button size="compact" disabled={busy || loading} onClick={() => retryListing(listError)}>
+                {listError.code === 'page_changed' ? fail('重新加载', 'Reload') : fail('重试', 'Retry')}
+              </Button>
+            )}
+            {failedSource?.kind === 'oss' && (
+              <Button size="compact" disabled={busy || loading} onClick={() => setProfile({ kind: 'oss', source: failedSource })}>
+                {fail('编辑连接', 'Edit connection')}
+              </Button>
+            )}
+            <Button unstyled className="file-manager-icon" aria-label={fail('关闭提示', 'Dismiss error')} onClick={() => setListError(null)}>
+              <XIcon size={15} />
+            </Button>
+          </div>
         ) : null}
         {actionError ? (
           <p role="alert" className="file-manager-error file-manager-banner">
@@ -1395,49 +1582,15 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
             {notice}
           </p>
         ) : null}
-        {crossSelection ? (
-          <div className="file-manager-copy-notice">
+        {ossClipboard ? (
+          <div className="file-manager-copy-notice oss-clipboard">
+            <ClipboardTextIcon size={15} aria-hidden="true" />
             <span>
-              {crossSelection.move ? (zh ? '跨来源移动' : 'Cross-source move') : zh ? '跨来源复制' : 'Cross-source copy'} · {sources.find((item) => item.id === crossSelection.sourceId)?.name} · {crossSelection.entries.length}{' '}
-              {zh ? '项' : 'items'} → {source?.name ?? '—'} · {current?.location.container}/{current?.location.path}
+              {ossClipboard.move ? fail('已剪切', 'Cut') : fail('已复制', 'Copied')} · {ossClipboard.entries.length === 1 ? ossClipboard.entries[0]!.name : fail(`${ossClipboard.entries.length} 项`, `${ossClipboard.entries.length} items`)} ·{' '}
+              {fail('前往目标目录粘贴', 'Paste in a destination folder')}
             </span>
-            <Button
-              size="compact"
-              disabled={busy || loading || !current || source?.kind !== 'oss' || current.sourceId === crossSelection.sourceId || !listing?.canUpload}
-              onClick={async () => {
-                if (
-                  !current ||
-                  !window.confirm(
-                    fail(
-                      '确认复制到当前目标？通过本机传输，可能产生源出网、请求、目标存储与回读费用；不会覆盖。仅复制对象字节，不保留原 ACL、标签、元数据或存储类型。移动只复制，后续需单独确认删除源。',
-                      'Copy to this target? Data passes through this computer; egress, requests, storage and integrity readback may cost extra. No overwrite. Only bytes are copied, not original ACLs, tags, metadata or storage class. A move copies first and requires separate source deletion confirmation.',
-                    ),
-                  )
-                )
-                  return;
-                if (
-                  await operation(
-                    {
-                      action: 'oss-transfer-copy',
-                      sourceId: crossSelection.sourceId,
-                      entries: crossSelection.entries,
-                      destinationSourceId: current.sourceId,
-                      destination: current.location,
-                      move: crossSelection.move,
-                      confirmed: true,
-                      acceptCosts: true,
-                    },
-                    current,
-                    'transfer',
-                  )
-                )
-                  setCrossSelection(null);
-              }}
-            >
-              {zh ? '复制到此目录' : 'Copy into this folder'}
-            </Button>
-            <Button size="compact" onClick={() => setCrossSelection(null)}>
-              {zh ? '取消选择' : 'Cancel selection'}
+            <Button unstyled className="file-manager-icon" aria-label={fail('清空剪贴板', 'Clear file selection')} onClick={() => setOssClipboard(null)}>
+              <XIcon size={14} />
             </Button>
           </div>
         ) : null}
@@ -1454,97 +1607,81 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         ) : null}
         {current && source ? (
           <>
-            {oss ? (
-              <div className="oss-controls oss-selection-toolbar">
-                {!current.location.container && !source.bucket && !source.prefix ? (
-                  <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'create' })}>
-                    {zh ? '创建 Bucket' : 'Create bucket'}
+            {inBucket ? (
+              <div className="oss-controls oss-selection-toolbar oss-bucket-tools">
+                <form
+                  className="oss-prefix-search"
+                  role="search"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!busy && !loading && prefixDraft.startsWith(source.prefix ?? '')) void load(current, { query: { prefix: prefixDraft, recursive } });
+                  }}
+                >
+                  <input
+                    type="search"
+                    value={prefixDraft}
+                    spellCheck={false}
+                    placeholder={zh ? '输入对象前缀' : 'Object key prefix'}
+                    aria-label={zh ? '对象前缀（完整 Key）' : 'Object prefix (full key)'}
+                    onChange={(e) => setPrefixDraft(e.target.value)}
+                  />
+                  <label className="oss-recursive">
+                    <input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />
+                    {fail('包含子目录', 'Include subfolders')}
+                  </label>
+                  <Button type="submit" size="compact" disabled={busy || loading || !prefixDraft.startsWith(source.prefix ?? '')}>
+                    <MagnifyingGlassIcon size={14} aria-hidden="true" />
+                    {zh ? '前缀搜索' : 'Search prefix'}
                   </Button>
-                ) : null}
-                {current.location.container ? (
-                  <>
-                    <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'bucket' })}>
-                      Bucket {zh ? '管理' : 'management'}
+                  {prefixSearch !== null && (
+                    <Button size="compact" disabled={loading} onClick={() => void load(current, { query: null })}>
+                      {zh ? '退出搜索' : 'Clear search'}
                     </Button>
-                    <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'versions' })}>
-                      {zh ? '版本历史' : 'Version history'}
-                    </Button>
-                    <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'multipart' })}>
-                      {zh ? '分片上传管理' : 'Multipart uploads'}
-                    </Button>
-                    <Button size="compact" disabled={busy || !listing?.canUpload} onClick={() => setOssDialog({ kind: 'symlink' })}>
-                      {zh ? '创建软链接' : 'Create symlink'}
-                    </Button>
-                    <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'grant' })}>
-                      {zh ? '签发授权码' : 'Issue code'}
-                    </Button>
-                  </>
-                ) : null}
-                <Button size="compact" disabled={busy} onClick={() => setOssDialog({ kind: 'settings' })}>
-                  {zh ? '传输设置' : 'Transfer settings'}
-                </Button>
-                {current.location.container ? (
-                  <>
-                    <input value={prefixDraft} placeholder={zh ? '对象前缀（全 Key）' : 'Object prefix (exact key)'} aria-label={zh ? '对象前缀' : 'Object prefix'} onChange={(e) => setPrefixDraft(e.target.value)} />
-                    <Button
-                      size="compact"
-                      disabled={busy || loading || !prefixDraft.startsWith(source.prefix ?? '')}
-                      onClick={() => {
-                        prefixRef.current = prefixDraft;
-                        setPrefixSearch(prefixDraft);
-                        void load(current);
-                      }}
-                    >
-                      {zh ? '搜索前缀' : 'Search prefix'}
-                    </Button>
-                    {prefixSearch !== null ? (
-                      <Button
-                        size="compact"
-                        disabled={loading}
-                        onClick={() => {
-                          prefixRef.current = null;
-                          setPrefixSearch(null);
-                          void load(current);
-                        }}
-                      >
-                        {zh ? '退出搜索' : 'Clear search'}
-                      </Button>
-                    ) : null}
-                  </>
-                ) : null}
+                  )}
+                </form>
+                <div className="oss-controls">
+                  <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'bucket' })}>
+                    {zh ? 'Bucket 管理' : 'Manage bucket'}
+                  </Button>
+                  <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'versions' })}>
+                    {zh ? '版本历史' : 'Version history'}
+                  </Button>
+                  <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'multipart' })}>
+                    {zh ? '分片管理' : 'Multipart uploads'}
+                  </Button>
+                  <Button size="compact" disabled={busy || loading || !listing?.canUpload} onClick={() => setOssDialog({ kind: 'symlink' })}>
+                    {zh ? '创建软链接' : 'Create symlink'}
+                  </Button>
+                </div>
               </div>
             ) : null}
-            {oss && checkedEntries.length ? (
+            {inBucket && checkedEntries.length ? (
               <div className="oss-controls oss-selection-toolbar" role="group" aria-label={zh ? '已选对象操作' : 'Selected objects'}>
                 <strong>
-                  {checkedEntries.length} {zh ? '项已选' : 'selected'} {checkedEntries.length > 100 ? (zh ? '（每次最多100项）' : '(max 100 per operation)') : ''}
+                  {checkedEntries.length} {zh ? '项已选' : 'selected'} {checkedEntries.length > ossBatchEntryLimit ? (zh ? '（同源批量操作上限 1,000 项）' : '(1,000 per same-source batch)') : ''}
                 </strong>
-                {([false, true] as const).map((move) => (
-                  <Button
-                    key={String(move)}
-                    size="compact"
-                    disabled={busy || loading || checkedEntries.length > 100 || checkedEntries.some((item) => !['file', 'directory'].includes(item.kind))}
-                    onClick={() => {
-                      setCopied(null);
-                      setCrossSelection({ sourceId: current.sourceId, entries: checkedEntries, move });
-                    }}
-                  >
-                    {move ? (zh ? '跨来源移动' : 'Cross-source move') : zh ? '跨来源复制' : 'Cross-source copy'}
+                {checkedEntries.length === 1 && checkedEntries[0]?.kind === 'directory' && source.credentialKind !== 'sts' && (
+                  <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'grant', entry: checkedEntries[0] })}>
+                    {zh ? '签发授权码' : 'Issue code'}
                   </Button>
-                ))}
-                {(['copy', 'move', 'delete'] as const).map((action) => (
-                  <Button
-                    key={action}
-                    size="compact"
-                    disabled={busy || loading || checkedEntries.length > 100 || checkedEntries.some((item) => !['file', 'directory', 'link'].includes(item.kind))}
-                    onClick={() => setBatch({ action, entries: checkedEntries })}
-                  >
-                    {action === 'copy' ? (zh ? '批量复制' : 'Batch copy') : action === 'move' ? (zh ? '移动 / 重命名' : 'Move / rename') : zh ? '批量删除' : 'Batch delete'}
+                )}
+                <Button size="compact" disabled={busy || loading || !canTransferOss(checkedEntries)} onClick={() => copyOss(checkedEntries, false)}>
+                  {fail('复制', 'Copy')}
+                </Button>
+                <Button size="compact" disabled={busy || loading || !canTransferOss(checkedEntries)} onClick={() => copyOss(checkedEntries, true)}>
+                  {fail('剪切', 'Cut')}
+                </Button>
+                {checkedEntries.length === 1 && canTransferOss(checkedEntries) && (
+                  <Button size="compact" disabled={busy || loading} onClick={() => ossAction('rename', checkedEntries)}>
+                    {fail('重命名', 'Rename')}
                   </Button>
-                ))}
+                )}
+                <Button size="compact" disabled={busy || loading || !canDeleteOss(checkedEntries)} onClick={() => ossAction('delete', checkedEntries)}>
+                  {fail('删除', 'Delete')}
+                </Button>
                 <Button
                   size="compact"
-                  disabled={busy || loading || checkedEntries.length > 100 || checkedEntries.some((item) => item.kind !== 'file' && item.kind !== 'directory')}
+                  disabled={busy || loading || checkedEntries.length > ossTransferEntryLimit || checkedEntries.some((item) => item.kind !== 'file' && item.kind !== 'directory')}
                   onClick={() => void operation({ action: 'oss-download', sourceId: current.sourceId, entries: checkedEntries, selection: 'directory' }, current, 'transfer')}
                 >
                   {zh ? '下载到目录' : 'Download to folder'}
@@ -1558,49 +1695,129 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               </div>
             ) : null}
             <div className="file-manager-list-meta">
-              <input type="search" aria-label={zh ? '筛选已加载文件' : 'Filter loaded files'} placeholder={zh ? '筛选已加载文件' : 'Filter loaded files'} value={search} onChange={(event) => setSearch(event.target.value)} />
-              <div className="file-manager-view-controls" role="group" aria-label={zh ? '文件视图布局' : 'File view layout'}>
-                <Button size="compact" aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>
-                  <ListBulletsIcon size={15} aria-hidden="true" />
-                  {zh ? '列表' : 'List'}
-                </Button>
-                <Button size="compact" aria-pressed={layout === 'tiles'} onClick={() => setLayout('tiles')}>
-                  <GridFourIcon size={15} aria-hidden="true" />
-                  {zh ? '平铺' : 'Tiles'}
-                </Button>
+              <label className="file-manager-filter">
+                <MagnifyingGlassIcon size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label={filterLabel}
+                  placeholder={filterLabel}
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setChecked(new Set());
+                    selectionAnchor.current = null;
+                    clearPreview();
+                  }}
+                />
+              </label>
+              <span className="file-manager-count" role="status">
+                {loading ? (
+                  fail('正在读取…', 'Loading…')
+                ) : (
+                  <>
+                    {search.trim() ? entries.length + ' / ' : ''}
+                    {listing?.entries.length ?? 0}
+                    {bucketList ? fail(' 个 Bucket', ' buckets') : fail(' 项', ' items')}
+                    {listing?.nextCursor && fail(' · 还有更多', ' · More available')}
+                  </>
+                )}
+              </span>
+              {prefixSearch !== null && (
+                <span className="oss-current-query" title={prefixSearch.prefix}>
+                  {prefixSearch.recursive ? fail('递归搜索', 'Recursive search') : fail('前缀搜索', 'Prefix search')} · {prefixSearch.prefix || fail('Bucket 根目录', 'Bucket root')}
+                </span>
+              )}
+              <div className="file-manager-display-controls">
+                {layout === 'tiles' && (
+                  <div className="file-manager-tiles-toolbar">
+                    {inBucket ? (
+                      <label className="file-manager-tiles-select-all">
+                        {selectVisibleCheckbox()}
+                        <span>{zh ? '全选当前项' : 'Select visible objects'}</span>
+                      </label>
+                    ) : null}
+                    <label className="file-manager-tiles-sort">
+                      <span>{zh ? '排序' : 'Sort by'}</span>
+                      <select
+                        aria-label={zh ? '排序字段' : 'Sort field'}
+                        value={sort.key}
+                        onChange={(event) => {
+                          const key = sortColumns.find(([key]) => key === event.target.value)?.[0];
+                          if (key) setSort({ key, desc: false });
+                        }}
+                      >
+                        {sortColumns.map(([key, label]) => (
+                          <option key={key} value={key}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Button size="compact" aria-label={zh ? '切换排序方向' : 'Reverse sort order'} onClick={() => toggleSort(sort.key)}>
+                      {sort.desc ? (zh ? '降序 ↓' : 'Descending ↓') : zh ? '升序 ↑' : 'Ascending ↑'}
+                    </Button>
+                  </div>
+                )}
+                <div className="file-manager-view-controls" role="group" aria-label={zh ? '文件视图布局' : 'File view layout'}>
+                  <Button unstyled aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>
+                    <ListBulletsIcon size={15} aria-hidden="true" />
+                    {zh ? '列表' : 'List'}
+                  </Button>
+                  <Button unstyled aria-pressed={layout === 'tiles'} onClick={() => setLayout('tiles')}>
+                    <GridFourIcon size={15} aria-hidden="true" />
+                    {zh ? '平铺' : 'Tiles'}
+                  </Button>
+                </div>
               </div>
-              <small role="status">
-                {entries.length}/{listing?.entries.length ?? 0} {zh ? '项' : 'items'}
-                {listing?.nextCursor ? (zh ? ' · 还有未加载记录' : ' · More available') : ''}
-                {prefixSearch !== null ? (zh ? ' · OSS 前缀搜索' : ' · OSS prefix search') : ''}
-              </small>
             </div>
-            {listError ? (
-              <p className="file-manager-error file-manager-banner" role="alert">
-                {listError}
-              </p>
-            ) : null}
-            {listing?.notice ? <p className="file-manager-muted file-manager-banner">{listing.notice}</p> : null}
-            <p className="file-manager-muted file-manager-banner">
-              {source.kind === 'oss'
-                ? zh
-                  ? 'OSS 操作以真实权限和服务端预检为准；批量移动先复制并核对，再明确删除源。'
-                  : 'OSS actions require actual permissions and server review. Batch move copies first, then requires confirmation to delete sources.'
-                : source.kind === 'webdav'
+            {listing?.notice ? <p className="file-manager-muted file-manager-banner">{oss && !zh ? 'Bucket versioning could not be confirmed as disabled. Uploads and new folders are unavailable.' : listing.notice}</p> : null}
+            {!oss && (
+              <p className="file-manager-muted file-manager-banner">
+                {source.kind === 'webdav'
                   ? zh
-                    ? 'WebDAV 无可靠 ETag 的文件只读，不能安全修改或复制；目录操作取决于服务器。'
-                    : 'WebDAV files without reliable ETags are read-only; directory operations depend on server capabilities.'
+                    ? 'WebDAV 无可靠 ETag 的文件只读，不能安全修改或复制。目录操作取决于服务器。'
+                    : 'WebDAV files without reliable ETags are read-only. Folder operations depend on server capabilities.'
                   : zh
-                    ? '本地授权目录仅允许此来源内操作；不能安全校验的链接及目录重命名不可用。'
+                    ? '本地授权目录仅允许此来源内操作，不能安全校验的链接及目录重命名不可用。'
                     : 'Local operations are limited to the authorized source. Unsafe links and directory renames are restricted.'}
-            </p>
-            <div className="file-manager-content">
-              <div className="file-manager-table-scroll">
+              </p>
+            )}
+            <div
+              className="file-manager-content"
+              aria-busy={loading}
+              onDragEnter={dragOss}
+              onDragOver={dragOss}
+              onDrop={dragOss}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+              }}
+            >
+              {dragging && canUploadHere && (
+                <div className="oss-drop-zone" role="status">
+                  <UploadSimpleIcon size={32} />
+                  <strong>{fail('松开以上传文件或目录', 'Drop files or folders to upload')}</strong>
+                  <span>{ossAddress(current.location)}</span>
+                </div>
+              )}
+              <div
+                className="file-manager-table-scroll"
+                ref={listingRef}
+                tabIndex={oss ? -1 : undefined}
+                onContextMenu={oss ? (event) => showMenu(event) : undefined}
+                onClick={(event) => {
+                  if (inBucket && !(event.target as Element).closest('tr,li,button,input')) {
+                    setChecked(new Set());
+                    selectionAnchor.current = null;
+                    clearPreview();
+                    event.currentTarget.focus({ preventScroll: true });
+                  }
+                }}
+              >
                 {layout === 'list' ? (
                   <table className="file-manager-table">
                     <thead>
                       <tr>
-                        {oss ? <th>{selectVisibleCheckbox()}</th> : null}
+                        {inBucket ? <th className="oss-check-cell">{selectVisibleCheckbox()}</th> : null}
                         {sortColumns.map(([key, label]) => (
                           <th key={key} aria-sort={sort.key === key ? (sort.desc ? 'descending' : 'ascending') : 'none'}>
                             <button type="button" onClick={() => toggleSort(key)}>
@@ -1609,76 +1826,80 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                             </button>
                           </th>
                         ))}
-                        {oss ? <th>{zh ? '存储类型' : 'Storage class'}</th> : null}
-                        <th>{zh ? '状态 / 操作' : 'Status / actions'}</th>
+                        {inBucket ? <th>{zh ? '存储类型' : 'Storage class'}</th> : null}
+                        <th>{oss ? fail('操作', 'Actions') : fail('状态 / 操作', 'Status / actions')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {entries.map((item) => (
-                        <tr key={entryKey(item)} data-selected={(selected && entryKey(selected) === entryKey(item)) || checked.has(entryKey(item)) || undefined}>
-                          {oss ? <td>{entryCheckbox(item)}</td> : null}
+                        <tr key={entryKey(item)} {...entryEvents(item)} data-selected={(!checked.size && selected && entryKey(selected) === entryKey(item)) || checked.has(entryKey(item)) || undefined}>
+                          {inBucket ? <td className="oss-check-cell">{entryCheckbox(item)}</td> : null}
                           <td>{entryName(item, current)}</td>
-                          <td>{bytes(item.size)}</td>
-                          <td>{dateText(item.modifiedAt, language)}</td>
-                          <td>{entryNames[item.kind][zh ? 0 : 1]}</td>
-                          {oss ? <td>{item.storageClass ?? '—'}</td> : null}
-                          <td>{entryActions(item, current, source)}</td>
+                          {bucketList ? (
+                            <>
+                              <td>{item.region}</td>
+                              <td>{storageName(item.storageClass, zh)}</td>
+                              <td>{dateText(item.createdAt ?? null, language)}</td>
+                            </>
+                          ) : (
+                            <>
+                              <td>{bytes(item.size)}</td>
+                              <td>{dateText(item.modifiedAt, language)}</td>
+                              <td>{entryNames[item.kind][zh ? 0 : 1]}</td>
+                              {inBucket ? <td>{storageName(item.storageClass, zh)}</td> : null}
+                            </>
+                          )}
+                          <td>{entryActions(item, current)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 ) : (
                   <>
-                    <div className="file-manager-tiles-toolbar">
-                      {oss ? (
-                        <label className="file-manager-tiles-select-all">
-                          {selectVisibleCheckbox()}
-                          <span>{zh ? '全选已显示对象' : 'Select visible objects'}</span>
-                        </label>
-                      ) : null}
-                      <label className="file-manager-tiles-sort">
-                        {zh ? '排序' : 'Sort by'}{' '}
-                        <select
-                          aria-label={zh ? '排序字段' : 'Sort field'}
-                          value={sort.key}
-                          onChange={(event) => {
-                            const key = sortColumns.find(([key]) => key === event.target.value)?.[0];
-                            if (key) setSort({ key, desc: false });
-                          }}
-                        >
-                          {sortColumns.map(([key, label]) => (
-                            <option key={key} value={key}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <Button size="compact" aria-label={zh ? '切换排序方向' : 'Reverse sort order'} onClick={() => toggleSort(sort.key)}>
-                        {sort.desc ? (zh ? '降序 ↓' : 'Descending ↓') : zh ? '升序 ↑' : 'Ascending ↑'}
-                      </Button>
-                    </div>
-                    <ul className="file-manager-tiles" aria-label={zh ? '文件平铺视图' : 'File tiles'}>
+                    <ul className="file-manager-tiles" aria-label={bucketList ? fail('Bucket 平铺视图', 'Bucket tiles') : fail('文件平铺视图', 'File tiles')}>
                       {entries.map((item) => (
-                        <li className="file-manager-tile" key={entryKey(item)} data-selected={(selected && entryKey(selected) === entryKey(item)) || checked.has(entryKey(item)) || undefined}>
+                        <li className="file-manager-tile" key={entryKey(item)} {...entryEvents(item)} data-selected={(!checked.size && selected && entryKey(selected) === entryKey(item)) || checked.has(entryKey(item)) || undefined}>
                           <header className="file-manager-tile-header">
-                            {oss ? entryCheckbox(item) : null}
+                            {inBucket ? entryCheckbox(item) : null}
                             {entryName(item, current)}
                           </header>
-                          <dl className="file-manager-tile-metadata">
-                            <dt>{zh ? '大小' : 'Size'}</dt>
-                            <dd>{bytes(item.size)}</dd>
-                            <dt>{zh ? '修改时间' : 'Modified'}</dt>
-                            <dd>{dateText(item.modifiedAt, language)}</dd>
-                            <dt>{zh ? '类型' : 'Type'}</dt>
-                            <dd>{entryNames[item.kind][zh ? 0 : 1]}</dd>
-                            {oss ? (
-                              <>
-                                <dt>{zh ? '存储类型' : 'Storage class'}</dt>
-                                <dd>{item.storageClass ?? '—'}</dd>
-                              </>
-                            ) : null}
-                          </dl>
-                          {entryActions(item, current, source)}
+                          {bucketList ? (
+                            <div className="oss-bucket-details">
+                              <span>{item.region}</span>
+                              {item.storageClass && <span>{storageName(item.storageClass, zh)}</span>}
+                            </div>
+                          ) : (
+                            <dl className="file-manager-tile-metadata">
+                              {item.size !== null && (
+                                <>
+                                  <dt>{zh ? '大小' : 'Size'}</dt>
+                                  <dd>{bytes(item.size)}</dd>
+                                </>
+                              )}
+                              {item.modifiedAt && (
+                                <>
+                                  <dt>{zh ? '修改时间' : 'Modified'}</dt>
+                                  <dd>{dateText(item.modifiedAt, language)}</dd>
+                                </>
+                              )}
+                              <dt>{zh ? '类型' : 'Type'}</dt>
+                              <dd>{entryNames[item.kind][zh ? 0 : 1]}</dd>
+                              {inBucket && item.storageClass && (
+                                <>
+                                  <dt>{zh ? '存储类型' : 'Storage class'}</dt>
+                                  <dd>{storageName(item.storageClass, zh)}</dd>
+                                </>
+                              )}
+                            </dl>
+                          )}
+                          {bucketList ? (
+                            <footer className="oss-bucket-footer">
+                              <span>{item.createdAt ? fail('创建于 ', 'Created ') + dateText(item.createdAt, language) : ''}</span>
+                              {entryActions(item, current)}
+                            </footer>
+                          ) : (
+                            entryActions(item, current)
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -1686,12 +1907,24 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                 )}
                 {!entries.length ? (
                   <p className="file-manager-empty">
-                    {loading ? (zh ? '读取目录中…' : 'Loading folder…') : listError ? (zh ? '目录读取失败' : 'Folder unavailable') : search ? (zh ? '没有匹配已加载文件' : 'No matching loaded files') : zh ? '目录为空' : 'Folder is empty'}
+                    {loading
+                      ? fail('读取中…', 'Loading…')
+                      : search
+                        ? bucketList
+                          ? fail('没有匹配的 Bucket', 'No matching buckets')
+                          : fail('没有匹配的已加载文件', 'No matching loaded files')
+                        : bucketList
+                          ? fail('此连接下没有可见的 Bucket', 'No buckets visible on this connection')
+                          : prefixSearch !== null
+                            ? fail('没有匹配前缀的对象', 'No objects match this prefix')
+                            : canUploadHere
+                              ? fail('目录为空，可将文件或目录拖到这里上传。', 'Empty folder. Drop files or folders here to upload.')
+                              : fail('目录为空', 'Folder is empty')}
                   </p>
                 ) : null}
                 {listing?.nextCursor ? (
                   <div className="file-manager-more">
-                    <Button size="compact" busy={loading} onClick={() => void load(current, true, listing.nextCursor!)}>
+                    <Button size="compact" busy={loading} onClick={() => void load(current, { cursor: listing.nextCursor! })}>
                       {zh ? '加载更多' : 'Load more'}
                     </Button>
                   </div>
@@ -1744,7 +1977,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         ) : (
           <div className="file-manager-empty file-manager-welcome">
             <FolderIcon size={32} aria-hidden="true" />
-            <strong>{zh ? '选择文件来源' : 'Select a file source'}</strong>
+            <strong>{loading ? fail('正在打开…', 'Opening…') : fail('选择文件来源', 'Select a file source')}</strong>
             <p>
               {request
                 ? zh
@@ -1791,27 +2024,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                       </small>
                     ) : null}
                     {job.moveReview ? <small>{zh ? '已验证目标内容；源尚未删除。' : 'Destination verified; source NOT deleted.'}</small> : null}
-                    {job.items?.length ? (
-                      <details>
-                        <summary>
-                          {job.items.length} {zh ? '项传输明细' : 'transfer items'}
-                        </summary>
-                        {job.items.map((item) => (
-                          <small key={item.id}>
-                            {item.name} · {statusNames[item.status][zh ? 0 : 1]} · {bytes(item.transferred)} / {bytes(item.total)} {item.error ?? ''}
-                            {item.sourceDeletion
-                              ? ' · ' +
-                                {
-                                  pending: zh ? '源待确认删除' : 'Source awaiting deletion',
-                                  deleting: zh ? '源删除待核对' : 'Source deletion pending',
-                                  deleted: zh ? '源删除已确认' : 'Source deletion confirmed',
-                                  unknown: zh ? '源删除结果未知' : 'Source deletion unknown',
-                                }[item.sourceDeletion]
-                              : ''}
-                          </small>
-                        ))}
-                      </details>
-                    ) : null}
+                    {job.items?.length ? <TransferDetails items={job.items} zh={zh} /> : null}
                     {job.error ? <small className="file-manager-error">{job.error}</small> : null}
                     {job.status === 'interrupted' ? (
                       <small>{zh ? '外部结果可能未知，请先检查来源和目标中的文件。清理记录不会删除文件。' : 'The external result may be unknown. Check the source and destination first. Clearing the record does not delete files.'}</small>
@@ -1826,8 +2039,8 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                         if (
                           window.confirm(
                             fail(
-                              '确认删除原对象？系统再次验证目标与原身份。版本化来源仅创建删除标记并保留历史；非版本化 OSS 删除不能原子核对版本，禁止自动重试。本次仅复制对象字节，不保留原 ACL、标签、元数据或存储类型。',
-                              'Delete the original objects? The destination and source identity are rechecked. A versioned source only receives a delete marker; older versions remain. Non-versioned deletion is non-atomic and never replayed. Only object bytes are copied, not ACLs, tags, metadata or storage class.',
+                              '确认删除原对象？系统再次验证目标与原身份。已开启版本控制时添加删除标记。暂停时会覆盖 null 版本，未开启或状态未知时可能永久删除。核验与删除之间仍可能发生并发写入。',
+                              'Delete the original objects? The destination and source identity are rechecked. Enabled versioning adds a delete marker. Suspended versioning can overwrite the null version. Otherwise deletion may be permanent. Concurrent writes are possible.',
                             ),
                           ) &&
                           window.confirm(
@@ -1892,9 +2105,9 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         ) : null}
       </section>
       {profile && request ? (
-        <RemoteProfileDialog
+        <ProfileDialog
           key={profile.source?.id ?? profile.kind}
-          editor={profile}
+          source={profile.source}
           zh={zh}
           request={request}
           onClose={() => setProfile(null)}
@@ -1905,6 +2118,9 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           }}
         />
       ) : null}
+      {menu && source && oss && !busy && !loading && (
+        <OssContextMenu menu={menu} zh={zh} source={source} bucketList={bucketList} writable={canUploadHere} canPaste={Boolean(copied || canPasteOss)} onClose={() => setMenu(null)} onAction={ossAction} />
+      )}
       {request && source && current && textEdit ? <OssTextEditorDialog zh={zh} source={source} location={current.location} entry={textEdit} request={request} onClose={() => setTextEdit(null)} onChanged={() => void load(current)} /> : null}
       {request && source && current && restoreBatch ? <OssRestoreBatchDialog zh={zh} source={source} entries={restoreBatch} request={request} onClose={() => setRestoreBatch(null)} onChanged={() => void load(current)} /> : null}
       {request && source && current && ossDialog ? (
@@ -1915,7 +2131,20 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         )
       ) : null}
       {request && source && current && batch ? (
-        <OssBatchDialog zh={zh} source={source} location={current.location} entries={batch.entries} action={batch.action} request={request} onClose={() => setBatch(null)} onChanged={() => void load(current)} />
+        <OssBatchDialog
+          zh={zh}
+          source={source}
+          location={batch.destination ?? current.location}
+          entries={batch.entries}
+          action={batch.action}
+          intent={batch.intent}
+          request={request}
+          onClose={() => setBatch(null)}
+          onChanged={(result) => {
+            if (batch.intent === 'paste' && result.summary.copied > 0) setOssClipboard(null);
+            void load(current);
+          }}
+        />
       ) : null}
       {named ? (
         <NameDialog

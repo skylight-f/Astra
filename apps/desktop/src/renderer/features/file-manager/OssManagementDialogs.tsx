@@ -18,6 +18,7 @@ import type {
 } from '@astra/shared';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
+import { browseFailureText, storageName } from './fileBrowse.js';
 
 type Request = (input: FileManagerRequest) => Promise<FileManagerResponse>;
 export type OssDialogTarget = { kind: 'bucket' | 'object' | 'create' | 'symlink' | 'multipart' | 'grant' | 'settings' | 'versions'; entry?: FileManagerEntry };
@@ -48,7 +49,8 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
     [message, setMessage] = useState(''),
     [uncertain, setUncertain] = useState(false);
   const [name, setName] = useState(''),
-    [region, setRegion] = useState(source.region ?? ''),
+    // 列举账号使用的入口不代表新 Bucket 的存储地域。
+    [region, setRegion] = useState(''),
     [storage, setStorage] = useState<OssStorageClass | ' '>(' ');
   const [acl, setAcl] = useState<OssObjectAcl | ''>('');
   const [headerName, setHeaderName] = useState(''),
@@ -79,6 +81,10 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
     try {
       const result = await request(input);
       if (step !== epoch.current) return;
+      if (mode === 'read' && result && !Array.isArray(result) && 'kind' in result && result.kind === 'browse-failure') {
+        setError(browseFailureText(result.code, zh));
+        return;
+      }
       if (input.action === 'oss-transfer-settings' || input.action === 'save-oss-transfer-settings') {
         if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-transfer-settings') throw Error('invalid settings');
         const { kind: _kind, effective: _effective, ...values } = result;
@@ -124,7 +130,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
       }
     }
   }
-  const manage = (op: OssManagementRequest, mode: 'read' | 'write' | 'secret' = 'write', append = false) => run({ action: 'oss-manage', sourceId: source.id, operation: op }, mode, append);
+  const manage = (op: OssManagementRequest, mode: 'read' | 'write' | 'secret' = 'write', append = false) => run({ action: 'oss-manage', sourceId: source.id, operation: op, expectedBrowseScope: source.browseScope }, mode, append);
   const refresh = () =>
     target.kind === 'settings'
       ? run({ action: 'oss-transfer-settings' }, 'read')
@@ -252,7 +258,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
               <dt>{t('地域', 'Region')}</dt>
               <dd>{info.region}</dd>
               <dt>{t('存储类型', 'Storage class')}</dt>
-              <dd>{info.storageClass ?? '—'}</dd>
+              <dd>{storageName(info.storageClass, zh)}</dd>
               <dt>{t('创建时间', 'Created')}</dt>
               <dd>{info.createdAt ?? '—'}</dd>
               <dt>{t('版本控制', 'Versioning')}</dt>
@@ -290,7 +296,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
               <dt>{t('当前 ACL', 'Current ACL')}</dt>
               <dd>{details.acl ?? '—'}</dd>
               <dt>{t('存储类型', 'Storage class')}</dt>
-              <dd>{details.storageClass ?? '—'}</dd>
+              <dd>{storageName(details.storageClass, zh)}</dd>
               <dt>{t('版本 ID', 'Version ID')}</dt>
               <dd>{details.versionId ?? '—'}</dd>
               <dt>{t('解冻状态', 'Restore status')}</dt>
@@ -330,7 +336,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
             {submitButton(
               t('保存元数据', 'Save metadata'),
               () =>
-                confirm(t('确认修改元数据和存储类型，接受远端并发风险？', 'Confirm metadata/storage change and accept concurrent-write risk?'), {
+                confirm(t('确认修改元数据和存储类型？操作可能与其他写入冲突。暂停版本控制时可能覆盖 null 版本。', 'Change metadata and storage class? Concurrent writes may conflict. Suspended versioning may replace the null version.'), {
                   kind: 'metadata',
                   entry,
                   headers: headerName ? { [headerName]: headerValue } : {},
@@ -457,7 +463,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
             ) : null}
           </>
         ) : null}
-        {target.kind === 'grant' ? (
+        {target.kind === 'grant' && entry?.kind === 'directory' && source.browseScope ? (
           <>
             {label('RAM Role ARN', roleArn, setRoleArn)}
             {label(t('授权有效期（900–3600 秒）', 'Grant lifetime (900–3600 seconds)'), String(seconds), (v) => setSeconds(Number(v)), 'number')}
@@ -473,9 +479,17 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
               t('签发授权码', 'Issue code'),
               () => {
                 if (
-                  window.confirm(t('确认向此 RAM 角色请求限定当前 Bucket/前缀的临时授权？授权码包含敏感凭据。', 'Request temporary authorization scoped to this bucket/prefix via the selected RAM role? Code contains sensitive credentials.'))
+                  source.browseScope &&
+                  window.confirm(
+                    [
+                      t('只为下列目录及其内容签发临时授权码？', 'Issue a temporary grant for this folder and its contents?'),
+                      'oss://' + bucket + '/' + entry.location.path,
+                      roleArn,
+                      t('授权码包含敏感凭据，请妥善保管。', 'Keep this code private.'),
+                    ].join('\n'),
+                  )
                 )
-                  void run({ action: 'oss-grant', sourceId: source.id, roleArn, location, ttlSeconds: seconds, permission, confirmed: true }, 'secret');
+                  void run({ action: 'oss-grant', sourceId: source.id, roleArn, directory: entry, browseScope: source.browseScope, ttlSeconds: seconds, permission, confirmed: true }, 'secret');
               },
               !roleArn || !Number.isInteger(seconds) || seconds < 900 || seconds > 3600,
             )}

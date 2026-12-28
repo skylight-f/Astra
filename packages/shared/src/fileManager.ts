@@ -2,6 +2,9 @@ import type { OssBatchRequest, OssBatchView } from './ossBatch.js';
 import type { OssManagementRequest, OssManagementResponse, OssRestorePriority, OssTextOpen, OssTextSave, OssRestoreBatchResult, OssVersionRequest, OssVersionResponse } from './ossManagement.js';
 
 /** 文件工作台的引用只由已授权的来源和适配器位置构成，不携带认证信息或任意本机绝对文件路径。 */
+export const ossTransferEntryLimit = 10_000;
+export const ossBatchEntryLimit = 1_000;
+
 export type FileManagerSourceKind = 'local' | 'webdav' | 'oss';
 export type FileManagerEntryKind = 'file' | 'directory' | 'bucket' | 'link' | 'other';
 export interface FileManagerLocation {
@@ -40,8 +43,10 @@ export type FileManagerRemoteInput =
   | ({
       id?: string;
       kind: 'oss';
-      name: string;
-      region: string;
+      /** 未命名的新连接由宿主生成显示名，编辑时省略则沿用原名。 */
+      name?: string;
+      /** 公网列举 Bucket 时可省略，预设 Bucket 时由用户指定，授权码自带地域。 */
+      region?: string;
       endpoint?: string;
       bucket?: string;
       accessKeyId?: string;
@@ -59,6 +64,9 @@ export interface FileManagerEntry {
   location: FileManagerLocation;
   size: number | null;
   modifiedAt: string | null;
+  /** Bucket 列表返回的展示信息。实际访问地域由宿主根据服务端回执确定。 */
+  region?: string;
+  createdAt?: string | null;
   /** 适配器提供的稳定版本/ETag，用于确认后避免覆写已变化资源。 */
   identity: string | null;
   /** 不提供某种操作的资源（如越界链接、OSS Bucket、WebDAV 非空目录）明确展示。 */
@@ -70,6 +78,7 @@ export interface FileManagerEntry {
   versionId?: string;
 }
 export interface FileManagerListing {
+  region?: string;
   entries: FileManagerEntry[];
   nextCursor: string | null;
   /** 当前目录可操作的能力，不虚构不支持的分页/上传。 */
@@ -97,6 +106,7 @@ export interface FileManagerTransferItem {
   transferred: number;
   total: number;
   error?: string;
+  skipped?: boolean;
   sourceDeletion?: 'pending' | 'deleting' | 'deleted' | 'unknown';
 }
 export interface FileManagerTransfer {
@@ -113,6 +123,8 @@ export interface FileManagerTransfer {
   resumable?: boolean;
   destinationSourceId?: string;
   moveReview?: boolean;
+  /** 新建分批任务的首次回执，后续各断点单独管理。 */
+  queuedIds?: string[];
   items?: FileManagerTransferItem[];
 }
 export interface OssTransferSettings {
@@ -175,8 +187,8 @@ export type FileManagerRequest =
   | { action: 'download'; sourceId: string; entry: FileManagerEntry }
   | { action: 'copy'; sourceId: string; entry: FileManagerEntry; destinationSourceId: string; destination: FileManagerLocation; name: string }
   | { action: 'oss-batch'; sourceId: string; operation: OssBatchRequest }
-  | { action: 'oss-grant'; sourceId: string; roleArn: string; location: FileManagerLocation; ttlSeconds: number; permission: OssGrantPermission; confirmed: true }
-  | { action: 'oss-manage'; sourceId: string; operation: OssManagementRequest }
+  | { action: 'oss-grant'; sourceId: string; roleArn: string; directory: FileManagerEntry; browseScope: string; ttlSeconds: number; permission: OssGrantPermission; confirmed: true }
+  | { action: 'oss-manage'; sourceId: string; operation: OssManagementRequest; expectedBrowseScope?: string }
   | { action: 'oss-office-preview'; sourceId: string; entry: FileManagerEntry; confirmed: true; acceptCosts: true }
   | { action: 'oss-versions'; sourceId: string; operation: OssVersionRequest }
   | { action: 'oss-text-save-version'; sourceId: string; editId: string; text: string; confirmed: true; acceptNonAtomic: true }
@@ -185,7 +197,7 @@ export type FileManagerRequest =
   | { action: 'oss-restore-batch'; sourceId: string; entries: FileManagerEntry[]; days: number; priority?: OssRestorePriority; confirmed: true; acceptCosts: true }
   | { action: 'oss-transfer-copy'; sourceId: string; entries: FileManagerEntry[]; destinationSourceId: string; destination: FileManagerLocation; name?: string; move: boolean; confirmed: true; acceptCosts: true }
   | { action: 'oss-confirm-move-delete'; jobId: string; confirmed: true; acceptNonAtomic: true; acceptAttributeLoss: true }
-  | { action: 'oss-upload'; sourceId: string; location: FileManagerLocation; selection: 'files' | 'directory' }
+  | { action: 'oss-upload'; sourceId: string; location: FileManagerLocation; selection: 'files' | 'directory' | 'drop'; browseScope: string }
   | { action: 'oss-download'; sourceId: string; entries: FileManagerEntry[]; selection: 'file' | 'directory' }
   | { action: 'pause'; jobId: string }
   | { action: 'resume'; jobId: string; confirmed: true }
@@ -198,6 +210,8 @@ export type FileManagerRequest =
 
 export type FileManagerResponse =
   | OssConnectionDiagnostic
+  | { kind: 'browse-failure'; code: OssConnectionCode | 'location_changed' | 'page_changed' }
+  | { kind: 'oss-plan-failure'; code: 'cancelled' | 'transfer_limit' | 'batch_limit' | 'queue_full' | 'name_conflict' | 'changed' | 'busy' | 'attributes' | 'storage' | 'unverified' }
   | FileManagerFavorites
   | OssTransferSettingsView
   | { kind: 'oss-office-preview'; status: 'opened' | 'cancelled' | 'failed' | 'unknown'; message: string }

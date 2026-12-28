@@ -85,8 +85,8 @@ export function decodeOssAuthorizationCode(code: string): OssAccountConfig {
   return config;
 }
 export function buildOssGrantPolicy(location: FileManagerLocation, permission: OssGrantPermission) {
-  if (!bucketPattern.test(location.container)) throw invalid();
-  const prefix = ossPrefix(location.path) ?? '';
+  const prefix = ossPrefix(location.path);
+  if (!bucketPattern.test(location.container) || !prefix) throw invalid();
   if (!['read', 'read-write', 'read-write-delete'].includes(permission)) throw invalid();
   const resource = 'acs:oss:*:*:' + location.container;
   const actions = ['oss:GetObject', 'oss:GetObjectAcl', 'oss:GetObjectTagging'];
@@ -150,7 +150,8 @@ export async function createOssAuthorizationCode(config: OssAccountConfig, reque
   if (signal.aborted) throw new Error('操作已取消。');
   if (config.stsToken || config.accessKeyId.startsWith('STS.')) throw new Error('当前仅支持 RAM AK 假定既有角色，不支持 STS 链式授权。');
   if (!/^acs:ram::\d{1,32}:role\/[A-Za-z0-9.-]{1,64}$/u.test(request.roleArn) || !Number.isInteger(request.ttlSeconds) || request.ttlSeconds < 900 || request.ttlSeconds > 3600) throw invalid();
-  const prefix = ossPrefix(request.location.path) ?? '';
+  const prefix = ossPrefix(request.location.path);
+  if (!prefix) throw invalid();
   if ((config.bucket && config.bucket !== request.location.container) || (config.prefix && !prefix.startsWith(config.prefix))) throw invalid();
   const policy = buildOssGrantPolicy(request.location, request.permission);
   if (JSON.stringify(policy).length > 2048) throw invalid();

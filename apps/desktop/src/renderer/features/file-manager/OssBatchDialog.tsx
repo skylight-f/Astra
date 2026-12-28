@@ -1,3 +1,4 @@
+import { ossAddress, planFailureText } from './fileBrowse.js';
 import { useEffect, useRef, useState } from 'react';
 import type { FileManagerEntry, FileManagerLocation, FileManagerRequest, FileManagerResponse, FileManagerSource, OssBatchAction, OssBatchRequest, OssBatchView } from '@astra/shared';
 import { Button } from '../../ui/Button.js';
@@ -8,44 +9,117 @@ type Props = {
   location: FileManagerLocation;
   entries: FileManagerEntry[];
   action: OssBatchAction;
+  intent?: 'rename' | 'paste';
   request: (input: FileManagerRequest) => Promise<FileManagerResponse>;
   onClose: () => void;
-  onChanged: () => void;
+  onChanged: (result: OssBatchView) => void;
 };
-export function OssBatchDialog({ zh, source, location, entries, action, request, onClose, onChanged }: Props) {
+
+function copyName(name: string, folder: boolean) {
+  const dot = folder ? -1 : name.lastIndexOf('.');
+  const end = dot > 0 ? dot : name.length;
+  return name.slice(0, end) + ' (1)' + name.slice(end);
+}
+
+export function OssBatchDialog({ zh, source, location, entries, action, intent, request, onClose, onChanged }: Props) {
   const t = (a: string, b: string) => (zh ? a : b);
-  const [destination, setDestination] = useState(location),
-    [renameTo, setRenameTo] = useState('');
-  const [view, setView] = useState<OssBatchView | null>(null),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(''),
-    [uncertainWrite, setUncertainWrite] = useState<'execute' | 'confirm-move-delete' | 'cancel' | null>(null);
-  const active = useRef(false),
-    epoch = useRef(0);
-  useEffect(
-    () => () => {
+  const item = entries.length === 1 ? entries[0] : undefined;
+  const originalPath = item?.location.path.replace(/\/$/u, '') ?? '';
+  const original = originalPath.split('/').at(-1) ?? '';
+  const duplicate = action === 'copy' && item?.location.container === location.container && location.path + original === originalPath;
+  const rename = intent === 'rename';
+  const [destination, setDestination] = useState(location);
+  const [renameTo, setRenameTo] = useState(intent && item ? (duplicate ? copyName(original, item.kind === 'directory') : original) : '');
+  const [view, setView] = useState<OssBatchView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [uncertain, setUncertain] = useState(false);
+  const active = useRef(false);
+  const epoch = useRef(0);
+  const nameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const input = nameInput.current;
+    if (input && intent) {
+      input.focus();
+      const dot = input.value.lastIndexOf('.');
+      input.setSelectionRange(0, item?.kind === 'file' && dot > 0 ? dot : input.value.length);
+    }
+    return () => {
       epoch.current++;
-    },
-    [],
-  );
-  async function invoke(operation: OssBatchRequest) {
+    };
+  }, [intent, item]);
+  const title = rename ? t('重命名', 'Rename') : action === 'move' ? t('移动到', 'Move to') : action === 'delete' ? t('删除', 'Delete') : t('复制到', 'Copy to');
+  const deleting = action === 'delete';
+  const review = view?.state === 'review';
+  const moveReview = view?.state === 'move-review' && view.moveReview;
+  const terminal = Boolean(view && ['finished', 'cancelled', 'expired'].includes(view.state));
+  const preservingName = intent === 'paste' && item && renameTo === original;
+  const invalidName = !preservingName && (rename || (intent && item) || renameTo) && (!renameTo.trim() || renameTo === '.' || renameTo === '..' || /[\\/\p{Cc}]/u.test(renameTo) || renameTo.length > 255);
+  const unchanged = item && destination.container === item.location.container && destination.path + (renameTo || original) === originalPath;
+  const nested = entries.some((entry) => entry.kind === 'directory' && entry.location.container === destination.container && destination.path.startsWith(entry.location.path));
+  const validDestination = Boolean(destination.container && (!destination.path || destination.path.endsWith('/')) && (!source.bucket || source.bucket === destination.container) && destination.path.startsWith(source.prefix ?? ''));
+  const canStart = deleting || (!invalidName && validDestination && !nested && !(unchanged && (action === 'move' || renameTo)));
+  const pending = view?.items.some((row) => (deleting ? row.deleteStatus === 'pending' : row.copyStatus === 'pending'));
+  const canSubmit = !view ? canStart : terminal || (!uncertain && (review ? pending : Boolean(moveReview)));
+  const copyLabel = rename ? t('复制为新名称', 'Copy under new name') : t('开始复制', 'Copy');
+  const submitLabel = !view
+    ? intent
+      ? copyLabel
+      : t('检查所选项目', 'Review items')
+    : review
+      ? deleting
+        ? t('确认删除', 'Delete')
+        : copyLabel
+      : moveReview
+        ? rename
+          ? t('删除原件，完成重命名', 'Delete original and finish')
+          : t('确认删除源文件', 'Delete originals')
+        : t('完成', 'Done');
+  const describe = {
+    review: t('请核对以下项目', 'Review these items'),
+    copying: t('正在复制', 'Copying'),
+    'move-review': t('已核验副本，源文件仍保留', 'Copies verified. Originals retained.'),
+    deleting: t('正在删除', 'Deleting'),
+    finished: t('处理结果', 'Results'),
+    cancelled: t('已取消', 'Cancelled'),
+    expired: t('操作已过期', 'Expired'),
+  };
+  async function invoke(first: OssBatchRequest, closeAfter = false) {
     if (active.current) return;
     active.current = true;
     const step = ++epoch.current;
     setBusy(true);
     setError('');
-    try {
-      const result = await request({ action: 'oss-batch', sourceId: source.id, operation });
-      if (step !== epoch.current) return;
+    let operation = first;
+    const ask = async (op: OssBatchRequest) => {
+      const result = await request({ action: 'oss-batch', sourceId: source.id, operation: op });
+      if (result && !Array.isArray(result) && 'kind' in result && result.kind === 'oss-plan-failure' && op.kind === 'plan') {
+        if (step === epoch.current) setError(planFailureText(result.code, zh));
+        return null;
+      }
       if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-batch') throw Error('invalid batch');
+      return result;
+    };
+    try {
+      let result = await ask(operation);
+      if (!result || step !== epoch.current) return;
       setView(result);
-      // 只有服务端确认前一复制阶段已结束并签发新复核身份，才开放独立的删除确认；绝不重放未知写入。
-      if (operation.kind === 'status' && result.state === 'move-review' && result.moveReview) setUncertainWrite((prior) => (prior === 'execute' ? null : prior));
-      if (result.state === 'finished' || result.state === 'move-review' || result.state === 'cancelled') onChanged();
+      // 粘贴和重命名已经明确选择了目标，只有完整预检通过时才接着复制。
+      if (operation.kind === 'plan' && intent && !deleting && result.state === 'review' && result.items.length && result.items.every((row) => row.copyStatus === 'pending')) {
+        operation = { kind: 'execute', planId: result.planId, confirmed: true };
+        result = await ask(operation);
+        if (!result || step !== epoch.current) return;
+        setView(result);
+      }
+      if (operation.kind === 'status' && result.state === 'move-review' && result.moveReview) setUncertain(false);
+      if (['move-review', 'finished', 'cancelled'].includes(result.state) && (result.summary.copied || result.summary.deleted || result.summary.unknown)) onChanged(result);
+      if (closeAfter && result.state === 'cancelled') onClose();
     } catch {
-      if (step === epoch.current) {
-        setError(t('操作结果未确认，请刷新已知计划；不会自动重试写操作。', 'Operation unconfirmed. Refresh the known plan; no automatic write replay.'));
-        if (operation.kind !== 'status' && operation.kind !== 'plan') setUncertainWrite(operation.kind);
+      if (step !== epoch.current) return;
+      if (operation.kind === 'plan') setError(t('未开始复制或删除。请检查目标地域、目录权限和选择范围。', 'No writes started. Check region, folder permissions and selection.'));
+      else {
+        setError(t('操作结果未确认，请刷新状态后核对。', 'The result is unconfirmed. Refresh the status to check.'));
+        if (operation.kind !== 'status') setUncertain(true);
       }
     } finally {
       if (step === epoch.current) {
@@ -54,61 +128,21 @@ export function OssBatchDialog({ zh, source, location, entries, action, request,
       }
     }
   }
-  useEffect(() => {
-    if (!view || busy || error || !['copying', 'deleting'].includes(view.state)) return;
-    const timer = window.setTimeout(() => void invoke({ kind: 'status', planId: view.planId }), 1500);
-    return () => window.clearTimeout(timer);
-  }, [view, busy, error]);
-  const title = action === 'copy' ? t('批量复制', 'Batch copy') : action === 'move' ? t('批量移动 / 重命名', 'Batch move / rename') : t('批量删除', 'Batch delete');
-  const labels = {
-    selected: t('已选', 'Selected'),
-    objects: t('对象', 'Objects'),
-    markers: t('标记', 'Markers'),
-    bytes: t('字节', 'Bytes'),
-    copied: t('已复制', 'Copied'),
-    deleted: t('已删除', 'Deleted'),
-    skipped: t('已跳过', 'Skipped'),
-    failed: t('失败', 'Failed'),
-    unknown: t('结果未知', 'Unknown'),
-  };
   const close = () => {
     if (busy) return;
-    if (view && !['finished', 'cancelled', 'expired'].includes(view.state)) {
-      setError(t('请先完成或取消当前计划，以保留可核对的结果。', 'Complete or cancel this plan first to retain its reviewable results.'));
+    if (view && !terminal && !uncertain) {
+      void invoke({ kind: 'cancel', planId: view.planId }, true);
       return;
     }
     onClose();
   };
-  const isReview = view?.state === 'review';
-  const isMoveReview = view?.state === 'move-review' && Boolean(view.moveReview);
-  const isTerminal = Boolean(view && ['finished', 'cancelled', 'expired'].includes(view.state));
-  const submitLabel = !view ? t('预检并生成计划', 'Review operation') : isReview ? t('确认执行', 'Confirm execution') : isMoveReview ? t('已核对，确认删除源', 'Checked, delete sources') : t('关闭', 'Close');
-  const canSubmit = !view ? action === 'delete' || Boolean(destination.container) : isReview || isMoveReview ? !uncertainWrite : isTerminal;
   function submit() {
-    if (busy || !canSubmit) return;
+    if (!canSubmit || busy) return;
     if (!view) {
-      void invoke({ kind: 'plan', action, entries, ...(action !== 'delete' ? { destination, ...(renameTo ? { renameTo } : {}) } : {}) });
-      return;
-    }
-    if (isReview) {
-      if (
-        window.confirm(
-          action === 'delete'
-            ? t('确认执行该删除计划？删除与远端并发写入不是原子的。', 'Execute this deletion plan? Deletion is not atomic with concurrent remote writes.')
-            : t('确认执行计划？移动会先复制并等待第二次确认，不会提前删除源。', 'Execute plan? A move copies first and awaits a second confirmation; source is not deleted early.'),
-        )
-      ) {
-        void invoke({ kind: 'execute', planId: view.planId, confirmed: true, ...(action === 'delete' ? { acceptNonAtomicRisk: true as const } : {}) });
-      }
-      return;
-    }
-    if (isMoveReview && view.moveReview) {
-      if (window.confirm(t('确认已核对目标中的复制结果？仅删除服务端已核验的源对象，操作非原子。', 'Have you checked copied destinations? Delete only verified eligible sources; operations are not atomic.'))) {
-        void invoke({ kind: 'confirm-move-delete', moveReviewId: view.moveReview.moveReviewId, confirmed: true, acceptNonAtomicRisk: true });
-      }
-      return;
-    }
-    if (isTerminal) close();
+      void invoke({ kind: 'plan', action, entries, ...(!deleting ? { destination, ...(renameTo && !preservingName ? { renameTo } : {}) } : {}) });
+    } else if (terminal) close();
+    else if (review) void invoke({ kind: 'execute', planId: view.planId, confirmed: true, ...(deleting ? { acceptNonAtomicRisk: true as const } : {}) });
+    else if (moveReview) void invoke({ kind: 'confirm-move-delete', moveReviewId: moveReview.moveReviewId, confirmed: true, acceptNonAtomicRisk: true });
   }
   return (
     <FormDialog
@@ -117,12 +151,8 @@ export function OssBatchDialog({ zh, source, location, entries, action, request,
       busy={busy}
       submitDisabled={!canSubmit}
       submitLabel={submitLabel}
-      submitVariant={isMoveReview || (isReview && action === 'delete') ? 'danger' : 'primary'}
-      footerHint={
-        isMoveReview && view?.moveReview
-          ? t(`已核验 ${view.moveReview.eligibleItemIds.length} 项复制结果，删除仍需独立确认。`, `${view.moveReview.eligibleItemIds.length} copied items verified. Deletion requires separate confirmation.`)
-          : undefined
-      }
+      submitVariant={moveReview || (review && deleting) ? 'danger' : 'primary'}
+      footerHint={moveReview ? t('取消可保留两份文件。', 'Cancel to keep both copies.') : undefined}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -131,90 +161,115 @@ export function OssBatchDialog({ zh, source, location, entries, action, request,
       className="oss-management-dialog"
     >
       <section className="oss-batch-dialog">
-        <p>
-          {source.name} · {entries.length} {t('个所选条目', 'selected entries')}
-        </p>
-        {!view && action !== 'delete' ? (
+        {!view && (
           <>
-            <label>
-              {t('目标 Bucket', 'Destination bucket')}
-              <input value={destination.container} onChange={(e) => setDestination((old) => ({ ...old, container: e.target.value }))} />
-            </label>
-            <label>
-              {t('目标前缀（原始 Key）', 'Destination prefix (exact key)')}
-              <input value={destination.path} onChange={(e) => setDestination((old) => ({ ...old, path: e.target.value }))} />
-            </label>
-            {entries.length === 1 ? (
-              <label>
-                {t('目标名称（可选）', 'Destination name (optional)')}
-                <input value={renameTo} onChange={(e) => setRenameTo(e.target.value)} />
-              </label>
-            ) : null}
+            <div className="oss-batch-route">
+              <strong>{item ? original : t(`已选 ${entries.length} 项`, `${entries.length} selected`)}</strong>
+              <small>{item ? ossAddress(item.location) : source.name}</small>
+              {intent === 'paste' && <span>→ {ossAddress(destination)}</span>}
+            </div>
+            {!deleting && (
+              <>
+                {!intent && (
+                  <>
+                    <label>
+                      {t('目标 Bucket', 'Destination bucket')}
+                      <input value={destination.container} readOnly={Boolean(source.bucket)} onChange={(e) => setDestination({ ...destination, container: e.target.value })} />
+                    </label>
+                    <label>
+                      {t('目标目录', 'Destination folder')}
+                      <input value={destination.path} placeholder={t('留空表示根目录，子目录以 / 结尾', 'Leave blank for root or end the folder path with /')} onChange={(e) => setDestination({ ...destination, path: e.target.value })} />
+                    </label>
+                  </>
+                )}
+                {item && (
+                  <label>
+                    {rename ? t('新名称', 'New name') : t('目标名称', 'Destination name')}
+                    <input ref={nameInput} value={renameTo} maxLength={255} placeholder={original} spellCheck={false} onChange={(e) => setRenameTo(e.target.value)} />
+                  </label>
+                )}
+                {invalidName || nested || (!intent && !canStart) ? (
+                  <p className="file-manager-error">{t('请使用有效的新名称或其他目录。目录不能移动到自身或子目录。', 'Choose a valid name or another folder outside the source tree.')}</p>
+                ) : null}
+              </>
+            )}
+            <p className="file-manager-muted">
+              {deleting
+                ? t('将先展开目录并核对对象，确认后才会删除。', 'Review all objects before confirming deletion.')
+                : action === 'move'
+                  ? t('先复制并核对内容，再由你确认删除原件。', 'Copies are verified before you confirm deletion of the originals.')
+                  : t('使用 OSS 服务端复制，同名文件会在写入前询问。', 'Server-side copy. You will be asked before replacing existing files.')}
+            </p>
           </>
-        ) : null}
-        {error ? (
+        )}
+        {error && (
           <p role="alert" className="file-manager-error">
             {error}
           </p>
-        ) : null}
-        {busy ? <p role="status">{t('正在读取或提交…', 'Reading or submitting…')}</p> : null}
-        {view ? (
+        )}
+        {view && (
           <>
-            <p role="status">
-              {t('计划状态', 'Plan state')} · {view.state} · {t('有效期', 'Expires')} {view.expiresAt}
-            </p>
+            <strong role="status">{describe[view.state]}</strong>
             <div className="oss-batch-summary">
-              {Object.entries(view.summary).map(([key, value]) => (
-                <span key={key}>
-                  {labels[key as keyof typeof labels]}: {value ?? '—'}
+              <span>
+                {t('共', 'Total')} {view.summary.objects}
+              </span>
+              {view.summary.copied > 0 && (
+                <span>
+                  {t('已复制', 'Copied')} {view.summary.copied}
                 </span>
-              ))}
+              )}
+              {view.summary.deleted > 0 && (
+                <span>
+                  {t('已删除', 'Deleted')} {view.summary.deleted}
+                </span>
+              )}
+              {view.summary.skipped > 0 && (
+                <span>
+                  {t('跳过', 'Skipped')} {view.summary.skipped}
+                </span>
+              )}
+              {view.summary.failed > 0 && (
+                <span>
+                  {t('失败', 'Failed')} {view.summary.failed}
+                </span>
+              )}
+              {view.summary.unknown > 0 && (
+                <span>
+                  {t('待核对', 'Unconfirmed')} {view.summary.unknown}
+                </span>
+              )}
             </div>
-            {view.warnings.map((warning, i) => (
-              <p key={i} className="file-manager-muted">
-                {warning}
-              </p>
-            ))}
             <div className="oss-batch-items">
-              {view.items.map((item) => (
-                <div key={item.id}>
-                  <strong>
-                    {item.source.container}/{item.source.path}
-                  </strong>
-                  {item.destination ? (
-                    <small>
-                      {item.destination.container}/{item.destination.path}
-                    </small>
-                  ) : null}
-                  <small>
-                    {item.marker ? t('目录标记', 'Directory marker') : t('对象', 'Object')} · {item.size ?? '—'} B · {t('复制', 'Copy')}: {item.copyStatus ?? '—'} · {t('删除', 'Delete')}: {item.deleteStatus ?? '—'}
-                  </small>
-                  {item.message ? <small>{item.message}</small> : null}
+              {view.items.map((row) => (
+                <div key={row.id}>
+                  <strong>{ossAddress(row.source)}</strong>
+                  {row.destination && <small>→ {ossAddress(row.destination)}</small>}
+                  {row.message && <small>{row.message}</small>}
                 </div>
               ))}
             </div>
-            {isMoveReview && view.moveReview ? (
-              <p role="status">
-                {view.moveReview.message} · {view.moveReview.eligibleItemIds.length} {t('个可核对条目', 'eligible items')}
+            {!terminal &&
+              view.warnings.map((warning) => (
+                <p key={warning} className="file-manager-muted">
+                  {warning}
+                </p>
+              ))}
+            {(moveReview || (review && deleting)) && (
+              <p className="oss-write-warning">
+                {t(
+                  `将再次核对 ${moveReview ? moveReview.eligibleItemIds.length : view.items.filter((row) => row.deleteStatus === 'pending').length} 个源对象。核对与删除之间仍可能发生并发写入。`,
+                  'Sources are checked again. Remote writes can occur between verification and deletion.',
+                )}
               </p>
-            ) : null}
-            <div className="oss-controls">
+            )}
+            {!terminal && (uncertain || error || view.state === 'copying' || view.state === 'deleting') && (
               <Button disabled={busy} onClick={() => invoke({ kind: 'status', planId: view.planId })}>
-                {t('刷新计划', 'Refresh plan')}
+                {t('刷新状态', 'Refresh status')}
               </Button>
-              {!['finished', 'cancelled', 'expired'].includes(view.state) ? (
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t('取消可能保留已完成的部分，继续？', 'Cancellation may leave completed items. Continue?'))) void invoke({ kind: 'cancel', planId: view.planId });
-                  }}
-                >
-                  {t('取消计划', 'Cancel plan')}
-                </Button>
-              ) : null}
-            </div>
+            )}
           </>
-        ) : null}
+        )}
       </section>
     </FormDialog>
   );

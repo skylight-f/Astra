@@ -1,4 +1,4 @@
-import { connectionNetworkCode } from './ossConnectionDiagnostic.js';
+import { connectionNetworkCode, OssConnectionFailure } from './ossConnectionDiagnostic.js';
 import OSS from 'ali-oss';
 import { isOfficePreviewObject, signOfficePreview, officePreviewTtlSeconds, maxOfficePreviewBytes } from './officePreviewPolicy.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -7,7 +7,10 @@ import { request as httpsRequest } from 'node:https';
 import type { IncomingHttpHeaders, ClientRequest } from 'node:http';
 import { Readable, Transform } from 'node:stream';
 import { createRequire } from 'node:module';
-import type { FileManagerEntry, FileManagerListing, FileManagerLocation, OssManagementRequest, OssManagementResponse, OssVersioning, OssObjectAcl, OssBucketAcl, OssTransferSettings, OssTextSave } from '@astra/shared';
+import type { FileManagerEntry, FileManagerLocation, OssManagementRequest, OssManagementResponse, OssVersioning, OssObjectAcl, OssBucketAcl, OssTransferSettings, OssTextSave } from '@astra/shared';
+import { isDeepStrictEqual } from 'node:util';
+import { OssMutationBlocked } from './ossMutationGuard.js';
+import { targetChanged, writeUnverified, type OssMutationReview, type OssWriteCheck } from './ossWriteReview.js';
 import { type FileManagerAdapter, type FileManagerWriteInput, type OssTransferPort, type OssPart, validateResourceName, throwIfAborted } from './adapter.js';
 
 import { ossCrc64, restoreParameters, parseOssRestore, ossMetadataPreservation, ossRestoreInvalid } from './ossObjectFacts.js';
@@ -23,7 +26,7 @@ type ServiceClient = OSS & {
   listBuckets(query: OSS.ListBucketsQueryType): Promise<unknown>;
   getObjectTagging(name: string, options?: { versionId?: string }): Promise<{ tag: Record<string, string>; status: number }>;
   _objectRequestParams(method: string, name: string, options: { headers: Record<string, string>; subres?: Record<string, string | number> }): Record<string, unknown>;
-  request(params: Record<string, unknown>): Promise<{ status: number; data?: { ETag?: string }; headers: IncomingHttpHeaders }>;
+  request(params: Record<string, unknown>): Promise<{ status: number; data?: { ETag?: string; Bucket?: string; Key?: string }; headers: IncomingHttpHeaders }>;
   getBucketVersioning(bucket: string): Promise<{ status: number; versionStatus?: string }>;
 };
 const bucketName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u;
@@ -57,6 +60,11 @@ function region(value: string): string {
 function bucket(value: string): string {
   if (!bucketName.test(value)) throw safeError('OSS Bucket 名称无效。');
   return value;
+}
+// ali-oss 的 V4 签名会将空字符串序列化为 prefix=，而 OSS 对无值参数按 prefix 验签。
+// 根目录无需指定前缀，必须在 SDK 签名前省略。非空对象键按原样传递。
+function prefixQuery(prefix: string | undefined) {
+  return prefix ? { prefix } : {};
 }
 function eligibleKey(key: string): boolean {
   // SDK 会剥掉前导斜线；点段在 HTTP URL 解析中也可能被归一化。保留浏览结果，不操作可能变换的既有键。
@@ -172,9 +180,14 @@ function boundedSize(value: unknown): number | null {
 export function createOssFileManagerAdapter(config: Config, transport: Transport = defaultTransport): FileManagerAdapter {
   const settingsContext = new AsyncLocalStorage<Readonly<BrowserSettings>>();
   const connectionProbeContext = new AsyncLocalStorage<{ network?: ReturnType<typeof connectionNetworkCode> }>();
+  // SDK 重新包装网络异常时可能丢失错误码。并发请求分别保留本次传输的固定分类。
+  function browseFailure(error: unknown): Error {
+    const code = connectionProbeContext.getStore()?.network ?? connectionNetworkCode(error);
+    return code === 'unknown' ? noticeFor(error) : new OssConnectionFailure(code);
+  }
   const cursorKey = randomBytes(32);
   const settings = () => settingsContext.getStore() ?? defaults;
-  type QueryKind = 'list' | 'search';
+  type QueryKind = 'list' | 'prefix' | 'search';
   const validToken = (token: unknown): token is string => typeof token === 'string' && token.length > 0 && token.length <= 8192 && !Array.from(token).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
   function cursorFor(kind: QueryKind, loc: FileManagerLocation, pageSize: number, token: unknown): string {
     if (!validToken(token)) throw safeError('OSS 分页回执无效。');
@@ -277,14 +290,15 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     };
     return new OSS(options) as ServiceClient;
   }
-  async function versioning(oss: ServiceClient, name: string): Promise<OssVersioning> {
+  async function versioning(oss: ServiceClient, name: string, strict = false): Promise<OssVersioning> {
     try {
       const status = await oss.getBucketVersioning(name);
       if (status.status !== 200) return 'unknown';
       if (status.versionStatus === 'Enabled') return 'enabled';
       if (status.versionStatus === 'Suspended') return 'suspended';
       return status.versionStatus === undefined || status.versionStatus === '' || status.versionStatus === 'Disabled' ? 'disabled' : 'unknown';
-    } catch {
+    } catch (error) {
+      if (strict && rawStatus(error) !== 403) throw error;
       return 'unknown';
     }
   }
@@ -298,13 +312,64 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     if (!eligibleKey(key)) throw safeError('新 OSS 对象名称无效。');
     return { container: p.container, path: key };
   }
-  async function put(target: FileManagerLocation, stream: Readable, size: number, signal: AbortSignal): Promise<void> {
+  async function inspectWrite(target: FileManagerLocation, signal: AbortSignal): Promise<OssWriteCheck> {
+    const loc = checkedUpload(target);
+    const oss = client(loc.container, signal);
+    try {
+      const mode = await versioning(oss, loc.container, true);
+      throwIfAborted(signal);
+      let response;
+      try {
+        response = await oss.head(loc.path);
+      } catch (error) {
+        if (rawStatus(error) === 404) return { location: loc, versioning: mode, existing: null };
+        throw error;
+      }
+      const headers = response.res.headers as IncomingHttpHeaders;
+      const etag = checkedEtag(headers.etag);
+      const size = boundedSize(headers['content-length']);
+      const modified = date(headers['last-modified']);
+      const version = headers['x-oss-version-id'] ?? null;
+      if (response.res.status !== 200 || !etag || size === null || !modified || (version !== null && typeof version !== 'string')) throw new OssMutationBlocked(writeUnverified);
+      return { location: loc, versioning: mode, existing: { etag, size, modified, version } };
+    } catch {
+      throw new OssMutationBlocked(writeUnverified);
+    }
+  }
+  async function verifyWrite(loc: FileManagerLocation, signal: AbortSignal, check: OssWriteCheck) {
+    const fresh = await inspectWrite(loc, signal);
+    if (!isDeepStrictEqual(fresh, check)) throw new OssMutationBlocked(targetChanged);
+    throwIfAborted(signal);
+    return { 'x-oss-forbid-overwrite': check.existing ? 'false' : 'true' };
+  }
+  function writtenVersion(headers: IncomingHttpHeaders, mode: OssVersioning) {
+    const raw = headers['x-oss-version-id'];
+    const id = typeof raw === 'string' && raw !== 'null' && raw.length > 0 && raw.length <= 512 && !/\p{Cc}/u.test(raw) ? raw : undefined;
+    if ((mode === 'enabled' && !id) || (mode === 'disabled' && raw !== undefined) || (mode === 'suspended' && id)) throw safeError('无法确认 OSS 写入版本。');
+    return id;
+  }
+  // SDK 的 completeMultipartUpload 只取响应头中的 ETag，合并结果以 OSS 返回的 XML 为准。
+  async function completeParts(oss: ServiceClient, loc: FileManagerLocation, uploadId: string, parts: OssPart[], headers: Record<string, string>) {
+    if (parts.some((part, index) => part.number !== index + 1 || checkedEtag(part.etag) !== part.etag)) throw safeError('合并分片清单无效。');
+    const xml = '<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>' + parts.map((part) => '<Part><PartNumber>' + part.number + '</PartNumber><ETag>' + part.etag + '</ETag></Part>').join('') + '</CompleteMultipartUpload>';
+    const result = await oss.request({
+      ...oss._objectRequestParams('POST', loc.path, { subres: { uploadId }, headers }),
+      mime: 'xml',
+      content: xml,
+      xmlResponse: true,
+      successStatuses: [200],
+    });
+    const etag = checkedEtag(result.data?.ETag);
+    if (result.status !== 200 || !etag || result.data?.Bucket !== loc.container || result.data.Key !== loc.path || (result.headers.etag !== undefined && checkedEtag(result.headers.etag) !== etag)) throw safeError('合并回执不可核验。');
+    return { etag, headers: result.headers };
+  }
+  async function put(target: FileManagerLocation, stream: Readable, size: number, signal: AbortSignal, check?: OssWriteCheck): Promise<void> {
     const loc = location(target);
     if (!loc.container || !eligibleKey(loc.path) || !Number.isSafeInteger(size) || size < 0 || size > maxObjectBytes) throw safeError('OSS 对象或上传大小无效；一期单次上传上限 5GB。');
     const oss = client(loc.container, signal);
-    if (!(await versioningDisabled(oss, loc.container))) throw safeError('无法确认 Bucket 版本控制已关闭，禁止可能覆盖对象的上传。');
+    if (!check && !(await versioningDisabled(oss, loc.container))) throw new OssMutationBlocked(writeUnverified);
+    const headers = check ? await verifyWrite(loc, signal, check) : { 'x-oss-forbid-overwrite': 'true' };
     throwIfAborted(signal);
-    const headers = { 'x-oss-forbid-overwrite': 'true' };
     let bytes = 0;
     const checked = new Transform({
       transform(chunk, _encoding, callback) {
@@ -321,7 +386,9 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       checked.destroy();
     };
     signal.addEventListener('abort', abort, { once: true });
+    let acknowledged = false;
     try {
+      let result;
       if (size === 0) {
         // SDK putStream 对零长度走 chunked；使用固定空 Buffer 建立目录标记或空文件。
         for await (const chunk of stream) {
@@ -329,16 +396,25 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           throwIfAborted(signal);
         }
         throwIfAborted(signal);
-        await oss.put(loc.path, Buffer.alloc(0), { headers });
+        result = await oss.put(loc.path, Buffer.alloc(0), { headers });
       } else {
         stream.on('error', (error) => checked.destroy(error));
         stream.pipe(checked);
-        await oss.putStream(loc.path, checked, { contentLength: size, headers, timeout: settings().requestTimeoutSeconds * 1000, mime: 'application/octet-stream', meta: {}, callback: undefined } as unknown as OSS.PutStreamOptions);
+        result = await oss.putStream(loc.path, checked, { contentLength: size, headers, timeout: settings().requestTimeoutSeconds * 1000, mime: 'application/octet-stream', meta: {}, callback: undefined } as unknown as OSS.PutStreamOptions);
+      }
+      acknowledged = true;
+      if (check) {
+        const receipt = result.res.headers as IncomingHttpHeaders;
+        const version = writtenVersion(receipt, check.versioning);
+        const identity = checkedEtag(receipt.etag);
+        if (result.res.status !== 200 || !identity) throw safeError('无法确认 OSS 写入回执。');
+        await verifyWrittenHead(oss, loc.path, identity, size, version);
       }
       throwIfAborted(signal);
     } catch (error) {
       stream.destroy();
       checked.destroy();
+      if (check && !acknowledged && rawStatus(error) === 409) throw new OssMutationBlocked(targetChanged);
       throw noticeFor(error, true);
     } finally {
       signal.removeEventListener('abort', abort);
@@ -368,12 +444,19 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     if (!loc.container || !eligibleKey(loc.path) || !checkedEtag(entry.identity) || !['file', 'link'].includes(entry.kind)) throw safeError('请选择有可核验标识的单个 OSS 对象。');
     return loc;
   }
-  async function headChecked(oss: ServiceClient, entry: FileManagerEntry, key: string, versionId?: string): Promise<IncomingHttpHeaders> {
+  async function headChecked(oss: ServiceClient, entry: Pick<FileManagerEntry, 'identity'>, key: string, versionId?: string): Promise<IncomingHttpHeaders> {
     const etag = checkedEtag(entry.identity);
     const head = await oss.head(key, { headers: { 'If-Match': etag! }, ...(versionId ? { versionId } : {}) });
     const headers = head.res.headers as IncomingHttpHeaders;
     if (head.res.status !== 200 || checkedEtag(headers.etag) !== etag || (versionId && headers['x-oss-version-id'] !== versionId)) throw safeError('OSS 对象已变化，请刷新并重新确认。');
     return headers;
+  }
+  // 读回当前对象并核对写入回执的版本。读取历史版本需要额外权限，也无法判断目标是否已被再次替换。
+  async function verifyWrittenHead(oss: ServiceClient, key: string, identity: string, size: number, version?: string) {
+    const head = await headChecked(oss, { identity }, key);
+    const current = head['x-oss-version-id'];
+    if (boundedSize(head['content-length']) !== size || (current === 'null' ? undefined : current) !== version) throw safeError('无法确认 OSS 写入版本或大小。');
+    return head;
   }
   function rawStatus(error: unknown): number | undefined {
     return typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
@@ -381,7 +464,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
   /** 所有高级变更串行化仅保护此适配器；OSS 不提供针对当前对象的原子条件删除。 */
   let mutationBusy = false;
   const readKinds = new Set(['bucket-info', 'object-info', 'search', 'multipart-list', 'share']);
-  async function manage(request: OssManagementRequest, signal: AbortSignal): Promise<OssManagementResponse> {
+  async function manage(request: OssManagementRequest, signal: AbortSignal, review?: OssMutationReview): Promise<OssManagementResponse> {
     if (!request || typeof request !== 'object' || typeof request.kind !== 'string') throw safeError('OSS 管理请求无效。');
     const mutation = !readKinds.has(request.kind);
     if (mutation && mutationBusy) throw safeError('已有 OSS 管理操作正在进行。');
@@ -456,34 +539,10 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           return result('completed', 'Bucket ACL 已重新读取核验。');
         }
         case 'search': {
-          const loc = location({ ...request.location, path: scopedPath(request.location.path, true) }),
-            pageSize = settings().objectsPerPage,
-            cursor = cursorToken('search', loc, pageSize, request.cursor);
+          const loc = location({ ...request.location, path: scopedPath(request.location.path, true) });
           if (!loc.container) throw safeError('搜索范围无效。');
-          const page = await client(loc.container, signal).listV2({ prefix: loc.path, 'encoding-type': 'url', 'max-keys': pageSize, ...(cursor ? { 'continuation-token': cursor } : {}) });
-          const entries: FileManagerEntry[] = [];
-          for (const obj of page.objects ?? []) {
-            const key = decodeURIComponent(obj.name);
-            if (!key.startsWith(loc.path)) throw safeError('OSS 搜索回执超出指定前缀。');
-            const identity = checkedEtag(obj.etag),
-              readable = Boolean(identity && eligibleKey(key) && ['Normal', 'Multipart', 'Appendable'].includes(obj.type));
-            const kind = obj.type === 'Symlink' && eligibleKey(key) && identity ? 'link' : readable ? 'file' : 'other';
-            entries.push({
-              name: key,
-              kind,
-              location: { container: loc.container, path: key },
-              size: boundedSize(obj.size),
-              modifiedAt: date(obj.lastModified),
-              identity,
-              storageClass: obj.storageClass,
-              canRead: readable,
-              canCopy: readable,
-              canRename: false,
-              canDelete: false,
-            });
-          }
-          if (page.isTruncated && (!page.nextContinuationToken || page.nextContinuationToken === cursor)) throw safeError('OSS 搜索分页回执无效。');
-          return { kind: 'search', entries, nextCursor: page.isTruncated ? cursorFor('search', loc, pageSize, page.nextContinuationToken) : null };
+          const result = await objectPage(client(loc.container, signal), loc, request.delimiter ? 'prefix' : 'search', request.cursor);
+          return { kind: 'search', ...result };
         }
         case 'multipart-list': {
           const name = exactBucket(request.bucket),
@@ -497,7 +556,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             [keyMarker, uploadMarker] = decoded;
             if (keyMarker) scopedPath(keyMarker);
           }
-          const response = await client(name, signal).listUploads({ prefix, 'max-uploads': 100, ...(keyMarker ? { 'key-marker': keyMarker } : {}), ...(uploadMarker ? { 'upload-id-marker': uploadMarker } : {}) });
+          const response = await client(name, signal).listUploads({ ...prefixQuery(prefix), 'max-uploads': 100, ...(keyMarker ? { 'key-marker': keyMarker } : {}), ...(uploadMarker ? { 'upload-id-marker': uploadMarker } : {}) });
           if (response.bucket !== name) throw safeError('分片列表 Bucket 不匹配。');
           const uploads = response.uploads
             .map((up) => ({ key: up.name, uploadId: up.uploadId, initiatedAt: date(up.initiated), storageClass: null }))
@@ -522,13 +581,15 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         case 'symlink': {
           const loc = location(request.location),
             oss = client(loc.container, signal);
-          if (!loc.container || !eligibleKey(loc.path) || !eligibleKey(scopedPath(request.target)) || request.target === loc.path || !(await versioningDisabled(oss, loc.container))) throw safeError('软链接目标或排他写入条件无效。');
+          if (!loc.container || !eligibleKey(loc.path) || !eligibleKey(scopedPath(request.target)) || request.target === loc.path || !review?.write || review.write.existing) throw safeError('软链接目标或排他写入条件无效。');
           const target = await oss.head(request.target);
           if (target.res.status !== 200 || !['Normal', 'Multipart', 'Appendable'].includes(String((target.res.headers as IncomingHttpHeaders)['x-oss-object-type']))) throw safeError('无法核验软链接目标。');
+          const headers = await verifyWrite(loc, signal, review.write);
           sent = true;
-          await oss.putSymlink(loc.path, request.target, { headers: { 'x-oss-forbid-overwrite': 'true' } });
+          const created = await oss.putSymlink(loc.path, request.target, { headers });
           acknowledged = true;
-          const actual = await oss.getSymlink(loc.path);
+          const id = writtenVersion(created.res.headers as IncomingHttpHeaders, review.write.versioning);
+          const actual = await oss.getSymlink(loc.path, id ? ({ versionId: id } as OSS.RequestOptions) : {});
           if (actual.targetName !== request.target) throw safeError('软链接回执无法核验。');
           return result('completed', 'OSS 软链接已创建并重新核验。');
         }
@@ -588,24 +649,30 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         case 'object-acl': {
           const acl = aclValue(request.acl, true);
           if (!acl || (acl !== 'private' && request.acceptPublicExposure !== true)) throw safeError('公开或继承访问需要额外明确确认。');
-          if (!(await versioningDisabled(oss, loc.container))) throw safeError('版本化对象 ACL 修改暂不可用。');
+          if (request.entry.versionId && request.entry.versionId !== versionId) throw safeError('对象版本已变化，请重新确认权限。');
+          const options = versionId ? ({ versionId } as OSS.RequestOptions) : {};
+          const before = await headChecked(oss, request.entry, loc.path);
+          if ((before['x-oss-version-id'] ?? null) !== versionId) throw safeError('对象版本已变化，请重新确认权限。');
           sent = true;
-          await oss.putACL(loc.path, acl as OSS.ACLType);
+          await oss.putACL(loc.path, acl as OSS.ACLType, options);
           acknowledged = true;
-          if ((await oss.getACL(loc.path)).acl !== acl) throw safeError('对象 ACL 回读不一致。');
+          const after = await headChecked(oss, request.entry, loc.path, versionId ?? undefined);
+          if ((after['x-oss-version-id'] ?? null) !== versionId || (await oss.getACL(loc.path, versionId ? ({ versionId } as OSS.RequestOptions) : {})).acl !== acl) throw safeError('对象 ACL 回读不一致。');
           return result('completed', '对象 ACL 已重新读取核验。');
         }
         case 'delete':
         case 'hide-versioned': {
           if (request.acceptNonAtomic !== true) throw safeError('OSS 删除无法原子核对 ETag，必须明确确认该风险。');
-          const mode = await versioning(oss, loc.container);
-          if (request.kind === 'delete' ? mode !== 'disabled' : mode !== 'enabled') throw safeError('Bucket 版本模式不支持此删除方式。');
-          await headChecked(oss, request.entry, loc.path);
+          const mode = await versioning(oss, loc.container, true);
+          const expected = review?.deletion ?? (request.kind === 'delete' ? 'disabled' : 'enabled');
+          if (mode !== expected || (request.kind === 'hide-versioned') !== (mode === 'enabled')) throw safeError('版本控制状态已变化，请重新确认删除。');
+          const latest = await headChecked(oss, request.entry, loc.path);
+          if ((latest['x-oss-version-id'] ?? null) !== versionId || (request.entry.versionId && request.entry.versionId !== versionId)) throw safeError('源对象已变化，请重新确认删除。');
           sent = true;
           const deleted = await oss.delete(loc.path);
           acknowledged = true;
           const reply = deleted.res.headers as IncomingHttpHeaders;
-          if (request.kind === 'hide-versioned' && (reply['x-oss-delete-marker'] !== 'true' || typeof reply['x-oss-version-id'] !== 'string')) throw safeError('删除标记回执无法核验。');
+          if ((mode === 'enabled' || mode === 'suspended') && (reply['x-oss-delete-marker'] !== 'true' || typeof reply['x-oss-version-id'] !== 'string')) throw safeError('删除标记回执无法核验。');
           try {
             await oss.head(loc.path);
           } catch (error) {
@@ -659,7 +726,10 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           if (!dest.container || !eligibleKey(dest.path) || (!metadata && dest.container === loc.container && dest.path === loc.path) || buckets.get(dest.container) !== buckets.get(loc.container))
             throw safeError('仅支持同地域的不同对象复制，或当前对象元数据修改。');
           const destination = client(dest.container, signal);
-          if (!(await versioningDisabled(destination, dest.container))) throw safeError('目标版本控制未确认关闭，不执行复制或元数据变更。');
+          const check = review?.write ?? (await inspectWrite(dest, signal));
+          if (!review?.write && !metadata && (check.existing || check.versioning !== 'disabled')) throw safeError('请先确认复制目标及同名处理方式。');
+          if (metadata && (!check.existing || check.existing.etag !== checkedEtag(request.entry.identity) || check.existing.version !== versionId)) throw safeError('待修改的对象已变化。');
+          if (request.entry.versionId && request.entry.versionId !== versionId) throw safeError('源对象版本已变化。');
           if (metadata && request.acceptNonAtomic !== true) throw safeError('必须明确确认元数据修改可能与远端并发修改冲突。');
           const size = boundedSize(headers['content-length']);
           if (size === null || size > maxObjectBytes * 10_000 || !storageClass || !['Standard', 'IA'].includes(storageClass) || !['Normal', 'Multipart'].includes(String(headers['x-oss-object-type'])))
@@ -698,10 +768,9 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             'x-oss-metadata-directive': metadata ? 'REPLACE' : 'COPY',
             'x-oss-tagging-directive': 'Copy',
             ...(encryption ? { 'x-oss-server-side-encryption': encryption } : {}),
-            ...(metadata ? afterMeta : { 'x-oss-forbid-overwrite': 'true' }),
+            ...(metadata ? afterMeta : { 'x-oss-forbid-overwrite': check.existing ? 'false' : 'true' }),
           };
           // 在任何真实 PUT 前重新读目标版本模式和源身份。
-          if (!(await versioningDisabled(destination, dest.container))) throw safeError('目标版本状态已变化。');
           const fresh = await headChecked(oss, request.entry, loc.path);
           const freshMeta = ossMetadataPreservation(fresh);
           const freshTags = await oss.getObjectTagging(loc.path, versionId ? { versionId } : {});
@@ -718,6 +787,8 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           )
             throw safeError('对象属性已变化，请刷新后重新确认。');
           let returnedEtag: string | null;
+          let returnedVersion: string | undefined;
+          await verifyWrite(dest, signal, check);
           if (!metadata && size > 1024 ** 3) {
             // OSS 1.x 界面过去限制 5GB，服务端分片复制支持最多 10000 个 5GiB 分片。
             // 采用固定有界片数，服务端复制，无需本地缓存大文件。
@@ -737,7 +808,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             try {
               const initHeaders: Record<string, string> = {
                 ...beforeMeta,
-                'x-oss-forbid-overwrite': 'true',
+                'x-oss-forbid-overwrite': check.existing ? 'false' : 'true',
                 'x-oss-storage-class': requestedClass,
                 ...(encryption ? { 'x-oss-server-side-encryption': encryption } : {}),
                 ...(tags.length ? { 'x-oss-tagging': tags.map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(value)).join('&') } : {}),
@@ -801,23 +872,13 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
               )
                 throw safeError('源对象属性已变化。');
               if (sourceAcl === 'default' && ((await oss.getBucketACL(loc.container)).acl !== 'private' || (await destination.getBucketACL(dest.container)).acl !== 'private')) throw safeError('继承的 Bucket ACL 已变化。');
-              if (!(await versioningDisabled(destination, dest.container))) throw safeError('目标版本控制状态已变化。');
+              const writeHeaders = await verifyWrite(dest, signal, check);
               throwIfAborted(signal);
-              // SDK 的 CompleteMultipartUpload 只取 ETag 响应头，官方 XML也返回 ETag。
-              // 使用 SDK 的同一 V4 签名请求器，严格使用已复核的片号/ETag XML。
-              const xml =
-                '<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>' + parts.map((part) => '<Part><PartNumber>' + part.number + '</PartNumber><ETag>' + part.etag + '</ETag></Part>').join('') + '</CompleteMultipartUpload>';
               completeSent = true;
-              const completed = await destination.request({
-                ...destination._objectRequestParams('POST', dest.path, { subres: { uploadId }, headers: { 'x-oss-forbid-overwrite': 'true', 'x-oss-object-acl': sourceAcl } }),
-                mime: 'xml',
-                content: xml,
-                xmlResponse: true,
-                successStatuses: [200],
-              });
+              const completed = await completeParts(destination, dest, uploadId, parts, { ...writeHeaders, 'x-oss-object-acl': sourceAcl });
               acknowledged = true;
-              returnedEtag = checkedEtag(completed.data?.ETag);
-              if (completed.status !== 200 || !returnedEtag || (completed.headers.etag !== undefined && checkedEtag(completed.headers.etag) !== returnedEtag)) throw safeError('分片合并结果无法核验。');
+              returnedVersion = writtenVersion(completed.headers, check.versioning);
+              returnedEtag = completed.etag;
             } catch (error) {
               // 在发起合并前才可尝试清理本次已核验的 uploadId。合并响应丢失时可能已成功，绝不盲目终止或删除源。
               if (uploadId && !completeSent) {
@@ -844,6 +905,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             sent = true;
             const copyResult = await destination.request({ ...destination._objectRequestParams('PUT', dest.path, { headers: copyHeaders }), xmlResponse: true, successStatuses: [200] });
             acknowledged = true;
+            returnedVersion = writtenVersion(copyResult.headers, check.versioning);
             returnedEtag = checkedEtag(copyResult.data?.ETag);
             if (copyResult.status !== 200 || !returnedEtag) throw safeError('复制回执无法核验。');
           }
@@ -853,6 +915,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             location: dest,
             size,
             identity: returnedEtag,
+            versionId: returnedVersion,
             modifiedAt: null,
             storageClass: requestedClass,
             canRead: true,
@@ -860,12 +923,11 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             canRename: false,
             canDelete: false,
           };
-          const actual = await headChecked(destination, copiedEntry, dest.path);
+          const actual = await verifyWrittenHead(destination, dest.path, returnedEtag, size, returnedVersion);
           const actualTags = await destination.getObjectTagging(dest.path);
           const tagsEqual = JSON.stringify(Object.entries(beforeTags.tag).sort()) === JSON.stringify(Object.entries(actualTags.tag).sort());
           if (
             ossMetadataPreservation(actual).unsupported.length > 0 ||
-            boundedSize(actual['content-length']) !== size ||
             (typeof headers['x-oss-hash-crc64ecma'] === 'string' && typeof actual['x-oss-hash-crc64ecma'] === 'string' && headers['x-oss-hash-crc64ecma'] !== actual['x-oss-hash-crc64ecma']) ||
             actual['x-oss-storage-class'] !== requestedClass ||
             actual['x-oss-server-side-encryption'] !== encryption ||
@@ -881,12 +943,12 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           throw safeError('不支持的 OSS 管理操作。');
       }
     } catch (error) {
-      if (!mutation) throw noticeFor(error);
+      if (!mutation) throw browseFailure(error);
       const status = rawStatus(error);
       const known = Boolean(status && [400, 401, 403, 404, 409, 412].includes(status));
       return result(
         !sent || (!acknowledged && known) ? 'failed' : 'unknown',
-        !sent && error instanceof OssSafeError
+        !sent && (error instanceof OssSafeError || error instanceof OssMutationBlocked)
           ? error.message
           : acknowledged
             ? 'OSS 已受理写入，但最终结果未核验；请刷新并核对，勿直接重试。'
@@ -915,6 +977,13 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     return { number, etag, size };
   }
   const ossTransfer: OssTransferPort = {
+    inspectWrite,
+    // 只取当前连接已核验的固定 Bucket 或列表中的地域，避免为目录授权额外请求桶级权限。
+    bucketRegion: (name) => buckets.get(exactBucket(name))!,
+    async bucketState(bucket, signal) {
+      const name = exactBucket(bucket);
+      return { region: buckets.get(name)!, versioning: await versioning(client(name, signal), name, true) };
+    },
     async attributeDigest(entry, signal) {
       const loc = exactObject(entry),
         oss = client(loc.container, signal);
@@ -967,16 +1036,10 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         ...(versionId ? { versionId } : {}),
       };
     },
-    async beginUpload(input, signal) {
+    async beginUpload(input, signal, check) {
       const loc = checkedUpload(input),
         oss = client(loc.container, signal);
-      if (!(await versioningDisabled(oss, loc.container))) throw safeError('未确认目标版本控制关闭，不创建分片上传。');
-      try {
-        await oss.head(loc.path);
-        throw safeError('目标对象已存在。');
-      } catch (error) {
-        if (rawStatus(error) !== 404) throw noticeFor(error);
-      }
+      if (check.location.container !== loc.container || check.location.path !== loc.path) throw new OssMutationBlocked(targetChanged);
       try {
         const initialized = await oss.initMultipartUpload(loc.path, { mime: 'application/octet-stream' });
         if (initialized.bucket !== loc.container || initialized.name !== loc.path) throw safeError('无法核验创建的上传任务。');
@@ -1046,7 +1109,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         throw noticeFor(error);
       }
     },
-    async completeUpload(input, uploadId, parts, signal) {
+    async completeUpload(input, uploadId, parts, signal, check) {
       const loc = checkedUpload(input, uploadId);
       if (!Array.isArray(parts) || parts.length < 1 || parts.length > 10000) throw safeError('分片清单无效。');
       let total = 0;
@@ -1066,22 +1129,19 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       } while (cursor !== null);
       if (actual.length !== parts.length || actual.some((part, i) => part.number !== parts[i].number || part.etag !== parts[i].etag || part.size !== parts[i].size)) throw safeError('服务器分片清单与任务不一致。');
       const oss = client(loc.container, signal);
-      if (!(await versioningDisabled(oss, loc.container))) throw safeError('目标版本控制未确认关闭，不合并分片。');
+      const headers = await verifyWrite(loc, signal, check);
+      let acknowledged = false;
       try {
-        const completed = await oss.completeMultipartUpload(
-          loc.path,
-          uploadId,
-          parts.map(({ number, etag }) => ({ number, etag })),
-          { headers: { 'x-oss-forbid-overwrite': 'true' } },
-        );
-        const etag = checkedEtag(completed.etag);
-        if (completed.res.status !== 200 || completed.bucket !== loc.container || completed.name !== loc.path || !etag) throw safeError('合并回执不可核验。');
+        const completed = await completeParts(oss, loc, uploadId, parts, headers);
+        acknowledged = true;
+        const etag = completed.etag;
         const entry: FileManagerEntry = { name: loc.path.split('/').at(-1)!, kind: 'file', location: loc, size: total, modifiedAt: null, identity: etag, canRead: true, canCopy: true, canRename: false, canDelete: false };
-        const head = await headChecked(oss, entry, loc.path);
-        if (boundedSize(head['content-length']) !== total) throw safeError('合并后对象大小不一致。');
+        entry.versionId = writtenVersion(completed.headers, check.versioning);
+        const head = await verifyWrittenHead(oss, loc.path, etag, total, entry.versionId);
         entry.modifiedAt = date(head['last-modified']);
         return { entry };
       } catch (error) {
+        if (!acknowledged && rawStatus(error) === 409) throw new OssMutationBlocked(targetChanged);
         throw noticeFor(error, true);
       }
     },
@@ -1149,7 +1209,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     },
   };
 
-  async function writeText(entry: FileManagerEntry, destination: FileManagerLocation, bytes: Buffer, signal: AbortSignal): Promise<OssTextSave> {
+  async function writeText(entry: FileManagerEntry, destination: FileManagerLocation, bytes: Buffer, signal: AbortSignal, check: OssWriteCheck): Promise<OssTextSave> {
     const result = (status: OssTextSave['status'], message: string, created?: FileManagerEntry): OssTextSave => ({ kind: 'oss-text-save', status, message, ...(created ? { entry: created } : {}) });
     if (mutationBusy) return result('failed', '已有 OSS 管理操作正在进行。');
     mutationBusy = true;
@@ -1183,7 +1243,8 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       if (tags.status !== 200 || !tags.tag || typeof tags.tag !== 'object') throw safeError('无法核验源对象标签。');
       const list = Object.entries(tags.tag);
       if (list.length > 10 || list.some(([k, v]) => k.length > 128 || typeof v !== 'string' || v.length > 256)) throw safeError('无法保留源对象标签。');
-      if (!(await versioningDisabled(target, dest.container))) throw safeError('目标版本控制未确认关闭，不能保证排他写入。');
+      if (check.existing) throw safeError('另存目标已存在。');
+      await verifyWrite(dest, signal, check);
       await headChecked(source, entry, loc.path);
       // 新对象明确私有、按纯 UTF-8 文本提供；原文件不改，也不会继承目标 Bucket 的公开 ACL。
       const newMeta: Record<string, string> = { ...sourceMeta.editable, 'content-type': 'text/plain; charset=utf-8' };
@@ -1209,6 +1270,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         location: dest,
         size: bytes.length,
         identity: etag,
+        versionId: writtenVersion(created.res.headers as IncomingHttpHeaders, check.versioning),
         modifiedAt: null,
         storageClass: String(storage),
         canRead: true,
@@ -1220,6 +1282,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         actualMeta = ossMetadataPreservation(actual),
         actualTags = await target.getObjectTagging(dest.path);
       if (
+        (copied.versionId && actual['x-oss-version-id'] !== copied.versionId) ||
         boundedSize(actual['content-length']) !== bytes.length ||
         actual['x-oss-server-side-encryption'] !== encryption ||
         actual['x-oss-storage-class'] !== storage ||
@@ -1395,15 +1458,114 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     );
   }
 
+  // 目录与前缀查询使用同一套解码规则。递归枚举保留完整 key 和目录标记，供批量操作逐项核验。
+  async function objectPage(oss: ServiceClient, loc: FileManagerLocation, kind: QueryKind, cursor?: string | null) {
+    const pageSize = settings().objectsPerPage;
+    const token = cursorToken(kind, loc, pageSize, cursor);
+    const grouped = kind !== 'search';
+    const page = await oss.listV2({
+      ...prefixQuery(loc.path),
+      ...(grouped ? { delimiter: '/' } : {}),
+      'max-keys': pageSize,
+      'encoding-type': 'url',
+      ...(token ? { 'continuation-token': token } : {}),
+    });
+    const parent = grouped ? loc.path.slice(0, loc.path.lastIndexOf('/') + 1) : '';
+    const entries: FileManagerEntry[] = [];
+    const seen = new Set<string>();
+    const addPrefix = (key: string) => {
+      if (!key.startsWith(loc.path) || key === parent || key === '/' || !key.endsWith('/') || key.slice(parent.length, -1).includes('/') || seen.has(key)) return;
+      seen.add(key);
+      entries.push({ name: key.slice(parent.length, -1) || '/', kind: 'directory', location: { container: loc.container, path: key }, size: null, modifiedAt: null, identity: null, canRead: true, canRename: false, canDelete: false });
+    };
+    if (grouped) for (const prefix of page.prefixes ?? []) addPrefix(decodeURIComponent(prefix));
+    for (const obj of page.objects ?? []) {
+      const key = decodeURIComponent(obj.name);
+      if (!key.startsWith(loc.path)) throw safeError('OSS 列表回执超出指定前缀。');
+      if (grouped) {
+        if (key === parent) continue;
+        if (key.endsWith('/') && obj.size === 0) {
+          addPrefix(key);
+          continue;
+        }
+        if (key.slice(parent.length).includes('/')) continue;
+      }
+      const identity = checkedEtag(obj.etag);
+      const readable = Boolean(identity && eligibleKey(key) && ['Normal', 'Multipart', 'Appendable'].includes(obj.type));
+      entries.push({
+        name: key.slice(parent.length),
+        kind: obj.type === 'Symlink' && identity && eligibleKey(key) ? 'link' : readable ? 'file' : 'other',
+        location: { container: loc.container, path: key },
+        size: boundedSize(obj.size),
+        modifiedAt: date(obj.lastModified),
+        identity,
+        storageClass: obj.storageClass,
+        canRead: readable,
+        canCopy: readable,
+        canRename: false,
+        canDelete: false,
+      });
+    }
+    if (page.isTruncated && (!page.nextContinuationToken || page.nextContinuationToken === token)) throw safeError('OSS 分页回执无效。');
+    return { entries, nextCursor: page.isTruncated ? cursorFor(kind, loc, pageSize, page.nextContinuationToken) : null };
+  }
+
+  const list: FileManagerAdapter['list'] = async (input, cursor, signal) => {
+    const loc = location({ ...input, path: scopedPath(input.path, true) });
+    try {
+      if (!loc.container) {
+        if (cursor && !validToken(cursor)) throw safeError('OSS Bucket 分页游标无效。');
+        const result = (await client('', signal).listBuckets({ 'max-keys': 100, ...(cursor ? { marker: cursor } : {}) })) as unknown as { buckets: OSS.Bucket[] | null; isTruncated: boolean; nextMarker?: string };
+        const entries: FileManagerEntry[] = [];
+        for (const row of result.buckets ?? []) {
+          const id = bucket(row.name);
+          const r = region(row.region);
+          buckets.set(id, r);
+          entries.push({
+            name: id,
+            kind: 'bucket',
+            location: { container: id, path: '' },
+            region: r,
+            createdAt: date(row.creationDate),
+            storageClass: classes.includes(row.StorageClass) ? row.StorageClass : undefined,
+            size: null,
+            modifiedAt: null,
+            identity: null,
+            canRead: true,
+            canRename: false,
+            canDelete: false,
+          });
+        }
+        throwIfAborted(signal);
+        if (result.isTruncated && (!result.nextMarker || result.nextMarker === cursor)) throw safeError('OSS Bucket 分页回执无效。');
+        return { entries, nextCursor: result.isTruncated ? result.nextMarker! : null, canCreateDirectory: false, canUpload: false };
+      }
+      if (loc.path && !loc.path.endsWith('/')) throw safeError('OSS 前缀无效。');
+      const oss = client(loc.container, signal);
+      const page = await objectPage(oss, loc, 'list', cursor);
+      const canWrite = !loc.path || eligibleKey(loc.path);
+      throwIfAborted(signal);
+      return {
+        ...page,
+        canCreateDirectory: canWrite,
+        canUpload: canWrite,
+        region: buckets.get(loc.container),
+        ...(canWrite ? {} : { notice: '当前 OSS 路径无法安全写入。' }),
+      };
+    } catch (error) {
+      if (signal.aborted) throw safeError('操作已取消。');
+      throw browseFailure(error);
+    }
+  };
   const baseAdapter: FileManagerAdapter = {
-    manage,
+    manage: (request, signal, review) => connectionProbeContext.run({}, () => manage(request, signal, review)),
     async testOssConnection(signal) {
       const probe: { network?: ReturnType<typeof connectionNetworkCode> } = {};
       return connectionProbeContext.run(probe, async () => {
         try {
           // 只验证实际浏览所需的权限，不请求版本控制信息或任何对象正文。
           if (fixedBucket) {
-            const page = await client(fixedBucket, signal).listV2({ prefix: fixedPrefix ?? '', delimiter: '/', 'max-keys': 1, 'encoding-type': 'url' });
+            const page = await client(fixedBucket, signal).listV2({ ...prefixQuery(fixedPrefix), delimiter: '/', 'max-keys': 1, 'encoding-type': 'url' });
             if (page.res.status !== 200 || !Number.isSafeInteger(page.keyCount) || page.keyCount < 0 || page.keyCount > 1 || typeof page.isTruncated !== 'boolean') return 'unknown';
           } else {
             const page = (await client('', signal).listBuckets({ 'max-keys': 1 })) as { buckets?: unknown; isTruncated?: unknown; res?: { status?: number } };
@@ -1420,76 +1582,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     ossTransfer,
     ossOfficePreview: officePreview,
     ossWriteText: writeText,
-    async list(input, cursor, signal): Promise<FileManagerListing> {
-      const loc = location({ ...input, path: scopedPath(input.path, true) });
-      try {
-        if (!loc.container) {
-          if (cursor && !validToken(cursor)) throw safeError('OSS Bucket 分页游标无效。');
-          const result = (await client('', signal).listBuckets({ 'max-keys': 100, ...(cursor ? { marker: cursor } : {}) })) as unknown as { buckets: OSS.Bucket[] | null; isTruncated: boolean; nextMarker?: string };
-          const entries: FileManagerEntry[] = [];
-          for (const row of result.buckets ?? []) {
-            const id = bucket(row.name);
-            const r = region(row.region);
-            buckets.set(id, r);
-            entries.push({ name: id, kind: 'bucket', location: { container: id, path: '' }, size: null, modifiedAt: date(row.creationDate), identity: null, canRead: true, canRename: false, canDelete: false });
-          }
-          throwIfAborted(signal);
-          if (result.isTruncated && (!result.nextMarker || result.nextMarker === cursor)) throw safeError('OSS Bucket 分页回执无效。');
-          return { entries, nextCursor: result.isTruncated ? result.nextMarker! : null, canCreateDirectory: false, canUpload: false };
-        }
-        if (loc.path && !loc.path.endsWith('/')) throw safeError('OSS 前缀无效。');
-        const oss = client(loc.container, signal);
-        const pageSize = settings().objectsPerPage,
-          token = cursorToken('list', loc, pageSize, cursor);
-        const page = await oss.listV2({ prefix: loc.path, delimiter: '/', 'max-keys': pageSize, 'encoding-type': 'url', ...(token ? { 'continuation-token': token } : {}) });
-        const entries: FileManagerEntry[] = [];
-        const seen = new Set<string>();
-        const addPrefix = (key: string) => {
-          if (!key.startsWith(loc.path) || key === loc.path || !key.endsWith('/') || key.slice(loc.path.length, -1).includes('/')) return;
-          if (seen.has(key)) return;
-          seen.add(key);
-          entries.push({ name: key.slice(loc.path.length, -1) || '/', kind: 'directory', location: { container: loc.container, path: key }, size: null, modifiedAt: null, identity: null, canRead: true, canRename: false, canDelete: false });
-        };
-        for (const prefix of page.prefixes ?? []) addPrefix(decodeURIComponent(prefix));
-        for (const obj of page.objects ?? []) {
-          const key = decodeURIComponent(obj.name);
-          if (!key.startsWith(loc.path) || key === loc.path) continue;
-          if (key.endsWith('/') && obj.size === 0) {
-            addPrefix(key);
-            continue;
-          }
-          if (key.slice(loc.path.length).includes('/')) continue;
-          const identity = checkedEtag(obj.etag);
-          const readable = Boolean(identity && eligibleKey(key) && ['Normal', 'Multipart', 'Appendable'].includes(obj.type));
-          entries.push({
-            name: key.slice(loc.path.length),
-            kind: obj.type === 'Symlink' && identity && eligibleKey(key) ? 'link' : readable ? 'file' : 'other',
-            location: { container: loc.container, path: key },
-            size: boundedSize(obj.size),
-            modifiedAt: date(obj.lastModified),
-            identity,
-            storageClass: obj.storageClass,
-            canRead: readable,
-            canCopy: readable,
-            canRename: false,
-            canDelete: false,
-          });
-        }
-        if (page.isTruncated && (!page.nextContinuationToken || page.nextContinuationToken === token)) throw safeError('OSS 分页回执无效。');
-        const canWrite = (!loc.path || eligibleKey(loc.path)) && (await versioningDisabled(oss, loc.container));
-        throwIfAborted(signal);
-        return {
-          entries,
-          nextCursor: page.isTruncated ? cursorFor('list', loc, pageSize, page.nextContinuationToken) : null,
-          canCreateDirectory: canWrite,
-          canUpload: canWrite,
-          notice: canWrite ? 'OSS 支持排他上传；高级管理中可明确确认删除与复制。' : 'Bucket 版本控制未确认关闭，排他上传不可用；高级操作按实际能力处理。',
-        };
-      } catch (error) {
-        if (signal.aborted) throw safeError('操作已取消。');
-        throw noticeFor(error);
-      }
-    },
+    list: (input, cursor, signal) => connectionProbeContext.run({}, () => list(input, cursor, signal)),
     child,
     async read(entry, signal) {
       const loc = location(entry.location);
@@ -1512,7 +1605,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         throw noticeFor(error);
       }
     },
-    write: (target: FileManagerLocation, input: FileManagerWriteInput) => put(target, input.stream, input.size, input.signal),
+    write: (target: FileManagerLocation, input: FileManagerWriteInput) => put(target, input.stream, input.size, input.signal, input.ossCheck),
     mkdir: (parent, name, signal) => put(child(parent, name, 'directory'), Readable.from([]), 0, signal),
     async rename() {
       throw safeError('OSS 暂不支持可验证、无覆盖的安全重命名。');
@@ -1527,10 +1620,10 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     return {
       ...baseAdapter,
       list: (loc, cursor, signal) => run(() => baseAdapter.list(loc, cursor, signal)),
-      manage: (request, signal) => run(() => manage(request, signal)),
+      manage: (request, signal, review) => run(() => baseAdapter.manage!(request, signal, review)),
       ossVersions: (loc, scope, fence, secret, current, signal) => run(() => versionSession(loc, scope, fence, secret, current, signal)),
       ossVersionRead: (loc, id, etag, size, signal) => run(() => versionRead(loc, id, etag, size, signal)),
-      ossWriteText: (entry, dest, bytes, signal) => run(() => writeText(entry, dest, bytes, signal)),
+      ossWriteText: (entry, dest, bytes, signal, check) => run(() => writeText(entry, dest, bytes, signal, check)),
       ossOfficePreview: (entry, signal) => run(() => officePreview(entry, signal)),
       read: (entry, signal) => run(() => baseAdapter.read(entry, signal)),
       write: (loc, input) => run(() => baseAdapter.write(loc, input)),
@@ -1538,10 +1631,13 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       ossTransfer: {
         attributeDigest: (entry, signal) => run(() => ossTransfer.attributeDigest!(entry, signal)),
         stat: (loc, signal) => run(() => ossTransfer.stat!(loc, signal)),
-        beginUpload: (loc, signal) => run(() => ossTransfer.beginUpload(loc, signal)),
+        bucketRegion: ossTransfer.bucketRegion,
+        bucketState: (bucket, signal) => run(() => ossTransfer.bucketState(bucket, signal)),
+        inspectWrite: (loc, signal) => run(() => inspectWrite(loc, signal)),
+        beginUpload: (loc, signal, check) => run(() => ossTransfer.beginUpload(loc, signal, check)),
         uploadPart: (loc, id, no, bytes, size, signal) => run(() => ossTransfer.uploadPart(loc, id, no, bytes, size, signal)),
         listParts: (loc, id, cursor, signal) => run(() => ossTransfer.listParts(loc, id, cursor, signal)),
-        completeUpload: (loc, id, parts, signal) => run(() => ossTransfer.completeUpload(loc, id, parts, signal)),
+        completeUpload: (loc, id, parts, signal, check) => run(() => ossTransfer.completeUpload(loc, id, parts, signal, check)),
         abortUpload: (loc, id, signal) => run(() => ossTransfer.abortUpload(loc, id, signal)),
         readRange: (entry, start, end, signal) => run(() => ossTransfer.readRange(entry, start, end, signal)),
       },

@@ -502,6 +502,13 @@ export function createDesktopApi(transport: DesktopTransport) {
     chooseProjectDirectory: () => transport.invoke('astra:choose-project-directory'),
     chooseKnowledgeDirectory: () => transport.invoke('astra:choose-project-directory', 'knowledge'),
     /** 文件管理只开放设备本地的受信宿主 IPC，不通过接管或浏览器桥传递本机文件授权。 */
+    fileManagerOssDrop: async (request: Extract<import('@astra/shared').FileManagerRequest, { action: 'oss-upload' }>, files: File[]) => {
+      if (transport.kind !== 'electron-ipc' || request.action !== 'oss-upload' || request.selection !== 'drop' || !Array.isArray(files) || !files.length || files.length > 10000) throw new Error('请选择本机文件或文件夹。');
+      // 原生路径只在 preload 与主进程之间传递，不接受渲染进程拼接的路径。
+      const paths = files.map((file) => transport.getPathForFile(file));
+      if (paths.some((path) => !path)) throw new Error('无法读取拖入的文件，请使用上传按钮。');
+      return transport.invoke('astra:file-manager:request', request, paths);
+    },
     fileManager: (request: import('@astra/shared').FileManagerRequest) => (transport.kind === 'electron-ipc' ? transport.invoke('astra:file-manager:request', request) : Promise.reject(new Error('文件管理仅在本机 Astra 桌面版可用。'))),
     /** 通过宿主在系统文件管理器中显示项目。 */
     revealProjectInFinder: (projectPath: string) => transport.invoke('astra:reveal-project-in-finder', projectPath),

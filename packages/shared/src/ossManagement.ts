@@ -10,7 +10,7 @@ export type OssManagementRequest =
   | { kind: 'bucket-create'; bucket: string; region: string; storageClass: OssStorageClass; acl: 'private'; confirmed: true }
   | { kind: 'bucket-delete'; bucket: string; confirmed: true }
   | { kind: 'bucket-acl'; bucket: string; acl: OssBucketAcl; confirmed: true; acceptPublicExposure?: true }
-  | { kind: 'search'; location: FileManagerLocation; cursor?: string | null }
+  | { kind: 'search'; location: FileManagerLocation; cursor?: string | null; delimiter?: '/' }
   | { kind: 'object-info'; entry: FileManagerEntry }
   | { kind: 'object-acl'; entry: FileManagerEntry; acl: OssObjectAcl; confirmed: true; acceptPublicExposure?: true }
   | { kind: 'copy'; entry: FileManagerEntry; destination: FileManagerLocation; confirmed: true }

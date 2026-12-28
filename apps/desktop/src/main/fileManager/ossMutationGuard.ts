@@ -5,7 +5,7 @@ import type { FileManagerAdapter } from './adapter.js';
 export const ossMutationBusy = '同一 OSS 对象已有写入正在进行，请稍后重试。';
 export const ossMutationPending = '此对象存在尚未核对的 OSS 版本操作，禁止再次写入。';
 export const ossMutationCheckpoint = '此 OSS 对象存在未结束的传输或移动确认，请先处理对应任务。';
-/** 此错误只在真正网络写入前产生，不得误记为已发出但结果未知。 */
+/** 仅用于写入前拦截或服务端明确拒绝写入的情况，不能用于结果未知的请求。 */
 export class OssMutationBlocked extends Error {}
 export type OssMutationTarget = { sourceId: string; location: FileManagerLocation };
 export function ossManagementWriteLocations(operation: OssManagementRequest): FileManagerLocation[] {
@@ -57,23 +57,23 @@ export function createOssMutationGuard(assertClear: (sourceId: string, location:
       ...base,
       ...(base.manage
         ? {
-            manage: (operation, signal) =>
+            manage: (operation, signal, review) =>
               run(
                 ossManagementWriteLocations(operation).map((location) => ({ sourceId, location })),
-                () => base.manage!(operation, signal),
+                () => base.manage!(operation, signal, review),
               ),
           }
         : {}),
       write: (loc, input) => run(target(loc), () => base.write(loc, input)),
       mkdir: (parent, name, signal) => run(target(base.child(parent, name, 'directory')), () => base.mkdir(parent, name, signal)),
-      ...(base.ossWriteText ? { ossWriteText: (entry, loc, bytes, signal) => run(target(loc), () => base.ossWriteText!(entry, loc, bytes, signal)) } : {}),
+      ...(base.ossWriteText ? { ossWriteText: (entry, loc, bytes, signal, check) => run(target(loc), () => base.ossWriteText!(entry, loc, bytes, signal, check)) } : {}),
       ...(port
         ? {
             ossTransfer: {
               ...port,
-              beginUpload: (loc, signal) => run(target(loc), () => port.beginUpload(loc, signal)),
+              beginUpload: (loc, signal, check) => run(target(loc), () => port.beginUpload(loc, signal, check)),
               uploadPart: (loc, id, no, bytes, size, signal) => run(target(loc), () => port.uploadPart(loc, id, no, bytes, size, signal)),
-              completeUpload: (loc, id, parts, signal) => run(target(loc), () => port.completeUpload(loc, id, parts, signal)),
+              completeUpload: (loc, id, parts, signal, check) => run(target(loc), () => port.completeUpload(loc, id, parts, signal, check)),
             },
           }
         : {}),

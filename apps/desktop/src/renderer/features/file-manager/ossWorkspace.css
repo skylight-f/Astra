@@ -1,3 +1,134 @@
+.astra-context-menu.oss-file-menu {
+  min-inline-size: 208px;
+  max-block-size: calc(100vh - 18px);
+  overflow-y: auto;
+}
+.astra-context-menu.oss-file-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.oss-file-menu > button > svg {
+  flex: none;
+  opacity: 0.82;
+}
+.oss-file-menu kbd {
+  margin-inline-start: auto;
+  padding-inline-start: 14px;
+  font: inherit;
+  font-size: var(--astra-text-small);
+  opacity: 0.65;
+}
+.oss-menu-summary {
+  padding: 4px 10px 7px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.oss-batch-route {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--astra-product-panel-muted);
+  overflow-wrap: anywhere;
+}
+.oss-batch-route small {
+  color: var(--astra-product-muted);
+}
+.oss-batch-route span,
+.oss-batch-items small:first-of-type {
+  color: var(--astra-product-accent);
+}
+.oss-batch-dialog p {
+  margin: 0;
+  line-height: 1.5;
+}
+.oss-write-warning {
+  border-inline-start: 2px solid var(--astra-product-danger, #c94b40);
+  padding-inline-start: 10px;
+  font-size: var(--astra-text-small);
+}
+.oss-current-region {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--astra-product-muted);
+  background: var(--astra-product-panel-muted);
+  padding: 3px 6px;
+  margin-inline: 4px;
+  border-radius: 5px;
+  font-size: var(--astra-text-small);
+  font-variant-numeric: tabular-nums;
+}
+.oss-clipboard {
+  flex-wrap: nowrap;
+  color: var(--astra-product-accent);
+  background: color-mix(in srgb, var(--astra-accent-soft) 56%, var(--astra-product-panel));
+  border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.oss-clipboard > span {
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.oss-clipboard > svg,
+.oss-clipboard > button {
+  flex: none;
+}
+.file-manager-main[data-storage] .file-manager-content {
+  position: relative;
+}
+.oss-drop-zone {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  inset: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border: 2px dashed var(--astra-product-accent);
+  border-radius: 10px;
+  color: var(--astra-product-accent);
+  background: color-mix(in srgb, var(--astra-product-panel) 93%, transparent);
+  text-align: center;
+}
+.oss-drop-zone span {
+  color: var(--astra-product-muted);
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--astra-text-small);
+}
+.file-manager-main[data-storage='objects'] :is(.file-manager-table tbody tr, .file-manager-tile) {
+  user-select: none;
+}
+.file-manager-main[data-storage='objects'] [data-cut] .file-manager-file-name {
+  opacity: 0.58;
+}
+.file-manager-main[data-storage='objects'] .file-manager-tiles {
+  align-content: start;
+}
+.file-manager-main[data-storage='objects'] .file-manager-tile:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--astra-product-accent) 42%, var(--astra-product-line-soft));
+}
+.file-manager-main[data-storage='objects'] .file-manager-tile[data-selected] {
+  border-color: var(--astra-product-accent);
+  background: var(--astra-accent-soft);
+}
+@container file-pane (max-width: 720px) {
+  .oss-current-region {
+    display: none;
+  }
+}
+
 .oss-action-form,
 .oss-batch-dialog {
   display: grid;
@@ -71,6 +202,199 @@
   padding: 6px 14px;
   border-bottom: 1px solid var(--astra-product-line-soft);
 }
+.oss-path-bar,
+.oss-path-trail,
+.oss-path-trail > span,
+.oss-address-form,
+.oss-prefix-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.oss-path-bar {
+  flex: 1;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.oss-path-bar small {
+  overflow-wrap: anywhere;
+}
+.oss-path-trail {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.oss-path-trail > span {
+  flex: none;
+}
+.oss-path-trail button {
+  max-width: clamp(136px, 25cqi, 440px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: pre;
+  border: none;
+  border-radius: var(--astra-radius-control);
+  padding: 5px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+}
+.oss-path-trail button[aria-current] {
+  color: var(--astra-product-text);
+  font-weight: 600;
+  cursor: default;
+  opacity: 1;
+}
+.oss-path-trail button:hover:enabled {
+  background: var(--astra-accent-soft);
+  color: var(--astra-product-accent);
+}
+.oss-address-form {
+  flex: 1;
+  flex-wrap: wrap;
+}
+.oss-address-form small {
+  flex-basis: 100%;
+  color: var(--astra-danger-text);
+}
+.oss-bucket-tools {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+.oss-prefix-search {
+  flex: 1 1 380px;
+  max-width: 580px;
+  flex-wrap: wrap;
+}
+.oss-recursive {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 4px;
+  font-size: var(--astra-text-small);
+  white-space: nowrap;
+}
+.oss-prefix-search input[type='search'],
+.oss-address-form input {
+  flex: 1 1 128px;
+  min-width: 0;
+  color: var(--astra-product-text);
+  font: inherit;
+  font-size: var(--astra-text-small);
+  background: var(--astra-product-panel);
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: var(--astra-radius-control);
+  padding: 6px 9px;
+}
+.oss-current-query {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(340px, 50%);
+  color: var(--astra-product-accent);
+}
+.oss-check-cell {
+  width: 1%;
+  text-align: center;
+}
+.file-manager-main[data-storage] .file-manager-table td {
+  font-variant-numeric: tabular-nums;
+}
+.file-manager-main[data-storage] .file-manager-table th button {
+  padding: 3px 0;
+}
+.file-manager-main[data-storage] .file-manager-table :is(th, td):last-child {
+  width: 1%;
+  padding-inline-end: 14px;
+}
+.file-manager-main[data-storage='buckets'] .file-manager-table :is(th, td):first-child {
+  padding-inline-start: 14px;
+}
+.file-manager-main[data-storage='buckets'] .file-manager-table .file-manager-file-name {
+  max-width: clamp(190px, 36cqi, 540px);
+}
+.file-manager-main[data-storage='buckets'] .file-manager-tiles {
+  gap: 10px;
+  padding: 12px 14px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 254px), 1fr));
+}
+.file-manager-main[data-storage='buckets'] .file-manager-tile {
+  position: relative;
+  gap: 6px;
+  padding: 12px 13px 8px;
+  border-radius: 10px;
+}
+.file-manager-main[data-storage='buckets'] .file-manager-tile:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--astra-accent-soft) 50%, var(--astra-product-panel));
+  border-color: var(--astra-accent-line);
+}
+.file-manager-tile .file-manager-file-name[data-kind='bucket'] {
+  gap: 9px;
+  font-weight: 600;
+}
+.file-manager-tile .file-manager-file-name[data-kind='bucket']::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+.file-manager-tile .file-manager-file-name[data-kind='bucket'] > svg {
+  width: 23px;
+  height: 23px;
+  flex-basis: 23px;
+  color: var(--astra-product-accent);
+}
+.oss-bucket-details,
+.oss-bucket-footer,
+.oss-bucket-manage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.oss-bucket-details {
+  padding-inline-start: 32px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.oss-bucket-details span + span::before {
+  content: '·';
+  margin-inline-end: 6px;
+}
+.oss-bucket-footer {
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 5px;
+  font-size: var(--astra-text-micro);
+  font-variant-numeric: tabular-nums;
+}
+.oss-bucket-manage {
+  position: relative;
+  gap: 4px;
+  min-height: 26px;
+  border: none;
+  border-radius: var(--astra-radius-control);
+  background: transparent;
+  padding: 3px 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--astra-product-accent);
+}
+.oss-bucket-manage:hover:not(:disabled) {
+  background: var(--astra-accent-soft);
+}
+@container file-pane (max-width: 770px) {
+  .oss-prefix-search {
+    max-width: none;
+  }
+  .oss-bucket-tools .oss-controls {
+    gap: 4px;
+  }
+  .oss-path-bar {
+    flex-basis: 140px;
+  }
+}
 .oss-text-dialog {
   --astra-dialog-inline-size: min(940px, calc(100vw - 32px));
 }
@@ -86,4 +410,171 @@
   font-family: monospace;
   white-space: pre;
   overflow: auto;
+}
+
+/* 连接窗口随认证方式收放，手动调整窗口后沿用全局尺寸。 */
+.macos-ai-app .astra-form-dialog.oss-connection-dialog {
+  --astra-dialog-inline-size: min(556px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(790px, calc(100dvh - 48px));
+  block-size: auto;
+}
+.oss-connection-form {
+  container: oss-form / inline-size;
+  min-width: 0;
+  gap: 15px;
+}
+.oss-auth-methods {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  gap: 3px;
+  border-radius: 9px;
+  background: var(--astra-product-panel-muted);
+}
+.oss-options-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.oss-auth-methods label {
+  position: relative;
+  justify-items: center;
+  align-items: center;
+  padding: 6px 4px;
+  border-radius: 6px;
+  font-weight: 500;
+  color: var(--astra-product-muted);
+  text-align: center;
+  cursor: pointer;
+}
+.macos-ai-app .oss-auth-methods input[type='radio'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-block-size: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.oss-auth-methods label:has(:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+.oss-auth-methods label:hover:has(:enabled) {
+  color: var(--astra-product-text);
+}
+.oss-auth-methods label:has(:checked) {
+  color: var(--astra-product-accent);
+  font-weight: 600;
+  background: var(--astra-product-panel);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 9%),
+    0 0 0 1px var(--astra-product-line-soft);
+}
+.oss-connection-form button:focus-visible,
+.oss-auth-methods label:has(:focus-visible) {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: 1px;
+}
+.oss-connection-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.macos-ai-app .oss-connection-form label {
+  gap: 5px;
+}
+.oss-network-line,
+.oss-network-line [role='radiogroup'] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.oss-network-line {
+  justify-content: space-between;
+}
+.macos-ai-app .oss-network-line label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  cursor: pointer;
+}
+.macos-ai-app .oss-network-line input[type='radio'] {
+  appearance: auto;
+  accent-color: var(--astra-product-accent);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  min-block-size: 16px;
+  cursor: pointer;
+}
+.oss-options-fields input:disabled {
+  opacity: 0.65;
+}
+.oss-connection-options {
+  min-width: 0;
+  border-block: 1px solid var(--astra-product-line-soft);
+}
+.oss-options-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  width: 100%;
+  padding: 12px 0;
+  font-weight: 500;
+}
+.oss-options-toggle span:first-child {
+  flex: none;
+}
+.oss-options-toggle span:nth-child(2) {
+  flex: 1;
+  text-align: end;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oss-options-toggle:hover,
+.oss-options-toggle[aria-expanded='true'] {
+  color: var(--astra-product-accent);
+}
+.oss-options-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.oss-options-fields:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 15px;
+}
+.macos-ai-app .oss-connection-form small.oss-field-error {
+  color: var(--astra-danger-text, #c73932);
+}
+.oss-credentials-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+@container oss-form (max-width: 430px) {
+  .oss-connection-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .oss-auth-methods label {
+    font-size: var(--astra-text-small);
+  }
 }

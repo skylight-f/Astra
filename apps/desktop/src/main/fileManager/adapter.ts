@@ -1,3 +1,4 @@
+import type { OssWriteCheck, OssMutationReview } from './ossWriteReview.js';
 import type { OssConnectionCode } from '@astra/shared';
 import type { OssVersionSession, OssVersionScope, OssVersionWriteFence } from './ossVersions.js';
 import type { Readable } from 'node:stream';
@@ -9,6 +10,7 @@ export interface FileManagerStream {
   contentType?: string;
 }
 export interface FileManagerWriteInput {
+  ossCheck?: OssWriteCheck;
   stream: Readable;
   size: number;
   /** 本机选择文件或已经授权的适配器读流。不得使用渲染端提供的本机路径。 */
@@ -23,10 +25,13 @@ export interface OssPart {
 export interface OssTransferPort {
   attributeDigest?(entry: FileManagerEntry, signal: AbortSignal): Promise<string>;
   stat?(location: FileManagerLocation, signal: AbortSignal): Promise<FileManagerEntry>;
-  beginUpload(location: FileManagerLocation, signal: AbortSignal): Promise<string>;
+  bucketRegion(bucket: string): string;
+  bucketState(bucket: string, signal: AbortSignal): Promise<{ region: string; versioning: import('@astra/shared').OssVersioning }>;
+  inspectWrite(location: FileManagerLocation, signal: AbortSignal): Promise<OssWriteCheck>;
+  beginUpload(location: FileManagerLocation, signal: AbortSignal, check: OssWriteCheck): Promise<string>;
   uploadPart(location: FileManagerLocation, uploadId: string, partNo: number, bytes: Buffer | Readable, size: number, signal: AbortSignal): Promise<OssPart>;
   listParts(location: FileManagerLocation, uploadId: string, cursor: number | null, signal: AbortSignal): Promise<{ parts: OssPart[]; nextCursor: number | null }>;
-  completeUpload(location: FileManagerLocation, uploadId: string, parts: OssPart[], signal: AbortSignal): Promise<{ entry: FileManagerEntry }>;
+  completeUpload(location: FileManagerLocation, uploadId: string, parts: OssPart[], signal: AbortSignal, check: OssWriteCheck): Promise<{ entry: FileManagerEntry }>;
   abortUpload(location: FileManagerLocation, uploadId: string, signal: AbortSignal): Promise<void>;
   readRange(entry: FileManagerEntry, start: number, end: number, signal: AbortSignal): Promise<FileManagerStream>;
 }
@@ -38,14 +43,14 @@ export interface FileManagerAdapter {
   /** 主进程专用：签名地址不得经 IPC 返回。 */
   ossOfficePreview?(entry: FileManagerEntry, signal: AbortSignal): Promise<{ url: string; region: string; identity: string }>;
   /** 仅主进程已确认的文本另存，禁止覆盖原对象。 */
-  ossWriteText?(entry: FileManagerEntry, destination: FileManagerLocation, bytes: Buffer, signal: AbortSignal): Promise<OssTextSave>;
+  ossWriteText?(entry: FileManagerEntry, destination: FileManagerLocation, bytes: Buffer, signal: AbortSignal, check: OssWriteCheck): Promise<OssTextSave>;
   ossVersions?(location: FileManagerLocation, scope: OssVersionScope, fence: OssVersionWriteFence, secret: Buffer, assertCurrent: (scope: OssVersionScope) => Promise<void>, signal: AbortSignal): OssVersionSession;
   ossVersionRead?(location: FileManagerLocation, versionId: string, etag: string, size: number, signal: AbortSignal): Promise<FileManagerStream>;
-  manage?(request: OssManagementRequest, signal: AbortSignal): Promise<OssManagementResponse>;
+  manage?(request: OssManagementRequest, signal: AbortSignal, review?: OssMutationReview): Promise<OssManagementResponse>;
   list(location: FileManagerLocation, cursor: string | null, signal: AbortSignal): Promise<FileManagerListing>;
   child(parent: FileManagerLocation, name: string, kind: 'file' | 'directory'): FileManagerLocation;
   read(entry: FileManagerEntry, signal: AbortSignal): Promise<FileManagerStream>;
-  /** 必须为排他创建，冲突不得覆写既有文件。 */
+  /** 默认排他创建。OSS 仅允许主进程明确复核的指定目标执行替换。 */
   write(location: FileManagerLocation, input: FileManagerWriteInput): Promise<void>;
   mkdir(parent: FileManagerLocation, name: string, signal: AbortSignal): Promise<void>;
   /** 不可覆盖目标，源版本不匹配则拒绝。 */

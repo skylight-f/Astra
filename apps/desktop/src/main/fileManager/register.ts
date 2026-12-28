@@ -1,5 +1,7 @@
 import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
-import { isAbsolute, join } from 'node:path';
+import { ossTransferEntryLimit } from '@astra/shared';
+import type { WriteChoice } from './ossWriteReview.js';
+import { basename, isAbsolute, join } from 'node:path';
 import type { SecretStore } from '@astra/local-server/security-core';
 import { createFileManagerProfileStore } from './profileStore.js';
 import { createFileManagerService } from './service.js';
@@ -46,7 +48,7 @@ export function registerFileManager(options: FileManagerRegistration) {
     }
     return window;
   }
-  ipcMain.handle('astra:file-manager:request', async (event, request: unknown) => {
+  ipcMain.handle('astra:file-manager:request', async (event, request: unknown, dropped?: unknown) => {
     const window = owner(event);
     const root = options.dataRoot();
     if (!isAbsolute(root)) throw new Error('文件管理数据目录尚未就绪。');
@@ -65,6 +67,7 @@ export function registerFileManager(options: FileManagerRegistration) {
     }
     const zh = options.zh();
     const ownerId = event.sender.id;
+    const trusted = () => !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.id === ownerId && options.isTrusted(window) && !options.readOnly() && options.dataRoot() === root;
     if (!previewOwners.has(ownerId)) {
       previewOwners.add(ownerId);
       event.sender.once('destroyed', () => {
@@ -77,6 +80,65 @@ export function registerFileManager(options: FileManagerRegistration) {
       const result = await service.request(
         request,
         {
+          askWrite: async ({ target, mode, exists, canRename, canReplace, size, modified, resumable }) => {
+            const pause = { choice: 'pause' as const, applyToAll: false };
+            if (!trusted()) return pause;
+            const labels: Record<WriteChoice, string> = zh
+              ? { pause: resumable ? '暂停' : '取消', skip: '跳过', replace: mode === 'enabled' ? '写入新版本' : '替换', 'keep-both': '保留两份', proceed: '继续写入' }
+              : { pause: resumable ? 'Pause' : 'Cancel', skip: 'Skip', replace: mode === 'enabled' ? 'Create version' : 'Replace', 'keep-both': 'Keep both', proceed: 'Continue' };
+            const actions: WriteChoice[] = ['pause'];
+            if (exists) {
+              actions.push('skip');
+              if (canRename) actions.push('keep-both');
+              if (canReplace) actions.push('replace');
+            } else actions.push('proceed');
+            const detail = [target];
+            if (exists && size !== undefined) detail.push(size.toLocaleString() + ' B' + (modified ? '  ·  ' + new Date(modified).toLocaleString() : ''));
+            if (mode === 'enabled') detail.push(zh ? '写入会生成新版本，当前版本保留为历史版本。' : 'Writing creates a new version and retains the previous one.');
+            else if (mode === 'local') detail.push(canReplace ? (zh ? '替换将覆盖本地文件。' : 'Replacing overwrites the local file.') : zh ? '此目标无法安全替换。' : 'This target cannot be safely replaced.');
+            else {
+              if (mode === 'suspended') detail.push(zh ? '此 Bucket 已暂停版本控制。写入可能覆盖 null 版本。' : 'Versioning is suspended. Writing can replace the null version.');
+              if (mode === 'unknown') detail.push(zh ? '当前账号无法读取版本状态。' : 'Bucket versioning status is unavailable.');
+              detail.push(zh ? '写入前会复核目标，但并发写入仍可能覆盖同名对象及其元数据。' : 'The destination is checked again, but concurrent writes may replace data and metadata.');
+            }
+            if (resumable && exists && !canRename) detail.push(zh ? '跳过会终止此文件未完成的分片上传。' : 'Skipping aborts this incomplete upload.');
+            const answer = await dialog.showMessageBox(window, {
+              type: 'warning',
+              message: exists ? (zh ? '目标中有同名文件' : 'A file with this name already exists') : zh ? '无法保证排他写入' : 'Exclusive creation cannot be guaranteed',
+              detail: detail.join('\n\n'),
+              buttons: actions.map((key) => labels[key]),
+              defaultId: exists ? 1 : 0,
+              cancelId: 0,
+              noLink: true,
+              checkboxLabel: exists
+                ? zh
+                  ? '对本次操作中的同类冲突都这样处理'
+                  : 'Apply to similar conflicts in this operation'
+                : zh
+                  ? '同意本次操作中相同版本状态下的其他新建写入'
+                  : 'Apply to new files with the same versioning status in this operation',
+              checkboxChecked: false,
+            });
+            return trusted() ? { choice: actions[answer.response] ?? 'pause', applyToAll: answer.checkboxChecked } : pause;
+          },
+          confirmDroppedFiles: async (target) => {
+            if (!trusted() || !Array.isArray(dropped) || !dropped.length || dropped.length > ossTransferEntryLimit || dropped.some((path) => typeof path !== 'string' || !isAbsolute(path) || !basename(path) || path.includes('\0')))
+              return [];
+            const names = dropped
+              .slice(0, 6)
+              .map((path: string) => basename(path))
+              .join('\n');
+            const answer = await dialog.showMessageBox(window, {
+              type: 'question',
+              message: zh ? `上传拖入的 ${dropped.length} 项？` : `Upload ${dropped.length} dropped items?`,
+              detail: 'oss://' + target.container + '/' + target.path + '\n\n' + names + (dropped.length > 6 ? '\n…' : '') + '\n\n' + (zh ? '文件夹将包含子目录和隐藏文件。' : 'Folders include subfolders and hidden files.'),
+              buttons: zh ? ['取消', '上传'] : ['Cancel', 'Upload'],
+              cancelId: 0,
+              defaultId: 1,
+              noLink: true,
+            });
+            return answer.response === 1 && trusted() ? dropped : [];
+          },
           confirmOfficePreview: async (sourceId, entry) => {
             const existing = officeViewers.get(sourceId);
             if (existing && !existing.isDestroyed()) {
@@ -150,7 +212,7 @@ export function registerFileManager(options: FileManagerRegistration) {
             return result.canceled ? null : (result.filePaths[0] ?? null);
           },
           chooseDownload: async (name) => {
-            const result = await dialog.showSaveDialog(window, { title: zh ? '选择下载位置（不覆盖已有文件）' : 'Choose download location (no overwrite)', defaultPath: safeSuggestedName(name) });
+            const result = await dialog.showSaveDialog(window, { title: zh ? '选择下载位置' : 'Choose download location', defaultPath: safeSuggestedName(name) });
             return result.canceled ? null : (result.filePath ?? null);
           },
         },

@@ -115,6 +115,7 @@ async function resolveResponse(input: {
     if ((!input.namespace || input.namespace === 'astra') && input.tool === 'read_conversation_tool_result') {
       /** 原始参数交由共用读取入口校验，不将 null 等非法值改成第一页。 */
       const page = await input.options.toolResults.readPage({
+        readerThreadId: input.threadId,
         conversationId: input.conversation.id,
         handle: requiredString(input.argumentsValue.handle, 'tool result handle'),
         offset: input.argumentsValue.offset,
@@ -124,6 +125,7 @@ async function resolveResponse(input: {
     }
     if ((!input.namespace || input.namespace === 'astra') && input.tool === 'read_conversation_tool_image') {
       const image = await input.options.toolResults.readImage({
+        readerThreadId: input.threadId,
         conversationId: input.conversation.id,
         handle: requiredString(input.argumentsValue.handle, 'tool image handle'),
         detail: input.argumentsValue.detail === 'original' ? 'original' : 'low',

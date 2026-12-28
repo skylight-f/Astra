@@ -135,6 +135,7 @@ import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CodexRemoteControlSnapshot, registerCodexPublicCommandRoutes } from './codexPublicCommandRoutes.js';
 import type { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { readCodexSubmissionTarget } from './codexAccountHandoff.js';
 import { registerCodexAccountProfileRoutes, type CodexAccountProfileRuntime } from './codexAccountProfileRoutes.js';
 import { CodexSubagentQueryApplication } from './codexSubagentQueryApplication.js';
 import { registerCodexSubagentQueryRoutes } from './codexSubagentQueryRoutes.js';
@@ -2493,6 +2494,34 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     sendNativeError: sendNativeConversationApiError,
   });
 
+  // 预览不写提交、不读历史正文。发送时再次核对来源、工作区和操作身份。
+  server.get(
+    '/api/projects/:projectId/conversations/:conversationId/codex-handoff',
+    async (request: FastifyRequest<{ Params: { projectId: string; conversationId: string }; Querystring: { operationId: string; model?: string } }>, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const profiles = dependencies.codexAccountProfiles;
+      const { operationId, model } = request.query;
+      if (typeof operationId !== 'string' || operationId.length > 256 || !operationId || (model !== undefined && typeof model !== 'string')) return reply.code(400).send({ error: 'ASTRA_INVALID_CONVERSATION_MESSAGE' });
+      const conversation = conversations.getRecordById(request.params.conversationId);
+      if (!conversation || conversation.projectId !== request.params.projectId) return reply.code(404).send({ error: 'ASTRA_CONVERSATION_NOT_FOUND' });
+      const source = model ? (parseModelRef(model)?.sourceId ?? 'codex') : conversation.agentKind;
+      if (!profiles || source !== 'codex' || conversation.transportKind !== 'codex_native') return { handoff: null };
+      try {
+        const { handoff } = await readCodexSubmissionTarget({
+          profiles,
+          manager: codexAppServerManager,
+          execution: conversationExecution,
+          conversationId: conversation.id,
+          operationId,
+          activation: () => ({ commandPath: currentCodexRuntimeCommandPath(), ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }),
+        });
+        return { handoff: handoff ? { target: handoff.target, approval: handoff.approval } : null };
+      } catch (error) {
+        return sendNativeConversationApiError(reply, error);
+      }
+    },
+  );
+
   registerConversationDispatchCommandRoutes({
     server,
     application: conversationDispatchCommands,
@@ -2537,6 +2566,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       /** 从同一入口把指定轮次交给当前会话的 Provider。 */
       queueSendNow: async ({ params, expectedTurnId, operationIdentity, providerWriteLifecycle }) => {
         const conversation = requireNativeQueueConversation(params);
+        const queued = conversationSubmissions.getById(params.submissionId);
+        if (queued?.conversationId === conversation.id && queued.executionSnapshotId) {
+          const snapshot = conversationExecution.getExecutionSnapshot(queued.executionSnapshotId);
+          if (snapshot?.runtimeKind !== conversation.agentKind) throw nativeApiError('ASTRA_CONVERSATION_ROUTE_CHANGED', '队首消息与当前轮次的运行时不同，已保留原队列。');
+        }
         const operation = await conversationCoordinatorFor(conversation.agentKind).sendQueuedNow({
           conversationId: conversation.id,
           submissionId: params.submissionId,
@@ -3048,6 +3082,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       });
     try {
       return await conversationToolResults.readPage({
+        readerThreadId: null,
         conversationId: conversation.id,
         handle,
         offset: request.query.offset === undefined ? undefined : Number(request.query.offset),

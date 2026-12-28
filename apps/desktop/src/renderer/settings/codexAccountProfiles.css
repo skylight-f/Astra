@@ -50,6 +50,10 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.codex-profile-more {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}
 .codex-profile-edit input {
   min-inline-size: 100px;
   flex: 1;

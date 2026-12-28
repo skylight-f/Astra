@@ -87,6 +87,7 @@ export function useModelSetup(input: {
   const [account, setAccount] = useState<CodexAccountSnapshot | null>(null);
   /** 区分未查询与已确认未登录。 */
   const [accountChecked, setAccountChecked] = useState(false);
+  const [overviewFailures, setOverviewFailures] = useState<Partial<Record<'version' | 'account' | 'models', UserFacingErrorCause>>>({});
   /** 当前账号实际可运行的 Codex 模型，不混入第三方供应商。 */
   const [models, setModels] = useState<CodexTaskPushModelCapability[]>([]);
   /** 区分目录尚未读取与真实空目录。 */
@@ -257,9 +258,11 @@ export function useModelSetup(input: {
     if (!input.settingsActive || !client) return;
     /** 能力事件只读取已就绪目录，失败等待用户的下一次显式检测。 */
     const refreshModels = (): void => {
+      const request = requestRef.current;
       void client
         .loadDigitalEmployeeCapabilities()
         .then((snapshot) => {
+          if (requestRef.current !== request) return;
           setModels(availableCodexModels(snapshot.models));
           setModelsChecked(true);
         })
@@ -409,10 +412,17 @@ export function useModelSetup(input: {
   }
 
   /** 检查和安装是两个明确动作；安装只使用用户已看到的目标版本。 */
-  async function refreshCodexOverview(action: 'refresh' | 'check_update' | 'install_update'): Promise<void> {
+  async function refreshCodexOverview(action: 'refresh' | 'check_update' | 'install_update' | 'account_changed'): Promise<void> {
     /** 每次操作读取最新客户端，避免设置页切换后写回旧连接。 */
     const client = currentInputRef.current.client;
-    if (!client || operation !== 'idle' || codexInstallPending.current) return;
+    if (!client || (operation !== 'idle' && !(action === 'account_changed' && operation === 'checking_update')) || codexInstallPending.current) return;
+    if (action === 'account_changed') {
+      // 切换或退出后，即使重新读取失败，也不能把旧账号的模型和订阅展示给新账号。
+      setAccount(null);
+      setAccountChecked(false);
+      setModels([]);
+      setModelsChecked(false);
+    }
     /** 点击安装时冻结页面上的目标，后台检查不能替换本次确认内容。 */
     const targetVersion = action === 'install_update' && updateCheck?.status === 'available' && updateCheck.managedInstallation ? updateCheck.latestVersion : null;
     if (action === 'install_update' && !targetVersion) return;
@@ -420,6 +430,7 @@ export function useModelSetup(input: {
     const request = ++requestRef.current;
     setOperation(targetVersion ? 'updating' : action === 'check_update' ? 'checking_update' : 'checking');
     setError(null);
+    setOverviewFailures({});
     if (action === 'check_update') {
       setUpdateCheck(null);
       setUpdateProgress({ stage: 'checking', progress: null });
@@ -476,13 +487,20 @@ export function useModelSetup(input: {
         }
         finalAccountAndModelResults = [refreshedAccount, refreshedModels];
       }
-      /** 部分查询成功时保留已得到的状态，同时把首个真实失败交给统一错误出口。 */
+      // 分别呈现失败，避免把版本检测超时显示成账号授权失败。
+      const [accountCheck, modelCheck] = finalAccountAndModelResults;
+      const failures = {
+        ...(runtimeResult.status === 'rejected' ? { version: userFacingErrorCause(runtimeResult.reason) } : {}),
+        ...(accountCheck?.status === 'rejected' ? { account: userFacingErrorCause(accountCheck.reason) } : {}),
+        ...(modelCheck?.status === 'rejected' ? { models: userFacingErrorCause(modelCheck.reason) } : {}),
+      };
+      setOverviewFailures(failures);
       const failed = [runtimeResult, ...finalAccountAndModelResults].find((result) => result.status === 'rejected');
       if (failed?.status === 'rejected') {
         overviewClientRef.current = null;
         /** 安装结果不明时撤掉旧的安装按钮，先检测或重新连接，不能直接重发。 */
         if (didUpdate) setUpdateCheck(null);
-        setError(userFacingErrorCause(failed.reason));
+        setError(failures.account ?? failures.models ?? failures.version ?? null);
       }
     } finally {
       if (requestRef.current === request) setOperation('idle');
@@ -735,6 +753,7 @@ export function useModelSetup(input: {
     error,
     account,
     accountChecked,
+    overviewFailures,
     models,
     modelsChecked,
     updateCheck,

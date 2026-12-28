@@ -6,6 +6,7 @@ export const codexPublicClientCommandTypes = {
   profileCreate: 'codex.account.profile.create',
   profileRename: 'codex.account.profile.rename',
   profileRemove: 'codex.account.profile.remove',
+  profileCheck: 'codex.account.profile.check',
   profileActivate: 'codex.account.profile.activate',
   profileLoginStart: 'codex.account.profile.login.start',
   profileLoginCancel: 'codex.account.profile.login.cancel',

@@ -99,6 +99,8 @@ import { createCodexExternalRequestAnswerRecovery } from './codexExternalRequest
 import { createCodexModelRequestTimingTracker } from './codexModelRequestTiming.js';
 import { mergeCodexAdditionalContext } from './codexNativeContextProtocol.js';
 import { contextFromPersistedConversation, contextFromPersistedSubmission, prepareRecoveredCodexPlugins } from './codexConversationDispatchContext.js';
+import { codexProfileForSlot } from './codexAccountProfiles.js';
+import { accountChangedError, readCodexSubmissionAccount } from './codexAccountHandoff.js';
 import { createCodexNativeConversationAccess } from './codexNativeConversationAccess.js';
 import { codexConversationDynamicTools, createCodexNativeDispatchPipeline } from './codexNativeDispatchPipeline.js';
 import { codexPluginDynamicTools } from './astraConversationPluginRuntime.js';
@@ -730,6 +732,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     content: string,
     input: {
       submissionId?: string;
+      segmentLifecycle?: ConversationSegmentLifecycle;
       idempotencyKey: string;
       clientUserMessageId: string;
       composerDraft?: string;
@@ -760,10 +763,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     }
     const existing = input.submissionId ? options.submissions.getById(input.submissionId) : undefined;
     const previous = existing ?? options.submissions.listByConversation(conversationId).find((entry) => entry.idempotencyKey === input.idempotencyKey);
-    const profile = frozenSubmissionProfile(conversationId, context, previous);
+    const profile = frozenSubmissionProfile(conversationId, context, previous, input.segmentLifecycle?.codexProfileId);
     const persistedContext = { ...context };
     if (profile) persistedContext.codexProfileId = profile;
     else delete persistedContext.codexProfileId;
+    // 仅原提交可重用自己的确认，不能从上一条消息或恢复出的会话上下文继承。
+    const previousContext = previous ? parseJsonRecord(previous.inputJson).context : undefined;
+    const account = previous ? (isRecord(previousContext) ? readCodexSubmissionAccount(previousContext.codexAccount) : undefined) : input.segmentLifecycle?.codexAccount;
+    if (account) persistedContext.codexAccount = account;
+    else delete persistedContext.codexAccount;
     const payload: PersistedSubmissionInput = {
       text: content,
       ...(Object.prototype.hasOwnProperty.call(input, 'requestedServiceTier') ? { requestedServiceTier: input.requestedServiceTier } : {}),
@@ -811,7 +819,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     return submission;
   }
 
-  function frozenSubmissionProfile(conversationId: string, context: ConversationDispatchContext, existing?: AstraConversationSubmissionRecord): string | undefined {
+  function frozenSubmissionProfile(conversationId: string, context: ConversationDispatchContext, existing?: AstraConversationSubmissionRecord, targetProfileId?: string): string | undefined {
     const profiles = options.accountProfiles;
     if (!profiles) return undefined;
     const stored = (entry: AstraConversationSubmissionRecord) => {
@@ -819,17 +827,21 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       if (!isRecord(persisted) || (persisted.agentKind && persisted.agentKind !== 'codex') || typeof persisted.allowCodeChanges !== 'boolean' || typeof persisted.allowTests !== 'boolean') return undefined;
       return typeof persisted.codexProfileId === 'string' ? persisted.codexProfileId : profiles.defaultProfileId;
     };
-    // 同一请求重放不能因默认档变化而改变已接纳正文或哈希。
+    // 重放、队列和恢复继续使用原接纳身份；新消息跟随路由解析时选定的账号。
+    if (existing) {
+      const frozen = stored(existing) ?? profiles.defaultProfileId;
+      return frozen === profiles.defaultProfileId ? undefined : frozen;
+    }
+    if (targetProfileId) return targetProfileId === profiles.defaultProfileId ? undefined : targetProfileId;
+    // 计划确认等没有新执行路由的控制动作仍然属于原线程。
     const conversation = options.conversations.getRecordById(conversationId);
     const threadId = conversation?.agentKind === 'codex' ? conversation.providerThreadId : null;
     const bound = threadId ? (profiles.lookupThreadOwner(threadId)?.profileId ?? profiles.defaultProfileId) : null;
-    const previous = existing
-      ? (stored(existing) ?? profiles.defaultProfileId)
-      : options.submissions
-          .listByConversation(conversationId)
-          .map(stored)
-          .find((id) => id !== undefined);
-    const selected = existing ? previous : (bound ?? previous ?? context.codexProfileId ?? profiles.getActiveProfileId());
+    const previous = options.submissions
+      .listByConversation(conversationId)
+      .map(stored)
+      .find((id) => id !== undefined);
+    const selected = bound ?? previous ?? context.codexProfileId ?? profiles.getActiveProfileId();
     // 默认档沿用原持久格式；历史没有账号字段时始终属于原默认档。
     return selected === profiles.defaultProfileId ? undefined : selected;
   }
@@ -887,10 +899,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   }
 
   function dispatchContextForSubmission(submission: AstraConversationSubmissionRecord): ConversationDispatchContext {
-    // 内部续接继续使用原提交的冻结选择，不能被下一轮设置覆盖。
-    const latest = parseJsonRecord(submission.inputJson).internalOperation === true ? contextFromSubmission(submission) : contextWithLatestNextTurnSettings(submission.conversationId, contextFromSubmission(submission));
-    /** 每次推送的容量随接纳快照冻结，排队期间的其他选择不回写此条消息。 */
     const frozen = submission.executionSnapshotId ? options.execution.getExecutionSnapshot(submission.executionSnapshotId) : undefined;
+    // 多账号队列只使用这条消息所选模型的配置，不用刚切换的账号覆盖。服务层级保留拒绝后已落账的降档结果。
+    const stored = contextFromSubmission(submission);
+    const latest =
+      frozen?.runtimeKind === 'codex' && options.accountProfiles?.hasAdditionalProfiles()
+        ? { ...contextFromPersistedSubmission(submission, options.conversations.getById(submission.conversationId), frozen), serviceTier: stored.serviceTier }
+        : parseJsonRecord(submission.inputJson).internalOperation === true
+          ? stored
+          : contextWithLatestNextTurnSettings(submission.conversationId, stored);
     if (frozen) latest.contextCapacityTokens = (parseJsonRecord(frozen.contextCapacityJson).contextCapacityTokens as number | null) ?? null;
     /** 目录准备已经核对持久身份；旧提交不能把实际执行路径改回回收前的快照。 */
     const prepared = contexts.get(submission.conversationId);
@@ -910,7 +927,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
 
   async function startTaskConversation(input: StartTaskConversationInput): Promise<NativeAcceptedOperation> {
     assertOpen();
-    const codexProfileId = options.accountProfiles?.getActiveProfileId();
+    const codexProfileId = input.segmentLifecycle?.codexProfileId ?? options.accountProfiles?.getActiveProfileId();
     if (!input.holdDispatch && (!input.conversationId || !options.conversations.getRecordById(input.conversationId)?.providerThreadId)) await assertCodexAccountReady();
     const legacyContext = resolveLegacyReference(input);
     const additionalContext = mergeCodexAdditionalContext(input.additionalContext, legacyContext ? { astra_legacy_reference: legacyContext } : undefined);
@@ -975,8 +992,11 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       });
     if (conversation.collaborationMode !== context.workMode) options.conversations.updateCollaborationMode(conversation.id, context.workMode);
     options.conversations.updateNextTurnSettings(conversation.id, nextTurnSettingsFromContext(context));
-    contexts.set(conversation.id, context);
-    runStates.set(conversation.id, { type: 'idle' });
+    // 交接仅在新回合接纳后切换线程。入队不能清掉旧轮次的活动、等待或恢复状态。
+    if (!input.segmentLifecycle?.codexAccount?.approvedSourceSegmentId) {
+      contexts.set(conversation.id, context);
+      runStates.set(conversation.id, { type: 'idle' });
+    }
     const releasedSubmissions = input.holdDispatch ? new Map<string, AstraConversationSubmissionRecord>() : releaseHeldSubmissions(conversation.id, context);
     const submission = (input.submissionId ? releasedSubmissions.get(input.submissionId) : undefined) ?? createSubmission(conversation.id, input.prompt, input, context);
     await input.segmentLifecycle?.prepare(submission);
@@ -993,7 +1013,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
 
   async function startProjectConversation(input: StartProjectConversationInput): Promise<NativeAcceptedOperation> {
     assertOpen();
-    const codexProfileId = options.accountProfiles?.getActiveProfileId();
+    const codexProfileId = input.segmentLifecycle?.codexProfileId ?? options.accountProfiles?.getActiveProfileId();
     if (!input.conversationId || !options.conversations.getRecordById(input.conversationId)?.providerThreadId) await assertCodexAccountReady();
     const title = projectNativeConversationTitle(input.displayText ?? input.prompt, input.attachments);
     const existingConversation = input.conversationId ? options.conversations.getById(input.conversationId) : undefined;
@@ -1042,8 +1062,10 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       });
     if (conversation.collaborationMode !== context.workMode) options.conversations.updateCollaborationMode(conversation.id, context.workMode);
     options.conversations.updateNextTurnSettings(conversation.id, nextTurnSettingsFromContext(context));
-    contexts.set(conversation.id, context);
-    runStates.set(conversation.id, { type: 'idle' });
+    if (!input.segmentLifecycle?.codexAccount?.approvedSourceSegmentId) {
+      contexts.set(conversation.id, context);
+      runStates.set(conversation.id, { type: 'idle' });
+    }
     const submission = createSubmission(conversation.id, input.prompt, input, context);
     await input.segmentLifecycle?.prepare(submission);
     await persist();
@@ -1064,8 +1086,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   }
 
   /** 派发前复验冻结的上下文容量；预算始终来自产品会话的冻结值。 */
-  function assertDispatchContextCapacity(context: Pick<ConversationDispatchContext, 'modelSourceId' | 'model' | 'contextCapacityTokens'>): void {
-    options.validateContextCapacity(context.contextCapacityTokens ?? null, context.modelSourceId, context.model, 'codex');
+  function assertDispatchContextCapacity(context: Pick<ConversationDispatchContext, 'modelSourceId' | 'model' | 'contextCapacityTokens'>, generationId?: string | null): void {
+    options.validateContextCapacity(context.contextCapacityTokens ?? null, context.modelSourceId, context.model, 'codex', generationId);
   }
 
   function projectGoal(conversationId: string, goal: CodexThreadGoal, providerTurnId: string | null, occurredAt: string) {
@@ -1386,7 +1408,18 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   async function steerMessage(input: SteerNativeMessageInput): Promise<NativeAcceptedOperation> {
     assertOpen();
     const conversation = requireConversation(input.conversationId);
-    const context = contextWithLatestNextTurnSettings(conversation.id, contexts.get(conversation.id) ?? contextFromConversation(conversation));
+    const context = { ...contextWithLatestNextTurnSettings(conversation.id, contexts.get(conversation.id) ?? contextFromConversation(conversation)) };
+    // 立即发送只能引导原轮次，不允许沿用其他消息的历史交接许可。
+    const profiles = options.accountProfiles;
+    const owner = conversation.providerThreadId ? profiles?.lookupThreadOwner(conversation.providerThreadId) : undefined;
+    const account = input.codexAccount ?? owner;
+    if (input.codexAccount?.approvedSourceSegmentId || (profiles?.hasAdditionalProfiles() && !owner) || (owner && account && (owner.profileId !== account.profileId || owner.accountScopeId !== account.accountScopeId)))
+      throw accountChangedError();
+    if (account) {
+      context.codexAccount = { profileId: account.profileId, accountScopeId: account.accountScopeId };
+      if (account.profileId === profiles?.defaultProfileId) delete context.codexProfileId;
+      else context.codexProfileId = account.profileId;
+    } else delete context.codexAccount;
     const payload: PersistedSubmissionInput = {
       text: input.content,
       ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
@@ -1441,6 +1474,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   ): Promise<NativeAcceptedOperation> {
     /** 正文与附件继续来自同一原始提交，禁止把队列引导重建成第二条消息。 */
     const context = { ...contextFromSubmission(submission), permissionMode: conversation.permissionMode };
+    if (submission.status === 'queued' && options.accountProfiles) {
+      const profiles = options.accountProfiles;
+      const frozen = submission.executionSnapshotId ? options.execution.getExecutionSnapshot(submission.executionSnapshotId) : undefined;
+      if (submission.executionSnapshotId && (!frozen || frozen.conversationId !== conversation.id || frozen.runtimeKind !== 'codex')) throw accountChangedError();
+      const id = frozen ? codexProfileForSlot(frozen.credentialSlotId, context.codexProfileId) : (context.codexProfileId ?? profiles.defaultProfileId);
+      const owner = conversation.providerThreadId ? profiles.lookupThreadOwner(conversation.providerThreadId) : null;
+      if ((profiles.hasAdditionalProfiles() && !owner) || (owner && (owner.profileId !== id || (context.codexAccount && (context.codexAccount.profileId !== id || owner.accountScopeId !== context.codexAccount.accountScopeId)))))
+        throw accountChangedError();
+    }
     /** 资源组装先于外部写入标记，失败不能误报已发送。 */
     const providerInput = submissionProviderInput(submission, context);
     /** 中途问题回答不能在原轮次结束后自动转入下一轮。 */
@@ -1485,6 +1527,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
           providerWriteLifecycle?.markRpcStarted(submission.id);
           return options.manager.steerTurn({
             threadId: providerThreadId,
+            expectedAccountScopeId: context.codexAccount?.accountScopeId,
             turnId: expectedTurnId,
             clientUserMessageId: submission.clientMessageId,
             input: providerInput,
@@ -3146,6 +3189,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       const nextInput: PersistedSubmissionInput = { ...input, context: { ...input.context, ...context } };
       if (input.context.codexProfileId) nextInput.context.codexProfileId = input.context.codexProfileId;
       else delete nextInput.context.codexProfileId;
+      if (input.context.codexAccount) nextInput.context.codexAccount = input.context.codexAccount;
+      else delete nextInput.context.codexAccount;
       delete nextInput.context.holdDispatch;
       replacements.set(
         submission.id,
@@ -3174,9 +3219,6 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     if (requestedConversationIds.length === 0) return;
     for (let pass = 0; pass < 3; pass += 1) {
       /** 每次核对前重新取得当前实例，不能沿用上一次恢复的世代。 */
-      const firstConversation = options.conversations.getById(requestedConversationIds[0]!);
-      const runtimeContext = firstConversation ? (contexts.get(firstConversation.id) ?? contextFromConversation(firstConversation)) : null;
-      if (runtimeContext) assertDispatchContextCapacity(runtimeContext);
       assertOpen();
       const profiles = options.accountProfiles;
       const scopedGeneration = options.manager.ensureProfileThreadStartReady?.bind(options.manager);
@@ -3194,6 +3236,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
           }
           if (profileId && !scopedGeneration) throw coordinatorError('ASTRA_CODEX_PROFILE_UNSUPPORTED', '当前 Codex 运行环境不能确认该会话账号。');
           const generationId = officialGenerationId ?? (profileId ? await scopedGeneration!(profileId, activationInput) : (await options.manager.ensureReady(activationInput)).generationId);
+          const runtimeConversation = options.conversations.getById(conversationId);
+          if (runtimeConversation) assertDispatchContextCapacity(contexts.get(conversationId) ?? contextFromConversation(runtimeConversation), generationId);
           const currentGeneration = () => (officialGenerationId && threadId ? options.manager.generationForThread(threadId) : profileId ? (options.manager.readyGenerationForProfile?.(profileId) ?? null) : readyGenerationId());
           assertOpen();
           targets.push({ id: generationId, current: currentGeneration });

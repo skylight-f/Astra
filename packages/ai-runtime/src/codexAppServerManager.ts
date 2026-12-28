@@ -126,6 +126,9 @@ export interface CodexAccountSnapshot {
   identityVerified?: boolean;
   /** 官方稳定用户与工作区的盐化身份；旧用量仍使用 accountScopeId。 */
   verifiedAccountScopeId?: string;
+  /** 仅供设置页区分账号，身份校验始终使用稳定标识。 */
+  maskedEmail?: string;
+  workspaceName?: string;
 }
 
 export interface CodexRateLimitWindowSnapshot {
@@ -224,6 +227,8 @@ export interface CodexPerformanceTraceContext {
 export interface CodexThreadStartInput extends CodexPerformanceTraceContext {
   /** Astra 受管登录档身份，不传入官方 wire payload。 */
   profileId?: string;
+  /** 仅宿主校验排队时冻结的用户与工作区，不发送至 Provider。 */
+  expectedAccountScopeId?: string;
   /** 线程创建和恢复接受本轮上下文容量；不配置压缩时机。 */
   contextCapacityTokens?: number | null;
   model: string;
@@ -293,6 +298,7 @@ export interface CodexThreadCollaborationModeInput extends CodexPerformanceTrace
 
 export interface CodexTurnStartInput extends CodexPerformanceTraceContext {
   threadId: string;
+  expectedAccountScopeId?: string;
   clientUserMessageId?: string;
   input: Array<Record<string, unknown>>;
   additionalContext?: CodexBootstrapAdditionalContext;
@@ -322,6 +328,8 @@ export function toCodexWireReasoningEffort(effort: string | null | undefined): s
 }
 
 export interface CodexTurnSteerInput extends CodexPerformanceTraceContext {
+  /** 仅用于宿主核验，不发送到协议。 */
+  expectedAccountScopeId?: string;
   threadId: string;
   turnId: string;
   clientUserMessageId?: string;
@@ -2858,6 +2866,8 @@ function parseAccountSnapshot(value: unknown, generationId: string, accountFinge
     accountType,
     planType,
     identityVerified: strictIdentity !== null,
+    ...(accountType === 'chatgpt' && /^[^@\s\p{C}]+@[^@\s\p{C}]+$/u.test(identity) && identity.length <= 254 ? { maskedEmail: Array.from(identity)[0] + '***' + identity.slice(identity.indexOf('@')) } : {}),
+    ...(strictIdentity && boundedIdentity(workspace?.workspaceName) && !/[\p{Cc}\p{Cf}]/u.test(workspace.workspaceName) ? { workspaceName: workspace.workspaceName.slice(0, 80) } : {}),
     ...(verifiedAccountScopeId ? { verifiedAccountScopeId } : {}),
     accountScopeId: createHash('sha256')
       .update(strictWorkspaceIdentity ? `astra:codex:verified-workspace:v2:${accountFingerprintSalt}:${strictIdentity ?? 'unknown'}` : `astra:codex:account:${accountFingerprintSalt}:${identity}`)

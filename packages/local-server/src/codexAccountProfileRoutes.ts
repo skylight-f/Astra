@@ -6,7 +6,9 @@ import { CodexPublicCommandApplicationService, codexPublicCommandHttpError, code
 export interface CodexAccountProfileRuntime {
   inspectProfile(profileId: string, options?: { refresh?: boolean }): Promise<CodexAccountSnapshot | null>;
   activateProfile(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexCapabilitiesSnapshot>;
-  beginProfileLogin(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexChatGptLogin>;
+  checkProfileAccount(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexAccountSnapshot>;
+  closeUnboundProfile(profileId: string): Promise<void>;
+  beginProfileLogin(profileId: string, input: CodexRuntimeActivationInput, beforeLogin: () => void): Promise<CodexChatGptLogin>;
   pollProfileLogin(profileId: string, input: LoginIdentity): Promise<CodexChatGptLoginStatus>;
   cancelProfileLogin(profileId: string, input: LoginIdentity): Promise<void>;
   logoutProfile(profileId: string, input?: CodexRuntimeActivationInput): Promise<void>;
@@ -99,7 +101,7 @@ export function registerCodexAccountProfileRoutes(options: {
       if (error instanceof CodexAccountProfileError) throw error;
       const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
       if (code === 'ASTRA_CODEX_PROFILE_BUSY') throw fail('账号仍有运行中的任务，请等待结束后操作。');
-      if (code === 'ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED') throw fail('账号身份已变化，请重新核对登录，原会话不会切换身份。');
+      if (code === 'ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED') throw fail('账号身份已变化，请重新核对登录后再发送。');
       if (code === 'ASTRA_CODEX_PROFILE_UNSUPPORTED') throw fail('当前 Codex 环境不支持该账号操作。');
       // 不将官方底层错误（可能携带路径、授权 URL 或凭据）写进回执。
       throw runtimeFailure();
@@ -133,6 +135,10 @@ export function registerCodexAccountProfileRoutes(options: {
           return {
             ...profile,
             status,
+            draft: !profile.isDefault && !expectedAccountScopeId,
+            needsLogout: logoutRequired,
+            ...(scopeMatches && account?.maskedEmail ? { maskedEmail: account.maskedEmail } : {}),
+            ...(scopeMatches && account?.workspaceName ? { workspaceName: account.workspaceName } : {}),
             planType: scopeMatches ? (account?.planType ?? null) : null,
             accountScopeId: scopeMatches ? (account?.accountScopeId ?? null) : null,
             ...(login ? { pendingLogin: { generationId: login.generationId, loginId: login.loginId } } : {}),
@@ -140,6 +146,20 @@ export function registerCodexAccountProfileRoutes(options: {
         }),
     );
     return { activeProfileId: registry.getActiveProfileId(), profiles };
+  }
+  // 只清理从未绑定过身份的草稿。未知结果保留供用户核验，不主动注销任何账号。
+  async function discardDraft(id: string): Promise<boolean> {
+    const p = registry.requireProfile(id);
+    if (p.isDefault || p.expectedAccountScopeId || registry.getActiveProfileId() === id || openLogin(id) || runtime.isProfileInUse(id)) return false;
+    if (p.logoutRequired) {
+      const account = await runtime.inspectProfile(id, { refresh: true });
+      if (!account || account.signedIn) return false;
+    }
+    await safeRuntime(() => runtime.closeUnboundProfile(id));
+    if (p.logoutRequired) registry.markLoggedOut(id);
+    registry.remove(id);
+    usageCache.delete(id);
+    return true;
   }
   const guarded = async <T>(id: string | undefined, work: () => Promise<T>): Promise<T> => {
     if (registryBusy || (id !== undefined && mutations.has(id))) throw fail('此账号配置正在操作，请等待当前操作完成。');
@@ -200,8 +220,8 @@ export function registerCodexAccountProfileRoutes(options: {
   });
   server.post(base, (request, reply) =>
     mutate(reply, request.body, undefined, codexPublicCommandTypes.accountProfileCreate, ['label'], async (input) => {
-      registry.create(input.label);
-      return list();
+      const created = registry.create(input.label);
+      return { ...(await list()), createdProfileId: created.id };
     }),
   );
   server.patch<{ Params: { id: string } }>(base + '/:id', async (request, reply) => {
@@ -220,7 +240,8 @@ export function registerCodexAccountProfileRoutes(options: {
       const id = parseId(request.params.id);
       return mutate(reply, request.body, id, codexPublicCommandTypes.accountProfileRemove, [], async () => {
         const profile = registry.requireProfile(id);
-        if (profile.isDefault || registry.getActiveProfileId() === id || openLogin(id) || runtime.isProfileInUse(id)) throw fail('默认、当前使用、登录中或运行中的账号不能移除。');
+        if (profile.isDefault || registry.getActiveProfileId() === id || openLogin(id) || runtime.isProfileInUse(id)) throw fail('内置、当前使用、登录中或运行中的账号不能移除。');
+        if (!profile.expectedAccountScopeId && (await discardDraft(id))) return list();
         const account = await safeRuntime(() => runtime.inspectProfile(id));
         if (account?.signedIn || profile.logoutRequired) throw fail('移除前需明确退出此账号，不能假定未知账号已退出。');
         registry.remove(id);
@@ -246,6 +267,13 @@ export function registerCodexAccountProfileRoutes(options: {
       }
     });
   };
+  post('check', codexPublicCommandTypes.accountProfileCheck, [], async (id) => {
+    const p = registry.requireProfile(id);
+    if (openLogin(id)) throw fail('请先完成或取消授权。');
+    const account = await safeRuntime(() => runtime.checkProfileAccount(id, options.activationInput()));
+    if (!p.isDefault && !account.signedIn && p.logoutRequired) registry.markLoggedOut(id);
+    return list();
+  });
   post('activate', codexPublicCommandTypes.accountProfileActivate, [], async (id) => {
     const p = registry.requireProfile(id);
     if (openLogin(id)) throw fail('请等待登录完成。');
@@ -261,8 +289,13 @@ export function registerCodexAccountProfileRoutes(options: {
   post('login/start', codexPublicCommandTypes.accountProfileLoginStart, [], async (id) => {
     const previousLogin = openLogin(id);
     if (previousLogin || runtime.isProfileInUse(id)) throw fail('账号存在运行中的任务或登录，请完成或取消原授权后再试。');
-    registry.markLoginStarted(id);
-    const login = await safeRuntime(() => runtime.beginProfileLogin(id, options.activationInput()));
+    let login: CodexChatGptLogin;
+    try {
+      login = await safeRuntime(() => runtime.beginProfileLogin(id, options.activationInput(), () => registry.markLoginStarted(id)));
+    } catch (error) {
+      await discardDraft(id).catch(() => false);
+      throw error;
+    }
     finishedLogins.delete(id);
     completedLogins.delete(id);
     pendingLogins.set(id, { ...login, startedAt: options.now().getTime() });
@@ -316,9 +349,21 @@ export function registerCodexAccountProfileRoutes(options: {
       return failed;
     }
     try {
+      const profile = registry.requireProfile(id);
+      if (!profile.isDefault && !profile.expectedAccountScopeId) {
+        // 原始账号的用量标识仍按旧算法生成，去重只比较同一用户与工作区的稳定身份。
+        const original = await safeRuntime(() => runtime.checkProfileAccount(registry.defaultProfileId, options.activationInput()));
+        if (original.signedIn && original.accountType === 'chatgpt') {
+          if (!original.verifiedAccountScopeId) throw fail('暂时无法核验原账号，请稍后继续核对授权。');
+          if (original.verifiedAccountScopeId === account.verifiedAccountScopeId) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_DUPLICATE', '此 ChatGPT 账号和工作区已添加，请使用已有账号。');
+        }
+        const current = await safeRuntime(() => runtime.inspectProfile(id, { refresh: true }));
+        if (!current?.signedIn || !verifiedIdentity(current) || current.accountScopeId !== account.accountScopeId || current.generationId !== identity.generationId || !generationAvailable(id, identity))
+          throw fail('授权身份已变化，请重新核对。');
+      }
       registry.recordAccountScope(id, account.accountScopeId);
     } catch (error) {
-      if (!(error instanceof CodexAccountProfileError) || error.code !== 'ASTRA_CODEX_PROFILE_IDENTITY_CHANGED') throw error;
+      if (!(error instanceof CodexAccountProfileError) || !['ASTRA_CODEX_PROFILE_IDENTITY_CHANGED', 'ASTRA_CODEX_PROFILE_DUPLICATE'].includes(error.code)) throw error;
       const failed: CodexChatGptLoginStatus = { ...identity, status: 'failed', error: error.message };
       finishedLogins.set(id, failed);
       completedLogins.set(id, failed);
@@ -338,6 +383,7 @@ export function registerCodexAccountProfileRoutes(options: {
     await safeRuntime(() => runtime.cancelProfileLogin(id, identity));
     pendingLogins.delete(id);
     finishedLogins.set(id, { ...identity, status: 'failed', error: '已取消本次授权。' });
+    await discardDraft(id).catch(() => false);
     return { cancelled: true };
   });
   post('logout', codexPublicCommandTypes.accountProfileLogout, [], async (id) => {
@@ -346,6 +392,7 @@ export function registerCodexAccountProfileRoutes(options: {
     await safeRuntime(() => runtime.logoutProfile(id, options.activationInput()));
     registry.markLoggedOut(id);
     options.onLoggedOut?.(id);
+    await discardDraft(id).catch(() => false);
     finishedLogins.delete(id);
     completedLogins.delete(id);
     usageCache.delete(id);

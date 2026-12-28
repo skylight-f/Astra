@@ -25,6 +25,8 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
   const zh = controller.input.settings.appLanguage === 'zh-CN';
   /** 显示最近一次真实账号查询结果。 */
   const account = controller.account;
+  const failures = controller.overviewFailures;
+  const overviewError = controller.error != null && Object.values(failures).some((failure) => failure === controller.error);
   /** 只有 ChatGPT 账号认证成功才表示订阅已登录。 */
   const signedIn = account?.signedIn && account.accountType === 'chatgpt';
   /** 先提供程序首装入口，缺少 CLI 时无需等待账号查询结果。 */
@@ -126,7 +128,7 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
             {zh ? '安装更新' : 'Install update'}
           </Button>
         ) : null}
-        {signedIn ? (
+        {profilesUnsupported && signedIn ? (
           <Button variant="secondary" disabled={actionsDisabled} aria-label={zh ? '管理 Codex 官方用量' : 'Manage official Codex usage'} onClick={() => controller.openUsageManagement()}>
             {zh ? '用量' : 'Usage'}
           </Button>
@@ -159,7 +161,20 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
       </div>
       <div className="model-provider-account-detail">
         <p>{zh ? '通过 ChatGPT 账号使用订阅额度和账户点数（Credits）。' : 'Use subscription limits and credits with your ChatGPT account.'}</p>
-        {showUpdate ? <p role="status">{updateLabel}</p> : null}
+        {overviewError && failures.version ? (
+          <p role="status">
+            {zh ? '版本检测失败 ' : 'Version check failed '}
+            <VisibleApplicationError error={failures.version} language={zh ? 'zh-CN' : 'en'} />
+          </p>
+        ) : showUpdate ? (
+          <p role="status">{updateLabel}</p>
+        ) : null}
+        {overviewError && failures.account && (
+          <p role="status">
+            {zh ? '账号读取失败 ' : 'Account check failed '}
+            <VisibleApplicationError error={failures.account} language={zh ? 'zh-CN' : 'en'} />
+          </p>
+        )}
         {updateAvailable ? (
           <p>
             {zh
@@ -172,8 +187,9 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
         <CodexAccountProfilesPane
           client={controller.input.client}
           zh={zh}
-          disabled={actionsDisabled}
-          onConnectionChanged={() => void controller.refreshCodexOverview('refresh')}
+          disabled={actionsDisabled && !(controller.operation === 'checking_update' && signedIn)}
+          onConnectionChanged={() => void controller.refreshCodexOverview('account_changed')}
+          onOfficialUsage={controller.openUsageManagement}
           onInitialLogin={() => controller.open('codex')}
           onAvailability={(supported) => setProfilesUnsupported(!supported)}
         />
@@ -199,7 +215,13 @@ export function CodexAccountSettings({ controller, onSummaryChange }: { controll
           }
         />
       ) : null}
-      {!controller.step && controller.error && !installationMissing ? (
+      {overviewError && failures.models && (
+        <p role="status">
+          {zh ? '模型目录读取失败 ' : 'Model catalog unavailable '}
+          <VisibleApplicationError error={failures.models} language={zh ? 'zh-CN' : 'en'} />
+        </p>
+      )}
+      {!controller.step && !overviewError && controller.error && !installationMissing ? (
         <p role="status">
           <VisibleApplicationError error={controller.error} language={zh ? 'zh-CN' : 'en'} />
         </p>

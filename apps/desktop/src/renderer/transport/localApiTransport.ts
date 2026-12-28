@@ -106,10 +106,10 @@ const localApiDouyinCommandTimeouts = new Map<string, number>([
   ['POST /api/douyin-cli/update', 135_000],
 ]);
 
-/** 只有指定登录档的显式启动、激活、退出及官方额度刷新允许较长写回执；其他查询和取消仍用原预算。 */
+/** 只有指定登录档的显式启动、核验、激活、退出及官方额度刷新允许较长写回执；其他查询和取消仍用原预算。 */
 function codexProfileMutationTimeout(method: string, path: string): number | undefined {
   if (method !== 'POST') return undefined;
-  const match = /^\/api\/codex\/account-profiles\/(?:default|[a-f0-9-]{36})\/(login\/(?:start|complete)|activate|logout|usage\/refresh)$/u.exec(path);
+  const match = /^\/api\/codex\/account-profiles\/(?:default|[a-f0-9-]{36})\/(login\/(?:start|complete)|check|activate|logout|usage\/refresh)$/u.exec(path);
   if (!match) return undefined;
   return match[1] === 'activate' ? 90_000 : match[1] === 'logout' ? 35_000 : 60_000;
 }

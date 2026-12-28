@@ -29,6 +29,20 @@ function exact(value: Record<string, unknown>, keys: string[]): boolean {
 export function validProfileId(id: unknown): id is string {
   return typeof id === 'string' && (id === defaultId || idPattern.test(id));
 }
+// 保留原账号的旧指纹，新增账号只在执行快照中保存本地标识，不存凭据。
+const managedSlot = 'codex-managed-account';
+export function codexCredentialSlot(profileId = defaultId): string {
+  if (!validProfileId(profileId)) throw invalid('账号标识无效。');
+  return profileId === defaultId ? managedSlot : managedSlot + ':' + profileId;
+}
+
+export function codexProfileForSlot(slot: string | null, queuedProfileId?: string): string {
+  // 早期快照统一使用 managedSlot，附加账号仅记录在已接纳消息的上下文中。
+  const id = slot === managedSlot ? (queuedProfileId ?? defaultId) : slot?.startsWith(managedSlot + ':') ? slot.slice(managedSlot.length + 1) : null;
+  if (!validProfileId(id) || (queuedProfileId !== undefined && queuedProfileId !== id)) throw invalid('无法确认这条消息的 Codex 账号，请核对发送设置。');
+  return id;
+}
+
 export function normalizeProfileLabel(value: unknown): string {
   if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) throw invalid('账号名称无效。');
   const label = value.trim().normalize('NFC');
@@ -129,14 +143,15 @@ export class CodexAccountProfileRegistry {
     this.settings.setJson(registryKey, validateState(state));
   }
   private defaultMetadata(): CodexAccountProfileMetadata {
-    return { id: defaultId, label: '默认账号', isDefault: true, createdAt: null, updatedAt: null, removedAt: null, expectedAccountScopeId: null, logoutRequired: false };
+    return { id: defaultId, label: 'Codex 账号 1', isDefault: true, createdAt: null, updatedAt: null, removedAt: null, expectedAccountScopeId: null, logoutRequired: false };
   }
   list(): CodexAccountProfileMetadata[] {
     return [this.defaultMetadata(), ...this.state().profiles];
   }
   /** 已移除配置的历史归属依然存在，不能重新打开共享历史回退。 */
   hasAdditionalProfiles(): boolean {
-    return this.state().profiles.length > 0;
+    // 未绑定的授权草稿不能改变既有会话的可用性。已移除但曾绑定的档仍需隔离。
+    return this.state().profiles.some((profile) => profile.expectedAccountScopeId !== null);
   }
   getActiveProfileId(): string {
     return this.state().activeProfileId;
@@ -204,7 +219,7 @@ export class CodexAccountProfileRegistry {
   rename(id: string, labelInput: unknown): void {
     const label = normalizeProfileLabel(labelInput);
     const p = this.requireProfile(id);
-    if (p.isDefault) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_DEFAULT', '默认账号名称不能修改。');
+    if (p.isDefault) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_DEFAULT', '该账号名称不能修改。');
     this.update(id, { label });
   }
   private update(id: string, patch: Partial<Pick<CodexAccountProfileMetadata, 'label' | 'removedAt' | 'expectedAccountScopeId' | 'logoutRequired'>>): void {
@@ -224,7 +239,7 @@ export class CodexAccountProfileRegistry {
   remove(id: string): void {
     this.options.db.commitCriticalFactSync(() => {
       const p = this.requireProfile(id);
-      if (p.isDefault || this.getActiveProfileId() === id) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_ACTIVE', '不能移除默认或当前使用的账号配置。');
+      if (p.isDefault || this.getActiveProfileId() === id) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_ACTIVE', '不能移除内置或当前使用的账号配置。');
       if (p.logoutRequired) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_LOGOUT_REQUIRED', '请先明确退出此账号，再移除配置。');
       const state = this.state();
       const at = this.options.now().toISOString();
@@ -242,7 +257,10 @@ export class CodexAccountProfileRegistry {
     const next = scope(accountScopeId);
     if (p.isDefault) return;
     if (p.expectedAccountScopeId !== null && p.expectedAccountScopeId !== next) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_IDENTITY_CHANGED', '此配置已绑定其他身份，请为另一账号创建独立配置。');
-    if (p.expectedAccountScopeId === null) this.update(id, { expectedAccountScopeId: next });
+    if (p.expectedAccountScopeId === null) {
+      if (this.list().some((item) => !item.removedAt && item.id !== id && item.expectedAccountScopeId === next)) throw new CodexAccountProfileError('ASTRA_CODEX_PROFILE_DUPLICATE', '此 ChatGPT 账号和工作区已添加，请使用已有账号。');
+      this.update(id, { expectedAccountScopeId: next });
+    }
   }
   lookupThreadOwner(threadId: string): CodexThreadOwner | null {
     const raw = this.readRaw(threadOwnerKey(threadId));

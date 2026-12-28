@@ -19,10 +19,12 @@ import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import {
   formatAstraDateTime,
+  commandEnvironments,
   commandKinds,
   commandNeedsHighRiskConfirmation,
   commandShells,
   isManagedWorkspaceId,
+  type CommandEnvironment,
   type CommandKind,
   type CommandShell,
   type CommandRiskFlags,
@@ -85,6 +87,7 @@ export function ProjectCommandDialog(props: Omit<CommandCenterPanelProps, 'mode'
 
 interface CommandDraft {
   kind: CommandKind;
+  environment: CommandEnvironment;
   name: string;
   aliases: string;
   title: string;
@@ -113,6 +116,7 @@ interface CommandPermissionRequest {
 
 const emptyDraft: CommandDraft = {
   kind: 'shell',
+  environment: 'unspecified',
   name: '',
   aliases: '',
   title: '',
@@ -525,6 +529,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   }, [props.client, props.projects]);
   const projectChoices = (props.projects ?? loadedProjects ?? (props.project ? [props.project] : [])).filter((project) => !isManagedWorkspaceId(project.id));
   const globalLabel = zh ? '全局' : 'Global';
+  const EnvironmentHeading = settings ? 'h4' : 'h3';
   const nameCounts = new Map<string, number>([[globalLabel, 1]]);
   for (const project of projectChoices) nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
   const scopeLabels = new Map<string, string>([['global', globalLabel], ...projectChoices.map((project) => [project.id, (nameCounts.get(project.name) ?? 0) > 1 ? `${project.name} · ${project.id}` : project.name] as const)]);
@@ -544,7 +549,20 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   const [scriptError, setScriptError] = useState<unknown>(null);
   const scriptRequest = useRef(0);
   const scriptsActive = !settings && commandTab === 'scripts';
-  const shownCommands = scriptsActive ? (scriptCatalog?.scripts ?? []) : commands;
+  const commandRows = useMemo(() => {
+    if (scriptsActive) return (scriptCatalog?.scripts ?? []).map((command) => ({ command, environment: null }));
+    const scopes = Map.groupBy(commands, (command) => (settings ? command.projectId : null));
+    return [...scopes.values()].flatMap((scope) => {
+      const groups = Map.groupBy(scope, (command) => command.environment ?? 'unspecified');
+      return commandEnvironments.flatMap((environment) => {
+        const group = groups.get(environment) ?? [];
+        return group.map((command, index) => ({
+          command,
+          environment: index === 0 && (environment !== 'unspecified' || groups.size > 1) ? environment : null,
+        }));
+      });
+    });
+  }, [commands, scriptCatalog, scriptsActive, settings]);
   const refreshScripts = useCallback(async () => {
     if (!projectId) return;
     const request = ++scriptRequest.current;
@@ -899,6 +917,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
   function openEdit(command: CommandDefinition): void {
     const next: CommandDraft = {
       kind: usesJenkins(command) ? 'jenkins' : 'shell',
+      environment: command.environment ?? 'unspecified',
       name: command.name,
       aliases: command.aliases.join(', '),
       title: command.title,
@@ -1170,7 +1189,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
           {scriptsActive ? (
             scriptLoading && !scriptCatalog ? (
               <p className="command-center-empty">{zh ? '正在读取项目根目录脚本…' : 'Reading project scripts…'}</p>
-            ) : !shownCommands.length && scriptCatalog?.status === 'ready' ? (
+            ) : !commandRows.length && scriptCatalog?.status === 'ready' ? (
               <p className="command-center-empty">{zh ? 'package.json 未配置可运行脚本。' : 'No runnable scripts in package.json.'}</p>
             ) : null
           ) : !definitionsSnapshot.hasValue && (loading || !definitionsSnapshot.error) ? (
@@ -1180,22 +1199,28 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
               <p className="command-center-empty">{zh ? '尚未配置命令。' : 'No commands configured.'}</p>
             )
           ) : null}
-          {shownCommands.length > 0 && (!scriptsActive || !scriptLoading)
-            ? shownCommands.map((command, index) => {
+          {commandRows.length > 0 && (!scriptsActive || !scriptLoading)
+            ? commandRows.map(({ command, environment }, index) => {
                 const jenkins = usesJenkins(command);
                 const editable = !command.packageScript && canMaintain && (command.scope === 'global' || Boolean(command.projectId));
                 return (
                   <Fragment key={command.id}>
-                    {settings && (index === 0 || commands[index - 1]?.projectId !== command.projectId) ? <h3 className="command-scope-heading">{scopeLabel(command)}</h3> : null}
+                    {settings && (index === 0 || commandRows[index - 1]?.command.projectId !== command.projectId) ? <h3 className="command-scope-heading">{scopeLabel(command)}</h3> : null}
+                    {environment ? (
+                      <EnvironmentHeading className="command-environment-heading" data-environment={environment}>
+                        {environment !== 'unspecified' ? <span>{environment.toUpperCase()}</span> : null}
+                        {environmentLabels[environment][zh ? 'zh' : 'en']}
+                      </EnvironmentHeading>
+                    ) : null}
                     <article className="command-definition-row" data-enabled={command.enabled ? 'true' : 'false'}>
                       <details className="command-definition-copy">
                         <summary className="command-definition-title">
                           <CaretDown aria-hidden="true" />
-                          <strong>{command.title}</strong>
-                          {command.packageScript ? <code className="command-package-invocation">{command.command}</code> : null}
                           <small className="command-kind-tag" data-kind={jenkins ? 'jenkins' : 'shell'}>
                             {command.packageScript ? command.packageScript.manager : jenkins ? 'Jenkins' : zh ? '本地' : 'Local'}
                           </small>
+                          <strong>{command.title}</strong>
+                          {command.packageScript ? <code className="command-package-invocation">{command.command}</code> : null}
                           <small>{command.packageScript ? 'package.json' : command.scope === 'global' ? (zh ? '全局' : 'Global') : zh ? '项目' : 'Project'}</small>
                           {!command.enabled ? <small>{zh ? '已停用' : 'Disabled'}</small> : null}
                         </summary>
@@ -1279,7 +1304,7 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
               title={editing === 'new' ? (zh ? '新建命令' : 'New command') : (zh ? '编辑命令' : 'Edit command') + (settings ? ' · ' + scopeLabel(editing) : '')}
               scopePicker={
                 (settings && editing === 'new') || editing !== null ? (
-                  <div className="wide">
+                  <div className={editing === 'new' ? 'wide' : undefined}>
                     <span>{zh ? '适用范围' : 'Scope'}</span>
                     <AstraSelect<string>
                       ariaLabel={zh ? '适用范围' : 'Scope'}
@@ -1367,6 +1392,13 @@ export function CommandCenterPanel(props: CommandCenterPanelProps) {
     </div>
   );
 }
+
+const environmentLabels: Record<CommandEnvironment, { zh: string; en: string }> = {
+  test: { zh: '测试环境', en: 'Test' },
+  sit: { zh: '集成环境', en: 'Integration' },
+  prod: { zh: '正式环境', en: 'Production' },
+  unspecified: { zh: '未指定', en: 'Unspecified' },
+};
 
 /** 兼容尚未记录命令类型的内置 Jenkins 命令。 */
 function usesJenkins(command: CommandDefinition): boolean {
@@ -1741,6 +1773,20 @@ function CommandDefinitionModal(props: {
             />
           </div>
         ) : null}
+        <div>
+          <span>{zh ? '环境（仅用于分组）' : 'Environment (grouping only)'}</span>
+          <AstraSelect<CommandEnvironment>
+            ariaLabel={zh ? '环境' : 'Environment'}
+            size="regular"
+            value={props.draft.environment}
+            options={commandEnvironments.map((value) => ({
+              value,
+              label: (value === 'unspecified' ? '' : value.toUpperCase() + ' · ') + environmentLabels[value][zh ? 'zh' : 'en'],
+            }))}
+            onChange={(value) => update('environment', value)}
+            disabled={props.busy}
+          />
+        </div>
         <label>
           {zh ? '名称' : 'Name'}
           <input autoFocus required value={props.draft.name} onChange={(event) => update('name', event.currentTarget.value)} placeholder="my-command" />
@@ -2577,6 +2623,7 @@ function draftToInput(draft: CommandDraft): CommandDefinitionInput {
   const template = jenkinsCommandTemplate();
   return {
     kind: draft.kind,
+    environment: draft.environment,
     name: draft.name.trim(),
     aliases: draft.aliases
       .split(',')

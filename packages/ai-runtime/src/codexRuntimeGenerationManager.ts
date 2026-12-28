@@ -229,6 +229,14 @@ export function createCodexRuntimeGenerationManager(
     return state.generationId;
   }
 
+  /** 登录档已核验活动实例。旧线程和官方历史可能由另一实例持有，写入前还要核对实际接收方。 */
+  async function verifyDispatchAccount(entry: RuntimeEntry, expectedScope?: string): Promise<void> {
+    if (!expectedScope || entry === activeEntry) return;
+    const account = await entry.manager.readAccount({ preferCached: false, allowCachedOnTransportFailure: false, refreshToken: false });
+    if (!account.signedIn || !account.identityVerified || account.verifiedAccountScopeId !== expectedScope || account.generationId !== entryGeneration(entry))
+      throw managerError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '实际接收消息的 Codex 运行实例与提交时的账号或工作区不一致。');
+  }
+
   async function routeThread(threadId: string): Promise<RuntimeEntry> {
     let mapped = entriesByThread.get(threadId);
     if (mapped?.closing) await mapped.closePromise;
@@ -511,7 +519,7 @@ export function createCodexRuntimeGenerationManager(
     if (preparingForShutdown) throw managerError('ASTRA_CODEX_CLOSED', 'Codex runtime generation manager is closing.');
     const codexHome = officialHome ?? options.codexHome;
     const appServerFlags = [
-      ...(options.isolatedAccountProfile ? ['-c', 'cli_auth_credentials_store="keyring"', 'forced_login_method="chatgpt"', 'model_provider="openai"'] : []),
+      ...(options.isolatedAccountProfile ? ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'forced_login_method="chatgpt"', '-c', 'model_provider="openai"'] : []),
       ...nodeReplToolRuntimeFlags(codexHome, options.toolRuntimeCodexHome),
     ];
     const manager = createCodexAppServerManager({
@@ -722,6 +730,7 @@ export function createCodexRuntimeGenerationManager(
     async startThread(input) {
       const lease = await acquireRuntimeForThread(usesOfficialHistoryForNewThread(input));
       try {
+        await verifyDispatchAccount(lease.entry, input.expectedAccountScopeId);
         const thread = await lease.entry.manager.startThread(input);
         bindThread(lease.entry, thread.id);
         return thread;
@@ -840,6 +849,7 @@ export function createCodexRuntimeGenerationManager(
     },
     async startTurn(input) {
       return withThreadOwner(input.threadId, input.cwd, async (entry) => {
+        await verifyDispatchAccount(entry, input.expectedAccountScopeId);
         const turn = await entry.manager.startTurn(input);
         const identity = turnKey(input.threadId, turn.id);
         if (entry.completedTurns.has(identity)) entry.completedTurns.delete(identity);
@@ -848,7 +858,9 @@ export function createCodexRuntimeGenerationManager(
       });
     },
     async steerTurn(input) {
-      return (await routeThread(input.threadId)).manager.steerTurn(input);
+      const entry = await routeThread(input.threadId);
+      await verifyDispatchAccount(entry, input.expectedAccountScopeId);
+      return entry.manager.steerTurn(input);
     },
     async interruptTurn(input) {
       return (await routeThread(input.threadId)).manager.interruptTurn(input);

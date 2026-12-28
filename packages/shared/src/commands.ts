@@ -8,6 +8,13 @@ export function isCommandKind(value: unknown): value is CommandKind {
   return typeof value === 'string' && commandKinds.includes(value as CommandKind);
 }
 
+/** 环境仅用于命令分组，不改变执行目标或注入脚本变量。 */
+export const commandEnvironments = ['test', 'sit', 'prod', 'unspecified'] as const;
+export type CommandEnvironment = (typeof commandEnvironments)[number];
+export function isCommandEnvironment(value: unknown): value is CommandEnvironment {
+  return typeof value === 'string' && commandEnvironments.includes(value as CommandEnvironment);
+}
+
 /** 脚本解释器属于命令语义，不能按运行系统静默替换。 */
 export type CommandShell = 'sh' | 'zsh' | 'powershell' | 'cmd';
 
@@ -60,6 +67,8 @@ export interface CommandDefinition {
   packageScript?: CommandPackageScript;
   /** 命令类型；历史数据缺省表示本地脚本命令。 */
   kind?: CommandKind;
+  /** 历史命令和只读脚本可缺省，按未指定处理。 */
+  environment?: CommandEnvironment;
   scope: CommandScope;
   projectId: string | null;
   name: string;
@@ -81,6 +90,8 @@ export interface CommandDefinition {
 export interface CommandDefinitionInput {
   /** 未提交时保留本地脚本命令语义。 */
   kind?: CommandKind;
+  /** 更新时省略则保留原值，传 unspecified 可清除分组。 */
+  environment?: CommandEnvironment;
   name: string;
   aliases?: string[];
   title: string;
@@ -183,6 +194,7 @@ export function commandNeedsHighRiskConfirmation(riskFlags: CommandRiskFlags): b
 export function validateCommandDefinitionInput(input: CommandDefinitionInput): CommandValidationIssue[] {
   const issues: CommandValidationIssue[] = [];
   if (input.kind !== undefined && !isCommandKind(input.kind)) issues.push({ field: 'kind', message: '请选择受支持的命令类型。' });
+  if (input.environment !== undefined && !isCommandEnvironment(input.environment)) issues.push({ field: 'environment', message: '请选择受支持的命令环境。' });
   if (input.shell !== undefined && !isCommandShell(input.shell)) issues.push({ field: 'shell', message: '请选择受支持的命令解释器。' });
   const title = input.title?.trim() ?? '';
   const description = input.description?.trim() ?? '';

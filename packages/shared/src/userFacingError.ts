@@ -1094,6 +1094,18 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['ASTRA_LOCAL_API_WRITE_OUTCOME_UNKNOWN'],
     ['暂未取得操作结果，操作可能已执行。请先核对状态，再重试原操作。', 'The operation may have completed, but its result is not confirmed. Check its status before retrying the same operation.', 'check'],
   ],
+  [['ASTRA_CODEX_HISTORY_UNAVAILABLE'], ['暂时没有可交接的已确认历史。请切回原账号打开会话，完成同步后再切换。', 'No confirmed history is available. Open the conversation with its original account to sync before switching.', 'check']],
+  [['ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED'], ['无法确认 Codex 账号与消息的归属。请核验账号并检查发送状态。', 'Could not verify the Codex account for this message. Check the account and delivery status.', 'check']],
+  [
+    ['ASTRA_CODEX_HANDOFF_REQUIRED'],
+    [
+      '会话或接收工作区已变化，请确认历史交接后重新发送。排队中的消息请重新选择目标。',
+      'The conversation or destination workspace changed. Confirm history sharing before sending again, or reselect the destination for the queued message.',
+      'check',
+    ],
+  ],
+  [['ASTRA_CODEX_HANDOFF_CANCELLED'], ['已取消历史交接，消息未发送。', 'History sharing was cancelled. The message was not sent.']],
+  [['ASTRA_CODEX_HANDOFF_TOO_LARGE'], ['交接内容超过目标模型的上下文容量，已暂停发送。请缩短输入或选择更大的上下文窗口。', 'The handoff exceeds the selected context window. Shorten the input or choose a larger context window.', 'check']],
   [['ASTRA_CODEX_RPC_TIMEOUT'], ['Codex 未能在限定时间内响应，Astra 暂时无法确认请求的处理情况。', 'Codex did not respond in time. Astra cannot yet confirm the request’s progress.', 'check']],
   [['ASTRA_EXECUTION_HOST_DRAINING'], ['Astra 正在重启后台服务，暂时无法处理新的操作。', 'Astra is restarting its background service and cannot handle new actions yet.', 'retry']],
   [

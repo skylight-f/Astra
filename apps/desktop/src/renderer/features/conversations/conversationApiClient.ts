@@ -43,7 +43,7 @@ import type {
 } from '../../session/sessionTypes.js';
 import type { AstraRealtimeEvent } from '../../transport/dashboardClientContracts.js';
 import type { NativeProjectConversationChoiceGroupsSnapshot } from './conversationContracts.js';
-import { jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
+import { AstraApiError, jsonRequest, type LocalApiTransport } from '../../transport/localApiTransport.js';
 import { buildConversationCommandRequest, conversationClientCommandTypes } from './conversationCommandClient.js';
 import { buildConversationDispatchCommandRequest, conversationDispatchClientCommandTypes, forgetConversationDispatchCommandRequest } from './conversationDispatchCommandClient.js';
 import { buildConversationStartCommandRequest, conversationStartClientCommandTypes } from './conversationStartCommandClient.js';
@@ -185,6 +185,22 @@ export interface ConversationApiClient {
 }
 
 export function createConversationApiClient(transport: LocalApiTransport): ConversationApiClient {
+  /** 确认只授权当前操作，保持原命令正文和重连幂等身份不变。 */
+  async function withCodexHandoff(path: string, operationId: string, model: string | undefined, request: RequestInit): Promise<RequestInit> {
+    const query = new URLSearchParams({ operationId, ...(model ? { model } : {}) });
+    const { handoff } = await transport.request<{ handoff: { target: string; approval: string } | null }>(path + '/codex-handoff?' + query);
+    if (!handoff) return request;
+    const prompt = document.documentElement.lang.startsWith('en')
+      ? 'Continue in “' +
+        handoff.target +
+        '”?\n\nThis workspace will receive the confirmed text of earlier messages and replies. Tool records, attachments and images are excluded. Check that this workspace may receive the text. The original thread will be preserved.'
+      : '使用「' + handoff.target + '」续聊？\n\n该工作区将收到本会话已确认的消息和回复正文。历史工具记录、附件和图片不随同发送。请确认正文中的信息可以共享给该工作区。原线程会保留。';
+    if (!window.confirm(prompt)) throw new AstraApiError({ status: 403, error: 'ASTRA_CODEX_HANDOFF_CANCELLED', message: '已取消历史交接，消息未发送。' });
+    const headers = new Headers(request.headers);
+    headers.set('x-astra-codex-handoff', handoff.approval);
+    return { ...request, headers };
+  }
+
   return {
     generateInputSuggestion: (input, signal, diagnosticId) => transport.request('/api/input-suggestions/generate', { ...jsonRequest('POST', input), signal, traceId: diagnosticId }),
     loadAutomaticInputSuggestion: (projectId, conversationId, signal) => transport.request(`/api/input-suggestions/automatic?${new URLSearchParams({ projectId, conversationId })}`, { signal }),
@@ -380,7 +396,10 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
         reconnectIdentity: input.idempotencyKey,
         value,
       });
-      return transport.request<NativeOperationAcceptance>(`${conversationPath(projectId, conversationId)}/messages`, { ...jsonRequest('POST', body), waitForLateReceipt: true });
+      const path = conversationPath(projectId, conversationId);
+      const request = jsonRequest('POST', body);
+      const prepared = (input.agentKind && input.agentKind !== 'codex') || input.expertMentions?.length || input.useCodeBuddyCredits ? request : await withCodexHandoff(path, body.command.payload.operationIdentity, input.model, request);
+      return transport.request<NativeOperationAcceptance>(path + '/messages', { ...prepared, waitForLateReceipt: true });
     },
     forgetNativeMessageCommand: (_projectId, conversationId, idempotencyKey) =>
       forgetConversationDispatchCommandRequest({
@@ -404,7 +423,8 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
     },
     rerouteNativeQueuedSubmission: async (projectId, conversationId, submissionId, settings) => {
       const body = await buildConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueReroute, scopeKind: 'submission', scopeId: submissionId, value: settings });
-      return transport.request<NativeQueueSnapshot>(`${queueSubmissionPath(projectId, conversationId, submissionId)}/reroute`, jsonRequest('POST', body));
+      const request = await withCodexHandoff(conversationPath(projectId, conversationId), body.command.payload.operationIdentity, settings.model, jsonRequest('POST', body));
+      return transport.request<NativeQueueSnapshot>(queueSubmissionPath(projectId, conversationId, submissionId) + '/reroute', request);
     },
     deleteNativeQueuedSubmission: async (projectId, conversationId, submissionId) => {
       const body = await buildConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueDelete, scopeKind: 'submission', scopeId: submissionId, value: {} });

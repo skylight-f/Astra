@@ -308,6 +308,24 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
     let providerWriteStarted = false;
     let threadStartedForSubmission = false;
     try {
+      // 原生线程永远只属于一个账号。切换后的历史交接只能通过新分段进入目标账号。
+      const profiles = options.accountProfiles;
+      const account = segmentLifecycle?.codexAccount ?? context.codexAccount;
+      const frozenProfileId = profiles?.hasAdditionalProfiles() ? (context.codexProfileId ?? profiles.defaultProfileId) : undefined;
+      if (
+        (account && (!profiles || account.profileId !== (context.codexProfileId ?? profiles.defaultProfileId) || (context.codexAccount && context.codexAccount.accountScopeId !== account.accountScopeId))) ||
+        (frozenProfileId && !account && segmentLifecycle?.requiresNewSegment)
+      )
+        throw coordinatorError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '提交时的 Codex 身份与派发不一致，请重新选择目标账号。');
+      if ((context.codexProfileId && context.codexProfileId !== profiles?.defaultProfileId && !frozenProfileId) || (frozenProfileId && segmentLifecycle?.codexProfileId && segmentLifecycle.codexProfileId !== frozenProfileId))
+        throw coordinatorError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '提交与执行快照的账号不一致，已停止发送。');
+      const assertThreadProfile = (threadId: string | null) => {
+        if (!profiles || !threadId) return;
+        const owner = profiles.lookupThreadOwner(threadId);
+        if ((frozenProfileId && (!owner || owner.profileId !== frozenProfileId)) || (account && owner && (owner.accountScopeId !== account.accountScopeId || owner.profileId !== account.profileId)))
+          throw coordinatorError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '无法确认原线程与发送账号一致，已停止发送。');
+      };
+      assertThreadProfile(retryProviderThreadId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId));
       if (!segmentLifecycle?.requiresNewSegment) await ensureGenerationReconciled([conversation.id]);
       assertSubmissionDispatchable(submission.id);
       conversation = options.conversations.getById(conversation.id) ?? conversation;
@@ -346,8 +364,6 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       segmentLifecycle?.bindCommandDelivery({ outboxId: preparedDelivery.outbox.id, providerId: 'codex' });
       runStates.set(conversation.id, { type: 'dispatching', submissionId: submission.id });
       let providerThreadId = retryProviderThreadId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId);
-      const profiles = options.accountProfiles;
-      const frozenProfileId = profiles?.hasAdditionalProfiles() ? (context.codexProfileId ?? profiles.defaultProfileId) : undefined;
       const ensureProfile = options.manager.ensureProfileThreadStartReady?.bind(options.manager);
       if (frozenProfileId && !ensureProfile) throw coordinatorError('ASTRA_CODEX_PROFILE_UNSUPPORTED', '当前 Codex 运行环境不能确认此提交的账号。');
       const officialStartGenerationId = providerThreadId || frozenProfileId ? null : await options.manager.ensureOfficialThreadStartReady?.({ ephemeral: context.ephemeral });
@@ -355,7 +371,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         ? options.manager.generationForThread(providerThreadId)
         : frozenProfileId
           ? await measureDispatchPhase(conversation.id, submission.id, 'runtime_ready', () =>
-              ensureProfile!(frozenProfileId, { commandPath: commandPath(), ...(options.externalAgentHome ? { externalAgentHome: options.externalAgentHome } : {}) }),
+              ensureProfile!(frozenProfileId, { commandPath: commandPath(), ...(options.externalAgentHome ? { externalAgentHome: options.externalAgentHome } : {}) }, account?.accountScopeId),
             )
           : (officialStartGenerationId ?? readyGenerationId());
       if (!providerThreadId && !commandProviderGenerationId) {
@@ -406,7 +422,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       if (!providerThreadId) {
         const profile = providerPermissionProfile(context);
         const threadRequest = {
-          ...(frozenProfileId ? { profileId: frozenProfileId } : {}),
+          ...(account ? { profileId: account.profileId, expectedAccountScopeId: account.accountScopeId } : frozenProfileId ? { profileId: frozenProfileId } : {}),
           contextCapacityTokens: context.contextCapacityTokens ?? null,
           model: context.model,
           ...(Object.prototype.hasOwnProperty.call(context, 'serviceTier') ? { serviceTier: context.serviceTier } : {}),
@@ -502,6 +518,8 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         now(),
       );
       providerThreadId = requireString(providerThreadId, 'provider thread id');
+      // 创建回执可能来自幂等恢复，重新核对实际返回的线程后才组装历史。
+      assertThreadProfile(providerThreadId);
       commandProviderGenerationId = options.manager.generationForThread(providerThreadId);
       if (segmentLifecycle && commandOutboxId) {
         segmentLifecycle.bindCommandDelivery({
@@ -560,6 +578,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
           providerBootstrapUtf8Bytes,
           threadStartedForSubmission,
           context: {
+            contextCapacityTokens: context.contextCapacityTokens ?? null,
             projectLocalPath: context.projectLocalPath,
             taskId: context.taskId,
             model: context.model,
@@ -636,6 +655,9 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         }
       }
       const additionalContext = mergeCodexAdditionalContext(segmentLifecycle?.codexBootstrapAdditionalContext, compiledDispatchContext?.codexAdditionalContext, context.additionalContext, pluginPromptContext, pluginCompactContext);
+      // 压缩摘要仍可能过大。已确认的旧历史保持原样，不能通过裁掉正文继续派发。
+      if (segmentLifecycle?.codexHandoffBudgetTokens && providerBootstrapUtf8Bytes + Buffer.byteLength(JSON.stringify({ input: providerInput, additionalContext }), 'utf8') > segmentLifecycle.codexHandoffBudgetTokens * 4)
+        throw coordinatorError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '交接后的请求仍超过目标窗口，已停止发送。');
       assertSubmissionDispatchable(submission.id);
       await measureDispatchPhase(conversation.id, submission.id, 'provider_settings', () =>
         options.manager.setThreadCollaborationMode({
@@ -649,6 +671,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       const turn = await measureDispatchPhase(conversation.id, submission.id, 'turn_start', () =>
         options.manager.startTurn({
           threadId: providerThreadId,
+          ...(account ? { expectedAccountScopeId: account.accountScopeId } : {}),
           traceIdentity: commandTraceIdentity,
           clientUserMessageId: submission.clientMessageId,
           input: providerInput,

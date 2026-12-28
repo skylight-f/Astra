@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CodexAppServerManager } from '@astra/ai-runtime';
 import type { PortableHistoryEntry } from '@astra/shared';
-import { encodeCodexPortableAdditionalContext, type PortableContextCompactionPlan } from './conversationPortableContext.js';
+import { codexHistoryWireBytes, encodeCodexPortableAdditionalContext, type PortableContextCompactionPlan } from './conversationPortableContext.js';
 import type { CodexProviderCommandApplicationService } from './codexProviderCommandApplication.js';
 
 export interface CodexPortableContextCompactionInput {
@@ -9,6 +9,10 @@ export interface CodexPortableContextCompactionInput {
   providerCommands: CodexProviderCommandApplicationService;
   providerGenerationId: string | null;
   conversationId: string;
+  submissionId: string;
+  profileId?: string;
+  expectedAccountScopeId?: string;
+  contextCapacityTokens: number | null;
   plan: PortableContextCompactionPlan;
   model: string;
   effort: string | null;
@@ -40,12 +44,17 @@ export interface CodexPortableContextCompactionResult {
 export async function runCodexPortableContextCompaction(input: CodexPortableContextCompactionInput): Promise<CodexPortableContextCompactionResult> {
   const batches = splitPortableContextBatches(input.plan);
   let summary = '';
-  let usage = emptyCompactionUsage();
+  const usage = emptyCompactionUsage();
   let evidence: unknown = null;
   for (const [index, entries] of batches.entries()) {
-    const compacted = await compactPortableContextBatch(input, entries, index === 0 ? null : summary);
+    const compacted = await compactPortableContextBatch(input, entries, index, index === 0 ? null : summary);
     summary = compacted.summary;
-    usage = compacted.usage;
+    // 所有批次组成一条压缩记录。任一批未返回的字段保持未知，避免把部分用量当成总量。
+    for (const key of Object.keys(usage) as Array<keyof typeof usage>) {
+      const accumulated = index === 0 ? 0 : usage[key];
+      const current = compacted.usage[key];
+      usage[key] = accumulated !== null && current !== null ? nullableProviderUsage(accumulated + current) : null;
+    }
     evidence = compacted.evidence;
   }
   if (!summary) throw compactionError('ASTRA_CONTEXT_COMPACTION_EMPTY', 'Codex 上下文压缩已结束，但没有返回可用摘要。');
@@ -57,10 +66,13 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
 }
 
 /** 单批压缩沿用同一个临时线程生命周期，批次之间只通过摘要传递。 */
-async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
+async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], batchIndex: number, previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
   const throughSequence = entries.at(-1)?.sequence ?? 0;
-  const operationIdentity = `context-compaction:${input.conversationId}:${throughSequence}`;
+  // 同一历史水位可能在多个账号间反复交接，也可能跨越若干批，不复用其他提交的临时线程。
+  const operationIdentity = `context-compaction:${input.submissionId}:${batchIndex}:${throughSequence}`;
   const threadRequest = {
+    ...(input.profileId ? { profileId: input.profileId } : {}),
+    contextCapacityTokens: input.contextCapacityTokens,
     model: input.model,
     serviceTier: input.serviceTier,
     cwd: input.cwd,
@@ -80,7 +92,7 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
     resourceId: operationIdentity,
     requestIdentity: threadRequest,
     providerGenerationId: input.providerGenerationId,
-    invoke: (traceIdentity) => input.manager.startThread({ ...threadRequest, traceIdentity }),
+    invoke: (traceIdentity) => input.manager.startThread({ ...threadRequest, expectedAccountScopeId: input.expectedAccountScopeId, traceIdentity }),
     recoverAccepted: (nativeSessionId) => input.manager.readThread({ threadId: nativeSessionId }),
     nativeSessionId: (result) => result.id,
     acceptedProviderGenerationId: (result) => input.manager.generationForThread(result.id),
@@ -88,20 +100,20 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
   const threadGenerationId = input.manager.generationForThread(thread.id) ?? input.providerGenerationId;
   let providerTurnId: string | null = null;
   const latestUsage: { current: Record<string, unknown> | null } = { current: null };
+  let finishCompletion: (error?: Error) => void = () => undefined;
   try {
     const summaryParts: string[] = [];
     let settled = false;
     let unsubscribe: () => void = () => undefined;
-    let finishCompletion: (error?: unknown) => void = () => undefined;
-    const completion = new Promise<void>((resolveCompletion, rejectCompletion) => {
+    // 失败通知可能先于 turn/start 回执到达，等回执确认后再抛出。
+    const completion = new Promise<Error | undefined>((resolveCompletion) => {
       const timeout = setTimeout(() => finishCompletion(new Error('Codex 上下文压缩在五分钟内没有返回终态。')), 300_000);
-      finishCompletion = (error?: unknown) => {
+      finishCompletion = (error?: Error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
         unsubscribe();
-        if (error) rejectCompletion(error);
-        else resolveCompletion();
+        resolveCompletion(error);
       };
     });
     unsubscribe = input.manager.subscribe((event) => {
@@ -120,7 +132,7 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       if (event.method === 'turn/completed') finishCompletion();
       else if (event.method === 'turn/failed' || event.method === 'turn/cancelled') finishCompletion(providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
     });
-    const clientUserMessageId = `astra-compaction-${createHash('sha256').update(`${input.conversationId}\0${throughSequence}`).digest('hex').slice(0, 24)}`;
+    const clientUserMessageId = `astra-compaction-${createHash('sha256').update(operationIdentity).digest('hex').slice(0, 24)}`;
     const turnRequest = {
       threadId: thread.id,
       clientUserMessageId,
@@ -150,26 +162,23 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       approvalPolicy: 'never',
       sandboxPolicy: { type: 'readOnly' as const, networkAccess: false as const },
     };
-    const turn = await input.providerCommands
-      .executeTurn({
-        operation: 'turn_start',
-        commandKey: `${operationIdentity}:turn`,
-        scope: { kind: 'product_conversation', id: input.conversationId },
-        idempotencyKey: `${operationIdentity}:turn`,
-        issuedAt: input.issuedAt,
-        resourceId: operationIdentity,
-        requestIdentity: turnRequest,
-        providerGenerationId: threadGenerationId,
-        nativeSessionId: thread.id,
-        invoke: (traceIdentity) => input.manager.startTurn({ ...turnRequest, traceIdentity }),
-        nativeTurnId: (result) => result.id,
-      })
-      .catch((error: unknown) => {
-        finishCompletion();
-        throw error;
-      });
+    if (Buffer.byteLength(JSON.stringify(turnRequest), 'utf8') > input.plan.targetBudgetTokens * 4) throw compactionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '压缩输入和上批摘要超过目标窗口，已停止交接。');
+    const turn = await input.providerCommands.executeTurn({
+      operation: 'turn_start',
+      commandKey: `${operationIdentity}:turn`,
+      scope: { kind: 'product_conversation', id: input.conversationId },
+      idempotencyKey: `${operationIdentity}:turn`,
+      issuedAt: input.issuedAt,
+      resourceId: operationIdentity,
+      requestIdentity: turnRequest,
+      providerGenerationId: threadGenerationId,
+      nativeSessionId: thread.id,
+      invoke: (traceIdentity) => input.manager.startTurn({ ...turnRequest, expectedAccountScopeId: input.expectedAccountScopeId, traceIdentity }),
+      nativeTurnId: (result) => result.id,
+    });
     providerTurnId = turn.id;
-    await completion;
+    const failure = await completion;
+    if (failure) throw failure;
     const summary = summaryParts.join('\n\n').trim();
     if (!summary) throw compactionError('ASTRA_CONTEXT_COMPACTION_EMPTY', 'Codex 上下文压缩已结束，但没有返回可用摘要。');
     const last = latestUsage.current ? (isRecord(latestUsage.current.last) ? latestUsage.current.last : latestUsage.current) : {};
@@ -186,6 +195,8 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       evidence: { adapter: 'codex_app_server', method: 'turn/start', toolMode: 'disabled', ephemeralThreadId: thread.id, providerTurnId },
     };
   } finally {
+    // 超窗、序列化异常和拒绝派发也必须清理超时器与事件订阅。
+    finishCompletion();
     await input.providerCommands
       .executeSession({
         operation: 'thread_archive',
@@ -235,26 +246,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * 按计划给出的单次请求预算分批。
- *
- * 用与便携历史同一口径的字符密度（每 token 约 4 字符）折算，再留 20% 余量。
- * 已知边界：单条超大条目无法再切分，会单独成批，该次请求的大小由这条内容自身决定。
- */
+/** 按实际编码后的 UTF-8 字节数分批。单条超长记录按字符边界分片，保留顺序及同一历史序号。 */
 function splitPortableContextBatches(plan: PortableContextCompactionPlan): PortableHistoryEntry[][] {
-  const maximumCharacters = Math.max(4_000, Math.floor(plan.batchTokens * 4 * 0.8));
+  const maximumBytes = Math.floor(plan.batchTokens * 4 * 0.8);
+  if (maximumBytes < 2_048) throw compactionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '上下文窗口不足以容纳历史压缩请求。');
   const batches: PortableHistoryEntry[][] = [];
   let current: PortableHistoryEntry[] = [];
-  let currentCharacters = 0;
-  for (const entry of plan.prefixEntries) {
-    const characters = JSON.stringify(entry).length;
-    if (current.length > 0 && currentCharacters + characters > maximumCharacters) {
+  let currentBytes = 0;
+  const append = (entry: PortableHistoryEntry, bytes: number) => {
+    if (bytes > maximumBytes) throw compactionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '单条历史无法在安全范围内分片。');
+    if (current.length > 0 && currentBytes + bytes > maximumBytes) {
       batches.push(current);
       current = [];
-      currentCharacters = 0;
+      currentBytes = 0;
     }
     current.push(entry);
-    currentCharacters += characters;
+    currentBytes += bytes;
+  };
+  for (const entry of plan.prefixEntries) {
+    const bytes = codexHistoryWireBytes([entry]);
+    if (bytes <= maximumBytes) {
+      append(entry, bytes);
+      continue;
+    }
+    const source = Buffer.from(JSON.stringify(entry.content), 'utf8');
+    let part = 0;
+    for (let offset = 0; offset < source.length;) {
+      let size = Math.min(source.length - offset, maximumBytes);
+      for (;;) {
+        let end = offset + size;
+        while (end < source.length && (source[end]! & 0xc0) === 0x80) end--;
+        if (end <= offset) throw compactionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '单条历史无法在安全范围内分片。');
+        const fragment = { ...entry, content: { part: part + 1, last: end === source.length, contentJsonFragment: source.toString('utf8', offset, end) } };
+        const encoded = codexHistoryWireBytes([fragment]);
+        if (encoded <= maximumBytes) {
+          append(fragment, encoded);
+          offset = end;
+          part++;
+          break;
+        }
+        size = Math.floor(size / 2);
+      }
+    }
   }
   if (current.length > 0) batches.push(current);
   return batches;

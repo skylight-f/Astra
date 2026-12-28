@@ -1,4 +1,5 @@
 import type { CodexBootstrapAdditionalContext } from '@astra/shared';
+import { readCodexSubmissionAccount } from './codexAccountHandoff.js';
 import type {
   ConversationExecutionRepository,
   ConversationExecutionSnapshotRecord,
@@ -42,6 +43,7 @@ export function contextFromPersistedSubmission(submission: AstraConversationSubm
     model: requiredString(context.model, 'submission model'),
     modelSourceId: typeof context.modelSourceId === 'string' ? context.modelSourceId : (conversation?.modelSourceId ?? null),
     ...(typeof context.codexProfileId === 'string' ? { codexProfileId: context.codexProfileId } : {}),
+    ...(context.codexAccount !== undefined ? { codexAccount: readCodexSubmissionAccount(context.codexAccount) } : {}),
     ...(typeof context.effort === 'string' ? { effort: context.effort } : {}),
     ...(Object.prototype.hasOwnProperty.call(context, 'serviceTier') && (context.serviceTier === null || typeof context.serviceTier === 'string') ? { serviceTier: context.serviceTier } : {}),
     allowCodeChanges: context.allowCodeChanges === true,

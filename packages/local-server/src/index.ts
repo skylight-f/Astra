@@ -147,7 +147,8 @@ import { createCodexNativeConversationCoordinator } from './codexNativeConversat
 import { CodexPublicCommandApplicationService } from './codexPublicCommandApplication.js';
 import { type CodexRemoteControlSnapshot } from './codexPublicCommandRoutes.js';
 import { createCodexUsageService } from './codexUsageService.js';
-import { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { CodexAccountProfileRegistry, codexProfileForSlot } from './codexAccountProfiles.js';
+import { accountChangedError, readCodexSubmissionAccount, type CodexSubmissionAccount } from './codexAccountHandoff.js';
 import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
 import { createConversationApplicationOperations, isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
@@ -790,6 +791,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const portableContexts = new ManagedPortableContextStore(conversationExecution, artifactStore);
   const conversationExecutionCoordinator = new ConversationExecutionCoordinator({
     db,
+    codexProfiles: () => codexAccountProfiles,
     execution: conversationExecution,
     submissions: conversationSubmissions,
     portableContexts,
@@ -830,7 +832,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   let dispatchQueuedExpertRound: ((submissionId: string) => Promise<void>) | null = null;
   /** 独立工作服务就绪后，显式续跑在再次写入 Provider 前恢复工作账本。 */
   let resumeFailedAgentWork: ((submission: AstraConversationSubmissionRecord) => Promise<void>) | null = null;
-  const conversationToolResults = new ManagedConversationToolResultStore(dataLayout.conversationToolResults, conversationExecution, artifactStore);
+  const conversationToolResults = new ManagedConversationToolResultStore(dataLayout.conversationToolResults, conversationExecution, artifactStore, () => codexAccountProfiles);
   /** 会话原生工具与自动化规则共用执行入口。 */
   const conversationNativeTools = new ConversationNativeTools();
   if (!readOnlyValidation) conversationExecution.setDispatchEnabled(false);
@@ -1366,7 +1368,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     const capacitySubmission = conversationSubmissions.getById(input.submissionId);
     const capacitySnapshot = capacitySubmission?.executionSnapshotId ? conversationExecution.getExecutionSnapshot(capacitySubmission.executionSnapshotId) : undefined;
     const contextCapacityTokens = capacitySnapshot ? ((JSON.parse(capacitySnapshot.contextCapacityJson)?.contextCapacityTokens as number | null) ?? null) : (conversations.getById(input.conversationId)?.contextCapacityTokens ?? null);
-    validateNativeContextCapacity(contextCapacityTokens, input.modelSourceId, input.modelId, input.provider);
+    validateNativeContextCapacity(contextCapacityTokens, input.modelSourceId, input.modelId, input.provider, input.providerGenerationId);
     const latestRequest = input.providerHistoryMode === 'latest' && !input.providerHistoryOverride ? conversationExecution.usageSnapshot(input.conversationId).latestModelRequest : null;
     const latestTotalTokens = latestRequest?.totalTokens;
     const historyBaselineTokens =
@@ -1503,12 +1505,12 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   }
   /** 原生协调器先建立端口，平台恢复前绑定唯一工作服务。 */
   /** 接纳与恢复使用真实目标身份，能力失效时不静默降档。 */
-  function validateNativeContextCapacity(budget: number | null, sourceId: string | null, modelId: string, runtime: 'codex' | ManagedAgentKind): void {
+  function validateNativeContextCapacity(budget: number | null, sourceId: string | null, modelId: string, runtime: 'codex' | ManagedAgentKind, generationId?: string | null): void {
     if (budget === null) return;
     const state = codexAppServerManager.getState();
     const connection = modelConnections.listMetadata().find((entry) => entry.id === sourceId);
     const policy = resolveContextCapacityPolicy(
-      state.type === 'ready' ? state.capabilities : null,
+      runtime === 'codex' && generationId ? codexAppServerManager.capabilitiesForGeneration(generationId) : state.type === 'ready' ? state.capabilities : null,
       connection,
       modelId,
       runtime,
@@ -2579,7 +2581,43 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           return;
         }
       }
+      let codexAccount: CodexSubmissionAccount | undefined;
+      let codexWindow: number | null = null;
+      if (frozen.runtimeKind === 'codex') {
+        const capacity = JSON.parse(frozen.contextCapacityJson);
+        const selected = capacity?.contextCapacityTokens;
+        const saved = selected ?? capacity?.defaultContextWindow ?? capacity?.contextWindow;
+        if (Number.isSafeInteger(saved) && saved > 0) codexWindow = saved;
+        codexAccount = readCodexSubmissionAccount(persistedContext.codexAccount);
+        if (codexAccount && !codexAccountProfiles) throw accountChangedError();
+        if (codexAccountProfiles && (codexAccount || codexAccountProfiles.hasAdditionalProfiles())) {
+          const profiles = codexAccountProfiles;
+          const profileId = codexProfileForSlot(frozen.credentialSlotId, typeof persistedContext.codexProfileId === 'string' ? persistedContext.codexProfileId : undefined);
+          const profile = profiles.requireProfile(profileId);
+          if (!codexAccount) {
+            // 旧队列只允许从不可重绑的账号或已有线程归属恢复。不能拿新登录的身份补签。
+            const source = conversationExecution.currentSegment(conversationId);
+            const owner = source?.runtimeKind === 'codex' && source.nativeSessionId ? profiles.lookupThreadOwner(source.nativeSessionId) : null;
+            const scope = profile.expectedAccountScopeId ?? (owner?.profileId === profileId ? owner.accountScopeId : null);
+            if (!scope) throw accountChangedError();
+            codexAccount = { profileId, accountScopeId: scope };
+          }
+          if (profileId !== codexAccount.profileId || !codexAppServerManager.ensureProfileThreadStartReady) throw accountChangedError();
+          const generationId = await codexAppServerManager.ensureProfileThreadStartReady(
+            profileId,
+            {
+              commandPath: currentCodexRuntimeCommandPath(),
+              ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}),
+            },
+            codexAccount.accountScopeId,
+          );
+          const live = await requireCodexDispatchModelBudget(frozen.modelId, generationId);
+          validateNativeContextCapacity(selected ?? null, null, frozen.modelId, 'codex', generationId);
+          codexWindow = selected ?? Math.min(codexWindow ?? live.contextWindowTokens, live.contextWindowTokens);
+        }
+      }
       const route: ConversationExecutionRoute = {
+        ...(codexAccount ? { codexAccount } : {}),
         runtimeKind: frozen.runtimeKind,
         connectionId: frozen.connectionId,
         credentialSlotId: frozen.credentialSlotId,
@@ -2599,12 +2637,16 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       const lifecycle = conversationExecutionCoordinator.createLifecycle({
         conversationId,
         route,
+        ...(frozen.runtimeKind === 'codex' && typeof persistedContext.codexProfileId === 'string' ? { queuedCodexProfileId: persistedContext.codexProfileId } : {}),
         targetCapabilities: {
           readableReasoningSummary: true,
           // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
           media: true,
-          contextWindow: configuredModel?.contextWindow ?? (frozen.runtimeKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null),
-          currentInputUtf8Bytes: Buffer.byteLength(content, 'utf8'),
+          contextWindow:
+            frozen.runtimeKind === 'codex'
+              ? codexWindow
+              : (configuredModel?.contextWindow ?? (frozen.runtimeKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null)),
+          currentInputUtf8Bytes: Buffer.byteLength(content, 'utf8') + (frozen.runtimeKind === 'codex' ? Buffer.byteLength(JSON.stringify({ attachments, browserComments, browserCommentContent, conversationContext }), 'utf8') : 0),
         },
         userHistoryContent: {
           text: content,
@@ -2688,9 +2730,16 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       }
       // 生命周期已经区分“写入前失败”和“接受结果未知”时，不得再用通用恢复原因覆盖证据边界。
       if (!currentHead || currentHead.status === 'queued' || currentHead.status === 'dispatching') {
+        const blockedBeforeSend =
+          currentHead?.status === 'queued' &&
+          !currentHead.providerTurnId &&
+          currentHead.submissionOutcome !== 'outcome_unknown' &&
+          error instanceof Error &&
+          'code' in error &&
+          ['ASTRA_CODEX_HANDOFF_REQUIRED', 'ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', 'ASTRA_CODEX_PROFILE_NOT_FOUND', 'ASTRA_CODEX_HISTORY_UNAVAILABLE'].includes(String(error.code));
         conversationSubmissions.updateStatus(head.id, 'paused', {
-          pausedReason: 'recovery_required',
-          error: { code: 'ASTRA_UNIFIED_QUEUE_HEAD_FAILED', message: 'Conversation queue dispatch failed.', cause: userFacingErrorCause(error) },
+          pausedReason: blockedBeforeSend ? 'semantic_route_changed' : 'recovery_required',
+          error: blockedBeforeSend ? { code: error.code, message: error.message } : { code: 'ASTRA_UNIFIED_QUEUE_HEAD_FAILED', message: 'Conversation queue dispatch failed.', cause: userFacingErrorCause(error) },
           updatedAt: failureAt,
         });
       }
@@ -3667,6 +3716,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     assertCodexAccountReady,
     buildTaskPushLayoutForTask,
     codexAppServerManager,
+    codexAccountProfiles,
     codexExternalAgentHome,
     codexNativeCoordinator,
     codexNativeEnabled,

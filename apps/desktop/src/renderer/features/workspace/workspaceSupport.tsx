@@ -285,6 +285,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'loadCodexAccount'
     | 'loadCodexAccountProfiles'
     | 'createCodexAccountProfile'
+    | 'checkCodexAccountProfile'
     | 'renameCodexAccountProfile'
     | 'removeCodexAccountProfile'
     | 'activateCodexAccountProfile'

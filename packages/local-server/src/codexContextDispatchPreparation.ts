@@ -21,6 +21,7 @@ interface PrepareCodexContextInput {
   providerBootstrapUtf8Bytes: number;
   threadStartedForSubmission: boolean;
   context: {
+    contextCapacityTokens: number | null;
     projectLocalPath: string;
     taskId: string | null;
     model: string;
@@ -55,6 +56,10 @@ export async function prepareCodexDispatchContext(input: PrepareCodexContextInpu
         providerCommands: input.providerCommands,
         providerGenerationId: input.providerGenerationId,
         conversationId: input.conversation.id,
+        submissionId: input.submission.id,
+        profileId: lifecycle.codexProfileId,
+        expectedAccountScopeId: lifecycle.codexAccount?.accountScopeId,
+        contextCapacityTokens: input.context.contextCapacityTokens ?? null,
         plan: lifecycle.contextCompactionPlan,
         model: input.context.model,
         effort: input.context.effort,

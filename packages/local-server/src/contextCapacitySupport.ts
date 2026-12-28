@@ -42,6 +42,7 @@ export function resolveContextCapacityPolicy(
   };
   return {
     ...identity,
+    ...(runtime === 'codex' && budget ? { defaultContextWindow: budget.contextWindowTokens } : {}),
     ...readContextCapacitySupport(identity),
     capacitySource: model ? `model_connection:${connection!.id}:${connection!.updatedAt}` : runtime === 'copilot' && contextWindow ? 'copilot_sdk_model_catalog' : (budget?.contextWindowSource ?? null),
   };

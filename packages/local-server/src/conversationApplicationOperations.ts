@@ -11,6 +11,8 @@ import { resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { prepareProjectConversationWorkspace } from './projectConversationWorkspace.js';
 import { localConversationPlaceholderTitle, localConversationTitle } from './nativeConversationTitle.js';
 import { routeFingerprint } from './conversationExecutionCoordinator.js';
+import { codexCredentialSlot, type CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { confirmCodexSubmissionTarget, readCodexSubmissionTarget } from './codexAccountHandoff.js';
 import { canRecoverQueueSubmission } from './conversationQueueCoreMutationApplication.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { restrictToolPermission } from './conversationToolPolicy.js';
@@ -120,6 +122,7 @@ export type ConversationApplicationOperationDependencies = Record<string, any> &
   copilotRuntimeManager: CopilotRuntimeManager;
   artifactStore: ArtifactStore;
   codexNativeCoordinator: ReturnType<typeof createCodexNativeConversationCoordinator>;
+  codexAccountProfiles?: CodexAccountProfileRegistry;
   astraSkillService?: AstraSkillService;
   astraPluginService?: AstraPluginService;
   astraConversationPluginRuntime?: AstraConversationPluginRuntime;
@@ -279,6 +282,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     assertCodexAccountReady,
     buildTaskPushLayoutForTask,
     codexAppServerManager,
+    codexAccountProfiles,
     codexExternalAgentHome,
     codexNativeCoordinator,
     astraSkillService,
@@ -1623,6 +1627,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   async function executeConversationDispatchMessage(input: {
+    codexApproval?: string;
     params: { projectId: string; conversationId: string };
     body: Record<string, unknown>;
     operationIdentity: string;
@@ -1701,6 +1706,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         undefined,
         true,
         continuation.source,
+        input.codexApproval,
       );
       return { statusCode: 202, body: restored };
     }
@@ -1722,7 +1728,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         });
         return { statusCode: 202, body: accepted };
       }
-      const accepted = await acceptNativeConversationMessage(conversation, content, body, idempotencyKey, input.operationIdentity, input.providerWriteLifecycle);
+      const accepted = await acceptNativeConversationMessage(conversation, content, body, idempotencyKey, input.operationIdentity, input.providerWriteLifecycle, undefined, false, undefined, input.codexApproval);
       return { statusCode: 202, body: accepted };
     }
 
@@ -1805,6 +1811,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   async function prepareConversationQueueReroute(input: {
+    operationIdentity?: string;
+    codexApproval?: string;
     params: { projectId: string; conversationId: string; submissionId: string };
     settings: { model?: unknown; effort?: unknown; serviceTier?: unknown; permissionMode?: unknown; collaborationMode?: unknown };
   }): Promise<PreparedConversationQueueReroute> {
@@ -1846,6 +1854,18 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const budgetTransport = codexAppServerManager.getState();
     const previousInput = parseJsonObject(original.inputJson);
     const previousContext = isNativeApiRecord(previousInput.context) ? previousInput.context : {};
+    const reroutedContext = { ...previousContext };
+    delete reroutedContext.codexProfileId;
+    delete reroutedContext.codexAccount;
+    const target =
+      selectedModel.agentKind === 'codex' && codexAccountProfiles
+        ? await readCodexSubmissionTarget({ profiles: codexAccountProfiles, manager: codexAppServerManager, execution: conversationExecution, conversationId: conversation.id, operationId: input.operationIdentity })
+        : undefined;
+    const codexProfileId = target?.profileId;
+    const pin = target && confirmCodexSubmissionTarget(target, input.codexApproval);
+    if (pin?.approvedSourceSegmentId) delete reroutedContext.additionalContext;
+    if (pin) reroutedContext.codexAccount = pin;
+    if (codexProfileId && codexProfileId !== codexAccountProfiles?.defaultProfileId) reroutedContext.codexProfileId = codexProfileId;
     return {
       conversationId: conversation.id,
       originalId: original.id,
@@ -1853,7 +1873,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       originalInputJson: original.inputJson,
       nextInput: {
         ...previousInput,
-        context: { ...previousContext, model: selectedModel.model, modelSourceId, agentKind: selectedModel.agentKind, thinkingLevel: effort, permissionMode, collaborationMode },
+        context: { ...reroutedContext, model: selectedModel.model, modelSourceId, agentKind: selectedModel.agentKind, thinkingLevel: effort, permissionMode, collaborationMode },
       },
       route: {
         contextCapacity: {
@@ -1862,7 +1882,12 @@ export function createConversationApplicationOperations(dependencies: Conversati
         },
         runtimeKind: selectedModel.agentKind,
         connectionId: connection?.id ?? null,
-        credentialSlotId: connection && configuredModel ? modelConnectionCredentialSlotId(connection.id, configuredModel.authenticationScheme) : `${selectedModel.agentKind}-managed-account`,
+        credentialSlotId:
+          connection && configuredModel
+            ? modelConnectionCredentialSlotId(connection.id, configuredModel.authenticationScheme)
+            : selectedModel.agentKind === 'codex'
+              ? codexCredentialSlot(codexProfileId)
+              : `${selectedModel.agentKind}-managed-account`,
         endpointIdentity: connection?.baseUrl ?? `${selectedModel.agentKind}://managed-account`,
         protocolFamily:
           configuredModel?.protocolFamily ??
@@ -2071,6 +2096,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     internalOperation: boolean | 'automation_completion' = false,
     /** 续接关联原提交；自动化续接的旧快照空档位表示沿用原先未指定的推理档位，手动重试直接使用当前配置。 */
     continuation?: { submissionId: string; frozenEffort?: string | null },
+    codexApproval?: string,
   ) {
     if (body.contextCapacityTokens !== undefined) assertContextCapacity(body.contextCapacityTokens);
     const project = projects.getById(conversation.projectId);
@@ -2238,6 +2264,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const effectiveModelSourceId = selectedModelSourceId ?? (selectedAgentKind === 'codex' ? 'codex' : conversation.modelSourceId);
     const executionRoot = resolveNativeConversationExecutionRoot(conversation) ?? project.localPath;
     const resolvedExecutionRoute = await resolveConversationExecutionRoute({
+      handoff: { conversationId: conversation.id, operationId: stableOperationId, approval: codexApproval },
       contextCapacityTokens: body.contextCapacityTokens === undefined ? conversation.contextCapacityTokens : body.contextCapacityTokens,
       agentKind: selectedAgentKind,
       modelSourceId: effectiveModelSourceId,
@@ -2254,9 +2281,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     });
     const executionRoute = resolvedExecutionRoute.route;
     if (delivery === 'steer_now') {
-      const active = conversationExecution.currentSegment(conversation.id);
-      const frozen = active?.executionSnapshotId ? conversationExecution.getExecutionSnapshot(active.executionSnapshotId) : undefined;
-      if (!frozen || frozen.routeFingerprint !== routeFingerprint(executionRoute)) {
+      if (!conversationExecutionCoordinator.canSteer(conversation.id, executionRoute)) {
         if (questionAnswer && !questionAnswer.asNewMessage) throw nativeApiError('ASTRA_ASYNC_QUESTION_SETTINGS_CHANGED', '当前选择与原问题轮次不同，请恢复原设置作答，或明确选择作为新消息发送。');
         delivery = 'queue';
       }
@@ -2371,6 +2396,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       if (delivery === 'steer_now') {
         return codexNativeCoordinator.steerMessage({
           conversationId: conversation.id,
+          codexAccount: executionRoute.codexAccount,
           content,
           ...(displayText ? { displayText } : {}),
           ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
@@ -3356,6 +3382,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   async function resolveConversationExecutionRoute(input: {
+    handoff?: { conversationId: string; operationId: string; approval?: string };
     agentKind: 'codex' | ManagedAgentKind;
     modelSourceId: string | null;
     modelId: string;
@@ -3396,12 +3423,18 @@ export function createConversationApplicationOperations(dependencies: Conversati
       throw nativeApiError('ASTRA_CONVERSATION_ROUTE_CHANGED', '目标模型的运行适配器与已选择路由不一致。');
     }
     /** 校验当前接入的目录上限，不把压缩预留当作窗口上限。 */
+    const target =
+      input.agentKind === 'codex' && codexAccountProfiles
+        ? await readCodexSubmissionTarget({ profiles: codexAccountProfiles, manager: codexAppServerManager, execution: conversationExecution, conversationId: input.handoff?.conversationId, operationId: input.handoff?.operationId })
+        : undefined;
+    const pin = target && confirmCodexSubmissionTarget(target, input.handoff?.approval);
     const transport = codexAppServerManager.getState();
     const policy = resolveContextCapacityPolicy(transport.type === 'ready' ? transport.capabilities : null, connection, input.modelId, input.agentKind, copilotModel?.capabilities.limits.max_context_window_tokens ?? null);
     const contextCapacityTokens = input.contextCapacityTokens ?? null;
     assertContextCapacitySupported(contextCapacityTokens, policy.contextWindow);
     if (contextCapacityTokens !== null && !policy.choices.includes(contextCapacityTokens)) throw nativeApiError('ASTRA_CONTEXT_CAPACITY_UNSUPPORTED', contextCapacityUnavailableReason(policy));
     const route: ConversationExecutionRoute = {
+      ...(pin ? { codexAccount: pin } : {}),
       contextCapacity: {
         contextCapacityTokens,
         ...policy,
@@ -3409,7 +3442,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
       },
       runtimeKind: input.agentKind,
       connectionId,
-      credentialSlotId: connection && configuredModel ? modelConnectionCredentialSlotId(connection.id, configuredModel.authenticationScheme) : `${input.agentKind}-managed-account`,
+      credentialSlotId:
+        connection && configuredModel ? modelConnectionCredentialSlotId(connection.id, configuredModel.authenticationScheme) : input.agentKind === 'codex' ? codexCredentialSlot(target?.profileId) : `${input.agentKind}-managed-account`,
       endpointIdentity: connection?.baseUrl ?? `${input.agentKind}://managed-account`,
       protocolFamily:
         configuredModel?.protocolFamily ??

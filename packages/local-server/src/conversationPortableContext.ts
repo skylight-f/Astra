@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { pathIsInside } from '@astra/storage/platform-security';
 import { StringDecoder } from 'node:string_decoder';
 import { randomId } from './randomId.js';
-import type { CodexBootstrapAdditionalContext, PortableConversationContext, PortableHistoryEntry } from '@astra/shared';
+import type { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { redactConversationPreviewText, redactRuntimeCredentialText, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@astra/shared';
 import type { CodexDynamicToolSpec } from '@astra/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@astra/storage';
 
@@ -21,7 +22,28 @@ const maximumPageCharacters = 16_384;
 const maximumManagedImageBytes = 20 * 1024 * 1024;
 const maximumHotImageProjectionBytes = 768 * 1024;
 
+/** 交接只取可见正文。结构化工具参数、附件路径、浏览器批注和可回读原件的句柄均不跟随。 */
+export function sharedCodexHistoryText(content: unknown): string {
+  const message = content && typeof content === 'object' ? (content as Record<string, unknown>) : {};
+  if (message.type === 'tool_call' || message.type === 'tool_result' || message.type === 'reasoning') return '';
+  const text = typeof content === 'string' ? content : typeof message.displayText === 'string' ? message.displayText : message.text;
+  if (typeof text !== 'string') return '';
+  // 整行移除认证头和带引号的赋值，以免只处理第一个值或留下 Cookie 的后半段。
+  const filtered = redactConversationPreviewText(text)
+    .text.replace(
+      /\b(?:authorization|proxy-authorization|(?:set-)?cookie|(?:[\w-]{1,80}[_-])?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|token|password|passwd|(?:client[_-]?)?secret|private[_-]?key))["']?[ \t]*[:=][^\r\n]*/giu,
+      '[REDACTED]',
+    )
+    .replace(/--(?:api-key|token|secret|password|client-secret)\b[ \t]+[^\r\n]*/giu, '[REDACTED]')
+    .replace(/\b(?:basic|bearer)\s+[a-z0-9._~+/-]+=*/giu, '[REDACTED]')
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/giu, '$1[REDACTED]@')
+    .replace(/\bconversation_tool_(?:result|image)_[\w-]+/gu, '[已省略工具原件]')
+    .replace(/\bdata:[^\s,]*,[^\s]+/giu, '[已省略媒体]');
+  return redactRuntimeCredentialText(filtered).text.trim();
+}
+
 export interface PortableContextTargetCapabilities {
+  sharedAccountTextOnly?: boolean;
   readableReasoningSummary: boolean;
   media: boolean;
   contextWindow: number | null;
@@ -58,17 +80,19 @@ export class PortableConversationContextBuilder {
     const toolPairCounts = new Map<string, number>();
 
     for (const item of history) {
+      if (target.sharedAccountTextOnly && (item.role === 'tool' || item.toolPairId)) continue;
       if (item.toolPairId) toolPairCounts.set(item.toolPairId, (toolPairCounts.get(item.toolPairId) ?? 0) + 1);
       const segment = segments.get(item.segmentId);
       if (!segment) throw new Error(`无法交接第 ${item.sequence} 条历史，来源分段不存在。`);
       /** 在唯一交接出口移除完成通知里的重复结果，已有历史也受约束。 */
-      const sourceContent = parseJson(item.contentJson);
-      const parsed = item.role === 'assistant' && item.toolPairId ? portableHistoryContent(sourceContent) : sourceContent;
+      const content = parseJson(item.contentJson);
+      const parsed = item.role === 'assistant' && item.toolPairId ? portableHistoryContent(content) : content;
       const sourceRuntime = segment.runtimeKind;
       /** 普通回复也有来源记录；只有明确标注的思考摘要才按思考能力转换。 */
       const reasoningSource = item.reasoningSourceJson ? parseJson(item.reasoningSourceJson) : null;
       if (item.role === 'assistant' && reasoningSource && typeof reasoningSource === 'object' && 'readableSummary' in reasoningSource && reasoningSource.readableSummary === true) {
-        if (!target.readableReasoningSummary) {
+        if (target.sharedAccountTextOnly || !target.readableReasoningSummary) {
+          if (target.sharedAccountTextOnly) continue;
           capabilityLosses.push({ sequence: item.sequence, kind: 'hidden_reasoning_omitted', detail: '目标模型不接收可读思考摘要，已从便携历史省略。' });
           continue;
         }
@@ -84,6 +108,11 @@ export class PortableConversationContextBuilder {
           sourceRuntime,
           convertedReasoning: true,
         });
+        continue;
+      }
+      if (target.sharedAccountTextOnly) {
+        const text = sharedCodexHistoryText(parsed);
+        if (text) entries.push({ sequence: item.sequence, role: item.role, content: { text }, sourceSegmentId: item.segmentId, sourceRuntime });
         continue;
       }
       if (!target.media && containsMedia(parsed)) {
@@ -198,12 +227,22 @@ export function encodeCodexPortableAdditionalContext(context: PortableConversati
   };
 }
 
+/** Codex 将 JSON 正文再次封入不可信字段。计算分页、转义和标签实际占用的字节数。 */
+export function codexHistoryWireBytes(entries: PortableHistoryEntry[]): number {
+  const encoded = encodeCodexPortableAdditionalContext({ conversationId: '', throughModelHistorySequence: 0, entries, capabilityLosses: [] });
+  return encoded ? Buffer.byteLength(JSON.stringify(encoded), 'utf8') : 0;
+}
+
+export function portableContextBudget(contextWindow: number): number {
+  const reserveTokens = Math.min(16_384, Math.max(1_024, Math.floor(contextWindow * 0.125)));
+  return Math.max(1, contextWindow - reserveTokens);
+}
+
 /** 只有便携历史无法直接放入目标窗口时，才选择最旧的闭合历史前缀请求真实压缩。 */
-export function planPortableContextCompaction(context: PortableConversationContext, target: PortableContextTargetCapabilities): PortableContextCompactionPlan | null {
+export function planPortableContextCompaction(context: PortableConversationContext, target: PortableContextTargetCapabilities, codex = false): PortableContextCompactionPlan | null {
   if (!target.contextWindow || target.contextWindow <= 0 || context.entries.length === 0) return null;
-  const estimatedInputTokens = estimatePortableTokens(context.entries, target.currentInputUtf8Bytes);
-  const reserveTokens = Math.min(16_384, Math.max(1_024, Math.floor(target.contextWindow * 0.125)));
-  const targetBudgetTokens = Math.max(1_000, target.contextWindow - reserveTokens);
+  const estimatedInputTokens = codex ? Math.ceil((codexHistoryWireBytes(context.entries) + target.currentInputUtf8Bytes) / 4) : estimatePortableTokens(context.entries, target.currentInputUtf8Bytes);
+  const targetBudgetTokens = Math.max(codex ? 1 : 1_000, portableContextBudget(target.contextWindow));
   if (estimatedInputTokens <= targetBudgetTokens) return null;
 
   const groups: PortableHistoryEntry[][] = [];
@@ -219,8 +258,8 @@ export function planPortableContextCompaction(context: PortableConversationConte
   while (groups.length > 1) {
     const candidate = groups.at(-1)!;
     /** 不能按中文字符数当作英文字节数计算。 */
-    const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');
-    if (recentGroups.length > 0 && recentBytes + candidateBytes > recentBudgetBytes) break;
+    const candidateBytes = codex ? codexHistoryWireBytes(candidate) : Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+    if ((codex || recentGroups.length > 0) && recentBytes + candidateBytes > recentBudgetBytes) break;
     recentGroups.unshift(groups.pop()!);
     recentBytes += candidateBytes;
   }
@@ -228,7 +267,7 @@ export function planPortableContextCompaction(context: PortableConversationConte
   const recentEntries = recentGroups.flat();
   if (prefixEntries.length === 0) return null;
   // 单批预算取窗口的一半：请求还要容纳摘要输出、系统提示和工具定义，留出的一半是安全边界。
-  const batchTokens = Math.max(4_000, Math.floor(target.contextWindow * 0.5));
+  const batchTokens = codex ? Math.floor(targetBudgetTokens * 0.5) : Math.max(4_000, Math.floor(target.contextWindow * 0.5));
   return { prefixEntries, recentEntries, estimatedInputTokens, targetBudgetTokens, batchTokens };
 }
 
@@ -280,6 +319,7 @@ export class ManagedConversationToolResultStore {
     root: string,
     private readonly execution: ConversationExecutionRepository,
     private readonly artifacts: ArtifactStore,
+    private readonly codexProfiles?: () => CodexAccountProfileRegistry | undefined,
   ) {
     this.root = resolve(root);
   }
@@ -396,18 +436,41 @@ export class ManagedConversationToolResultStore {
     /** 沿用首次保存的说明，保留其中稳定的原图读取句柄。 */
     const projectionText = toolResultProjection(record, true);
     /** 复用现有授权和完整性检查，超限原图仍不进入热投影。 */
-    const image = await this.readImage({ conversationId: record.conversationId, handle: record.handle });
+    const image = await this.readImage({ conversationId: record.conversationId, handle: record.handle, readerThreadId: null });
     return { record, projectionText, projectedImageUrl: image.imageUrl };
   }
 
   /** 原始分页参数只允许省略或合法整数，显式 null 不能重置到第一页。 */
-  async readPage(input: { conversationId: string; handle: string; offset?: unknown; limit?: unknown }): Promise<{ text: string; offset: number; nextOffset: number | null; totalCharacters: number; sha256: string }> {
+  /** 本地查看原件不受切换影响。模型读取必须使用宿主取得的真实线程，不能采用工具参数传来的身份。 */
+  private assertReadable(record: ConversationToolResultRecord, readerThreadId: string | null): void {
+    const profiles = this.codexProfiles?.();
+    if (readerThreadId === null || !profiles) return;
+    const reader = this.execution.segmentByNativeSession(readerThreadId, record.conversationId);
+    const source = this.execution.segmentById(record.segmentId);
+    if (reader && source?.conversationId === record.conversationId && (reader.state === 'current' || reader.state === 'provisional')) {
+      if (reader.id === source.id || (source.runtimeKind !== 'codex' && reader.runtimeKind !== 'codex')) return;
+      const from = source.runtimeKind === 'codex' && source.nativeSessionId ? profiles.lookupThreadOwner(source.nativeSessionId) : null;
+      const to = reader.runtimeKind === 'codex' ? profiles.lookupThreadOwner(readerThreadId) : null;
+      if (from && to && from.profileId === to.profileId && from.accountScopeId === to.accountScopeId) return;
+      if ((!from || !to) && !profiles.hasAdditionalProfiles()) return;
+    }
+    throw toolResultError('ASTRA_CONVERSATION_TOOL_RESULT_NOT_FOUND', '当前线程无权读取该工具原件。');
+  }
+
+  async readPage(input: {
+    conversationId: string;
+    handle: string;
+    readerThreadId: string | null;
+    offset?: unknown;
+    limit?: unknown;
+  }): Promise<{ text: string; offset: number; nextOffset: number | null; totalCharacters: number; sha256: string }> {
     /** 参数错误在读取数据库及原件前失败，两个 Provider 与 HTTP 入口共用校验。 */
     const offset = toolResultPageInteger(input.offset, 'offset');
     /** 页长遵循工具 schema，不把非法值静默截断或改用默认值。 */
     const limit = toolResultPageInteger(input.limit, 'limit');
     const record = this.execution.getToolResult(input.handle);
     if (!record || record.conversationId !== input.conversationId) throw toolResultError('ASTRA_CONVERSATION_TOOL_RESULT_NOT_FOUND', '工具结果句柄不存在或不属于当前产品会话。');
+    this.assertReadable(record, input.readerThreadId);
     if (record.mimeType.startsWith('image/')) throw toolResultError('ASTRA_CONVERSATION_TOOL_RESULT_KIND_MISMATCH', '图片 Artifact 必须使用 read_conversation_tool_image 读取。');
     const artifactRef = toolResultArtifactRef(record.projectionJson);
     let text: string;
@@ -446,6 +509,7 @@ export class ManagedConversationToolResultStore {
 
   async readImage(input: {
     conversationId: string;
+    readerThreadId: string | null;
     handle: string;
     detail?: 'low' | 'original';
   }): Promise<{ imageUrl: string | null; mimeType: string; byteLength: number; sha256: string; detail: 'low' | 'original'; projectionText: string }> {
@@ -453,6 +517,7 @@ export class ManagedConversationToolResultStore {
     if (!record || record.conversationId !== input.conversationId || !record.mimeType.startsWith('image/')) {
       throw toolResultError('ASTRA_CONVERSATION_TOOL_IMAGE_NOT_FOUND', '工具图片句柄不存在、不属于当前产品会话或不是图片 Artifact。');
     }
+    this.assertReadable(record, input.readerThreadId);
     const artifactRef = toolResultArtifactRef(record.projectionJson);
     if (!artifactRef || artifactRef.sha256 !== record.sha256 || artifactRef.owner.kind !== 'conversation_tool_image' || artifactRef.owner.id !== record.handle) {
       throw toolResultError('ASTRA_CONVERSATION_TOOL_RESULT_HASH_MISMATCH', '工具图片 ArtifactRef 与数据库句柄不一致。');

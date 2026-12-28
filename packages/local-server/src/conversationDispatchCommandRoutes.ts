@@ -53,6 +53,7 @@ export interface ConversationDispatchCommandRouteOperations {
   readQueueState(params: ConversationParams): unknown;
   changeSet(input: { params: TurnParams; action: 'undo' | 'reapply'; changeSetId: string; expectedState: 'applied' | 'undone'; operationIdentity: string }): Promise<unknown>;
   message(input: {
+    codexApproval?: string;
     params: ConversationParams;
     body: Record<string, unknown>;
     operationIdentity: string;
@@ -60,7 +61,7 @@ export interface ConversationDispatchCommandRouteOperations {
   }): Promise<RouteResponse>;
   queueUpdate(input: { params: SubmissionParams; content: string; attachments?: unknown }): unknown;
   queueRetry(input: { params: SubmissionParams }): unknown;
-  prepareQueueReroute(input: { params: SubmissionParams; settings: QueueRerouteInput }): Promise<unknown>;
+  prepareQueueReroute(input: { params: SubmissionParams; settings: QueueRerouteInput; operationIdentity: string; codexApproval?: string }): Promise<unknown>;
   queueReroute(input: { params: SubmissionParams; prepared: unknown }): unknown;
   queueDelete(input: { params: SubmissionParams }): unknown;
   /** 队首校验不代表外部写入，实际引导调用通过生命周期标记写出。 */
@@ -135,6 +136,7 @@ export function registerConversationDispatchCommandRoutes(options: {
         manualExternalWriteStart: true,
         invoke: (markExternalWriteStarted) =>
           operations.message({
+            codexApproval: codexApproval(request),
             params: request.params,
             body: parsed.input,
             operationIdentity: parsed.operationIdentity,
@@ -193,7 +195,7 @@ export function registerConversationDispatchCommandRoutes(options: {
     try {
       const parsed = parseSubmissionCommand(request, conversationDispatchCommandTypes.queueReroute);
       assertOnlyInputKeys(parsed.input, ['collaborationMode', 'effort', 'model', 'permissionMode', 'serviceTier'], parsed.command.commandType);
-      const prepared = await operations.prepareQueueReroute({ params: request.params, settings: parsed.input });
+      const prepared = await operations.prepareQueueReroute({ params: request.params, settings: parsed.input, operationIdentity: parsed.operationIdentity, codexApproval: codexApproval(request) });
       const executed = application.executeCore({
         parsed,
         destinationId: 'conversation-queue-application',
@@ -491,4 +493,8 @@ function isExplicitRouteRejection(error: unknown): boolean {
     ((error as { code?: unknown }).code === 'ASTRA_ASYNC_QUESTION_TURN_ENDED' ||
       (typeof (error as { statusCode?: unknown }).statusCode === 'number' && (error as { statusCode: number }).statusCode >= 400 && (error as { statusCode: number }).statusCode < 500))
   );
+}
+function codexApproval(request: FastifyRequest): string | undefined {
+  const value = request.headers['x-astra-codex-handoff'];
+  return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value) ? value : undefined;
 }

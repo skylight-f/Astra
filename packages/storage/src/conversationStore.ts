@@ -1545,6 +1545,34 @@ export class ConversationRepository {
     return this.listNativeBoundRecords(agentKind).map((conversation) => ({ ...conversation, messages: this.listMessages(conversation.id) }));
   }
 
+  /** 启动期身份修复先筛选元数据；只在候选上读取原生身份消息证据。 */
+  listNativeIdentityCandidateRecords(): AstraConversationRecord[] {
+    return this.db.select<DbConversationRow>(`SELECT ${selectConversationFields} FROM conversations WHERE transport_kind = 'codex_native' AND provider_thread_id IS NOT NULL ORDER BY created_at, id`).map(mapConversationRow);
+  }
+
+  listNativeIdentityEvidence(conversationId: string, source: string, nativeSessionId: string): Array<Pick<AstraConversationMessageRecord, 'source' | 'providerThreadId' | 'metadataJson'>> {
+    return this.db.select<Pick<AstraConversationMessageRecord, 'source' | 'providerThreadId' | 'metadataJson'>>(
+      `SELECT source, provider_thread_id AS providerThreadId, metadata_json AS metadataJson
+       FROM conversation_messages WHERE conversation_id = ? AND source = ? AND provider_thread_id = ? ORDER BY created_at, id`,
+      [conversationId, source, nativeSessionId],
+    );
+  }
+
+  /** 与原 listNativeBound() + 消息筛选顺序相同，仅读取待核验的助手正文。 */
+  listNativeAssistantProjectionCandidates(source: string): Array<Pick<AstraConversationMessageRecord, 'content' | 'providerThreadId' | 'providerItemId'>> {
+    return this.db.select<Pick<AstraConversationMessageRecord, 'content' | 'providerThreadId' | 'providerItemId'>>(
+      `SELECT message.content, message.provider_thread_id AS providerThreadId, message.provider_item_id AS providerItemId
+       FROM conversation_messages message
+       JOIN conversations conversation ON conversation.id = message.conversation_id
+       WHERE conversation.transport_kind = 'codex_native' AND conversation.provider_thread_id IS NOT NULL
+         AND conversation.provider_state NOT IN ('closed', 'failed') AND conversation.archived = 0
+         AND message.role = 'assistant' AND message.source = ?
+         AND message.provider_thread_id IS NOT NULL AND message.provider_item_id IS NOT NULL
+       ORDER BY conversation.created_at, conversation.id, message.created_at, message.id`,
+      [source],
+    );
+  }
+
   /** 身份修复候选包含已归档或失败会话，保证历史记录恢复后仍按原 Agent 路由。 */
   listNativeIdentityCandidates(): AstraConversationWithMessagesRecord[] {
     return this.db.select<DbConversationRow>(`SELECT ${selectConversationFields} FROM conversations WHERE transport_kind = 'codex_native' AND provider_thread_id IS NOT NULL ORDER BY created_at, id`).map((row) => {

@@ -690,7 +690,7 @@
   .menu-bar-usage-root .menu-bar-usage-refresh:hover {
     background: var(--usage-accent-soft);
   }
-  .menu-bar-usage-root :is(button, select):focus-visible {
+  .menu-bar-usage-root :is(button, select):not(:where(.menu-bar-usage-provider-select)):focus-visible {
     outline: 2px solid var(--usage-accent);
     outline-offset: 2px;
   }

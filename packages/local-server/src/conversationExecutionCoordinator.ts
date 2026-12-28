@@ -1,11 +1,23 @@
+import { codexCredentialSlot, codexProfileForSlot, type CodexAccountProfileRegistry } from './codexAccountProfiles.js';
+import { accountChangedError, codexHandoffSource, handoffRequiredError, type CodexSubmissionAccount } from './codexAccountHandoff.js';
 import { isAcpAgentKind } from '@astra/ai-runtime';
 import { createHash } from 'node:crypto';
 import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableConversationContext } from '@astra/shared';
 import type { CommandDeliveryRepository, ConversationExecutionRepository, ConversationRuntimeKind, ConversationSubmissionRepository, AstraConversationSubmissionRecord, AstraDatabase } from '@astra/storage';
-import { applyPortableContextCompaction, planPortableContextCompaction, type PortableContextCompactionPlan, type PortableContextTargetCapabilities, PortableConversationContextBuilder } from './conversationPortableContext.js';
+import {
+  applyPortableContextCompaction,
+  planPortableContextCompaction,
+  portableContextBudget,
+  sharedCodexHistoryText,
+  type PortableContextCompactionPlan,
+  type PortableContextTargetCapabilities,
+  PortableConversationContextBuilder,
+} from './conversationPortableContext.js';
 import type { ManagedPortableContextStore } from './managedPortableContextStore.js';
 
 export interface ConversationExecutionRoute {
+  /** 随提交冻结的身份不写入模型可见的工作区信息。 */
+  codexAccount?: CodexSubmissionAccount;
   /** 上下文容量不参与路由指纹，不能因此隐式新建线程。 */
   contextCapacity?: unknown;
   runtimeKind: ConversationRuntimeKind;
@@ -27,6 +39,9 @@ export interface ConversationExecutionRoute {
 
 export interface ConversationSegmentLifecycle {
   readonly requiresNewSegment: boolean;
+  readonly codexProfileId?: string;
+  readonly codexAccount?: CodexSubmissionAccount;
+  readonly codexHandoffBudgetTokens?: number;
   readonly newSegmentReason: 'initial' | 'route_changed' | null;
   readonly portableContext: PortableConversationContext | null;
   readonly codexBootstrapAdditionalContext: CodexBootstrapAdditionalContext | null;
@@ -73,6 +88,7 @@ interface CoordinatorOptions {
   portableContexts: ManagedPortableContextStore;
   commandDeliveries?: CommandDeliveryRepository;
   now: () => string;
+  codexProfiles?: () => CodexAccountProfileRegistry | undefined;
   /** 派发换链前停止旧目标控制器，失败时不得创建新执行分段。 */
   beforeRouteSwitch?(input: { conversationId: string; nativeSessionId: string | null; runtimeKind: ConversationRuntimeKind }): Promise<void>;
   /** 同步校验整棵子会话树的执行上限，使用现有派发占用防止并发穿透。 */
@@ -91,16 +107,57 @@ export class ConversationExecutionCoordinator {
     this.portableContext = new PortableConversationContextBuilder(options.execution);
   }
 
-  createLifecycle(input: { conversationId: string; route: ConversationExecutionRoute; targetCapabilities: PortableContextTargetCapabilities; userHistoryContent: unknown }): ConversationSegmentLifecycle {
-    const current = this.options.execution.currentSegment(input.conversationId);
-    const currentSnapshot = current?.executionSnapshotId ? this.options.execution.getExecutionSnapshot(current.executionSnapshotId) : undefined;
-    const desiredFingerprint = routeFingerprint(input.route);
-    const routeChanged = Boolean(current && (current.runtimeKind !== input.route.runtimeKind || currentSnapshot?.routeFingerprint !== desiredFingerprint));
+  /** 同账号沿用原生线程。旧快照未区分登录档，必须同时核对真实线程归属。 */
+  private resolveRoute(conversationId: string, route: ConversationExecutionRoute, queuedCodexProfileId?: string) {
+    const current = this.options.execution.currentSegment(conversationId);
+    const snapshot = current?.executionSnapshotId ? this.options.execution.getExecutionSnapshot(current.executionSnapshotId) : undefined;
+    const profiles = route.runtimeKind === 'codex' ? this.options.codexProfiles?.() : undefined;
+    if (route.runtimeKind === 'codex' && !profiles && (queuedCodexProfileId || route.credentialSlotId?.startsWith(codexCredentialSlot() + ':')))
+      throw executionError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '当前环境无法核验这条消息绑定的 Codex 账号。');
+    const codexProfileId = profiles ? codexProfileForSlot(route.credentialSlotId, queuedCodexProfileId) : undefined;
+    const desiredFingerprint = routeFingerprint(route);
+    let matches = snapshot?.routeFingerprint === desiredFingerprint;
+    if (route.codexAccount && (!profiles || route.codexAccount.profileId !== codexProfileId)) throw accountChangedError();
+    const source = profiles && codexProfileId ? codexHandoffSource(this.options.execution, profiles, conversationId, codexProfileId, route.codexAccount?.accountScopeId) : null;
+    const accountChanged = source !== null;
+    if (source && route.codexAccount?.approvedSourceSegmentId !== source) throw handoffRequiredError();
+    if (profiles && current?.runtimeKind === 'codex' && current.nativeSessionId) {
+      if (!accountChanged && snapshot?.credentialSlotId === codexCredentialSlot()) {
+        matches = snapshot.routeFingerprint === routeFingerprint({ ...route, credentialSlotId: codexCredentialSlot() });
+      }
+    }
+    const routeChanged = Boolean(current && (current.runtimeKind !== route.runtimeKind || accountChanged || !matches));
+    return { current, desiredFingerprint, routeChanged, codexProfileId, accountChanged, source };
+  }
+
+  canSteer(conversationId: string, route: ConversationExecutionRoute): boolean {
+    const { current, routeChanged } = this.resolveRoute(conversationId, route);
+    return Boolean(current && !routeChanged);
+  }
+
+  createLifecycle(input: { conversationId: string; route: ConversationExecutionRoute; queuedCodexProfileId?: string; targetCapabilities: PortableContextTargetCapabilities; userHistoryContent: unknown }): ConversationSegmentLifecycle {
+    const { current, desiredFingerprint, routeChanged, codexProfileId, accountChanged, source } = this.resolveRoute(input.conversationId, input.route, input.queuedCodexProfileId);
     // 同一 Provider 会话的上下文生命周期由 Provider 自己管理；Astra 只在首次创建或真实换路由时建立新分段。
     const requiresNewSegment = !current || routeChanged;
     const newSegmentReason = !current ? 'initial' : routeChanged ? 'route_changed' : null;
-    const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, input.targetCapabilities) : null;
-    const contextCompactionPlan = portableContext ? planPortableContextCompaction(portableContext, input.targetCapabilities) : null;
+    // 交接上下文包含历次分段，切回原账号或后续再换模型时也需要遮蔽凭据。
+    const profiles = requiresNewSegment ? this.options.codexProfiles?.() : undefined;
+    const sharedHistory =
+      accountChanged ||
+      (profiles &&
+        this.options.execution.listSegments(input.conversationId).some((segment) => {
+          if (segment.runtimeKind !== 'codex' || !['current', 'sealed'].includes(segment.state)) return false;
+          const owner = segment.nativeSessionId ? profiles.lookupThreadOwner(segment.nativeSessionId) : null;
+          if (!owner || !codexProfileId) return profiles.hasAdditionalProfiles();
+          return owner.profileId !== codexProfileId || (input.route.codexAccount && owner.accountScopeId !== input.route.codexAccount.accountScopeId);
+        }));
+    const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, sharedHistory ? { ...input.targetCapabilities, sharedAccountTextOnly: true } : input.targetCapabilities) : null;
+    if (accountChanged && !portableContext?.entries.some((entry) => entry.sourceSegmentId === source)) {
+      throw executionError('ASTRA_CODEX_HISTORY_UNAVAILABLE', '没有可安全交接的已确认历史，请先切回原账号同步会话。');
+    }
+    const codexTransfer = input.route.runtimeKind === 'codex' && Boolean(portableContext?.entries.length);
+    const codexHandoffBudgetTokens = codexTransfer && input.targetCapabilities.contextWindow ? portableContextBudget(input.targetCapabilities.contextWindow) : undefined;
+    const contextCompactionPlan = portableContext ? planPortableContextCompaction(portableContext, input.targetCapabilities, codexTransfer) : null;
     let executionSnapshotId: string | null = null;
     let switchOperationId: string | null = null;
     let segmentId: string | null = current?.id ?? null;
@@ -121,6 +178,9 @@ export class ConversationExecutionCoordinator {
 
     return {
       requiresNewSegment,
+      ...(codexProfileId ? { codexProfileId } : {}),
+      ...(input.route.codexAccount ? { codexAccount: input.route.codexAccount } : {}),
+      ...(codexHandoffBudgetTokens ? { codexHandoffBudgetTokens } : {}),
       newSegmentReason,
       get portableContext() {
         return portableContext;
@@ -128,7 +188,9 @@ export class ConversationExecutionCoordinator {
       get codexBootstrapAdditionalContext() {
         return codexAdditionalContext();
       },
-      contextCompactionPlan,
+      get contextCompactionPlan() {
+        return compactionCompleted ? null : contextCompactionPlan;
+      },
       prepare: async (submission) => {
         if (!this.options.execution.isDispatchEnabled()) throw executionError('ASTRA_CONVERSATION_DISPATCH_DISABLED', '统一会话存储仍在启动检查中，暂不允许派发。');
         if (submission.conversationId !== input.conversationId) throw executionError('ASTRA_CONVERSATION_SUBMISSION_SCOPE_MISMATCH', '提交不属于当前产品会话。');
@@ -195,6 +257,9 @@ export class ConversationExecutionCoordinator {
         this.leases.set(input.conversationId, submissionId);
         try {
           this.options.assertDispatchAllowed?.(input.conversationId, [...this.leases.keys()]);
+          if (codexTransfer && sharedHistory && !codexHandoffBudgetTokens) throw executionError('ASTRA_CONTEXT_MODEL_WINDOW_UNAVAILABLE', '无法确认交接所需的上下文容量。');
+          if (codexHandoffBudgetTokens && input.targetCapabilities.currentInputUtf8Bytes >= codexHandoffBudgetTokens * 4) throw executionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '本次输入超过交接预算。');
+          if (codexProfileId && this.options.execution.currentSegment(input.conversationId)?.id !== current?.id) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '会话执行分段已变化，请确认最新历史后再发送。');
           // 同一路由续发也必须先收口已终态 submission 遗留的开放切换，不能只在创建新分段时自愈。
           this.options.execution.ensureSwitchSlotAvailable({ conversationId: input.conversationId, submissionId, occurredAt: this.options.now() });
           // 只有真实队首开始派发时才固定模型历史水位；入队阶段只冻结路由与权限配置。
@@ -278,7 +343,9 @@ export class ConversationExecutionCoordinator {
       },
       completeContextCompaction: async (completed) => {
         if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId || compactionCompleted || isAcpAgentKind(input.route.runtimeKind)) return;
-        applyPortableContextCompaction(portableContext, contextCompactionPlan, completed.summary, input.route.runtimeKind);
+        const summary = sharedHistory ? sharedCodexHistoryText(completed.summary) : completed.summary;
+        if (!summary) throw executionError('ASTRA_CODEX_HISTORY_UNAVAILABLE', '历史压缩没有返回可交接的正文。');
+        applyPortableContextCompaction(portableContext, contextCompactionPlan, summary, input.route.runtimeKind);
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
         const request = this.options.execution.observeModelRequest({
           conversationId: input.conversationId,
@@ -311,7 +378,7 @@ export class ConversationExecutionCoordinator {
           routeFingerprint: desiredFingerprint,
           throughModelHistorySequence: portableContext.throughModelHistorySequence,
           requestUsageId: request.id,
-          summary: { summary: completed.summary, evidence: completed.evidence },
+          summary: { summary, evidence: completed.evidence },
           status: 'completed',
           occurredAt: completed.completedAt,
         });

@@ -521,7 +521,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         throw piError('ASTRA_PI_TOOL_IMAGE_INVALID', '图片引用与当前会话的归档记录不一致。');
       }
       /** 沿用制品库的所有者、内容摘要及普通图片大小限制。 */
-      const image = await options.toolResults.readImage({ conversationId: context.conversationId, handle: reference.handle, detail: reference.detail });
+      const image = await options.toolResults.readImage({ conversationId: context.conversationId, readerThreadId: session.nativeSessionId, handle: reference.handle, detail: reference.detail });
       signal?.throwIfAborted();
       /** 原件损坏、丢失或超出普通投影大小时，明确中止而非静默丢图。 */
       const parsed = image.imageUrl ? parseImageDataUrl(image.imageUrl) : null;
@@ -3034,6 +3034,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (request.toolName === 'read_conversation_tool_result') {
       /** 保留原始分页参数，由共用读取入口拒绝非法值及结束标记。 */
       const page = await options.toolResults.readPage({
+        readerThreadId: activeRun.providerThreadId,
         conversationId: context.conversationId,
         handle: stringArg(request.args.handle, '工具结果句柄'),
         offset: request.args.offset,
@@ -3046,6 +3047,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** 显式读取沿用原件授权，不把原图重新写入 Pi 会话。 */
       const handle = stringArg(request.args.handle, '工具图片句柄');
       const image = await options.toolResults.readImage({
+        readerThreadId: activeRun.providerThreadId,
         conversationId: context.conversationId,
         handle,
         detail: request.args.detail === 'original' ? 'original' : 'low',
@@ -3233,19 +3235,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
 
   function repairPersistedAgentMessageProjections(): number {
     let repaired = 0;
-    for (const conversation of options.conversations.listNativeBound()) {
-      for (const message of conversation.messages) {
-        if (message.role !== 'assistant' || message.source !== messageSource || !message.providerThreadId || !message.providerItemId) continue;
-        const item = options.providerItems.getByProvider(message.providerThreadId, message.providerItemId);
-        if (!item || item.agentKind !== runtimeKind || item.itemType !== 'agentMessage' || item.status !== 'completed' || options.providerItems.matchesCompleteAssistantText(item, message.content)) continue;
-        options.providerItems.replaceCompletedPiAgentMessage({
-          providerThreadId: message.providerThreadId,
-          providerItemId: message.providerItemId,
-          textContent: message.content,
-          updatedAt: options.now(),
-        });
-        repaired += 1;
-      }
+    for (const message of options.conversations.listNativeAssistantProjectionCandidates(messageSource)) {
+      if (!message.providerThreadId || !message.providerItemId) continue;
+      const item = options.providerItems.getByProvider(message.providerThreadId, message.providerItemId);
+      if (!item || item.agentKind !== runtimeKind || item.itemType !== 'agentMessage' || item.status !== 'completed' || options.providerItems.matchesCompleteAssistantText(item, message.content)) continue;
+      options.providerItems.replaceCompletedPiAgentMessage({
+        providerThreadId: message.providerThreadId,
+        providerItemId: message.providerItemId,
+        textContent: message.content,
+        updatedAt: options.now(),
+      });
+      repaired += 1;
     }
     return repaired;
   }
@@ -3253,7 +3253,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   function repairPersistedConversationIdentities(): number {
     let repaired = 0;
     const sessionRoot = resolve(options.sessionDirectory);
-    for (const conversation of options.conversations.listNativeIdentityCandidates()) {
+    for (const conversation of options.conversations.listNativeIdentityCandidateRecords()) {
       if (
         conversation.agentKind === runtimeKind ||
         !conversation.providerThreadId ||
@@ -3264,7 +3264,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         conversation.providerThreadId !== conversation.nativeSessionId ||
         conversation.providerThreadPath !== conversation.nativeSessionPath ||
         !isPathInsideDirectory(conversation.nativeSessionPath, sessionRoot) ||
-        !conversation.messages.some((message) => isPersistedPiMessageEvidence(message, conversation.nativeSessionId!, runtimeKind))
+        !options.conversations.listNativeIdentityEvidence(conversation.id, messageSource, conversation.nativeSessionId).some((message) => isPersistedPiMessageEvidence(message, conversation.nativeSessionId!, runtimeKind))
       ) {
         continue;
       }

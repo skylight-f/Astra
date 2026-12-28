@@ -332,6 +332,7 @@ export function createCommandCenter(options: CommandCenterOptions): CommandCente
     if ('issues' in target) return invalidDefinition(reply, target.issues);
     const input = normalizeDefinitionInput({
       kind: patch.kind ?? existing.kind ?? 'shell',
+      environment: patch.environment === undefined ? existing.environment : patch.environment,
       name: patch.name ?? existing.name,
       aliases: patch.aliases ?? existing.aliases,
       title: patch.title ?? existing.title,
@@ -1349,6 +1350,7 @@ function normalizeDefinitionInput(input: CommandDefinitionInput | undefined): Co
   }
   return {
     kind: input.kind ?? 'shell',
+    environment: input.environment === undefined ? 'unspecified' : input.environment,
     name: input.name.trim(),
     aliases: (input.aliases ?? []).map((alias) => alias.trim()),
     title: input.title.trim(),
@@ -1454,6 +1456,7 @@ function toPublicRuntimeSession(record: AstraRuntimeSessionRecord | undefined): 
 function definitionAuditPayload(definition: CommandDefinition): Record<string, unknown> {
   return {
     commandId: definition.id,
+    environment: definition.environment,
     scope: definition.scope,
     projectId: definition.projectId,
     name: definition.name,

@@ -32,10 +32,12 @@ export interface CodexRuntimeProfileRegistry {
 }
 export interface CodexProfileRuntimeOperations {
   inspectProfile(profileId: string, options?: { refresh?: boolean }): Promise<CodexAccountSnapshot | null>;
+  checkProfileAccount(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexAccountSnapshot>;
+  closeUnboundProfile(profileId: string): Promise<void>;
   activateProfile(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexCapabilitiesSnapshot>;
-  ensureProfileThreadStartReady(profileId: string, input?: CodexRuntimeActivationInput): Promise<string>;
+  ensureProfileThreadStartReady(profileId: string, input?: CodexRuntimeActivationInput, expectedAccountScopeId?: string): Promise<string>;
   readyGenerationForProfile(profileId: string): string | null;
-  beginProfileLogin(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexChatGptLogin>;
+  beginProfileLogin(profileId: string, input: CodexRuntimeActivationInput, beforeLogin: () => void): Promise<CodexChatGptLogin>;
   pollProfileLogin(profileId: string, input: { generationId: string; loginId: string }): Promise<CodexChatGptLoginStatus>;
   cancelProfileLogin(profileId: string, input: { generationId: string; loginId: string }): Promise<void>;
   logoutProfile(profileId: string, input?: CodexRuntimeActivationInput): Promise<void>;
@@ -176,7 +178,7 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
     return next;
   }
   const activeId = () => registry.getActiveProfileId();
-  const multiProfile = () => Boolean(registry.hasAdditionalProfiles?.() || activeId() !== registry.defaultProfileId || [...entries.keys()].some((id) => id !== registry.defaultProfileId));
+  const multiProfile = () => Boolean(registry.hasAdditionalProfiles?.() || activeId() !== registry.defaultProfileId);
   const activeEntry = () => entry(activeId());
   const generationEntry = (generationId: string) => [...entries.values()].find((e) => e.manager.hasGeneration(generationId));
   function liveLogin(e: ProfileEntry): CodexChatGptLogin | null {
@@ -257,8 +259,9 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
       return perform();
     });
   }
-  async function thread<T>(threadId: string, perform: (manager: CodexAppServerManager) => Promise<T>, mode: 'write' | 'read' | 'interrupt' = 'write'): Promise<T> {
+  async function thread<T>(threadId: string, perform: (manager: CodexAppServerManager) => Promise<T>, mode: 'write' | 'read' | 'interrupt' = 'write', expectedScope?: string): Promise<T> {
     const binding = owner(threadId);
+    if (expectedScope && (binding ? binding.accountScopeId !== expectedScope : multiProfile())) throw wrongAccount();
     const id = binding?.profileId ?? registry.defaultProfileId;
     if (!binding && history?.ownsThread(threadId) && mode === 'write' && multiProfile()) throw wrongAccount();
     const e = entry(id);
@@ -272,7 +275,10 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
     }
     return operation(e, async () => {
       await ready(e);
-      if (!legacyUnbound(e, binding?.accountScopeId)) {
+      if (expectedScope && !binding) {
+        // 单账号官方历史沿用既有目录，核验身份但不补写旧线程归属。
+        await verify(e, expectedScope);
+      } else if (!legacyUnbound(e, binding?.accountScopeId)) {
         const account = await verify(e, binding?.accountScopeId);
         if (!binding) await bind(threadId, e, account.accountScopeId);
       }
@@ -301,13 +307,14 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
     }
   }
 
-  async function login(profileId: string, input: CodexRuntimeActivationInput): Promise<CodexChatGptLogin> {
+  async function login(profileId: string, input: CodexRuntimeActivationInput, beforeLogin?: () => void): Promise<CodexChatGptLogin> {
     const e = entry(profileId);
     if (activeWork(e) || switching) throw busy();
     e.authOperation = true;
     verifiedCapabilities.delete(e.profileId);
     try {
       await ready(e, input);
+      beforeLogin?.();
       const receipt = await e.manager.startChatGptLogin();
       e.lastLoginStatus = null;
       e.login = receipt;
@@ -402,17 +409,45 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
         return null;
       }
     },
+    async checkProfileAccount(id, input) {
+      const e = entry(id);
+      return operation(e, async () => {
+        // 仅用户显式核验时可唤起休眠账号，不替换已有运行实例或切换默认账号。
+        if (e.manager.getState().type !== 'ready') await ready(e, input);
+        return freshAccount(e);
+      });
+    },
+    async closeUnboundProfile(id) {
+      if (id === registry.defaultProfileId || id === activeId() || profile(id).expectedAccountScopeId) throw wrongAccount();
+      const e = entries.get(id);
+      if (!e) return;
+      if (activeWork(e)) throw busy();
+      e.authOperation = true;
+      try {
+        await e.manager.close();
+        for (const unsubscribe of e.unsubscribe) unsubscribe();
+        verifiedCapabilities.delete(id);
+        entries.delete(id);
+      } finally {
+        e.authOperation = false;
+      }
+    },
     readyGenerationForProfile(id) {
       const state = entries.get(id)?.manager.getState();
       return state?.type === 'ready' ? state.generationId : null;
     },
-    async ensureProfileThreadStartReady(id, input) {
+    async ensureProfileThreadStartReady(id, input, expectedScope) {
       const e = entry(id);
       return operation(e, async () => {
         if (input) rememberActivation(input);
         const capability = await ready(e);
-        if (e.profileId !== registry.defaultProfileId) await verifiedModels(e, capability);
-        else if (multiProfile() && (await verifyDefaultNewThread(e)).generationId !== capability.generationId) throw wrongAccount();
+        if (e.profileId !== registry.defaultProfileId) {
+          if (expectedScope && profile(id).expectedAccountScopeId !== expectedScope) throw wrongAccount();
+          await verifiedModels(e, capability);
+        } else if (expectedScope || multiProfile()) {
+          const account = await verifyDefaultNewThread(e);
+          if (account.generationId !== capability.generationId || (expectedScope && account.verifiedAccountScopeId !== expectedScope)) throw wrongAccount();
+        }
         return capability.generationId;
       });
     },
@@ -539,6 +574,7 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
           // 既有单账号能力保持原样；共享官方历史不以受管登录档账号推测身份。
           const strict = multiProfile();
           const before = strict ? await verifyDefaultNewThread(e) : await freshAccount(e).catch(() => null);
+          if (input.expectedAccountScopeId && before?.verifiedAccountScopeId !== input.expectedAccountScopeId) throw wrongAccount();
           if (multiProfile() && (!before?.signedIn || before.accountType !== 'chatgpt' || before.identityVerified !== true || !before.verifiedAccountScopeId)) throw wrongAccount();
           const result = await e.manager.startThread(input);
           const generation = e.manager.generationForThread(result.id);
@@ -557,7 +593,7 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
           }
           return result;
         }
-        const account = await verify(e);
+        const account = await verify(e, input.expectedAccountScopeId);
         const result = await e.manager.startThread(input);
         const after = await verify(e, account.accountScopeId).catch((error) => {
           uncertainOwners.add(result.id);
@@ -624,8 +660,8 @@ export function createCodexProfileRuntimeManager(registry: CodexRuntimeProfileRe
     listSkills: (input) => activeEntry().manager.listSkills(input),
     compactThread: (input) => thread(input.threadId, (manager) => manager.compactThread(input)),
     setThreadCollaborationMode: (input) => thread(input.threadId, (manager) => manager.setThreadCollaborationMode(input)),
-    startTurn: (input) => thread(input.threadId, (manager) => manager.startTurn(input)),
-    steerTurn: (input) => thread(input.threadId, (manager) => manager.steerTurn(input)),
+    startTurn: (input) => thread(input.threadId, (manager) => manager.startTurn(input), 'write', input.expectedAccountScopeId),
+    steerTurn: (input) => thread(input.threadId, (manager) => manager.steerTurn(input), 'write', input.expectedAccountScopeId),
     interruptTurn: (input) => thread(input.threadId, (manager) => manager.interruptTurn(input), 'interrupt'),
     async respondToServerRequest(input) {
       const e = generationEntry(input.generationId);

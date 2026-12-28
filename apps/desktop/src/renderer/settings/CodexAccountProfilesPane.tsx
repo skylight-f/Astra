@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
+import { activateRequestingAstraWindowInMain, openExternalHttpsUrlInMain } from '../appShellBridge.js';
 import { codexCapabilitiesChangedEvent, type CodexAccountProfile, type CodexAccountProfiles, type CodexApiClient, type CodexProfileUsage } from '../features/codex/codexApiClient.js';
 import type { CodexChatGptLogin } from '../session/sessionTypes.js';
 import { Button } from '../ui/Button.js';
@@ -12,6 +12,7 @@ export type CodexProfileClient = Pick<
   CodexApiClient,
   | 'loadCodexAccountProfiles'
   | 'createCodexAccountProfile'
+  | 'checkCodexAccountProfile'
   | 'renameCodexAccountProfile'
   | 'removeCodexAccountProfile'
   | 'activateCodexAccountProfile'
@@ -25,7 +26,7 @@ export type CodexProfileClient = Pick<
 >;
 
 type Login = { profileId: string; login: Pick<CodexChatGptLogin, 'generationId' | 'loginId'> };
-type Edit = { id?: string; label: string };
+type Edit = { id: string; label: string };
 
 function accountState(profile: CodexAccountProfile, zh: boolean) {
   switch (profile.status) {
@@ -49,6 +50,7 @@ export function CodexAccountProfilesPane({
   disabled,
   onConnectionChanged,
   onInitialLogin,
+  onOfficialUsage,
   onAvailability,
 }: {
   client: CodexProfileClient | null;
@@ -56,12 +58,15 @@ export function CodexAccountProfilesPane({
   disabled: boolean;
   onConnectionChanged: () => void;
   onInitialLogin: () => void;
+  onOfficialUsage: () => void;
   onAvailability: (supported: boolean) => void;
 }) {
   const [unsupported, setUnsupported] = useState(false);
   const [catalog, setCatalog] = useState<CodexAccountProfiles | null>(null);
+  const [more, setMore] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [login, setLogin] = useState<Login | null>(null);
+  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [view, setView] = useState<string | null>(null);
@@ -86,7 +91,7 @@ export function CodexAccountProfilesPane({
       return;
     }
     const reload = () => {
-      if (lock.current) return;
+      if (lock.current || loginRef.current) return;
       const at = ++revision.current;
       void client.loadCodexAccountProfiles().then(
         (value) => {
@@ -95,7 +100,6 @@ export function CodexAccountProfilesPane({
             setUnsupported(false);
             availability.current(true);
             setCatalog(value);
-            setError(null);
           }
         },
         (cause: unknown) => {
@@ -109,10 +113,12 @@ export function CodexAccountProfilesPane({
       );
     };
     reload();
+    window.addEventListener('focus', reload);
     window.addEventListener(codexCapabilitiesChangedEvent, reload);
     return () => {
       mounted.current = false;
       revision.current++;
+      window.removeEventListener('focus', reload);
       window.removeEventListener(codexCapabilitiesChangedEvent, reload);
       // 关闭设置页仅停止本页轮询；Core 保留可恢复的精确授权请求，不自动取消或启动新授权。
       loginRef.current = null;
@@ -130,6 +136,7 @@ export function CodexAccountProfilesPane({
       if (!mounted.current) return;
       setCatalog(next);
       setEdit(null);
+      setMore(null);
       if (modelChanged) {
         connectionChanged.current();
         window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
@@ -142,15 +149,30 @@ export function CodexAccountProfilesPane({
     }
   }
 
-  async function begin(profile: CodexAccountProfile) {
+  async function begin(profile?: CodexAccountProfile) {
     if (!client || lock.current || disabled || loginRef.current) return;
     lock.current = true;
     revision.current++;
     setBusy(true);
     setError(null);
     try {
-      const result = await client.startCodexProfileLogin(profile.id);
-      const pending = { profileId: profile.id, login: { generationId: result.generationId, loginId: result.loginId } };
+      setMore(null);
+      setEdit(null);
+      let profileId = profile?.id;
+      if (!profileId) {
+        setAdding(true);
+        const labels = new Set(catalog?.profiles.map((entry) => entry.label));
+        let index = 2;
+        while (labels.has('Codex ' + index)) index++;
+        const created = await client.createCodexAccountProfile('Codex ' + index);
+        profileId = created.createdProfileId;
+        if (!profileId || !created.profiles.some((entry) => entry.id === profileId && entry.draft && entry.status === 'signed_out'))
+          throw new Error(zh ? '无法确认新账号，请核对账号列表。' : 'Could not identify the new account. Check the list.');
+        if (!mounted.current) return;
+        setCatalog(created);
+      }
+      const result = await client.startCodexProfileLogin(profileId);
+      const pending = { profileId, login: { generationId: result.generationId, loginId: result.loginId } };
       if (!mounted.current) return;
       loginRef.current = pending;
       setLogin(pending);
@@ -158,9 +180,15 @@ export function CodexAccountProfilesPane({
       if (!opened.opened) throw new Error(zh ? '无法打开官方授权浏览器，请取消后重试。' : 'Could not open the official authorization page. Cancel and retry.');
     } catch (cause) {
       if (mounted.current) setError(cause);
+      // 启动回执不明时只重读目录，不重复创建或提交授权。
+      const latest = await client.loadCodexAccountProfiles().catch(() => null);
+      if (latest && mounted.current) setCatalog(latest);
     } finally {
       lock.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        setAdding(false);
+      }
     }
   }
 
@@ -212,6 +240,8 @@ export function CodexAccountProfilesPane({
         let next: CodexAccountProfiles | null = null;
         try {
           next = await client.loadCodexAccountProfiles();
+          const failed = next.profiles.find((entry) => entry.id === login.profileId);
+          if (alive && loginRef.current === login && status.status === 'failed' && failed?.draft && failed.status === 'signed_out' && !failed.pendingLogin) next = await client.removeCodexAccountProfile(failed.id).catch(() => next);
         } catch (cause) {
           if (alive && loginRef.current === login) setError(cause);
         }
@@ -222,9 +252,14 @@ export function CodexAccountProfilesPane({
           setCatalog(next);
           if (status.status !== 'succeeded' || next.profiles.find((entry) => entry.id === login.profileId)?.status !== 'ready') {
             setError(status.error || (zh ? '授权未确认，请核对账号状态后重试。' : 'Authorization is not confirmed. Check account status and retry.'));
-          } else setError(null);
-          if (next.activeProfileId === login.profileId) connectionChanged.current();
-          window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+          } else {
+            setError(null);
+            void activateRequestingAstraWindowInMain({ astra: window.astra }).catch(() => undefined);
+            if (next.activeProfileId === login.profileId) {
+              connectionChanged.current();
+              window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+            }
+          }
         }
       } catch (cause) {
         if (!alive || loginRef.current !== login) return;
@@ -320,14 +355,10 @@ export function CodexAccountProfilesPane({
       <div className="codex-profile-heading">
         <div>
           <strong>{zh ? '账号管理' : 'Accounts'}</strong>
-          <small>
-            {zh
-              ? '各账号独立官方授权。仅手动选择新会话默认账号，不迁移已有会话、不自动轮换。'
-              : 'Each account has separate official authorization. Choose the default for new conversations manually; existing conversations are not migrated.'}
-          </small>
+          <small>{zh ? '新会话和续聊使用当前账号。已排队的消息仍由发送时选定的账号处理。' : 'New conversations and follow-ups use the current account. Queued messages keep the account selected at send time.'}</small>
         </div>
-        <Button size="compact" variant="secondary" disabled={!client || !catalog || locked} onClick={() => setEdit({ label: '' })}>
-          {zh ? '添加账号' : 'Add account'}
+        <Button size="compact" variant="secondary" disabled={!client || !catalog || locked} onClick={() => void begin()}>
+          {adding ? (zh ? '正在准备授权…' : 'Preparing sign-in…') : zh ? '添加账号' : 'Add account'}
         </Button>
       </div>
       {edit ? (
@@ -335,12 +366,12 @@ export function CodexAccountProfilesPane({
           className="codex-profile-edit"
           onSubmit={(event) => {
             event.preventDefault();
-            if (client && edit.label.trim()) void mutate(() => (edit.id ? client.renameCodexAccountProfile(edit.id, edit.label.trim()) : client.createCodexAccountProfile(edit.label.trim())));
+            if (client && edit.label.trim()) void mutate(() => client.renameCodexAccountProfile(edit.id, edit.label.trim()));
           }}
         >
           <input aria-label={zh ? '账号昵称' : 'Account nickname'} maxLength={60} value={edit.label} disabled={locked} onChange={(event) => setEdit({ ...edit, label: event.target.value })} autoFocus />
           <Button size="compact" type="submit" variant="primary" disabled={locked || !edit.label.trim()}>
-            {edit.id ? (zh ? '保存' : 'Save') : zh ? '创建登录档' : 'Create profile'}
+            {zh ? '保存' : 'Save'}
           </Button>
           <Button size="compact" variant="secondary" disabled={locked} onClick={() => setEdit(null)}>
             {zh ? '取消' : 'Cancel'}
@@ -352,11 +383,24 @@ export function CodexAccountProfilesPane({
         {profiles.map((profile) => {
           const selected = catalog?.activeProfileId === profile.id;
           const ownLogin = login?.profileId === profile.id;
+          const expanded = more === profile.id;
+          const title = profile.isDefault ? (profile.maskedEmail ?? (zh ? 'Codex 账号 1' : 'Codex account 1')) : profile.label;
+          const checkNeeded = profile.status === 'unknown' || profile.status === 'unavailable';
           return (
             <div key={profile.id} className="codex-profile-row" data-active={selected}>
               <div className="codex-profile-identity">
-                <strong>{profile.label}</strong>
-                <small>{[accountState(profile, zh), profile.planType, selected ? (zh ? '新会话默认账号' : 'Default for new conversations') : null].filter(Boolean).join(' · ')}</small>
+                <strong>{title}</strong>
+                <small>
+                  {[
+                    profile.maskedEmail !== title && profile.maskedEmail,
+                    profile.workspaceName,
+                    profile.planType,
+                    ownLogin ? (zh ? '等待授权' : 'Authorizing') : accountState(profile, zh),
+                    selected ? (zh ? '当前账号' : 'Current account') : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </small>
               </div>
               <div className="codex-profile-actions">
                 {ownLogin ? (
@@ -380,7 +424,11 @@ export function CodexAccountProfilesPane({
                       >
                         {zh ? '继续核对授权' : 'Resume authorization check'}
                       </Button>
-                    ) : profile.status !== 'ready' && profile.status !== 'signing_in' ? (
+                    ) : checkNeeded ? (
+                      <Button size="compact" variant="secondary" disabled={!client || locked} onClick={() => client && void mutate(() => client.checkCodexAccountProfile(profile.id), selected)}>
+                        {zh ? '核验账号' : 'Verify account'}
+                      </Button>
+                    ) : profile.status === 'signed_out' ? (
                       <Button
                         size="compact"
                         variant="secondary"
@@ -390,7 +438,7 @@ export function CodexAccountProfilesPane({
                           else void begin(profile);
                         }}
                       >
-                        {zh ? '官方登录' : 'Sign in'}
+                        {zh ? '登录' : 'Sign in'}
                       </Button>
                     ) : null}
                     {!selected && profile.status === 'ready' ? (
@@ -398,54 +446,123 @@ export function CodexAccountProfilesPane({
                         size="compact"
                         disabled={!client || locked}
                         onClick={() => {
-                          if (client && window.confirm(zh ? '将此账号设为新会话默认账号？已有会话仍保留原账号。' : 'Use this account for new conversations? Existing conversations retain their accounts.'))
+                          if (
+                            client &&
+                            window.confirm(
+                              zh
+                                ? '切换到「' + title + '」？\n\n新消息将使用这个账号。跨账号续聊前会单独确认接收工作区。原会话记录保留，已排队的消息不变。'
+                                : 'Switch to ' +
+                                    title +
+                                    '?\n\nNew messages will use this account. You will confirm the destination workspace before sharing a conversation across accounts. Original records and queued messages stay unchanged.',
+                            )
+                          )
                             void mutate(() => client.activateCodexAccountProfile(profile.id), true);
                         }}
                       >
-                        {zh ? '设为默认' : 'Set default'}
+                        {zh ? '切换' : 'Switch'}
                       </Button>
                     ) : null}
-                    <Button size="compact" variant="secondary" disabled={!profile.accountScopeId || locked} onClick={() => setView(view === profile.id ? null : profile.id)}>
-                      {zh ? '用量' : 'Usage'}
-                    </Button>
-                    <Button size="compact" variant="secondary" disabled={locked} onClick={() => setEdit({ id: profile.id, label: profile.label })}>
-                      {zh ? '重命名' : 'Rename'}
-                    </Button>
-                    {profile.status === 'ready' ? (
+                    {profile.status === 'ready' && (
                       <Button
                         size="compact"
                         variant="secondary"
-                        disabled={!client || locked}
+                        disabled={!profile.accountScopeId || locked}
                         onClick={() => {
-                          if (client && window.confirm(zh ? '退出此账号的官方授权？关联历史会话保留，需重新授权后才能继续。' : 'Sign out of this profile? History is retained; reauthorization is needed to continue.'))
-                            void mutate(() => client.logoutCodexAccountProfile(profile.id), true);
+                          setMore(null);
+                          setView(view === profile.id ? null : profile.id);
                         }}
                       >
-                        {zh ? '退出授权' : 'Sign out'}
+                        {zh ? '用量' : 'Usage'}
                       </Button>
-                    ) : null}
-                    {!selected && !profile.isDefault && (profile.status === 'signed_out' || profile.status === 'unknown') ? (
+                    )}
+                    {!profile.pendingLogin && (!profile.isDefault || profile.status === 'ready') && (
                       <Button
                         size="compact"
                         variant="secondary"
-                        disabled={!client || locked}
+                        aria-expanded={expanded}
+                        disabled={locked}
                         onClick={() => {
-                          if (
-                            client &&
-                            window.confirm(zh ? '移除此账号档？系统会先核对是否已退出且无运行任务，不会删除历史会话。' : 'Remove this profile? The system checks sign-out and active tasks first; conversation history is retained.')
-                          )
-                            void mutate(() => client.removeCodexAccountProfile(profile.id));
+                          setView(null);
+                          setMore(expanded ? null : profile.id);
                         }}
                       >
-                        {zh ? '移除' : 'Remove'}
+                        {zh ? '更多' : 'More'}
                       </Button>
-                    ) : null}
+                    )}
                   </>
                 )}
               </div>
+              {expanded && !ownLogin && !profile.pendingLogin && (
+                <div className="codex-profile-actions codex-profile-more">
+                  {!profile.isDefault && !profile.draft && (
+                    <Button
+                      size="compact"
+                      variant="secondary"
+                      disabled={locked}
+                      onClick={() => {
+                        setMore(null);
+                        setEdit({ id: profile.id, label: profile.label });
+                      }}
+                    >
+                      {zh ? '重命名' : 'Rename'}
+                    </Button>
+                  )}
+                  {profile.status === 'ready' && !profile.isDefault && (
+                    <Button
+                      size="compact"
+                      variant="secondary"
+                      disabled={locked}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            zh ? '请在浏览器选择原账号和工作区。若需使用其他账号，请取消并选择「添加账号」。继续重新授权？' : 'Use the original account and workspace. To use a different account, cancel and select Add account. Continue?',
+                          )
+                        )
+                          void begin(profile);
+                      }}
+                    >
+                      {zh ? '重新授权' : 'Reauthorize'}
+                    </Button>
+                  )}
+                  {(profile.status === 'ready' || profile.needsLogout) && (
+                    <Button
+                      size="compact"
+                      variant="secondary"
+                      disabled={!client || locked}
+                      onClick={() => {
+                        const prompt = profile.draft
+                          ? zh
+                            ? '退出本次新增授权并清理未完成的账号？'
+                            : 'Sign out of this new authorization and discard it?'
+                          : zh
+                            ? '退出此账号的官方授权？历史会话将保留。使用此账号发送消息前需要重新登录。'
+                            : 'Sign out? History is retained. Sign back in to use this account again.';
+                        if (client && window.confirm(prompt)) void mutate(() => client.logoutCodexAccountProfile(profile.id), selected);
+                      }}
+                    >
+                      {zh ? (profile.draft ? '退出并清理' : '退出授权') : profile.draft ? 'Sign out and discard' : 'Sign out'}
+                    </Button>
+                  )}
+                  {!selected && !profile.isDefault && !profile.needsLogout && profile.status === 'signed_out' && (
+                    <Button
+                      size="compact"
+                      variant="secondary"
+                      disabled={!client || locked}
+                      onClick={() => {
+                        if (client && window.confirm(zh ? '移除此账号？历史会话将保留。' : 'Remove this account? History will be retained.')) void mutate(() => client.removeCodexAccountProfile(profile.id));
+                      }}
+                    >
+                      {zh ? '移除' : 'Remove'}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {profile.draft && !busy && !ownLogin && !profile.pendingLogin && (
+                <small className="codex-profile-row-note">{zh ? '添加未完成。可核验授权状态，或通过「更多」清理。' : 'Setup incomplete. Check authorization or discard under More.'}</small>
+              )}
               {ownLogin ? (
                 <small className="codex-profile-row-note" role="status">
-                  {zh ? '请在浏览器完成 ChatGPT 官方授权，确认后仍需手动设为默认。' : 'Complete official ChatGPT authorization in your browser, then select the default manually.'}
+                  {zh ? '请在浏览器确认 ChatGPT 账号和工作区，授权后将自动返回。' : 'Confirm your ChatGPT account and workspace in the browser.'}
                 </small>
               ) : null}
               {view === profile.id ? (
@@ -455,6 +572,11 @@ export function CodexAccountProfilesPane({
                   ) : (
                     <small>{usageLoading ? (zh ? '正在读取额度…' : 'Loading usage…') : zh ? '没有此账号的已确认官方用量。' : 'No verified usage for this account.'}</small>
                   )}
+                  {selected ? (
+                    <Button size="compact" variant="secondary" disabled={locked} onClick={onOfficialUsage}>
+                      {zh ? '官方用量与点数' : 'Official usage and credits'}
+                    </Button>
+                  ) : null}
                   <Button size="compact" variant="secondary" disabled={!client || locked || profile.status !== 'ready'} onClick={() => void refreshUsage()}>
                     {zh ? '刷新此账号用量' : 'Refresh this account'}
                   </Button>
@@ -469,9 +591,11 @@ export function CodexAccountProfilesPane({
           <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
         </div>
       ) : null}
-      <Button size="compact" variant="secondary" disabled={!client || locked} onClick={() => client && void mutate(client.loadCodexAccountProfiles)}>
-        {zh ? '刷新账号目录' : 'Refresh accounts'}
-      </Button>
+      {!catalog && error != null && (
+        <Button size="compact" variant="secondary" disabled={!client || locked} onClick={() => client && void mutate(client.loadCodexAccountProfiles)}>
+          {zh ? '重试读取账号' : 'Retry loading accounts'}
+        </Button>
+      )}
     </section>
   );
 }

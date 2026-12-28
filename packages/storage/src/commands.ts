@@ -5,6 +5,7 @@ import {
   type CommandArtifact,
   type CommandDefinition,
   type CommandDefinitionInput,
+  type CommandEnvironment,
   type CommandKind,
   type CommandRun,
   type CommandRunHistoryPage,
@@ -22,6 +23,7 @@ import type { SqlValue, AstraDatabasePort } from './databasePort.js';
 interface DbCommandDefinitionRow {
   id: string;
   command_kind: CommandKind;
+  command_environment: CommandEnvironment;
   scope: CommandScope;
   project_id: string | null;
   name: string;
@@ -126,6 +128,7 @@ export function migrateCommandCenterSchema(db: AstraDatabasePort): void {
     migrateCommandArtifactRefColumn(db);
     migrateCommandShell(db);
     migrateCommandKind(db);
+    migrateCommandEnvironment(db);
     migrateCommandRunNotifications(db);
     return;
   }
@@ -209,7 +212,19 @@ export function migrateCommandCenterSchema(db: AstraDatabasePort): void {
   migrateCommandArtifactRefColumn(db);
   migrateCommandShell(db);
   migrateCommandKind(db);
+  migrateCommandEnvironment(db);
   migrateCommandRunNotifications(db);
+}
+
+/** 已有命令统一保留为未指定，用户可在编辑时选择环境。 */
+function migrateCommandEnvironment(db: AstraDatabasePort): void {
+  const migrationId = '20261228_command_environment';
+  if (db.get('SELECT migration_id FROM schema_migrations WHERE migration_id = ?', [migrationId])) return;
+  db.transaction(() => {
+    const sql = "ALTER TABLE command_definitions ADD COLUMN command_environment TEXT NOT NULL DEFAULT 'unspecified' CHECK(command_environment IN ('test', 'sit', 'prod', 'unspecified'))";
+    db.execute(sql);
+    db.execute('INSERT INTO schema_migrations (migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [migrationId, '增加命令环境分组', `sha256:${createHash('sha256').update(sql).digest('hex')}`, nowIso()]);
+  });
 }
 
 /** 新增执行结果未读状态；历史执行默认已读，不在升级时集中补发。 */
@@ -278,10 +293,10 @@ export class CommandDefinitionRepository {
     this.db.transaction(() => {
       this.db.execute(
         `INSERT INTO command_definitions
-           (id, scope, project_id, name, normalized_name, title, description, command_text, command_shell, command_kind,
+           (id, scope, project_id, name, normalized_name, title, description, command_text, command_shell, command_kind, command_environment,
             parameters_json, timeout_seconds, enabled, risk_flags_json,
             revision, created_at, updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           id,
           input.scope,
@@ -293,6 +308,7 @@ export class CommandDefinitionRepository {
           input.command.trim(),
           input.shell ?? 'sh',
           input.kind ?? 'shell',
+          input.environment ?? 'unspecified',
           JSON.stringify(input.parameters ?? []),
           input.timeoutSeconds ?? 300,
           input.enabled === false ? 0 : 1,
@@ -315,7 +331,7 @@ export class CommandDefinitionRepository {
       this.db.execute(
         `UPDATE command_definitions
          SET scope = ?, project_id = ?, name = ?, normalized_name = ?, title = ?, description = ?, command_text = ?, command_shell = ?, command_kind = ?,
-             parameters_json = ?, timeout_seconds = ?, enabled = ?,
+             command_environment = ?, parameters_json = ?, timeout_seconds = ?, enabled = ?,
              risk_flags_json = ?, revision = ?, updated_at = ?
          WHERE id = ? AND deleted_at IS NULL`,
         [
@@ -328,6 +344,7 @@ export class CommandDefinitionRepository {
           input.command.trim(),
           input.shell ?? existing.shell ?? 'sh',
           input.kind ?? existing.kind ?? 'shell',
+          input.environment ?? existing.environment ?? 'unspecified',
           JSON.stringify(input.parameters ?? []),
           input.timeoutSeconds ?? 300,
           input.enabled === false ? 0 : 1,
@@ -452,6 +469,7 @@ export class CommandDefinitionRepository {
     return {
       id: row.id,
       kind: isCommandKind(row.command_kind) ? row.command_kind : 'shell',
+      environment: row.command_environment,
       scope: row.scope,
       projectId: row.project_id,
       name: row.name,
@@ -636,7 +654,7 @@ export class CommandArtifactRepository {
 function commandDefinitionSelectSql(): string {
   return `SELECT command_definitions.id, command_definitions.scope, command_definitions.project_id,
                  command_definitions.name, command_definitions.title, command_definitions.description,
-                 command_definitions.command_text, command_definitions.command_shell, command_definitions.command_kind, command_definitions.parameters_json,
+                 command_definitions.command_text, command_definitions.command_shell, command_definitions.command_kind, command_definitions.command_environment, command_definitions.parameters_json,
                  command_definitions.timeout_seconds, command_definitions.enabled,
                  command_definitions.risk_flags_json,
                  command_definitions.revision, command_definitions.created_at, command_definitions.updated_at

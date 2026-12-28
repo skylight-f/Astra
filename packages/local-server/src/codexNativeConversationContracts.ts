@@ -103,7 +103,7 @@ export interface CreateCodexNativeConversationCoordinatorOptions {
     executionWorkspaceMode?: 'direct' | 'worktree';
   } | null>;
   /** 实际目标发送或恢复前校验冻结预算；不按旧模型替代新路由。 */
-  validateContextCapacity(budget: number | null, sourceId: string | null, modelId: string, runtime: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'codebuddy' | 'doubao'): void;
+  validateContextCapacity(budget: number | null, sourceId: string | null, modelId: string, runtime: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'codebuddy' | 'doubao', generationId?: string | null): void;
   compileDispatchContext: ProviderDispatchContextCompiler;
   preflightCodexModelBudget: (input: { modelId: string; modelSourceId: string | null; providerGenerationId: string | null }) => Promise<void>;
 }
@@ -139,6 +139,7 @@ export interface ConversationDispatchContext {
   modelSourceId: string | null;
   /** 只由宿主接纳时写入；排队、重试和切段不能重新选择账号。 */
   codexProfileId?: string;
+  codexAccount?: import('./codexAccountHandoff.js').CodexSubmissionAccount;
   effort?: string;
   serviceTier?: string | null;
   allowCodeChanges: boolean;
@@ -477,6 +478,8 @@ export interface DispatchQueuedNativeMessageInput {
 }
 
 export interface SteerNativeMessageInput {
+  /** 立即发送被拒绝后可能回队，沿用本条消息已经核验的账号。 */
+  codexAccount?: import('./codexAccountHandoff.js').CodexSubmissionAccount;
   /** 绑定原始异步问题，沿用现有提交及确认链路。 */
   questionAnswer?: AsyncQuestionAnswer;
   conversationId: string;

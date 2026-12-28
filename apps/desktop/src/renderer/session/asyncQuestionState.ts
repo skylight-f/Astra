@@ -60,8 +60,26 @@ export function asyncQuestionStatus(item: NativeSessionItemBuffer, state: Native
 
 /** 侧栏只提醒仍在进行的轮次；旧问题保留历史回答入口，不继续占用待回复状态。 */
 export function hasPendingAsyncQuestion(state: NativeSessionState): boolean {
-  return Object.values(state.items).some((item) => {
+  const items = Object.values(state.items);
+  let candidateCount = 0;
+  let itemsByTurn: Map<string, NativeSessionItemBuffer[]> | undefined;
+  return items.some((item) => {
+    /** 已有明确轮次终态时，原 status.closed 必为 true；不为历史问题逐条扫描整份回复账本。 */
+    if (state.terminalTurnIds[item.turnId] || state.turnsByProviderId[item.turnId]?.completedAt) return false;
     if (item.status !== 'completed' || itemRole(item) !== 'assistant' || classifyAssistantMessage(item.payload, item.phase) !== 'question') return false;
+    /** 单个开放问题仍走原判断；缺少终态的旧历史有多题时才按轮次索引，避免反复扫描无关条目。 */
+    if (++candidateCount > 1) {
+      if (!itemsByTurn) {
+        itemsByTurn = new Map();
+        for (const candidate of items) {
+          if (state.terminalTurnIds[candidate.turnId] || state.turnsByProviderId[candidate.turnId]?.completedAt) continue;
+          const turnItems = itemsByTurn.get(candidate.turnId);
+          if (turnItems) turnItems.push(candidate);
+          else itemsByTurn.set(candidate.turnId, [candidate]);
+        }
+      }
+      if (itemsByTurn.get(item.turnId)?.some((candidate) => itemRole(candidate) === 'assistant' && candidate.status === 'completed' && classifyAssistantMessage(candidate.payload, candidate.phase) === 'final')) return false;
+    }
     /** 轮次终态和最终交付沿用表单已有的结束事实，不把结束当作答案已送达。 */
     const status = asyncQuestionStatus(item, state);
     return status.awaitingAnswer && !status.closed;

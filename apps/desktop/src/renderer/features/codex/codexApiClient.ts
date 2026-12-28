@@ -127,6 +127,10 @@ export interface CodexAccountProfile {
   status: 'ready' | 'signed_out' | 'unavailable' | 'unknown' | 'signing_in';
   planType: string | null;
   accountScopeId: string | null;
+  draft?: boolean;
+  needsLogout?: boolean;
+  maskedEmail?: string;
+  workspaceName?: string;
   pendingLogin?: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>;
 }
 export interface CodexAccountProfiles {
@@ -143,7 +147,8 @@ export interface CodexProfileUsage {
 
 export interface CodexApiClient {
   loadCodexAccountProfiles: () => Promise<CodexAccountProfiles>;
-  createCodexAccountProfile: (label: string) => Promise<CodexAccountProfiles>;
+  createCodexAccountProfile: (label: string) => Promise<CodexAccountProfiles & { createdProfileId: string }>;
+  checkCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
   renameCodexAccountProfile: (id: string, label: string) => Promise<CodexAccountProfiles>;
   removeCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
   activateCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
@@ -351,6 +356,7 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
     createCodexAccountProfile: (label) => profileMutation(undefined, '', 'POST', codexPublicClientCommandTypes.profileCreate, { label }),
     renameCodexAccountProfile: (id, label) => profileMutation(id, '', 'PATCH', codexPublicClientCommandTypes.profileRename, { label }),
     removeCodexAccountProfile: (id) => profileMutation(id, '', 'DELETE', codexPublicClientCommandTypes.profileRemove, {}),
+    checkCodexAccountProfile: (id) => profileMutation(id, '/check', 'POST', codexPublicClientCommandTypes.profileCheck, {}),
     activateCodexAccountProfile: (id) => profileMutation(id, '/activate', 'POST', codexPublicClientCommandTypes.profileActivate, {}),
     startCodexProfileLogin: (id) => profileMutation(id, '/login/start', 'POST', codexPublicClientCommandTypes.profileLoginStart, {}),
     loadCodexProfileLoginStatus: (id, login) => transport.request<CodexChatGptLoginStatus>(profilePath(id) + '/login/status?' + new URLSearchParams({ loginId: login.loginId, generationId: login.generationId })),

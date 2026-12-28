@@ -71,6 +71,8 @@ export function WorkspaceTerminal(props: {
   const copy = terminalCopy[props.language];
   const open = props.open;
   const [opened, setOpened] = useState(false);
+  // 项目切换只挂载入口；首次打开才读取终端，访问后的隐藏面板仍维持实时状态。
+  const activated = open || opened;
   const entryRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const [phase, setPhase] = useState<TerminalPanelPhase>({ kind: 'loading' });
@@ -172,11 +174,12 @@ export function WorkspaceTerminal(props: {
   }, [copy.startupFailed, copy.unavailableTitle, props.client, props.language, props.project.id]);
 
   useEffect(() => {
+    if (!activated) return;
     void loadPanel();
     return () => {
       loadRevisionRef.current += 1;
     };
-  }, [loadPanel]);
+  }, [activated, loadPanel]);
 
   useEffect(() => {
     if (!open) return;
@@ -184,6 +187,7 @@ export function WorkspaceTerminal(props: {
   }, [open, refreshSessions]);
 
   useEffect(() => {
+    if (!activated) return;
     let wasDisconnected = false;
     const unsubscribe = props.client.subscribeEvents(
       (event) => {
@@ -224,7 +228,7 @@ export function WorkspaceTerminal(props: {
       },
     );
     return () => unsubscribe?.();
-  }, [props.client, props.project.id, refreshSessions]);
+  }, [activated, props.client, props.project.id, refreshSessions]);
 
   /** 启动前从当前布局测量字符网格，避免 PTY 首屏使用错误列数。 */
   async function start(splitFrom?: string): Promise<void> {
@@ -291,7 +295,7 @@ export function WorkspaceTerminal(props: {
   hideRef.current = hide;
 
   function show(): void {
-    if (phase.kind === 'loading' || started) return;
+    if ((activated && phase.kind === 'loading') || started) return;
     terminalReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpened(true);
     props.onOpenChange(true);
@@ -416,7 +420,7 @@ export function WorkspaceTerminal(props: {
         aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+5 Control+\``}
         aria-controls={panelId}
         onClick={() => (open ? hide() : show())}
-        disabled={phase.kind === 'loading' || started}
+        disabled={(activated && phase.kind === 'loading') || started}
         aria-expanded={open}
       >
         <WorkspaceIcon name="terminal" size={20} weight="duotone" />

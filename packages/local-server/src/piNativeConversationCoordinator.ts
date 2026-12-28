@@ -3233,19 +3233,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
 
   function repairPersistedAgentMessageProjections(): number {
     let repaired = 0;
-    for (const conversation of options.conversations.listNativeBound()) {
-      for (const message of conversation.messages) {
-        if (message.role !== 'assistant' || message.source !== messageSource || !message.providerThreadId || !message.providerItemId) continue;
-        const item = options.providerItems.getByProvider(message.providerThreadId, message.providerItemId);
-        if (!item || item.agentKind !== runtimeKind || item.itemType !== 'agentMessage' || item.status !== 'completed' || options.providerItems.matchesCompleteAssistantText(item, message.content)) continue;
-        options.providerItems.replaceCompletedPiAgentMessage({
-          providerThreadId: message.providerThreadId,
-          providerItemId: message.providerItemId,
-          textContent: message.content,
-          updatedAt: options.now(),
-        });
-        repaired += 1;
-      }
+    for (const message of options.conversations.listNativeAssistantProjectionCandidates(messageSource)) {
+      if (!message.providerThreadId || !message.providerItemId) continue;
+      const item = options.providerItems.getByProvider(message.providerThreadId, message.providerItemId);
+      if (!item || item.agentKind !== runtimeKind || item.itemType !== 'agentMessage' || item.status !== 'completed' || options.providerItems.matchesCompleteAssistantText(item, message.content)) continue;
+      options.providerItems.replaceCompletedPiAgentMessage({
+        providerThreadId: message.providerThreadId,
+        providerItemId: message.providerItemId,
+        textContent: message.content,
+        updatedAt: options.now(),
+      });
+      repaired += 1;
     }
     return repaired;
   }
@@ -3253,7 +3251,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   function repairPersistedConversationIdentities(): number {
     let repaired = 0;
     const sessionRoot = resolve(options.sessionDirectory);
-    for (const conversation of options.conversations.listNativeIdentityCandidates()) {
+    for (const conversation of options.conversations.listNativeIdentityCandidateRecords()) {
       if (
         conversation.agentKind === runtimeKind ||
         !conversation.providerThreadId ||
@@ -3264,7 +3262,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         conversation.providerThreadId !== conversation.nativeSessionId ||
         conversation.providerThreadPath !== conversation.nativeSessionPath ||
         !isPathInsideDirectory(conversation.nativeSessionPath, sessionRoot) ||
-        !conversation.messages.some((message) => isPersistedPiMessageEvidence(message, conversation.nativeSessionId!, runtimeKind))
+        !options.conversations.listNativeIdentityEvidence(conversation.id, messageSource, conversation.nativeSessionId).some((message) => isPersistedPiMessageEvidence(message, conversation.nativeSessionId!, runtimeKind))
       ) {
         continue;
       }

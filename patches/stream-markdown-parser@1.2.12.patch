@@ -1,0 +1,26 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 09c85df187dc6b262473c77841f8c3cb365d4ea3..c3bfd5723b058e40a88f94a33d4d9a1cde1f3cab 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -14237,7 +14237,7 @@ function getInlineScanState(s) {
+ 	const mathOpenerPositions = [];
+ 	for (let index = 0; index < src.length; index++) {
+ 		const char = src[index];
+-		if (char === "$" || char === "\\") mathOpenerPositions.push(index);
++		if (char === "$" || (char === "\\" && src[index + 1] === "(")) mathOpenerPositions.push(index); // 仅保留 mathInline 实际查找的起始符，避免普通转义触发全文反复扫描。
+ 	}
+ 	entry = {
+ 		codeSpanRanges: buildCodeSpanRanges(src),
+diff --git a/dist/index.js b/dist/index.js
+index 7a9c520a129de57d151ef8e8826fcbf5da4d210d..7fbd72218ed7d5926911719a9bb9f253d75ec47e 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -14236,7 +14236,7 @@ function getInlineScanState(s) {
+ 	const mathOpenerPositions = [];
+ 	for (let index = 0; index < src.length; index++) {
+ 		const char = src[index];
+-		if (char === "$" || char === "\\") mathOpenerPositions.push(index);
++		if (char === "$" || (char === "\\" && src[index + 1] === "(")) mathOpenerPositions.push(index); // 仅保留 mathInline 实际查找的起始符，避免普通转义触发全文反复扫描。
+ 	}
+ 	entry = {
+ 		codeSpanRanges: buildCodeSpanRanges(src),

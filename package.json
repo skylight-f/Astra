@@ -119,7 +119,8 @@
       "app-builder-lib@26.15.3": "patches/app-builder-lib@26.15.3.patch",
       "node-pty@1.1.0": "patches/node-pty@1.1.0.patch",
       "@jimp/core@0.22.12": "patches/@jimp__core@0.22.12.patch",
-      "markstream-react@2.0.6": "patches/markstream-react@2.0.6.patch"
+      "markstream-react@2.0.6": "patches/markstream-react@2.0.6.patch",
+      "stream-markdown-parser@1.2.12": "patches/stream-markdown-parser@1.2.12.patch"
     }
   }
 }

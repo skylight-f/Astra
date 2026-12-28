@@ -34,6 +34,9 @@ patchedDependencies:
   node-pty@1.1.0:
     hash: 0a9981bdfdfa628ab6ae08e7f5eceb078357fc67adc1bfac7fc501ce10a089cf
     path: patches/node-pty@1.1.0.patch
+  stream-markdown-parser@1.2.12:
+    hash: 34de5362a58d647ec8e111664aade8a3d8721b93e2fb0070eea716202715783e
+    path: patches/stream-markdown-parser@1.2.12.patch
 
 importers:
 
@@ -9685,7 +9688,7 @@ snapshots:
       markstream-core: 2.0.6
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
-      stream-markdown-parser: 1.2.12
+      stream-markdown-parser: 1.2.12(patch_hash=34de5362a58d647ec8e111664aade8a3d8721b93e2fb0070eea716202715783e)
     optionalDependencies:
       katex: 0.19.1
       mermaid: 11.17.2
@@ -10426,7 +10429,7 @@ snapshots:
       to-arraybuffer: 1.0.1
       xtend: 4.0.2
 
-  stream-markdown-parser@1.2.12:
+  stream-markdown-parser@1.2.12(patch_hash=34de5362a58d647ec8e111664aade8a3d8721b93e2fb0070eea716202715783e):
     dependencies:
       markdown-it-container: 4.0.0
       markdown-it-footnote: 4.0.0

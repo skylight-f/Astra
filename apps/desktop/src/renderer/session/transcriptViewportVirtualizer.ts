@@ -396,26 +396,35 @@ export function useTranscriptViewportVirtualizer(input: {
   }, []);
 
   const measureElement = useCallback(
-    (element: HTMLElement): void => {
+    (element: HTMLElement): boolean => {
       // 未进入布局或祖先隐藏时没有有效尺寸；有布局框的零高度行仍须记录。
-      if (element.getClientRects().length === 0) return;
+      if (element.getClientRects().length === 0) return false;
       const rowKey = element.dataset.transcriptRowKey;
-      if (!rowKey) return;
+      if (!rowKey) return false;
       const height = element.getBoundingClientRect().height;
       const cache = conversationMeasurementCache(scopeRef.current);
       if (layoutSignatureRef.current) cache.signatures.set(rowKey, layoutSignatureRef.current(rowKey));
       while (cache.signatures.size > transcriptViewportMeasurementCacheLimit) cache.signatures.delete(cache.signatures.keys().next().value!);
-      if (!layoutRef.current.updateMeasuredHeight(rowKey, height, cacheRef.current)) return;
+      if (!layoutRef.current.updateMeasuredHeight(rowKey, height, cacheRef.current)) return false;
       scheduleMeasurementUpdate();
-      if (input.isFollowingLatest?.()) input.onFollowingLatestGeometryChange?.();
+      return true;
     },
-    [input.isFollowingLatest, input.onFollowingLatestGeometryChange, scheduleMeasurementUpdate],
+    [scheduleMeasurementUpdate],
   );
+
+  /** 同一测量批次读取全部行高后再同步贴底，避免读写交错。 */
+  const notifyFollowingGeometryChange = useCallback((): void => {
+    if (input.isFollowingLatest?.()) input.onFollowingLatestGeometryChange?.();
+  }, [input.isFollowingLatest, input.onFollowingLatestGeometryChange]);
 
   useLayoutEffect(() => {
     if (typeof ResizeObserver !== 'function') return;
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) measureElement(entry.target as HTMLElement);
+      let changed = false;
+      for (const entry of entries) {
+        if (measureElement(entry.target as HTMLElement)) changed = true;
+      }
+      if (changed) notifyFollowingGeometryChange();
     });
     rowObserverRef.current = observer;
     for (const binding of bindingsRef.current.values()) {
@@ -425,7 +434,7 @@ export function useTranscriptViewportVirtualizer(input: {
       observer.disconnect();
       if (rowObserverRef.current === observer) rowObserverRef.current = null;
     };
-  }, [input.scopeKey, measureElement]);
+  }, [input.scopeKey, measureElement, notifyFollowingGeometryChange]);
 
   useLayoutEffect(() => {
     const liveKeys = new Set(input.rowKeys);
@@ -454,6 +463,7 @@ export function useTranscriptViewportVirtualizer(input: {
     cached.typography = typography;
     if (input.rowLayoutSignature) {
       let invalidated = false;
+      let changed = false;
       for (const [key, signature] of cached.signatures) {
         if (cached.measurements.peek(key) === undefined) {
           cached.signatures.delete(key);
@@ -461,8 +471,9 @@ export function useTranscriptViewportVirtualizer(input: {
         }
         if (input.rowLayoutSignature(key) !== signature) {
           const element = bindingsRef.current.get(key)?.element;
-          if (element) measureElement(element);
-          else {
+          if (element) {
+            if (measureElement(element)) changed = true;
+          } else {
             cached.measurements.forget(key);
             cached.signatures.delete(key);
             layoutRef.current.invalidateRow(key);
@@ -470,9 +481,10 @@ export function useTranscriptViewportVirtualizer(input: {
           }
         }
       }
+      if (changed) notifyFollowingGeometryChange();
       if (invalidated) setLayoutRevision((revision) => revision + 1);
     }
-  }, [input.containerRef, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement]);
+  }, [input.containerRef, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, notifyFollowingGeometryChange]);
 
   // 流式文本会更新行签名，容器尺寸观察只随会话和行集合调整，避免逐字重建观察器。
   useLayoutEffect(() => {
@@ -546,14 +558,16 @@ export function useTranscriptViewportVirtualizer(input: {
           }
           bindingsRef.current.set(rowKey, binding);
           // 恢复已有行时先复用有效测量，尺寸观察会在实际高度变化后更新；不逐行强制布局。
-          if (cacheRef.current.peek(rowKey) === undefined || (layoutSignatureRef.current && conversationMeasurementCache(scopeRef.current).signatures.get(rowKey) !== layoutSignatureRef.current(rowKey))) measureElement(element);
+          if (cacheRef.current.peek(rowKey) === undefined || (layoutSignatureRef.current && conversationMeasurementCache(scopeRef.current).signatures.get(rowKey) !== layoutSignatureRef.current(rowKey))) {
+            if (measureElement(element)) notifyFollowingGeometryChange();
+          }
           rowObserverRef.current?.observe(element);
         },
       };
       bindingsRef.current.set(rowKey, binding);
       return binding.callback;
     },
-    [measureElement],
+    [measureElement, notifyFollowingGeometryChange],
   );
 
   /** 用户滚动和程序定位直接更新可见窗口，不再等下一次动画帧才挂载正文。 */

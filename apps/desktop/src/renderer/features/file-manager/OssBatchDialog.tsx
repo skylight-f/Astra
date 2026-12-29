@@ -1,7 +1,7 @@
 import { OssDestinationPicker, type OssDestination } from './OssDestinationPicker.js';
 import { ossAddress, ossFolderAt, confirmOssTransfer, planFailureText } from './fileBrowse.js';
 import { useEffect, useRef, useState } from 'react';
-import type { FileManagerFavorite, FileManagerEntry, FileManagerLocation, FileManagerRequest, FileManagerResponse, FileManagerSource, OssBatchAction, OssBatchRequest, OssBatchView } from '@astra/shared';
+import type { FileManagerTransfer, FileManagerFavorite, FileManagerEntry, FileManagerLocation, FileManagerRequest, FileManagerResponse, FileManagerSource, OssBatchAction, OssBatchRequest, OssBatchView } from '@astra/shared';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
 type Props = {
@@ -11,7 +11,7 @@ type Props = {
   region?: string;
   sources: FileManagerSource[];
   favorites: FileManagerFavorite[];
-  onTransfer: (target: OssDestination, name?: string) => Promise<boolean>;
+  onQueued: (target: OssDestination, job: FileManagerTransfer) => void;
   entries: FileManagerEntry[];
   action: OssBatchAction;
   intent?: 'rename' | 'paste';
@@ -26,7 +26,7 @@ function copyName(name: string, folder: boolean) {
   return name.slice(0, end) + ' (1)' + name.slice(end);
 }
 
-export function OssBatchDialog({ zh, source, location, region, sources, favorites, entries, action, intent, request, onTransfer, onClose, onChanged }: Props) {
+export function OssBatchDialog({ zh, source, location, region, sources, favorites, entries, action, intent, request, onQueued, onClose, onChanged }: Props) {
   const t = (a: string, b: string) => (zh ? a : b);
   const item = entries.length === 1 ? entries[0] : undefined;
   const originalPath = item?.location.path.replace(/\/$/u, '') ?? '';
@@ -69,7 +69,7 @@ export function OssBatchDialog({ zh, source, location, region, sources, favorite
   const validDestination = Boolean(destination.container && ossFolderAt(ossAddress(destination), target.source)?.location.path === destination.path);
   const canStart = deleting || (!invalidName && validDestination && !nested && !(unchanged && (action === 'move' || renameTo)));
   const pending = view?.items.some((row) => (deleting ? row.deleteStatus === 'pending' : row.copyStatus === 'pending'));
-  const canSubmit = !view ? canStart : terminal || (!uncertain && (review ? pending : Boolean(moveReview)));
+  const canSubmit = !view ? canStart && !uncertain : terminal || (!uncertain && (review ? pending : Boolean(moveReview)));
   const copyLabel = rename ? t('复制为新名称', 'Copy under new name') : t('开始复制', 'Copy');
   const submitLabel = !view
     ? remoteTransfer
@@ -151,13 +151,43 @@ export function OssBatchDialog({ zh, source, location, region, sources, favorite
     if (!canSubmit || busy) return;
     if (!view) {
       if (remoteTransfer && !deleting) {
-        if (active.current || !confirmOssTransfer(destination, zh)) return;
+        if (active.current) return;
+        if (!source.browseScope || !target.source.browseScope) {
+          setError(t('来源已变更，请重新选择。', 'The connection changed. Select again.'));
+          return;
+        }
+        if (!confirmOssTransfer(destination, zh)) return;
         active.current = true;
+        const seq = ++epoch.current;
         setBusy(true);
         setError('');
         try {
-          if (await onTransfer(target, canRenameTarget && renameTo ? renameTo : undefined)) onClose();
-          else setError(t('未确认加入队列，请先核对传输队列与两端的权限。', 'Queueing was not confirmed. Check the queue and permissions on both connections.'));
+          const result = await request({
+            action: 'oss-transfer-copy',
+            sourceId: source.id,
+            browseScope: source.browseScope,
+            destinationSourceId: target.source.id,
+            destinationBrowseScope: target.source.browseScope,
+            destination,
+            entries,
+            move: action === 'move',
+            ...(canRenameTarget && renameTo ? { name: renameTo } : {}),
+            confirmed: true,
+            acceptCosts: true,
+          });
+          if (seq !== epoch.current) return;
+          if (result && !Array.isArray(result) && 'kind' in result && result.kind === 'oss-plan-failure') {
+            setError(planFailureText(result.code, zh));
+            return;
+          }
+          if (!result || Array.isArray(result) || !('direction' in result) || result.direction !== 'copy') throw Error('missing transfer');
+          onQueued(target, result);
+          onClose();
+        } catch {
+          if (seq === epoch.current) {
+            setUncertain(true);
+            setError(t('未确认是否加入队列。请关闭窗口并核对传输队列，避免重复发起。', 'Queueing was not confirmed. Close this dialog and check the queue before retrying.'));
+          }
         } finally {
           active.current = false;
           setBusy(false);
@@ -221,7 +251,7 @@ export function OssBatchDialog({ zh, source, location, region, sources, favorite
                           {target.source.name} / {destination.container}
                         </strong>
                       </div>
-                      <Button size="compact" onClick={() => setPicking(true)}>
+                      <Button size="compact" disabled={uncertain} onClick={() => setPicking(true)}>
                         {t('浏览目录', 'Browse folders')}
                       </Button>
                     </div>

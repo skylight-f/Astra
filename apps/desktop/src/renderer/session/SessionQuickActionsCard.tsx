@@ -191,11 +191,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   const visibleSources = showAllSources ? sources : sources.slice(0, DEFAULT_VISIBLE_SOURCE_COUNT);
   /** 只区分是否有未提交更改，不读取或显示文件数及差异行数。 */
   const dirty = summary?.dirty ?? false;
-  /** 交付行用图形和语义色区分 Git 状态，完整含义供悬停和读屏读取。 */
-  const deliveryStatus: { icon: WorkspaceIconName; state: string; label: string } =
+  /** 没有 Git 客户端时不会发起读取，保留入口自身的禁用提示。 */
+  const deliveryStatus: { icon: WorkspaceIconName; state: string; label: string } | null =
     openingDelivery?.conversationId === props.conversation.id
       ? { icon: 'loading', state: 'loading', label: zh ? '正在打开代码交付…' : 'Opening code delivery…' }
-      : !summary && (workspaceState === 'idle' || workspaceState === 'loading')
+      : !summary && branchLoading
         ? { icon: 'loading', state: 'loading', label: zh ? '正在读取 Git 状态…' : 'Loading Git status…' }
         : workspaceState === 'error'
           ? { icon: 'error', state: 'error', label: zh ? 'Git 状态读取失败' : 'Failed to load Git status' }
@@ -203,7 +203,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
             ? { icon: 'edit', state: 'dirty', label: zh ? '有未提交更改' : 'Uncommitted changes' }
             : summary?.repositoryCount
               ? { icon: 'clean', state: 'clean', label: zh ? '工作区干净' : 'Working tree clean' }
-              : { icon: 'unavailable', state: 'unavailable', label: zh ? '非 Git 目录' : 'Not a Git repository' };
+              : summary
+                ? { icon: 'unavailable', state: 'unavailable', label: zh ? '非 Git 目录' : 'Not a Git repository' }
+                : null;
   /** 进入页面不依赖预读成功；加载和目录错误由交付页呈现并提供重试。 */
   const canOpenDelivery = Boolean(conversationGitClient || (useTaskWorkspaces && props.onOpenGitDelivery));
   const codeReviewUnavailableReason = resolveCodeReviewUnavailableReason({
@@ -636,7 +638,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                         <strong>{zh ? '代码交付' : 'Code delivery'}</strong>
                         {deliveryProgressError ? <small role="status">{zh ? '交付进度读取失败' : 'Delivery progress unavailable'}</small> : null}
                       </span>
-                      {deliveryRun ? null : (
+                      {deliveryRun || !deliveryStatus ? null : (
                         <IconTooltip label={deliveryStatus.label}>
                           <WorkspaceIcon
                             name={deliveryStatus.icon}

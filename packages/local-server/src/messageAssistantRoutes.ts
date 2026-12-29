@@ -218,7 +218,8 @@ export function registerMessageAssistantRoutes(
       const previous = state;
       state = next;
       if (!closed) changed();
-      if (next === 'reconnecting' || (previous === 'reconnecting' && next === 'connected')) schedule(1000);
+      // 首次建联有时晚于启动补收，首次确认连接后也要补齐这段时间。
+      if (next === 'reconnecting' || (next === 'connected' && previous !== 'invalid_event')) schedule(1000);
       if (next === 'off' || next === 'storage_error' || next === 'unavailable') {
         clearTimeout(clock);
         followUp = false;

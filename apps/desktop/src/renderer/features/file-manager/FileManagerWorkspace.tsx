@@ -778,6 +778,15 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       if (seq === previewEpoch.current) setPreviewLoading(false);
     }
   }
+  function acceptTransfer(job: FileManagerTransfer, visit?: Visit) {
+    if (visit) for (const id of job.queuedIds ?? [job.id]) transferTargets.current.set(id, visit);
+    setQueuedJob(job.id);
+    setJobsOpen(true);
+    if (jobsOpen) void reloadJobs();
+    setNotice(
+      job.queuedIds ? fail(`已分成 ${job.queuedIds.length} 批加入传输队列，可分别暂停或继续。`, `Queued ${job.queuedIds.length} transfers. Each can be paused or resumed separately.`) : fail('已加入传输队列。', 'Added to transfer queue.'),
+    );
+  }
   async function operation(action: FileManagerRequest, visit?: Visit, kind: 'mutation' | 'transfer' | 'other' = 'other', dropped?: File[]) {
     if (!request || actionActive.current) return false;
     actionActive.current = true;
@@ -801,15 +810,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       } else if (kind === 'transfer') {
         const job = transferOf(result);
         if (job) {
-          if (visit) for (const id of job.queuedIds ?? [job.id]) transferTargets.current.set(id, visit);
-          setQueuedJob(job.id);
-          setJobsOpen(true);
-          void reloadJobs();
-          setNotice(
-            job.queuedIds
-              ? fail(`已分成 ${job.queuedIds.length} 批加入传输队列，可分别暂停或继续。`, `Queued ${job.queuedIds.length} transfers. Each can be paused or resumed separately.`)
-              : fail('已加入传输队列。', 'Added to transfer queue.'),
-          );
+          acceptTransfer(job, visit);
         } else setNotice(fail('已取消选择，未创建传输任务。', 'Selection cancelled; no transfer created.'));
       } else if (action.action === 'oss-office-preview') {
         if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-office-preview') throw Error('invalid Office preview receipt');
@@ -2245,26 +2246,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           region={listing?.region}
           sources={sources}
           favorites={visibleFavorites}
-          onTransfer={async (target, name) => {
-            if (!target.source.browseScope || !current.browseScope) return false;
-            return operation(
-              {
-                action: 'oss-transfer-copy',
-                sourceId: source.id,
-                browseScope: current.browseScope,
-                destinationSourceId: target.source.id,
-                destinationBrowseScope: target.source.browseScope,
-                destination: target.location,
-                entries: batch.entries,
-                move: batch.action === 'move',
-                ...(name ? { name } : {}),
-                confirmed: true,
-                acceptCosts: true,
-              },
-              { sourceId: target.source.id, browseScope: target.source.browseScope, location: target.location, label: target.source.name },
-              'transfer',
-            );
-          }}
+          onQueued={(target, job) => acceptTransfer(job, { sourceId: target.source.id, browseScope: target.source.browseScope, location: target.location, label: target.source.name })}
           entries={batch.entries}
           action={batch.action}
           intent={batch.intent}

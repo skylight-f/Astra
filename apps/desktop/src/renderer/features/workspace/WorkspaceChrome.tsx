@@ -818,6 +818,8 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   const target = props.activeNavTarget;
   const active = target === 'projects' || target === 'conversations';
   const visible = props.sidebarMenuIds ?? defaultSidebarMenuIds;
+  const gitSelected = props.gitOpen && props.menuItems.some((item) => 'surface' in item && item.surface === 'project.git' && visible.includes(item.id));
+  const activeSection = active && !gitSelected ? props.section : undefined;
   const entries: RailItem[] = [];
   for (const item of props.menuItems) {
     if (!visible.includes(item.id)) continue;
@@ -828,14 +830,14 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
       entries.push({
         ...item,
         tooltip: platformShortcutLabel(zh ? `${item.label}（${shortcut}）` : `${item.label} (${shortcut})`),
-        active: git ? props.gitOpen : active && props.section === 'code',
-        open: () => props.onOpen('code', git ? 'git' : 'source'),
+        active: git ? props.gitOpen : activeSection === 'code',
+        open: () => (git && props.gitOpen ? props.closeGit() : props.onOpen('code', git ? 'git' : 'source')),
       });
     } else if (item.id === 'sessions') {
       entries.push({
         ...item,
         tooltip: props.project ? item.label + ' · ' + conversationTitle : item.label,
-        active: active && props.section === 'sessions',
+        active: activeSection === 'sessions',
         open: (alt) => {
           props.closeGit();
           if (alt && props.project) props.onCreateConversation();
@@ -846,7 +848,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
       if (!local) continue;
       entries.push({
         ...item,
-        active: active && props.section === 'remote',
+        active: activeSection === 'remote',
         open: () => {
           props.closeGit();
           props.onOpen('remote');

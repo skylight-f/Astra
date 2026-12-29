@@ -127,6 +127,23 @@ export function codeBuddyAccountKey(userId: string): string {
   return createHash('sha256').update(userId).digest('hex').slice(0, 24);
 }
 
+/** 切换菜单和积分列表共用用户身份。CLI 可能已切换登录，能读到本次 UID 时优先使用它，身份未知时按档案区分。 */
+export function codeBuddyAccountIdentity(profile: Pick<CodeBuddyStoredAccount, 'id' | 'key'>, uid?: unknown): string {
+  const userId = typeof uid === 'string' ? uid.trim() : '';
+  const key = userId ? codeBuddyAccountKey(userId) : profile.key;
+  return key ? `user:${key}` : `profile:${profile.id}`;
+}
+
+/** 只合并切换菜单的选项，保留原始登录档案。同一用户沿用首次出现的位置，当前档案优先。 */
+export function listSwitchableCodeBuddyAccounts(store: CodeBuddyAccountStore): CodeBuddyStoredAccount[] {
+  const accounts = new Map<string, CodeBuddyStoredAccount>();
+  for (const profile of store.accounts) {
+    const identity = codeBuddyAccountIdentity(profile);
+    if (!accounts.has(identity) || profile.id === store.activeId) accounts.set(identity, profile);
+  }
+  return [...accounts.values()];
+}
+
 /** 只提取展示和去重需要的字段，明确丢弃令牌、头像地址等敏感或临时数据。 */
 export function sanitizeCodeBuddyUserInfo(value: unknown): CodeBuddyUserInfo | null {
   if (!value || typeof value !== 'object') return null;

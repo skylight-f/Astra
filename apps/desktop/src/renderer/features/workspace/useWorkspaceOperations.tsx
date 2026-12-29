@@ -949,6 +949,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
         const settings = normalizeRendererAppShellSettings(await props.onLoadAppShellSettings());
         setAppShellSettings(settings);
         if (settings.sidebarMenuIds) state.publishSidebarMenu(settings.sidebarMenuIds);
+        // 清除宿主的启动缓存，通知失败不影响已完成的配置导入。
+        await notifyMainAppShellSettingsChanged({ astra: window.astra, settings }).catch((error) => recordLocalError('renderer-action', error));
       }
       if (props.onLoadRuntimeSettings) setRuntimeSettings(normalizeRuntimeSettings(await props.onLoadRuntimeSettings()));
       const counts = result.counts;

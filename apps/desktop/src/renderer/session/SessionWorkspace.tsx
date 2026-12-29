@@ -3072,14 +3072,17 @@ const NewConversationHeading = memo(function NewConversationHeading({ text, lang
     if (!mark || !title || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const segments = Array.from(title.children);
     const animations = [
-      mark.animate([{ opacity: 0, transform: 'scale(0.8) rotate(-12deg)' }, { opacity: 1, transform: 'none' }], { duration: 560, easing: 'cubic-bezier(0.19, 1, 0.22, 1)' }),
+      mark.animate({ opacity: [0, 1], transform: ['scale(0.8) rotate(-12deg)', 'none'] }, { duration: 560, easing: 'cubic-bezier(0.19, 1, 0.22, 1)' }),
       ...segments.map((segment, index) =>
-        segment.animate([{ opacity: 0, filter: 'blur(6px)' }, { opacity: 1, filter: 'blur(0)' }], {
-          delay: 60 + (420 * index) / Math.max(1, segments.length - 1),
-          duration: 460,
-          fill: 'backwards',
-          easing: 'cubic-bezier(0.25, 0.6, 0.3, 1)',
-        }),
+        segment.animate(
+          { opacity: [0, 1], filter: ['blur(6px)', 'none'] },
+          {
+            delay: 60 + (420 * index) / Math.max(1, segments.length - 1),
+            duration: 460,
+            fill: 'backwards',
+            easing: 'cubic-bezier(0.25, 0.6, 0.3, 1)',
+          },
+        ),
       ),
     ];
     return () => animations.forEach((animation) => animation.cancel());

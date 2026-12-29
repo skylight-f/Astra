@@ -33,6 +33,7 @@ import {
   cleanupCodeBuddyAccountFiles,
   codeBuddyAccountAuthPath,
   defaultCodeBuddyAccountId,
+  listSwitchableCodeBuddyAccounts,
   prepareCodeBuddyAccountDirectory,
   promoteCodeBuddyAccountAuthFile,
   readCodeBuddyAccountStore,
@@ -1308,7 +1309,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   private codeBuddyCatalogExtras(): Pick<AntigravityAccountCatalog, 'account' | 'accounts' | 'loginMethods' | 'loginMethod'> {
     if (this.kind !== 'codebuddy') return {};
     const store = this.codeBuddyAccounts;
-    const accounts: CodeBuddySavedAccount[] = store.accounts.map((entry) => ({
+    const accounts: CodeBuddySavedAccount[] = listSwitchableCodeBuddyAccounts(store).map((entry) => ({
       id: entry.id,
       name: entry.name,
       ...(entry.authType ? { authType: entry.authType } : {}),

@@ -189,11 +189,6 @@
 .git-checked-out-mark {
   margin-left: auto;
 }
-/* 源码分支菜单按仓库、分支、操作保留三级上下文。 */
-.macos-ai-app .git-repository-branch-submenu {
-  width: min(340px, calc(100vw - 16px));
-  z-index: 121;
-}
 /* 类型、远程名和分支前缀共用行高，子级缩进留出完整的点击区域。 */
 .git-branch-collapsible-group > :is(.git-reference-tree, .git-branch-collapsible-group) {
   margin-inline-start: 16px;
@@ -238,6 +233,167 @@
 }
 .git-reference-tree button.is-active {
   background: var(--astra-source-list-selected);
+}
+
+/* 会话分支选择始终留在一个面板内，搜索和新建固定在列表上方。 */
+.macos-ai-app .project-git-branch-popover[data-checkout] {
+  box-sizing: border-box;
+  width: min(368px, calc(100vw - 16px));
+  font-size: var(--astra-text-ui);
+}
+[data-checkout] .project-git-branch-search-row {
+  flex: none;
+  gap: 6px;
+  padding: 6px;
+  border-bottom: 1px solid var(--astra-product-line);
+}
+[data-checkout] .project-git-branch-search {
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+[data-checkout] .project-git-branch-search:has(input:focus-visible) {
+  box-shadow: none;
+  background: var(--astra-control-bg);
+}
+.project-git-branch-popover[data-checkout] .project-git-branch-search input {
+  padding: 0;
+  min-height: 20px;
+  line-height: 20px;
+}
+[data-checkout] .project-git-branch-popover-scroll {
+  overscroll-behavior: contain;
+  overflow-x: hidden;
+}
+.git-checkout-head,
+[data-checkout] .git-branch-collapsible-group > summary,
+.git-checkout-row .git-checkout-name {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.git-checkout-head,
+.git-checkout-row .git-checkout-name:disabled:not([aria-current]) {
+  color: var(--astra-product-muted);
+}
+.git-checkout-head > span,
+.git-checkout-name > span,
+.git-checkout-name > small,
+.git-checkout-head > small,
+.git-checkout-repository summary > small {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.git-checkout-name > small,
+.git-checkout-head > small,
+.git-checkout-repository summary > small {
+  margin-left: auto;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  max-width: 54%;
+}
+.git-checkout-row {
+  display: flex;
+  align-items: center;
+  padding-inline-end: 4px;
+  border-radius: 6px;
+}
+.git-checkout-row .git-checkout-name {
+  flex: 1;
+}
+.git-checkout-row .git-checkout-name:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.git-checkout-name > svg,
+.git-checkout-create > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--astra-product-muted);
+}
+.git-checkout-row[data-current] {
+  background: var(--astra-source-list-selected);
+}
+.git-checkout-row[data-current] .git-checkout-name > svg:last-child {
+  color: var(--astra-control-accent);
+}
+.git-checkout-row .git-checkout-action,
+.git-checkout-create {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-height: 24px;
+  width: auto;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--astra-product-text);
+  font: inherit;
+  font-size: var(--astra-text-small);
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.git-checkout-create {
+  min-height: 28px;
+}
+.git-checkout-repository {
+  position: relative;
+}
+.git-checkout-repository:has(> .git-checkout-create) > details > summary {
+  margin-inline-end: 30px;
+}
+.git-checkout-repository > .git-checkout-create {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-end: 0;
+  width: 28px;
+}
+.git-checkout-row .git-checkout-action {
+  color: var(--astra-control-accent);
+}
+/* 给行内操作预留宽度，悬停和键盘聚焦时分支名不会跳动。 */
+@media (hover: hover) {
+  .git-checkout-row:not([data-current], :hover, :focus-within) .git-checkout-action {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.git-checkout-row:not([data-current]):has(.git-checkout-action):is(:hover, :focus-within),
+.git-checkout-create:hover:not(:disabled),
+[data-checkout] .git-branch-collapsible-group > summary:hover {
+  background: var(--astra-interaction-hover);
+}
+.git-checkout-row .git-checkout-name:hover:not(:disabled):not([aria-disabled='true']) {
+  background: transparent;
+}
+.git-checkout-row .git-checkout-action:is(:hover, :focus-visible):not(:disabled) {
+  background: color-mix(in srgb, var(--astra-control-accent) 13%, transparent);
+}
+[data-checkout] button:focus-visible {
+  outline: 2px solid var(--astra-control-accent);
+  outline-offset: -2px;
+}
+.git-checkout-name mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--astra-control-accent) 18%, transparent);
+  border-radius: 2px;
 }
 
 /* 目录筛选只占一行，清除后恢复整个仓库的交付范围。 */

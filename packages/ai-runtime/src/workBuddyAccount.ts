@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { codeBuddyAccountAuthPath, codeBuddyAccountKey, readCodeBuddyAccountStore } from './codeBuddyAccounts.js';
+import { codeBuddyAccountAuthPath, codeBuddyAccountIdentity, readCodeBuddyAccountStore } from './codeBuddyAccounts.js';
 
 /** WorkBuddy 桌面端保存加密登录信息的默认位置。 */
 function workBuddyAuthPath(): string {
@@ -328,13 +328,6 @@ function describeCredentialFailure(error: unknown, label: string): { status: 'si
   return { status: 'error', message: error instanceof Error ? error.message : `${label}积分暂时不可用。` };
 }
 
-/** 全局登录可能在 CLI 中切换，优先使用本次登录的 UID。没有身份依据时按档案区分，不能按昵称合并。 */
-function workBuddyIdentity(uid: unknown, profileId: string, savedKey?: string): string {
-  const userId = toText(uid).trim();
-  const key = userId ? codeBuddyAccountKey(userId) : savedKey;
-  return key ? `user:${key}` : `profile:${profileId}`;
-}
-
 /** 读取所有 CodeBuddy 账号和本机 WorkBuddy 登录，同一账号优先复用 CodeBuddy 凭据。 */
 async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBuddyCredentialSource[]> {
   const sources = new Map<string, WorkBuddyCredentialSource>();
@@ -368,7 +361,7 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
       };
       const raw = readJsonFile(authPath);
       const accountInfo = isObjectRecord(raw) && isObjectRecord(raw.account) ? raw.account : {};
-      const identity = workBuddyIdentity(accountInfo.uid, account.id, account.key);
+      const identity = codeBuddyAccountIdentity(account, accountInfo.uid);
       if (!isObjectRecord(raw)) {
         addSource(identity, { ...base, failure: { status: 'error', message: '登录信息无法解析，请重新登录该账号。' } });
         continue;
@@ -405,7 +398,7 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
       const auth = isObjectRecord(raw.auth) ? raw.auth : {};
       const accountInfo = isObjectRecord(raw.account) ? raw.account : {};
       const id = 'workbuddy-desktop';
-      const identity = workBuddyIdentity(accountInfo.uid, id);
+      const identity = codeBuddyAccountIdentity({ id }, accountInfo.uid);
       if (!sources.get(identity)?.credential) {
         const base: WorkBuddyCredentialSource = { id, name: 'WorkBuddy 账号', source: 'workbuddy' };
         if (typeof auth.expiresAt === 'number' && Number.isFinite(auth.expiresAt) && auth.expiresAt <= Date.now()) {

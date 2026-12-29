@@ -387,7 +387,6 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
           <span className="session-new-conversation-context-control session-new-conversation-context-branch">
             <BranchSwitcher
               key={`${props.projectId}:${props.workspaceMode}`}
-              cascadeRepositories={!sourceMode}
               zh={zh}
               repositories={branchList?.repositories ?? []}
               selectedRepository={sourceMode && scopeIsAll && repositories.length > 1 ? null : (branchList?.repositories.find((repository) => repository.id === selectedRepository?.id) ?? null)}

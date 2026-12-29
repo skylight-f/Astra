@@ -1219,7 +1219,7 @@
   justify-content: flex-end;
 }
 
-/* 运行表单以目录、参数和具体影响组织内容，不再使用统计卡片。 */
+/* 运行确认与执行历史共用目录和超时信息。 */
 .command-run-context {
   align-items: center;
   color: var(--astra-control-muted-text);
@@ -1360,6 +1360,10 @@
   font-size: var(--astra-text-micro);
 }
 
+.command-run-details {
+  min-inline-size: 0;
+}
+
 .command-run-details > summary {
   align-items: center;
   color: var(--astra-control-muted-text);
@@ -1367,10 +1371,18 @@
   display: flex;
   font-size: var(--astra-text-small);
   gap: 7px;
+  inline-size: 100%;
   list-style: none;
+  padding-inline: 0;
+  white-space: nowrap;
 }
 
-/* 风险范围始终可见，不重复等级卡片和授权说明。 */
+.command-run-details > summary > .command-run-context {
+  flex: 1;
+  margin-inline-start: 9px;
+}
+
+/* 风险范围在标题旁显示，长文本可随窗口宽度换行。 */
 .command-run-risk {
   align-items: flex-start;
   color: var(--astra-control-danger-text);
@@ -1378,7 +1390,6 @@
   font-size: var(--astra-text-small);
   gap: 7px;
   line-height: 1.5;
-  margin: 0;
 }
 
 .command-run-risk > svg {

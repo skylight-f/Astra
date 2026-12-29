@@ -259,10 +259,14 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   let providerInterruptFailureCount = 0;
   const failedTurns: ExecutionHostStopActiveFailure[] = [];
   const providerStopPendingTurns = new Set<string>();
+  const providerTerminalStatuses = new Map<string, NonNullable<CodexProviderStopRequestResult['providerTerminalStatus']>>();
   interruptResults.forEach((result, index) => {
     const interrupt = plan.providerInterrupts[index]!;
+    const turnKey = `${interrupt.providerThreadId}\0${interrupt.providerTurnId}`;
     if (interrupt.agentKind === 'codex' && (result.status === 'rejected' || result.value.terminalConfirmed !== true)) {
-      providerStopPendingTurns.add(`${interrupt.providerThreadId}\0${interrupt.providerTurnId}`);
+      providerStopPendingTurns.add(turnKey);
+    } else if (result.status === 'fulfilled' && result.value.providerTerminalStatus) {
+      providerTerminalStatuses.set(turnKey, result.value.providerTerminalStatus);
     }
     if (result.status === 'fulfilled') return;
     providerInterruptFailureCount += 1;
@@ -296,7 +300,9 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     if (entry.interruptedTurnProviderTurnId || entry.pausedSubmissionIds.length > 0) quitResumeEntries.set(conversationId, entry);
   };
   for (const turn of plan.inProgressTurns) {
-    const stopPending = Boolean(turn.providerTurnId && providerStopPendingTurns.has(`${turn.providerThreadId}\0${turn.providerTurnId}`));
+    const turnKey = `${turn.providerThreadId}\0${turn.providerTurnId}`;
+    const stopPending = providerStopPendingTurns.has(turnKey);
+    const providerTerminalStatus = providerTerminalStatuses.get(turnKey);
     const error =
       stopPending && turn.providerTurnId
         ? providerStopPendingError({
@@ -305,11 +311,14 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
             stopCommandId: plan.parsed.command.commandId,
             requestedAt,
           })
-        : forcedExitError;
+        : { ...forcedExitError, providerTerminalStatus };
     options.turns.upsert({ ...turn, status: 'interrupted', error, completedAt: requestedAt, updatedAt: requestedAt });
     if (stopPending) providerStopPendingConversationIds.add(turn.conversationId);
     interruptedConversationIds.add(turn.conversationId);
-    recordQuitResumeEntry(turn.conversationId, { interruptedTurnProviderTurnId: turn.providerTurnId });
+    // 退出前已暂停、正在等用户答复，或停止请求到达前已经结束的轮次都不生成自动续接。
+    if ((turn.status === 'running' || turn.status === 'dispatching') && (!providerTerminalStatus || providerTerminalStatus === 'interrupted')) {
+      recordQuitResumeEntry(turn.conversationId, { interruptedTurnProviderTurnId: turn.providerTurnId });
+    }
   }
   for (const interrupt of plan.providerInterrupts) {
     if (!providerStopPendingTurns.has(`${interrupt.providerThreadId}\0${interrupt.providerTurnId}`)) continue;

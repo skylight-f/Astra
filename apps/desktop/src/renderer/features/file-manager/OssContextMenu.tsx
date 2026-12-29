@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { ossBatchEntryLimit, type FileManagerEntry, type FileManagerSource } from '@astra/shared';
-import { canTransferOss, canDeleteOss } from './fileBrowse.js';
+import { canTransferOss, canDeleteOss, canEditOssHeaders } from './fileBrowse.js';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ClipboardTextIcon } from '@phosphor-icons/react/dist/csr/ClipboardText';
 import { ClockCounterClockwiseIcon } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
@@ -42,6 +42,10 @@ export type OssMenuAction =
   | 'delete'
   | 'grant'
   | 'versions'
+  | 'share'
+  | 'headers'
+  | 'acl'
+  | 'symlink'
   | 'manage'
   | 'edit'
   | 'office'
@@ -124,6 +128,7 @@ export function OssContextMenu({ menu, zh, source, bucketList, writable, canPast
           {item && (bucketList || folder) && action('open', FolderOpenIcon, t('打开', 'Open'))}
           {item?.kind === 'file' && item.canRead && action('open', EyeIcon, t('预览', 'Preview'))}
           {transfer && action('download', DownloadSimpleIcon, t('下载', 'Download'))}
+          {object && action('share', LinkSimpleIcon, t('获取地址', 'Get URL'), undefined, source.requesterPays, source.requesterPays ? t('请求者付费连接不能签发链接', 'Unavailable on requester-pays connections') : undefined)}
           {transfer && (
             <>
               <hr />
@@ -139,10 +144,14 @@ export function OssContextMenu({ menu, zh, source, bucketList, writable, canPast
             </>
           )}
           {item && action('copy-path', LinkSimpleIcon, t('复制 OSS 路径', 'Copy OSS path'))}
+          {entries.every((entry) => entry.kind === 'file' && entry.identity) &&
+            action('headers', FileTextIcon, t('HTTP 头', 'HTTP headers'), undefined, !canEditOssHeaders(entries), t('最多 100 个标准或低频访问文件', 'Up to 100 Standard or IA files'))}
           {folder && source.credentialKind !== 'sts' && action('grant', KeyIcon, t('签发授权码', 'Issue code'))}
           {object && item && (
             <>
               <hr />
+              {action('acl', KeyIcon, t('ACL 权限', 'Permissions'))}
+              {writable && action('symlink', LinkSimpleIcon, t('设置软链接', 'Create symlink'))}
               {item.canRead && item.size !== null && item.size <= 5 * 1024 * 1024 && action('edit', PencilSimpleIcon, t('编辑文本 / 另存', 'Edit text / save as'))}
               {item.canRead &&
                 officePreviewExtension.test(item.location.path) &&
@@ -158,7 +167,7 @@ export function OssContextMenu({ menu, zh, source, bucketList, writable, canPast
             </>
           )}
           {entries.length <= 100 && entries.every((entry) => entry.kind === 'file' && archiveClass(entry.storageClass)) && action('restore', SnowflakeIcon, t('解冻', 'Restore'))}
-          {(object || bucketList) && action('manage', GearSixIcon, bucketList ? t('管理 Bucket', 'Manage bucket') : t('属性与分享', 'Properties and sharing'))}
+          {(object || bucketList) && action('manage', GearSixIcon, bucketList ? t('管理 Bucket', 'Manage bucket') : t('属性', 'Properties'))}
           {canDeleteOss(entries) && (
             <>
               <hr />

@@ -17,7 +17,26 @@ import type {
   FileManagerTransfer,
   OssBatchAction,
 } from '@astra/shared';
-import { BrowseFailure, browseFailureText, canTransferOss, canDeleteOss, ossAddress, planFailureText, storageName } from './fileBrowse.js';
+import { FileManagerTransfers, type TransferCommand } from './FileManagerTransfers.js';
+import {
+  transferNeedsReview,
+  BrowseFailure,
+  browseFailureText,
+  bytes,
+  canTransferOss,
+  readListing,
+  confirmOssTransfer,
+  type PrefixQuery,
+  type PageOptions,
+  canEditOssHeaders,
+  canDeleteOss,
+  ossAddress,
+  planFailureText,
+  storageName,
+} from './fileBrowse.js';
+import { OssShareDialog } from './OssShareDialog.js';
+import { OssHeadersDialog } from './OssHeadersDialog.js';
+import { OssTransferSettingsDialog } from './OssTransferSettingsDialog.js';
 import { OssConnectionDialog } from './OssConnectionDialog.js';
 import { FolderIcon } from '@phosphor-icons/react/dist/csr/Folder';
 import { ListBulletsIcon } from '@phosphor-icons/react/dist/csr/ListBullets';
@@ -37,6 +56,7 @@ import { WarningCircleIcon } from '@phosphor-icons/react/dist/csr/WarningCircle'
 import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { UploadSimpleIcon } from '@phosphor-icons/react/dist/csr/UploadSimple';
 import { ArrowsDownUpIcon } from '@phosphor-icons/react/dist/csr/ArrowsDownUp';
+import { HouseLineIcon } from '@phosphor-icons/react/dist/csr/HouseLine';
 import { OssPathBar } from './OssPathBar.js';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
@@ -45,7 +65,8 @@ import { PaneSeparator } from '../../ui/PaneSeparator.js';
 import { OssManagementDialog, OssVersionDialog, type OssDialogTarget } from './OssManagementDialogs.js';
 import { OssBatchDialog } from './OssBatchDialog.js';
 import { OssTextEditorDialog, OssRestoreBatchDialog, archiveClass } from './OssTextRestoreDialogs.js';
-import { FileManagerBinaryPreview, FileManagerThumbnail } from './FileManagerPreviewViews.js';
+import { FileManagerPreviewPanel } from './FileManagerPreviewPanel.js';
+import { FileManagerThumbnail } from './FileManagerPreviewViews.js';
 import './fileManager.css';
 import './ossWorkspace.css';
 
@@ -53,8 +74,6 @@ type Language = 'zh-CN' | 'en-US';
 type Request = (request: FileManagerRequest) => Promise<FileManagerResponse>;
 type Visit = { sourceId: string; location: FileManagerLocation; label: string; browseScope?: string };
 type SortKey = 'name' | 'size' | 'modifiedAt' | 'kind' | 'createdAt' | 'region' | 'storageClass';
-type PrefixQuery = { prefix: string; recursive: boolean };
-type PageOptions = { query?: PrefixQuery | null; cursor?: string };
 type ListingIssue = {
   visit: Visit;
   code: BrowseFailure['code'];
@@ -66,43 +85,6 @@ type NamedAction = { kind: 'mkdir' | 'rename' | 'copy'; sourceId: string; locati
 const kinds: FileManagerSourceKind[] = ['local', 'webdav', 'oss'];
 const names: Record<FileManagerSourceKind, [string, string]> = { local: ['本地文件', 'Local files'], webdav: ['WebDAV / NAS', 'WebDAV / NAS'], oss: ['阿里云 OSS', 'Alibaba Cloud OSS'] };
 const entryNames: Record<FileManagerEntry['kind'], [string, string]> = { file: ['文件', 'File'], directory: ['目录', 'Folder'], bucket: ['Bucket', 'Bucket'], link: ['链接', 'Link'], other: ['其他', 'Other'] };
-const statusNames: Record<FileManagerTransfer['status'], [string, string]> = {
-  queued: ['排队中', 'Queued'],
-  running: ['传输中', 'Running'],
-  pausing: ['暂停中', 'Pausing'],
-  paused: ['已暂停', 'Paused'],
-  completed: ['已完成', 'Completed'],
-  failed: ['失败', 'Failed'],
-  cancelled: ['已取消', 'Cancelled'],
-  interrupted: ['已中断', 'Interrupted'],
-};
-function TransferDetails({ items, zh }: { items: NonNullable<FileManagerTransfer['items']>; zh: boolean }) {
-  const [open, setOpen] = useState(false);
-  const skipped = items.filter((item) => item.skipped).length;
-  return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>
-        {items.length} {zh ? '项传输明细' : 'transfer items'}
-        {skipped ? (zh ? ' · 已跳过 ' + skipped + ' 项' : ' · ' + skipped + ' skipped') : ''}
-      </summary>
-      {open &&
-        items.map((item) => (
-          <small key={item.id}>
-            {item.name} · {item.skipped ? (zh ? '已跳过' : 'Skipped') : statusNames[item.status][zh ? 0 : 1]} · {bytes(item.transferred)} / {bytes(item.total)} {item.skipped ? '' : (item.error ?? '')}
-            {item.sourceDeletion
-              ? ' · ' +
-                {
-                  pending: zh ? '源待确认删除' : 'Source awaiting deletion',
-                  deleting: zh ? '源删除待核对' : 'Source deletion pending',
-                  deleted: zh ? '源删除已确认' : 'Source deletion confirmed',
-                  unknown: zh ? '源删除结果未知' : 'Source deletion unknown',
-                }[item.sourceDeletion]
-              : ''}
-          </small>
-        ))}
-    </details>
-  );
-}
 function entryKey(item: FileManagerEntry) {
   return JSON.stringify([item.location.container, item.location.path, item.kind]);
 }
@@ -112,32 +94,9 @@ function sameVisit(a: Visit | undefined, b: Visit | undefined) {
 function rootVisit(source: FileManagerSource): Visit {
   return { sourceId: source.id, location: { container: source.kind === 'oss' ? (source.bucket ?? '') : '', path: source.kind === 'oss' ? (source.prefix ?? '') : '' }, label: source.name, browseScope: source.browseScope };
 }
-function bytes(value: number | null) {
-  if (value === null || !Number.isFinite(value) || value < 0) return '—';
-  if (value < 1024) return value + ' B';
-  const unit = Math.min(4, Math.floor(Math.log(value) / Math.log(1024)));
-  return (value / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit];
-}
 function dateText(value: string | null, language: Language) {
   if (!value || !Number.isFinite(Date.parse(value))) return '—';
   return new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
-}
-async function readListing(request: Request, visit: Visit, { query = null, cursor }: PageOptions = {}): Promise<FileManagerListing> {
-  const scope = { sourceId: visit.sourceId, expectedBrowseScope: visit.browseScope };
-  const response = await request(
-    query === null
-      ? { ...scope, action: 'list', location: visit.location, cursor }
-      : { ...scope, action: 'oss-manage', operation: { kind: 'search', location: { container: visit.location.container, path: query.prefix }, delimiter: query.recursive ? undefined : '/', cursor } },
-  );
-  if (response && !Array.isArray(response)) {
-    if ('kind' in response && response.kind === 'browse-failure') throw new BrowseFailure(response.code);
-    if (query !== null && 'kind' in response && response.kind === 'search') return { entries: response.entries, nextCursor: response.nextCursor, canCreateDirectory: false, canUpload: false, browseScope: visit.browseScope };
-    if (query === null && 'canUpload' in response && Array.isArray(response.entries)) {
-      if (visit.browseScope && response.browseScope !== visit.browseScope) throw new BrowseFailure('location_changed');
-      return response;
-    }
-  }
-  throw new BrowseFailure('unknown');
 }
 function sourceOf(response: FileManagerResponse): FileManagerSource | null {
   if (response === null) return null;
@@ -152,10 +111,6 @@ function transferOf(response: FileManagerResponse): FileManagerTransfer | null {
 function statusOk(response: FileManagerResponse) {
   if (response && typeof response === 'object' && !Array.isArray(response) && 'ok' in response && response.ok === true) return;
   throw new Error('mutation not acknowledged');
-}
-function safeImage(preview: FileManagerPreview): string | null {
-  if (preview.kind !== 'image' || !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(preview.mime) || preview.base64.length > 20 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(preview.base64)) return null;
-  return 'data:' + preview.mime + ';base64,' + preview.base64;
 }
 function sourceIcon(kind: FileManagerSourceKind) {
   return kind === 'local' ? <HardDriveIcon size={16} aria-hidden="true" /> : <CloudIcon size={16} aria-hidden="true" />;
@@ -345,6 +300,8 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   const [sourceLoading, setSourceLoading] = useState(true),
     [sourceError, setSourceError] = useState('');
   const [favorites, setFavorites] = useState<FileManagerFavorite[]>([]),
+    [homes, setHomes] = useState<FileManagerFavorite[]>([]),
+    [bookmarkFilter, setBookmarkFilter] = useState(''),
     [favoritesError, setFavoritesError] = useState(false),
     [favoriteBusy, setFavoriteBusy] = useState(false),
     [thumbnails, setThumbnails] = useState(false),
@@ -415,15 +372,22 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     [previewLoading, setPreviewLoading] = useState(false);
   const [jobs, setJobs] = useState<FileManagerTransfer[]>([]),
     [jobsError, setJobsError] = useState(''),
-    [jobsOpen, setJobsOpen] = useState(false);
+    [jobsOpen, setJobsOpen] = useState(false),
+    [queuedJob, setQueuedJob] = useState('');
   const [profile, setProfile] = useState<ProfileEditor | null>(null),
     [named, setNamed] = useState<NamedAction | null>(null);
   const [textEdit, setTextEdit] = useState<FileManagerEntry | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [share, setShare] = useState<FileManagerEntry | null>(null);
+  const [headers, setHeaders] = useState<FileManagerEntry[] | null>(null);
   const [restoreBatch, setRestoreBatch] = useState<FileManagerEntry[] | null>(null);
   const [ossDialog, setOssDialog] = useState<OssDialogTarget | null>(null);
   const [batch, setBatch] = useState<{ action: OssBatchAction; entries: FileManagerEntry[]; intent?: 'paste' | 'rename'; destination?: FileManagerLocation } | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const ProfileDialog = profile?.kind === 'oss' ? OssConnectionDialog : WebDavProfileDialog;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const editAddress = useRef<HTMLButtonElement>(null);
+  const [searchMode, setSearchMode] = useState<'local' | 'folder' | 'root'>('local');
   const [prefixDraft, setPrefixDraft] = useState(''),
     [recursive, setRecursive] = useState(false),
     [prefixSearch, setPrefixSearch] = useState<PrefixQuery | null>(null);
@@ -491,7 +455,8 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       setChecked(new Set());
       prefixRef.current = null;
       setPrefixSearch(null);
-      setPrefixDraft(actual.location.path);
+      setPrefixDraft('');
+      setSearchMode('local');
       setRecursive(false);
       clearPreview();
       setSearch('');
@@ -538,21 +503,28 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       if (disposed.current || seq !== favoriteEpoch.current) return;
       if (!result || Array.isArray(result) || !('kind' in result) || result.kind !== 'browse-favorites') throw Error('favorites unavailable');
       setFavorites(result.items);
+      setHomes(result.homes ?? []);
       setFavoritesError(false);
     } catch {
       if (!disposed.current && seq === favoriteEpoch.current) setFavoritesError(true);
     }
   }, [request]);
-  async function toggleFavorite(ref: FileManagerFavorite, favorite: boolean) {
+  async function toggleFavorite(ref: FileManagerFavorite, favorite: boolean, home = false) {
     if (!request || favoriteBusy) return;
     setFavoriteBusy(true);
     favoriteEpoch.current++;
     try {
-      const result = await request({ action: 'toggle-favorite', sourceId: ref.sourceId, location: ref.location, browseScope: ref.browseScope, favorite });
+      const result = await request(
+        home
+          ? { action: 'set-oss-home', sourceId: ref.sourceId, location: favorite ? ref.location : null, browseScope: ref.browseScope }
+          : { action: 'toggle-favorite', sourceId: ref.sourceId, location: ref.location, browseScope: ref.browseScope, favorite },
+      );
       if (!result || Array.isArray(result) || !('kind' in result) || result.kind !== 'browse-favorites') throw Error('favorite failed');
       if (!disposed.current) {
         setFavorites(result.items);
+        setHomes(result.homes ?? []);
         setFavoritesError(false);
+        if (home) setNotice(favorite ? fail('已设为此连接的默认目录。', 'Default folder set for this connection.') : fail('下次将从连接根目录打开。', 'Next visit will start at the connection root.'));
       }
     } catch {
       if (!disposed.current) setFavoritesError(true);
@@ -565,6 +537,29 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   const visibleFavorites = favorites.filter((ref) => sources.some((item) => item.id === ref.sourceId && item.browseScope === ref.browseScope));
   const currentFavorite = visibleFavorites.some((ref) => sameFavorite(ref, current));
   const accessibleHistory = history.map((visit, index) => ({ visit, index })).filter(({ visit }) => sources.some((item) => item.id === visit.sourceId && (!visit.browseScope || item.browseScope === visit.browseScope)));
+  const homeFor = (item: FileManagerSource) => (item.kind === 'oss' ? homes.find((home) => home.sourceId === item.id && home.browseScope === item.browseScope) : undefined);
+  const isHome = homes.some((home) => sameFavorite(home, current));
+  const homeLabel = isHome ? fail('恢复默认打开位置', 'Reset default folder') : fail('设为默认目录', 'Set as default folder');
+  function addSource(kind: FileManagerSourceKind) {
+    if (kind === 'local') void chooseLocal();
+    else setProfile({ kind });
+  }
+  function openSource(item: FileManagerSource) {
+    if (item.requiresSecureReauthorization && item.kind !== 'local') {
+      setProfile({ kind: item.kind, source: item });
+      return;
+    }
+
+    const start = homeFor(item);
+    go(start ? { ...start, label: ossAddress(start.location) } : rootVisit(item));
+  }
+  const bookmarkTerm = bookmarkFilter.trim().toLocaleLowerCase();
+  const bookmarkLabel = (ref: Pick<Visit, 'location' | 'sourceId'>) => [sources.find((item) => item.id === ref.sourceId)?.name, ref.location.container, ref.location.path].filter(Boolean).join(' / ');
+  const matchesBookmark = (ref: Pick<Visit, 'location' | 'sourceId'>) => !bookmarkTerm || bookmarkLabel(ref).toLocaleLowerCase().includes(bookmarkTerm);
+  const recentFolders = accessibleHistory
+    .slice()
+    .reverse()
+    .filter(({ visit }, i, all) => all.findIndex((previous) => sameVisit(previous.visit, visit)) === i && matchesBookmark(visit));
   const backIndex = accessibleHistory.filter(({ index }) => index < position).at(-1)?.index;
   const forwardIndex = accessibleHistory.find(({ index }) => index > position)?.index;
 
@@ -588,6 +583,13 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         previewEpoch.current++;
         cancelPreview();
         currentRef.current = undefined;
+        setShare(null);
+        setOssDialog(null);
+        setHeaders(null);
+        setRestoreBatch(null);
+        setTextEdit(null);
+        setBatch(null);
+        setMenu(null);
         setHistory([]);
         setPosition(-1);
         setListing(null);
@@ -603,7 +605,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       }
       setOssClipboard((stored) => (stored && next.some((source) => source.id === stored.sourceId && source.browseScope === stored.browseScope) ? stored : null));
       setSources(next);
-      void refreshFavorites();
+      await refreshFavorites();
     } catch {
       if (seq === sourceEpoch.current) setSourceError(zh ? '无法读取已授权来源，请刷新重试。' : 'Could not read authorized sources. Refresh and try again.');
     } finally {
@@ -641,8 +643,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           if (query !== prefixRef.current) {
             prefixRef.current = query;
             setPrefixSearch(query);
-            setPrefixDraft(query?.prefix ?? visit.location.path);
-            if (query) setRecursive(query.recursive);
+            if (!query) {
+              setPrefixDraft('');
+              setRecursive(false);
+              setSearchMode('local');
+            }
             setSearch('');
           }
         }
@@ -650,7 +655,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           if (!cursor || !previous) return query ? { ...next, region: previous?.region } : next;
           const merged = new Map(previous.entries.map((item) => [entryKey(item), item]));
           for (const item of next.entries) merged.set(entryKey(item), item);
-          return { ...next, entries: [...merged.values()], nextCursor: next.nextCursor === cursor ? null : next.nextCursor };
+          return { ...next, region: next.region ?? previous.region, entries: [...merged.values()], nextCursor: next.nextCursor === cursor ? null : next.nextCursor };
         });
       } catch (error) {
         if (seq !== listEpoch.current || disposed.current || !sameVisit(currentRef.current, visit)) return;
@@ -671,15 +676,25 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     if (!request || historyActive.current) return;
     const epoch = ++jobEpoch.current;
     try {
-      const value = await request({ action: 'jobs' });
+      const value = await request(jobsOpen ? { action: 'jobs' } : { action: 'jobs', summaryOnly: true });
       if (epoch !== jobEpoch.current) return;
       if (!Array.isArray(value) || value.some((item) => !('direction' in item))) throw new Error('invalid jobs');
-      setJobs(value as FileManagerTransfer[]);
+      const incoming = value as FileManagerTransfer[];
+      setJobs((previous) =>
+        !jobsOpen &&
+        previous.length === incoming.length &&
+        previous.every((job, i) => {
+          const next = incoming[i];
+          return !job.items && job.id === next?.id && job.status === next.status && job.updatedAt === next.updatedAt && job.transferred === next.transferred && job.moveReview === next.moveReview && job.error === next.error;
+        })
+          ? previous
+          : incoming,
+      );
       setJobsError('');
     } catch {
       if (epoch === jobEpoch.current) setJobsError(zh ? '暂无法读取传输状态，请刷新。' : 'Could not read transfers. Refresh to retry.');
     }
-  }, [request, zh]);
+  }, [request, zh, jobsOpen]);
   useEffect(() => {
     if (!request) return;
     let active = true;
@@ -694,17 +709,24 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       window.clearTimeout(timer);
     };
   }, [request, reloadJobs]);
-  const completed = useRef(new Set<string>());
+  const pendingJobs = useRef(new Set<string>());
   const transferTargets = useRef(new Map<string, Visit>());
   useEffect(() => {
     let refresh = false;
+    const remaining = new Set<string>();
     for (const job of jobs) {
-      if (job.status === 'completed' && !completed.current.has(job.id)) {
-        completed.current.add(job.id);
-        if (job.sourceId === current?.sourceId || sameVisit(transferTargets.current.get(job.id), current)) refresh = true;
-        transferTargets.current.delete(job.id);
+      if (['queued', 'running', 'pausing', 'paused'].includes(job.status)) {
+        remaining.add(job.id);
+        continue;
       }
+      const destination = transferTargets.current.get(job.id);
+      if (job.status === 'completed' && job.direction !== 'download') {
+        // 下载不会改动来源。仅刷新实际写入的目标，避免中断其他目录的浏览或预览。
+        if (destination ? sameVisit(destination, current) : pendingJobs.current.has(job.id) && (job.destinationSourceId ?? job.sourceId) === current?.sourceId) refresh = true;
+      }
+      transferTargets.current.delete(job.id);
     }
+    pendingJobs.current = remaining;
     if (refresh && current) void load(current);
   }, [jobs, current, load]);
   const entries = useMemo(() => {
@@ -737,6 +759,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   }
   async function view(item: FileManagerEntry) {
     if (!request || !current || !item.canRead) return;
+    if (inBucket && checked.size) setChecked(new Set());
     select(item);
     const seq = ++previewEpoch.current,
       visit = current;
@@ -779,6 +802,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         const job = transferOf(result);
         if (job) {
           if (visit) for (const id of job.queuedIds ?? [job.id]) transferTargets.current.set(id, visit);
+          setQueuedJob(job.id);
           setJobsOpen(true);
           void reloadJobs();
           setNotice(
@@ -798,11 +822,6 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               : fail('无法安全打开 Office 预览。请检查同地域 IMM、HTTPS 自定义域名和权限。', 'Could not open Office preview safely. Check same-region IMM, custom HTTPS domain and permissions.'),
           );
       } else if (action.action === 'remove-source') statusOk(result);
-      else if (action.action === 'cancel' || action.action === 'pause' || action.action === 'resume' || action.action === 'oss-confirm-move-delete') {
-        const job = transferOf(result);
-        if (!job || job.id !== action.jobId) throw new Error('cancel not acknowledged');
-        setJobs((previous) => previous.map((item) => (item.id === job.id ? job : item)));
-      }
       return true;
     } catch {
       if (!disposed.current) setActionError(fail('操作未确认，请核对来源、权限及当前内容后刷新重试；不会自动重发。', 'Operation unconfirmed. Check source, permissions and current content before retrying; no automatic replay.'));
@@ -812,43 +831,44 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       if (!disposed.current) setBusy(false);
     }
   }
-  async function clearJobHistory(jobId?: string) {
-    if (!request || actionActive.current || jobsError || jobs.some((item) => ['queued', 'running', 'pausing'].includes(item.status))) return;
-    if (jobId ? !jobs.some((item) => item.id === jobId && item.status === 'interrupted') : !jobs.some((item) => ['completed', 'failed', 'cancelled'].includes(item.status))) return;
-    const confirmation = jobId
-      ? fail(
-          '确认已核对来源和目标中的文件？中断的传输可能已经产生外部结果。清理仅移除这条记录，不删除任何文件。',
-          'Have you checked the source and destination? An interrupted transfer may have produced an external result. This only removes its record; no files will be deleted.',
-        )
-      : fail('清理已完成、失败和取消的传输记录？不会删除文件，未核对的中断记录仍会保留。', 'Clear completed, failed and cancelled transfer records? No files will be deleted; unacknowledged interrupted records will remain.');
-    if (!window.confirm(confirmation)) return;
+  async function runTransferCommands(commands: TransferCommand[]) {
+    if (!request || !commands.length || actionActive.current || jobsError) return commands.length;
     actionActive.current = true;
     historyActive.current = true;
-    const epoch = ++jobEpoch.current;
+    ++jobEpoch.current;
     setBusy(true);
     setActionError('');
     setNotice('');
-    let refreshAfterFailure = false;
+    let failures = 0;
     try {
-      const result = await request(jobId ? { action: 'acknowledge-interrupted-job', jobId, confirmed: true } : { action: 'clear-finished-jobs', confirmed: true });
-      if (disposed.current || epoch !== jobEpoch.current) return;
-      if (!Array.isArray(result) || result.some((item) => !('direction' in item))) throw new Error('invalid jobs');
-      setJobs(result as FileManagerTransfer[]);
-      setJobsError('');
-      setNotice(fail('传输记录已清理，未删除文件。', 'Transfer records cleared. No files were deleted.'));
-    } catch {
-      if (!disposed.current && epoch === jobEpoch.current) {
-        refreshAfterFailure = true;
-        setActionError(fail('未确认传输记录已清理。请等待刷新并核对记录；不会自动重试或删除文件。', 'History cleanup was not confirmed. Check the refreshed records; no automatic retry or file deletion.'));
+      // 按用户确认时的任务编号逐项提交。刷新或新入队的任务不会加入本次操作。
+      for (const command of commands) {
+        if (disposed.current) break;
+        try {
+          const result = await request(command);
+          if (command.action === 'reveal-oss-download') statusOk(result);
+          else if (command.action === 'clear-finished-jobs' || command.action === 'acknowledge-interrupted-job' || command.action === 'keep-move-originals') {
+            if (!Array.isArray(result) || result.some((job) => !('direction' in job))) throw Error('invalid transfer list');
+            if (!disposed.current) setJobs(result as FileManagerTransfer[]);
+          } else {
+            const job = transferOf(result);
+            if (!job || job.id !== command.jobId) throw Error('invalid transfer receipt');
+            if (command.action === 'oss-confirm-move-delete' && currentRef.current?.sourceId === job.sourceId) void load(currentRef.current);
+            if (!disposed.current) setJobs((previous) => previous.map((row) => (row.id === job.id ? job : row)));
+          }
+        } catch {
+          failures++;
+        }
       }
     } finally {
-      historyActive.current = false;
       actionActive.current = false;
+      historyActive.current = false;
       if (!disposed.current) {
         setBusy(false);
-        if (refreshAfterFailure) void reloadJobs();
+        void reloadJobs();
       }
     }
+    return failures;
   }
   async function chooseLocal() {
     if (!request || actionActive.current) return;
@@ -903,16 +923,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     else void view(item);
   }
   const running = jobs.filter((job) => ['queued', 'running', 'pausing', 'paused'].includes(job.status)).length;
-  const hasFinished = jobs.some((job) => ['completed', 'failed', 'cancelled'].includes(job.status));
-  const activeJobs = jobs.some((job) => ['queued', 'running', 'pausing'].includes(job.status));
-  const historyDisabledReason = jobsError
-    ? fail('请先刷新传输状态。', 'Refresh transfer status first.')
-    : activeJobs
-      ? fail('请等待当前传输结束。', 'Wait for active transfers to finish.')
-      : busy
-        ? fail('正在处理另一项操作。', 'Another operation is in progress.')
-        : '';
-  const clearHistoryDisabledReason = historyDisabledReason || (!hasFinished ? fail('没有可清理的已结束记录。', 'No eligible finished records to clear.') : '');
+  const attention = jobs.filter(transferNeedsReview).length;
   const checkedEntries = entries.filter((item) => checked.has(entryKey(item)));
   const canUploadHere = Boolean(inBucket && listing?.canUpload && current?.browseScope && prefixSearch === null);
   const canPasteOss = Boolean(ossClipboard && (canUploadHere || (!oss && !ossClipboard.move && ossClipboard.entries.length === 1 && ossClipboard.entries[0]?.kind === 'file' && listing?.canUpload)));
@@ -961,18 +972,15 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       setBatch({ action: move ? 'move' : 'copy', entries: items, intent: 'paste', destination: current.location });
       return;
     }
+    if (!current.browseScope || !confirmOssTransfer(current.location, zh)) return;
     if (
-      !window.confirm(
-        fail(
-          '确认传输到 ' + ossAddress(current.location) + '？跨连接或跨地域复制会经由本机，可能产生出网流量、请求和存储费用。只复制文件内容，不保留 ACL、标签和元数据。移动后需另行确认删除源文件。',
-          'Transfer to ' +
-            ossAddress(current.location) +
-            '? Cross-connection or cross-region copies stream via this computer and may incur egress, request and storage costs. Only file contents are copied. Deleting the originals requires separate confirmation.',
-        ),
+      await operation(
+        { action: 'oss-transfer-copy', sourceId, browseScope, destinationBrowseScope: current.browseScope, entries: items, destinationSourceId: current.sourceId, destination: current.location, move, confirmed: true, acceptCosts: true },
+        current,
+        'transfer',
       )
     )
-      return;
-    if (await operation({ action: 'oss-transfer-copy', sourceId, entries: items, destinationSourceId: current.sourceId, destination: current.location, move, confirmed: true, acceptCosts: true }, current, 'transfer')) setOssClipboard(null);
+      setOssClipboard(null);
   }
   function uploadOss(selection: 'files' | 'directory' | 'drop', files?: File[]) {
     if (!current?.browseScope || !canUploadHere || loading || busy) return;
@@ -999,6 +1007,16 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
     switch (action) {
       case 'open':
         return openEntry(item);
+      case 'share':
+        if (item.kind === 'file' && item.identity) setShare(item);
+        return;
+      case 'headers':
+        if (canEditOssHeaders(items)) setHeaders(items);
+        return;
+      case 'symlink':
+        return setOssDialog({ kind: 'symlink', entry: item });
+      case 'acl':
+        return setOssDialog({ kind: 'object', entry: item, section: 'acl' });
       case 'manage':
         return setOssDialog({ kind: item.kind === 'bucket' ? 'bucket' : 'object', entry: item });
       case 'download':
@@ -1032,12 +1050,39 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
   function shortcuts(event: KeyboardEvent<HTMLElement>) {
     const target = event.target as HTMLElement;
     if (
+      oss &&
+      !loading &&
+      !busy &&
+      !menu &&
+      !event.defaultPrevented &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      event.currentTarget.contains(target) &&
+      !target.closest('[role="dialog"],[role="menu"],.file-manager-transfers,textarea,[contenteditable="true"]')
+    ) {
+      const key = event.key.toLowerCase();
+      if (key === 'l' && editAddress.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        editAddress.current.click();
+        return;
+      }
+      if (key === 'f' && searchInput.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        searchInput.current.focus();
+        searchInput.current.select();
+        return;
+      }
+    }
+    if (
       !inBucket ||
       busy ||
       loading ||
       event.defaultPrevented ||
       !event.currentTarget.contains(target) ||
-      target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable="true"],[role="dialog"],[role="menu"]') ||
+      target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable="true"],[role="dialog"],[role="menu"],.file-manager-sidebar,.file-manager-transfers') ||
       event.altKey ||
       event.shiftKey ||
       menu ||
@@ -1080,13 +1125,13 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       return next;
     });
   }
-  function showMenu(event: MouseEvent<HTMLElement>, item?: FileManagerEntry, anchor?: HTMLElement) {
+  function showMenu(event: MouseEvent<HTMLElement>, item?: FileManagerEntry, anchor?: HTMLElement, fromPreview = false) {
     if (!oss || loading || busy || !current) return;
     event.preventDefault();
     event.stopPropagation();
-    const multi = item && checked.has(entryKey(item)) && checkedEntries.length > 1;
+    const multi = !fromPreview && item && checked.has(entryKey(item)) && checkedEntries.length > 1;
     const items = multi ? checkedEntries : item ? [item] : [];
-    if (inBucket && item && !multi) changeSelection(item, true, false, true);
+    if (!fromPreview && inBucket && item && !multi) changeSelection(item, true, false, true);
     if (!anchor) event.currentTarget.focus({ preventScroll: true });
     const rect = anchor?.getBoundingClientRect();
     setMenu({ x: rect ? rect.right - 200 : event.clientX, y: rect ? rect.bottom + 4 : event.clientY, entries: items, anchor });
@@ -1136,6 +1181,9 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         ['modifiedAt', zh ? '修改时间' : 'Modified'],
         ['kind', zh ? '类型' : 'Type'],
       ];
+  const prefixRoot = searchMode === 'root' ? (source?.prefix ?? '') : (current?.location.path ?? '');
+  const searchKey = prefixRoot + prefixDraft;
+  const invalidSearchKey = /\p{Cc}/u.test(searchKey) || new TextEncoder().encode(searchKey).length > 1023;
   const filterLabel = bucketList ? fail('筛选 Bucket 名称或地域', 'Filter buckets by name or region') : fail('筛选已加载文件', 'Filter loaded files');
   const failedSource = listError && sources.find((item) => item.id === listError.visit.sourceId && (!listError.visit.browseScope || item.browseScope === listError.visit.browseScope));
   const failedQuery = listError?.action.kind === 'load' ? listError.action.query : null;
@@ -1236,9 +1284,19 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           </Button>
         ) : null}
         {oss && item.kind === 'file' && item.identity ? (
-          <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'object', entry: item })}>
-            {zh ? '属性' : 'Properties'}
-          </Button>
+          <>
+            <Button
+              size="compact"
+              disabled={busy || loading || source?.requesterPays}
+              title={source?.requesterPays ? fail('请求者付费连接不支持生成链接', 'Unavailable on requester-pays connections') : undefined}
+              onClick={() => ossAction('share', [item])}
+            >
+              {fail('获取地址', 'Get URL')}
+            </Button>
+            <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'object', entry: item })}>
+              {zh ? '属性' : 'Properties'}
+            </Button>
+          </>
         ) : null}
         {oss && (folder || readable || item.kind === 'link') ? (
           <Button
@@ -1303,16 +1361,26 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
             </header>
             {favoritesError ? <small role="alert">{zh ? '收藏未能读取或保存，请刷新重试。' : 'Favorites could not be read or saved. Refresh to retry.'}</small> : null}
             {visibleFavorites.length === 0 ? <small className="file-manager-muted">{zh ? '浏览目录后可加入收藏。' : 'Bookmark a folder after browsing it.'}</small> : null}
-            {visibleFavorites.map((ref) => {
-              const src = sources.find((item) => item.id === ref.sourceId)!;
-              const label = [src.name, ref.location.container, ref.location.path].filter(Boolean).join(' / ');
+            {(visibleFavorites.length > 2 || browseHistoryOpen || bookmarkFilter) && (
+              <input
+                className="file-manager-bookmark-search"
+                type="search"
+                aria-label={fail('搜索收藏与历史', 'Search bookmarks and history')}
+                placeholder={fail('搜索收藏与历史', 'Search bookmarks and history')}
+                value={bookmarkFilter}
+                onChange={(event) => setBookmarkFilter(event.currentTarget.value)}
+              />
+            )}
+            {bookmarkTerm && !visibleFavorites.some(matchesBookmark) && <small className="file-manager-muted">{fail('没有匹配的收藏', 'No matching bookmarks')}</small>}
+            {visibleFavorites.filter(matchesBookmark).map((ref) => {
+              const label = bookmarkLabel(ref);
               return (
                 <div className="file-manager-favorite-row" key={JSON.stringify([ref.sourceId, ref.location])}>
                   <button type="button" disabled={busy || loading} title={label} onClick={() => go({ ...ref, label })}>
                     {label}
                   </button>
-                  <Button size="compact" disabled={favoriteBusy} aria-label={zh ? '移除收藏' : 'Remove favorite'} onClick={() => void toggleFavorite(ref, false)}>
-                    ×
+                  <Button unstyled className="file-manager-icon" disabled={favoriteBusy} title={fail('移除收藏', 'Remove favorite')} aria-label={fail('移除收藏 ', 'Remove favorite ') + label} onClick={() => void toggleFavorite(ref, false)}>
+                    <XIcon size={13} />
                   </Button>
                 </div>
               );
@@ -1321,26 +1389,36 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           <section className="file-manager-source-group file-manager-favorites">
             <header>
               <Button size="compact" aria-expanded={browseHistoryOpen} onClick={() => setBrowseHistoryOpen((value) => !value)}>
-                {zh ? '浏览历史' : 'Browse history'} ({accessibleHistory.length})
+                {zh ? '浏览历史' : 'Browse history'} ({recentFolders.length})
               </Button>
+              {browseHistoryOpen && accessibleHistory.length > 1 && (
+                <Button
+                  size="compact"
+                  disabled={busy || loading}
+                  onClick={() => {
+                    setHistory(current ? [current] : []);
+                    setPosition(current ? 0 : -1);
+                    setBookmarkFilter('');
+                  }}
+                >
+                  {fail('清除历史', 'Clear history')}
+                </Button>
+              )}
             </header>
             {browseHistoryOpen ? (
               <div className="file-manager-browse-history">
                 <small className="file-manager-muted">{zh ? '本次打开文件管理后的成功浏览位置。' : 'Folders successfully opened during this file-manager session.'}</small>
-                {accessibleHistory
-                  .slice()
-                  .reverse()
-                  .map(({ visit, index }) => {
-                    const sourceName = sources.find((item) => item.id === visit.sourceId)?.name ?? '';
-                    const label = [sourceName, visit.location.container, visit.location.path].filter(Boolean).join(' / ');
-                    return (
-                      <div className="file-manager-favorite-row" key={index}>
-                        <button type="button" title={label} aria-current={index === position ? 'location' : undefined} disabled={index === position || loading || busy} onClick={() => move(index)}>
-                          {label}
-                        </button>
-                      </div>
-                    );
-                  })}
+                {recentFolders.length === 0 && <small className="file-manager-muted">{fail('没有匹配的历史位置', 'No recent folders')}</small>}
+                {recentFolders.map(({ visit, index }) => {
+                  const label = bookmarkLabel(visit);
+                  return (
+                    <div className="file-manager-favorite-row" key={index}>
+                      <button type="button" title={label} aria-current={index === position ? 'location' : undefined} disabled={index === position || loading || busy} onClick={() => move(index)}>
+                        {label}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </section>
@@ -1348,48 +1426,61 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
             <section key={kind} className="file-manager-source-group">
               <header>
                 <strong>{names[kind][zh ? 0 : 1]}</strong>
-                <Button size="compact" disabled={!request || busy} onClick={() => (kind === 'local' ? void chooseLocal() : setProfile({ kind }))}>
+                <Button size="compact" disabled={!request || busy} aria-label={fail('添加', 'Add ') + names[kind][zh ? 0 : 1]} onClick={() => addSource(kind)}>
                   <PlusIcon size={13} aria-hidden="true" />
                   {zh ? '添加' : 'Add'}
                 </Button>
               </header>
               {sources
                 .filter((item) => item.kind === kind)
-                .map((item) => (
-                  <div className="file-manager-source-row" key={item.id}>
-                    <SourceListRow
-                      level="nested"
-                      surface="fill"
-                      selected={source?.id === item.id}
-                      icon={sourceIcon(kind)}
-                      label={
-                        <span className="file-manager-source-copy">
-                          <strong>{item.name}</strong>
-                          <small title={sourceDetail(item, zh)}>
-                            {sourceDetail(item, zh)}
-                            {item.requiresSecureReauthorization ? (zh ? ' · 需重新授权' : ' · Reauthorize') : ''}
-                          </small>
-                        </span>
-                      }
-                      buttonProps={{
-                        type: 'button',
-                        disabled: busy,
-                        onClick: () => (item.requiresSecureReauthorization && kind !== 'local' ? setProfile({ kind, source: item }) : go(rootVisit(item))),
-                        'aria-current': source?.id === item.id ? 'true' : undefined,
-                      }}
-                    />
-                    <div className="file-manager-source-actions">
-                      {kind !== 'local' ? (
-                        <Button size="compact" disabled={busy} onClick={() => setProfile({ kind, source: item })}>
-                          {item.requiresSecureReauthorization ? (zh ? '重新授权' : 'Reauthorize') : zh ? '编辑' : 'Edit'}
+                .map((item) => {
+                  const home = homeFor(item);
+                  return (
+                    <div className="file-manager-source-row" key={item.id}>
+                      <SourceListRow
+                        level="nested"
+                        surface="fill"
+                        selected={source?.id === item.id}
+                        icon={sourceIcon(kind)}
+                        label={
+                          <span className="file-manager-source-copy">
+                            <strong>{item.name}</strong>
+                            <small title={home ? ossAddress(home.location) : sourceDetail(item, zh)}>
+                              {home ? fail('默认 · ', 'Home · ') + ossAddress(home.location) : sourceDetail(item, zh)}
+                              {item.requiresSecureReauthorization ? (zh ? ' · 需重新授权' : ' · Reauthorize') : ''}
+                            </small>
+                          </span>
+                        }
+                        buttonProps={{
+                          type: 'button',
+                          disabled: busy,
+                          onClick: () => openSource(item),
+                          'aria-current': source?.id === item.id ? 'true' : undefined,
+                        }}
+                      />
+                      <div className="file-manager-source-actions">
+                        {home && (
+                          <>
+                            <Button size="compact" title={ossAddress(rootVisit(item).location)} disabled={busy || loading} onClick={() => go(rootVisit(item))}>
+                              {fail('根目录', 'Root')}
+                            </Button>
+                            <Button size="compact" disabled={busy || favoriteBusy} onClick={() => void toggleFavorite(home, false, true)}>
+                              {fail('重置默认目录', 'Reset home')}
+                            </Button>
+                          </>
+                        )}
+                        {kind !== 'local' ? (
+                          <Button size="compact" disabled={busy} onClick={() => setProfile({ kind, source: item })}>
+                            {item.requiresSecureReauthorization ? (zh ? '重新授权' : 'Reauthorize') : zh ? '编辑' : 'Edit'}
+                          </Button>
+                        ) : null}
+                        <Button size="compact" disabled={busy || item.requiresSecureReauthorization} onClick={() => void removeSource(item)}>
+                          {zh ? '移除' : 'Remove'}
                         </Button>
-                      ) : null}
-                      <Button size="compact" disabled={busy || item.requiresSecureReauthorization} onClick={() => void removeSource(item)}>
-                        {zh ? '移除' : 'Remove'}
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               {!sources.some((item) => item.kind === kind) ? <p className="file-manager-muted">{sourceLoading ? (zh ? '读取中…' : 'Loading…') : zh ? '尚未添加来源' : 'No sources added'}</p> : null}
             </section>
           ))}
@@ -1436,10 +1527,37 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                 zh={zh}
                 source={source}
                 location={current.location}
+                editRef={editAddress}
+                suggestions={[
+                  ...new Set(
+                    [
+                      ...visibleFavorites,
+                      ...accessibleHistory
+                        .slice()
+                        .reverse()
+                        .map((row) => row.visit),
+                    ]
+                      .filter((ref) => ref.sourceId === current.sourceId && ref.browseScope === current.browseScope)
+                      .map((ref) => ossAddress(ref.location)),
+                  ),
+                ]}
                 disabled={busy || loading}
                 onOpen={(visit) => go({ ...visit, sourceId: current.sourceId, browseScope: current.browseScope })}
               />
             ) : null}
+            {inBucket && source && current?.browseScope && listing && prefixSearch === null && !sameVisit(rootVisit(source), current) && (
+              <Button
+                unstyled
+                className="file-manager-icon"
+                title={homeLabel}
+                aria-label={homeLabel}
+                aria-pressed={isHome}
+                disabled={busy || loading || favoriteBusy}
+                onClick={() => void toggleFavorite({ sourceId: source.id, location: current.location, browseScope: current.browseScope! }, !isHome, true)}
+              >
+                <HouseLineIcon size={16} weight={isHome ? 'fill' : 'regular'} />
+              </Button>
+            )}
             {inBucket && listing?.region && (
               <span className="oss-current-region" title={listing.region}>
                 {listing.region}
@@ -1521,7 +1639,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               </>
             ) : null}
             {oss ? (
-              <Button unstyled className="file-manager-icon" aria-label={zh ? '传输设置' : 'Transfer settings'} title={zh ? '传输设置' : 'Transfer settings'} disabled={busy} onClick={() => setOssDialog({ kind: 'settings' })}>
+              <Button unstyled className="file-manager-icon" aria-label={zh ? '传输设置' : 'Transfer settings'} title={zh ? '传输设置' : 'Transfer settings'} disabled={busy} onClick={() => setSettingsOpen(true)}>
                 <GearSixIcon size={17} />
               </Button>
             ) : null}
@@ -1529,6 +1647,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               <ArrowsDownUpIcon size={15} aria-hidden="true" />
               {zh ? '传输队列' : 'Transfers'}
               {running ? ' (' + running + ')' : ''}
+              {attention > 0 && (
+                <span className="file-manager-transfer-alert">
+                  {fail('需处理', 'Review')} {attention}
+                </span>
+              )}
             </Button>
           </div>
         </header>
@@ -1560,6 +1683,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
             {failedSource && listError.code !== 'location_changed' && (
               <Button size="compact" disabled={busy || loading} onClick={() => retryListing(listError)}>
                 {listError.code === 'page_changed' ? fail('重新加载', 'Reload') : fail('重试', 'Retry')}
+              </Button>
+            )}
+            {failedSource?.kind === 'oss' && listError.action.kind === 'navigate' && !sameVisit(rootVisit(failedSource), listError.visit) && (
+              <Button size="compact" disabled={busy || loading} onClick={() => go(rootVisit(failedSource))}>
+                {fail('打开根目录', 'Open root')}
               </Button>
             )}
             {failedSource?.kind === 'oss' && (
@@ -1609,36 +1737,6 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           <>
             {inBucket ? (
               <div className="oss-controls oss-selection-toolbar oss-bucket-tools">
-                <form
-                  className="oss-prefix-search"
-                  role="search"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!busy && !loading && prefixDraft.startsWith(source.prefix ?? '')) void load(current, { query: { prefix: prefixDraft, recursive } });
-                  }}
-                >
-                  <input
-                    type="search"
-                    value={prefixDraft}
-                    spellCheck={false}
-                    placeholder={zh ? '输入对象前缀' : 'Object key prefix'}
-                    aria-label={zh ? '对象前缀（完整 Key）' : 'Object prefix (full key)'}
-                    onChange={(e) => setPrefixDraft(e.target.value)}
-                  />
-                  <label className="oss-recursive">
-                    <input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />
-                    {fail('包含子目录', 'Include subfolders')}
-                  </label>
-                  <Button type="submit" size="compact" disabled={busy || loading || !prefixDraft.startsWith(source.prefix ?? '')}>
-                    <MagnifyingGlassIcon size={14} aria-hidden="true" />
-                    {zh ? '前缀搜索' : 'Search prefix'}
-                  </Button>
-                  {prefixSearch !== null && (
-                    <Button size="compact" disabled={loading} onClick={() => void load(current, { query: null })}>
-                      {zh ? '退出搜索' : 'Clear search'}
-                    </Button>
-                  )}
-                </form>
                 <div className="oss-controls">
                   <Button size="compact" disabled={busy || loading} onClick={() => setOssDialog({ kind: 'bucket' })}>
                     {zh ? 'Bucket 管理' : 'Manage bucket'}
@@ -1686,6 +1784,11 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                 >
                   {zh ? '下载到目录' : 'Download to folder'}
                 </Button>
+                {checkedEntries.every((entry) => entry.kind === 'file') && (
+                  <Button size="compact" title={fail('最多 100 个标准或低频访问文件', 'Up to 100 Standard or IA files')} disabled={busy || loading || !canEditOssHeaders(checkedEntries)} onClick={() => ossAction('headers', checkedEntries)}>
+                    {fail('HTTP 头', 'HTTP headers')}
+                  </Button>
+                )}
                 <Button size="compact" disabled={busy || loading || checkedEntries.length > 100 || checkedEntries.some((item) => item.kind !== 'file' || !archiveClass(item.storageClass))} onClick={() => setRestoreBatch(checkedEntries)}>
                   {zh ? '批量解冻' : 'Batch restore'}
                 </Button>
@@ -1695,21 +1798,97 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
               </div>
             ) : null}
             <div className="file-manager-list-meta">
-              <label className="file-manager-filter">
-                <MagnifyingGlassIcon size={15} aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label={filterLabel}
-                  placeholder={filterLabel}
-                  value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setChecked(new Set());
-                    selectionAnchor.current = null;
-                    clearPreview();
-                  }}
-                />
-              </label>
+              <div className="file-manager-search-modes">
+                {inBucket && (
+                  <select
+                    value={searchMode}
+                    aria-label={fail('搜索范围', 'Search scope')}
+                    disabled={loading || busy}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (value !== 'local' && value !== 'folder' && value !== 'root') return;
+                      setSearchMode(value);
+                      if (value !== 'local' && search) {
+                        setPrefixDraft(search);
+                        setSearch('');
+                        setChecked(new Set());
+                        clearPreview();
+                      }
+                      requestAnimationFrame(() => searchInput.current?.focus());
+                    }}
+                  >
+                    <option value="local">{fail('已加载项', 'Filter loaded')}</option>
+                    <option value="folder">{fail('目录前缀', 'Folder prefix')}</option>
+                    {current.location.path !== (source?.prefix ?? '') && <option value="root">{source?.prefix ? fail('授权根目录', 'Authorized root') : fail('整个 Bucket', 'Bucket prefix')}</option>}
+                  </select>
+                )}
+                {inBucket && searchMode !== 'local' ? (
+                  <form
+                    className="oss-prefix-search"
+                    role="search"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!busy && !loading && !invalidSearchKey) void load(current, { query: { prefix: searchKey, recursive } });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Escape' || event.nativeEvent.isComposing || busy || loading) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (prefixSearch) void load(current, { query: null });
+                      else {
+                        setPrefixDraft('');
+                        setSearchMode('local');
+                      }
+                    }}
+                  >
+                    <input
+                      ref={searchInput}
+                      type="search"
+                      value={prefixDraft}
+                      spellCheck={false}
+                      onChange={(event) => setPrefixDraft(event.target.value)}
+                      aria-label={fail('搜索对象名前缀', 'Search object prefix')}
+                      placeholder={fail('输入名称前缀', 'Enter a name prefix')}
+                      aria-invalid={invalidSearchKey}
+                      title={ossAddress({ ...current.location, path: searchKey })}
+                    />
+                    <label className="oss-recursive">
+                      <input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />
+                      {fail('包含子目录', 'Include subfolders')}
+                    </label>
+                    <Button type="submit" size="compact" disabled={busy || loading || invalidSearchKey}>
+                      {fail('搜索', 'Search')}
+                    </Button>
+                    {invalidSearchKey && (
+                      <small role="alert" className="file-manager-error">
+                        {fail('前缀含控制字符或超过 1,023 字节。', 'Remove control characters or shorten the prefix to 1,023 bytes.')}
+                      </small>
+                    )}
+                  </form>
+                ) : (
+                  <label className="file-manager-filter">
+                    <MagnifyingGlassIcon size={15} aria-hidden="true" />
+                    <input
+                      ref={searchInput}
+                      type="search"
+                      aria-label={filterLabel}
+                      placeholder={filterLabel}
+                      value={search}
+                      onChange={(event) => {
+                        setSearch(event.target.value);
+                        setChecked(new Set());
+                        selectionAnchor.current = null;
+                        clearPreview();
+                      }}
+                    />
+                  </label>
+                )}
+                {inBucket && prefixSearch && (
+                  <Button size="compact" disabled={busy || loading} onClick={() => void load(current, { query: null })}>
+                    {fail('退出搜索', 'Clear search')}
+                  </Button>
+                )}
+              </div>
               <span className="file-manager-count" role="status">
                 {loading ? (
                   fail('正在读取…', 'Loading…')
@@ -1930,179 +2109,89 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
                   </div>
                 ) : null}
               </div>
-              {selected ? (
-                <aside className="file-manager-preview" aria-label={zh ? '文件属性和预览' : 'Properties and preview'}>
-                  <header>
-                    <strong title={selected.name}>{selected.name}</strong>
-                    <Button size="compact" onClick={clearPreview}>
-                      {zh ? '关闭' : 'Close'}
-                    </Button>
-                  </header>
-                  <dl>
-                    <dt>{zh ? '类型' : 'Type'}</dt>
-                    <dd>{entryNames[selected.kind][zh ? 0 : 1]}</dd>
-                    <dt>{zh ? '大小' : 'Size'}</dt>
-                    <dd>{bytes(selected.size)}</dd>
-                    <dt>{zh ? '修改时间' : 'Modified'}</dt>
-                    <dd>{dateText(selected.modifiedAt, language)}</dd>
-                    <dt>{zh ? '来源内路径' : 'Source path'}</dt>
-                    <dd>
-                      {selected.location.container}/{selected.location.path}
-                    </dd>
-                  </dl>
-                  {previewLoading ? (
-                    <p role="status">{zh ? '正在读取预览…' : 'Loading preview…'}</p>
-                  ) : preview?.kind === 'text' ? (
-                    <>
-                      <pre>{preview.text}</pre>
-                      {preview.truncated ? <small>{zh ? '仅显示部分文本。' : 'Preview truncated.'}</small> : null}
-                    </>
-                  ) : preview?.kind === 'image' && safeImage(preview) ? (
-                    <img src={safeImage(preview)!} alt={selected.name} referrerPolicy="no-referrer" onError={() => setPreview({ kind: 'unavailable', reason: fail('该图像无法安全显示。', 'The image could not be displayed safely.') })} />
-                  ) : preview?.kind === 'binary' ? (
-                    <FileManagerBinaryPreview preview={preview} zh={zh} />
-                  ) : preview ? (
-                    <p className="file-manager-muted">{preview.kind === 'unavailable' ? preview.reason : fail('该格式无法安全预览。', 'This format cannot be previewed safely.')}</p>
-                  ) : selected.kind === 'file' && selected.canRead ? (
-                    <Button size="compact" onClick={() => void view(selected)}>
-                      {zh ? '读取预览' : 'Load preview'}
-                    </Button>
-                  ) : (
-                    <p className="file-manager-muted">{zh ? '此项不能预览。' : 'This item cannot be previewed.'}</p>
-                  )}
-                </aside>
-              ) : null}
+              {selected && (
+                <FileManagerPreviewPanel
+                  selected={selected}
+                  preview={preview}
+                  loading={previewLoading}
+                  entries={entries}
+                  zh={zh}
+                  oss={Boolean(oss)}
+                  blocked={busy || loading}
+                  allowShare={!source?.requesterPays}
+                  typeLabel={entryNames[selected.kind][zh ? 0 : 1]}
+                  dateLabel={dateText(selected.modifiedAt, language)}
+                  onAction={ossAction}
+                  onView={(item) => void view(item)}
+                  onMenu={(event) => showMenu(event, selected, event.currentTarget, true)}
+                  onClose={() => {
+                    clearPreview();
+                    requestAnimationFrame(() => listingRef.current?.focus({ preventScroll: true }));
+                  }}
+                />
+              )}
             </div>
           </>
         ) : (
           <div className="file-manager-empty file-manager-welcome">
-            <FolderIcon size={32} aria-hidden="true" />
+            <FolderIcon size={36} weight="duotone" aria-hidden="true" />
             <strong>{loading ? fail('正在打开…', 'Opening…') : fail('选择文件来源', 'Select a file source')}</strong>
-            <p>
-              {request
-                ? zh
-                  ? '在左侧添加授权本地目录或云端连接，然后浏览内容。'
-                  : 'Add an authorized local folder or remote connection on the left.'
-                : zh
-                  ? '当前窗口文件管理宿主不可用。'
-                  : 'File manager host is unavailable in this window.'}
-            </p>
+            {request ? (
+              !loading && (
+                <>
+                  {sources.length > 0 && (
+                    <div className="file-manager-quick-sources" role="group" aria-label={fail('已保存的来源', 'Saved sources')}>
+                      {sources.map((item) => {
+                        const home = homeFor(item);
+                        const detail = item.requiresSecureReauthorization ? fail('需要重新授权', 'Reauthorization required') : home ? ossAddress(home.location) : sourceDetail(item, zh);
+                        return (
+                          <button key={item.id} type="button" title={detail} disabled={busy} onClick={() => openSource(item)}>
+                            {sourceIcon(item.kind)}
+                            <span className="file-manager-source-copy">
+                              <strong>{item.name}</strong>
+                              <small>{detail}</small>
+                            </span>
+                            <ArrowRightIcon size={15} aria-hidden="true" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="file-manager-quick-add" role="group" aria-label={fail('添加来源', 'Add source')}>
+                    <Button size="compact" onClick={() => addSource('local')} disabled={busy}>
+                      <HardDriveIcon size={15} />
+                      {fail('本地目录', 'Local folder')}
+                    </Button>
+                    <Button size="compact" onClick={() => addSource('webdav')} disabled={busy}>
+                      <CloudIcon size={15} />
+                      WebDAV / NAS
+                    </Button>
+                    <Button size="compact" onClick={() => addSource('oss')} disabled={busy}>
+                      <DatabaseIcon size={15} />
+                      {fail('添加阿里云 OSS', 'Add Alibaba Cloud OSS')}
+                    </Button>
+                  </div>
+                </>
+              )
+            ) : (
+              <p>{fail('当前窗口文件管理宿主不可用。', 'File manager host is unavailable in this window.')}</p>
+            )}
           </div>
         )}
-        {jobsOpen ? (
-          <section className="file-manager-transfers" aria-label={zh ? '传输队列' : 'Transfer queue'}>
-            <header>
-              <strong>{zh ? '传输队列' : 'Transfers'}</strong>
-              <div className="file-manager-transfer-actions">
-                <span title={clearHistoryDisabledReason || undefined}>
-                  <Button size="compact" disabled={Boolean(clearHistoryDisabledReason)} title={clearHistoryDisabledReason || undefined} onClick={() => clearJobHistory()}>
-                    {zh ? '清理已结束记录' : 'Clear finished records'}
-                  </Button>
-                </span>
-                <Button size="compact" disabled={busy} onClick={() => void reloadJobs()}>
-                  {zh ? '刷新' : 'Refresh'}
-                </Button>
-              </div>
-            </header>
-            {jobsError ? (
-              <p role="alert" className="file-manager-error">
-                {jobsError}
-              </p>
-            ) : null}
-            {jobs.length ? (
-              jobs.map((job) => (
-                <div className="file-manager-job" key={job.id}>
-                  <span>
-                    <strong>{job.title}</strong>
-                    <small>
-                      {statusNames[job.status][zh ? 0 : 1]} · {bytes(job.transferred)}
-                      {job.total !== null ? ' / ' + bytes(job.total) : ''}
-                    </small>
-                    {job.destinationSourceId ? (
-                      <small>
-                        {sources.find((s) => s.id === job.sourceId)?.name ?? job.sourceId} → {sources.find((s) => s.id === job.destinationSourceId)?.name ?? job.destinationSourceId}
-                      </small>
-                    ) : null}
-                    {job.moveReview ? <small>{zh ? '已验证目标内容；源尚未删除。' : 'Destination verified; source NOT deleted.'}</small> : null}
-                    {job.items?.length ? <TransferDetails items={job.items} zh={zh} /> : null}
-                    {job.error ? <small className="file-manager-error">{job.error}</small> : null}
-                    {job.status === 'interrupted' ? (
-                      <small>{zh ? '外部结果可能未知，请先检查来源和目标中的文件。清理记录不会删除文件。' : 'The external result may be unknown. Check the source and destination first. Clearing the record does not delete files.'}</small>
-                    ) : null}
-                  </span>
-                  {job.total !== null && job.total > 0 ? <progress max={job.total} value={Math.min(job.transferred, job.total)} /> : job.status === 'running' ? <progress /> : null}
-                  {job.moveReview && job.status === 'completed' ? (
-                    <Button
-                      size="compact"
-                      disabled={busy || activeJobs}
-                      onClick={async () => {
-                        if (
-                          window.confirm(
-                            fail(
-                              '确认删除原对象？系统再次验证目标与原身份。已开启版本控制时添加删除标记。暂停时会覆盖 null 版本，未开启或状态未知时可能永久删除。核验与删除之间仍可能发生并发写入。',
-                              'Delete the original objects? The destination and source identity are rechecked. Enabled versioning adds a delete marker. Suspended versioning can overwrite the null version. Otherwise deletion may be permanent. Concurrent writes are possible.',
-                            ),
-                          ) &&
-                          window.confirm(
-                            fail(
-                              '目标仅核验了内容字节。确认接受原 ACL、标签、元数据、存储类型不会复制的独立风险？不同意将保留来源。',
-                              'Only content bytes were verified. Independently accept that original ACLs, tags, metadata and storage class were not copied? Decline to retain source objects.',
-                            ),
-                          ) &&
-                          (await operation({ action: 'oss-confirm-move-delete', jobId: job.id, confirmed: true, acceptNonAtomic: true, acceptAttributeLoss: true }))
-                        )
-                          void reloadJobs();
-                      }}
-                    >
-                      {zh ? '确认删除源对象' : 'Confirm source deletion'}
-                    </Button>
-                  ) : null}
-                  {job.resumable && ['queued', 'running'].includes(job.status) ? (
-                    <Button
-                      size="compact"
-                      disabled={busy}
-                      onClick={async () => {
-                        if (await operation({ action: 'pause', jobId: job.id })) void reloadJobs();
-                      }}
-                    >
-                      {zh ? '暂停' : 'Pause'}
-                    </Button>
-                  ) : null}
-                  {job.resumable && job.status === 'paused' ? (
-                    <Button
-                      size="compact"
-                      disabled={busy}
-                      onClick={async () => {
-                        if (window.confirm(zh ? '确认继续此断点传输？' : 'Resume this checkpointed transfer?') && (await operation({ action: 'resume', jobId: job.id, confirmed: true }))) void reloadJobs();
-                      }}
-                    >
-                      {zh ? '继续传输' : 'Resume'}
-                    </Button>
-                  ) : null}
-                  {['queued', 'running', 'pausing', 'paused'].includes(job.status) ? (
-                    <Button
-                      size="compact"
-                      disabled={busy}
-                      onClick={async () => {
-                        if (await operation({ action: 'cancel', jobId: job.id })) void reloadJobs();
-                      }}
-                    >
-                      {zh ? '取消传输' : 'Cancel'}
-                    </Button>
-                  ) : job.status === 'interrupted' ? (
-                    <span className="file-manager-job-ack" title={historyDisabledReason || undefined}>
-                      <Button size="compact" disabled={Boolean(historyDisabledReason)} title={historyDisabledReason || undefined} onClick={() => clearJobHistory(job.id)}>
-                        {zh ? '已核对，清理记录' : 'Checked, clear record'}
-                      </Button>
-                    </span>
-                  ) : null}
-                </div>
-              ))
-            ) : (
-              <p className="file-manager-muted">{zh ? '暂无传输任务' : 'No transfers'}</p>
-            )}
-          </section>
-        ) : null}
+        {jobsOpen && (
+          <FileManagerTransfers
+            key={queuedJob}
+            jobs={jobs}
+            sources={sources}
+            zh={zh}
+            error={jobsError}
+            busy={busy}
+            onRun={runTransferCommands}
+            onSettings={() => setSettingsOpen(true)}
+            onRefresh={reloadJobs}
+            onClose={() => setJobsOpen(false)}
+          />
+        )}
       </section>
       {profile && request ? (
         <ProfileDialog
@@ -2122,12 +2211,30 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
         <OssContextMenu menu={menu} zh={zh} source={source} bucketList={bucketList} writable={canUploadHere} canPaste={Boolean(copied || canPasteOss)} onClose={() => setMenu(null)} onAction={ossAction} />
       )}
       {request && source && current && textEdit ? <OssTextEditorDialog zh={zh} source={source} location={current.location} entry={textEdit} request={request} onClose={() => setTextEdit(null)} onChanged={() => void load(current)} /> : null}
+      {request && settingsOpen && (
+        <OssTransferSettingsDialog request={request} zh={zh} onClose={() => setSettingsOpen(false)} onSaved={() => setNotice(fail('传输设置已保存，将用于后续请求。', 'Transfer settings saved for future requests.'))} />
+      )}
+      {request && source && current && share && <OssShareDialog zh={zh} source={source} entry={share} request={request} onClose={() => setShare(null)} />}
+      {request && source && current && headers && <OssHeadersDialog zh={zh} source={source} entries={headers} request={request} onClose={() => setHeaders(null)} onChanged={() => void load(current)} />}
       {request && source && current && restoreBatch ? <OssRestoreBatchDialog zh={zh} source={source} entries={restoreBatch} request={request} onClose={() => setRestoreBatch(null)} onChanged={() => void load(current)} /> : null}
       {request && source && current && ossDialog ? (
         ossDialog.kind === 'versions' ? (
           <OssVersionDialog zh={zh} source={source} location={current.location} target={ossDialog} request={request} onClose={() => setOssDialog(null)} onChanged={() => void load(current)} />
         ) : (
-          <OssManagementDialog zh={zh} source={source} location={current.location} target={ossDialog} request={request} onClose={() => setOssDialog(null)} onChanged={() => void load(current)} />
+          <OssManagementDialog
+            key={JSON.stringify([source.id, source.browseScope, ossDialog.kind, ossDialog.entry?.location])}
+            onObjectAction={(action, items) => {
+              setOssDialog(null);
+              ossAction(action, items);
+            }}
+            zh={zh}
+            source={source}
+            location={current.location}
+            target={ossDialog}
+            request={request}
+            onClose={() => setOssDialog(null)}
+            onChanged={() => void load(current)}
+          />
         )
       ) : null}
       {request && source && current && batch ? (
@@ -2135,6 +2242,29 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
           zh={zh}
           source={source}
           location={batch.destination ?? current.location}
+          region={listing?.region}
+          sources={sources}
+          favorites={visibleFavorites}
+          onTransfer={async (target, name) => {
+            if (!target.source.browseScope || !current.browseScope) return false;
+            return operation(
+              {
+                action: 'oss-transfer-copy',
+                sourceId: source.id,
+                browseScope: current.browseScope,
+                destinationSourceId: target.source.id,
+                destinationBrowseScope: target.source.browseScope,
+                destination: target.location,
+                entries: batch.entries,
+                move: batch.action === 'move',
+                ...(name ? { name } : {}),
+                confirmed: true,
+                acceptCosts: true,
+              },
+              { sourceId: target.source.id, browseScope: target.source.browseScope, location: target.location, label: target.source.name },
+              'transfer',
+            );
+          }}
           entries={batch.entries}
           action={batch.action}
           intent={batch.intent}

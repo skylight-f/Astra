@@ -2247,7 +2247,9 @@ export class ConversationTurnRepository {
         return mapConversationTurnRow(existing);
       }
       const id = existing?.id ?? input.id ?? `conversation_turn_${randomId(12)}`;
-      const errorJson = input.error === undefined ? null : JSON.stringify(input.error);
+      // 同一中断轮次补齐时间或条目时，Provider 不会回传本地的退出原因和停止确认状态。
+      const previousInterruption = status === 'interrupted' && existing?.status === 'interrupted' ? existing.error_json : null;
+      const errorJson = input.error === undefined ? previousInterruption : JSON.stringify(input.error);
       this.db.execute(
         `INSERT INTO conversation_turns (id, conversation_id, provider_thread_id, provider_turn_id, client_submission_id, status, error_json, started_at, completed_at, created_at, updated_at, agent_kind, native_run_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

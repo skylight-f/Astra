@@ -9,54 +9,43 @@ import type {
   OssManagementResponse,
   OssObjectAcl,
   OssStorageClass,
-  OssTransferSettings,
   OssGrantPermission,
   OssRestorePriority,
   OssVersionEntry,
   OssVersionAction,
   OssVersionResponse,
 } from '@astra/shared';
+import type { OssMenuAction } from './OssContextMenu.js';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
 import { browseFailureText, storageName } from './fileBrowse.js';
 
 type Request = (input: FileManagerRequest) => Promise<FileManagerResponse>;
-export type OssDialogTarget = { kind: 'bucket' | 'object' | 'create' | 'symlink' | 'multipart' | 'grant' | 'settings' | 'versions'; entry?: FileManagerEntry };
+export type OssDialogTarget = { kind: 'bucket' | 'object' | 'create' | 'symlink' | 'multipart' | 'grant' | 'versions'; section?: 'acl'; entry?: FileManagerEntry };
 type Props = { zh: boolean; source: FileManagerSource; location: FileManagerLocation; target: OssDialogTarget; request: Request; onClose: () => void; onChanged: () => void };
 const storageClasses: OssStorageClass[] = ['Standard', 'IA', 'Archive', 'ColdArchive', 'DeepColdArchive'];
-const settingFields = [
-  ['uploadConcurrency', 1, 10, '同时上传', 'Concurrent uploads'],
-  ['downloadConcurrency', 1, 10, '同时下载', 'Concurrent downloads'],
-  ['downloadPartConcurrency', 1, 100, '单对象下载分片并发', 'Parallel download ranges'],
-  ['partSizeMiB', 5, 100, '分片大小 (MiB)', 'Part size (MiB)'],
-  ['objectsPerPage', 30, 1000, '每页对象数', 'Objects per page'],
-  ['requestTimeoutSeconds', 15, 180, '请求超时（秒）', 'Request timeout (seconds)'],
-] as const;
 function management(response: FileManagerResponse): OssManagementResponse {
-  if (response && typeof response === 'object' && !Array.isArray(response) && 'kind' in response && ['bucket-info', 'object-info', 'multipart-list', 'mutation', 'share', 'search'].includes(response.kind))
-    return response as OssManagementResponse;
+  if (response && typeof response === 'object' && !Array.isArray(response) && 'kind' in response && ['bucket-info', 'object-info', 'multipart-list', 'mutation', 'search'].includes(response.kind)) return response as OssManagementResponse;
   throw Error('invalid management response');
 }
-export function OssManagementDialog({ zh, source, location, target, request, onClose, onChanged }: Props) {
+export function OssManagementDialog({ zh, source, location, target, request, onClose, onChanged, onObjectAction }: Props & { onObjectAction: (action: OssMenuAction, entries: FileManagerEntry[]) => void }) {
   const t = (a: string, b: string) => (zh ? a : b);
   const bucket = target.entry?.location.container ?? location.container;
   const entry = target.entry;
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [data, setData] = useState<OssManagementResponse | null>(null);
-  const [settings, setSettings] = useState<OssTransferSettings | null>(null);
+  const [panel, setPanel] = useState<'overview' | 'acl' | 'operations'>(target.section ?? 'overview');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [message, setMessage] = useState(''),
     [uncertain, setUncertain] = useState(false);
-  const [name, setName] = useState(''),
+  const [name, setName] = useState(target.kind === 'symlink' ? location.path : ''),
     // 列举账号使用的入口不代表新 Bucket 的存储地域。
     [region, setRegion] = useState(''),
     [storage, setStorage] = useState<OssStorageClass | ' '>(' ');
   const [acl, setAcl] = useState<OssObjectAcl | ''>('');
-  const [headerName, setHeaderName] = useState(''),
-    [headerValue, setHeaderValue] = useState('');
   const [destination, setDestination] = useState({ container: bucket, path: '' });
-  const [linkTarget, setLinkTarget] = useState('');
+  const [linkTarget, setLinkTarget] = useState(target.kind === 'symlink' ? (entry?.location.path ?? '') : '');
   const [seconds, setSeconds] = useState(3600),
     [roleArn, setRoleArn] = useState(''),
     [permission, setPermission] = useState<OssGrantPermission>('read');
@@ -85,14 +74,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
         setError(browseFailureText(result.code, zh));
         return;
       }
-      if (input.action === 'oss-transfer-settings' || input.action === 'save-oss-transfer-settings') {
-        if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-transfer-settings') throw Error('invalid settings');
-        const { kind: _kind, effective: _effective, ...values } = result;
-        void _kind;
-        void _effective;
-        setSettings(values);
-        if (mode === 'write') setMessage(t('设置已保存，作用于后续请求。', 'Settings saved for subsequent requests.'));
-      } else if (input.action === 'oss-grant') {
+      if (input.action === 'oss-grant') {
         if (!result || typeof result !== 'object' || Array.isArray(result) || !('kind' in result) || result.kind !== 'oss-grant') throw Error('invalid grant');
         setSecretResult({ value: result.authorizationCode, expiresAt: result.expiresAt });
       } else {
@@ -107,8 +89,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
             setNeedsRefresh(true);
             onChanged();
           }
-        } else if (reply.kind === 'share') setSecretResult({ value: reply.url, expiresAt: reply.expiresAt });
-        else {
+        } else {
           setNeedsRefresh(false);
           setData((old) =>
             append && old?.kind === 'multipart-list' && reply.kind === 'multipart-list'
@@ -132,17 +113,21 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
   }
   const manage = (op: OssManagementRequest, mode: 'read' | 'write' | 'secret' = 'write', append = false) => run({ action: 'oss-manage', sourceId: source.id, operation: op, expectedBrowseScope: source.browseScope }, mode, append);
   const refresh = () =>
-    target.kind === 'settings'
-      ? run({ action: 'oss-transfer-settings' }, 'read')
-      : target.kind === 'bucket'
-        ? manage({ kind: 'bucket-info', bucket }, 'read')
-        : target.kind === 'object' && entry
-          ? manage({ kind: 'object-info', entry }, 'read')
-          : target.kind === 'multipart'
-            ? manage({ kind: 'multipart-list', bucket, prefix: location.path }, 'read')
-            : undefined;
+    target.kind === 'bucket'
+      ? manage({ kind: 'bucket-info', bucket }, 'read')
+      : target.kind === 'object' && entry
+        ? manage({ kind: 'object-info', entry }, 'read')
+        : target.kind === 'multipart'
+          ? manage({ kind: 'multipart-list', bucket, prefix: location.path }, 'read')
+          : undefined;
   useEffect(() => {
-    void refresh(); // Mount is scoped by immutable target and source via parent key.
+    let disposed = false;
+    queueMicrotask(() => {
+      if (!disposed) void refresh();
+    });
+    return () => {
+      disposed = true;
+    };
   }, []);
   const confirm = (question: string, op: OssManagementRequest) => {
     if (window.confirm(question)) void manage(op);
@@ -155,7 +140,6 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
     symlink: t('创建软链接', 'Create symlink'),
     multipart: t('分片上传管理', 'Multipart uploads'),
     grant: t('签发临时授权码', 'Issue temporary grant'),
-    settings: t('OSS 传输设置', 'OSS transfer settings'),
     versions: t('版本历史', 'Version history'),
   }[target.kind];
   const label = (label: string, value: string, onChange: (v: string) => void, type = 'text') => (
@@ -230,8 +214,23 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
             {t('结果未知，本窗口已锁定写操作。请核对实际状态后重新打开。', 'Unknown result; writes are locked in this window. Verify actual state before reopening.')}
           </p>
         ) : null}
-        {['bucket', 'object', 'multipart', 'settings'].includes(target.kind) ? (
+        {['bucket', 'object', 'multipart'].includes(target.kind) ? (
           <div className="oss-controls">
+            {target.kind === 'object' && (
+              <div className="oss-controls oss-options" role="group" aria-label={t('对象管理', 'Object management')}>
+                {(
+                  [
+                    ['overview', '属性', 'Properties'],
+                    ['acl', 'ACL 权限', 'Permissions'],
+                    ['operations', '更多操作', 'More actions'],
+                  ] as const
+                ).map(([id, cn, en]) => (
+                  <Button size="compact" key={id} aria-pressed={panel === id} onClick={() => setPanel(id)}>
+                    {t(cn, en)}
+                  </Button>
+                ))}
+              </div>
+            )}
             <Button size="compact" disabled={busy} onClick={() => void refresh()}>
               {t('刷新', 'Refresh')}
             </Button>
@@ -292,128 +291,171 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
         ) : null}
         {details && entry ? (
           <>
-            <dl className="oss-properties">
-              <dt>{t('当前 ACL', 'Current ACL')}</dt>
-              <dd>{details.acl ?? '—'}</dd>
-              <dt>{t('存储类型', 'Storage class')}</dt>
-              <dd>{storageName(details.storageClass, zh)}</dd>
-              <dt>{t('版本 ID', 'Version ID')}</dt>
-              <dd>{details.versionId ?? '—'}</dd>
-              <dt>{t('解冻状态', 'Restore status')}</dt>
-              <dd>{details.restoreStatus ?? '—'}</dd>
-              <dt>CRC64 (ECMA)</dt>
-              <dd>{details.crc64 ?? '—'}</dd>
-              {Object.entries(details.headers).map(([k, v]) => (
-                <div className="oss-property-pair" key={k}>
-                  <dt>{k}</dt>
-                  <dd>{v}</dd>
-                </div>
-              ))}
-            </dl>
-            <h3>{t('访问权限', 'Access control')}</h3>
-            {aclSelect(true)}
-            {submitButton(
-              t('修改对象 ACL', 'Change object ACL'),
-              () => {
-                if (acl)
-                  confirm(t('确认修改对象 ACL？继承或公开权限可能允许外部访问。', 'Change ACL? Inherited or public permissions may expose the object.'), {
-                    kind: 'object-acl',
-                    entry,
-                    acl,
-                    confirmed: true,
-                    ...(acl !== 'private' ? { acceptPublicExposure: true as const } : {}),
-                  });
-              },
-              !acl || acl === details.acl,
-            )}
-            <h3>{t('元数据与存储类型', 'Metadata and storage')}</h3>
-            {label(t('要添加或修改的 Header（可选）', 'Header to add or change (optional)'), headerName, setHeaderName)}
-            {headerName ? label(t('Header 值', 'Header value'), headerValue, setHeaderValue) : null}
-            {storageSelect}
-            <p className="file-manager-muted">
-              {t('仅修改指定字段；其他元数据由服务端保留。此操作与远端并发写入不是原子的。', 'Only specified fields change; other metadata is retained by the service. This operation is not atomic with remote concurrent writes.')}
-            </p>
-            {submitButton(
-              t('保存元数据', 'Save metadata'),
-              () =>
-                confirm(t('确认修改元数据和存储类型？操作可能与其他写入冲突。暂停版本控制时可能覆盖 null 版本。', 'Change metadata and storage class? Concurrent writes may conflict. Suspended versioning may replace the null version.'), {
-                  kind: 'metadata',
-                  entry,
-                  headers: headerName ? { [headerName]: headerValue } : {},
-                  ...(storage !== ' ' ? { storageClass: storage } : {}),
-                  confirmed: true,
-                  acceptNonAtomic: true,
-                }),
-              (!headerName && storage === ' ') || !['Standard', 'IA'].includes(details.storageClass ?? ''),
-            )}
-            {['Archive', 'ColdArchive', 'DeepColdArchive'].includes(details.storageClass ?? '') ? (
+            {panel === 'overview' && (
               <>
-                <h3>{t('归档解冻', 'Archive restore')}</h3>
-                <label>
-                  {t('保留天数', 'Retention days')} (1–{details.storageClass === 'Archive' ? 7 : 365})
-                  <input type="number" min={1} max={details.storageClass === 'Archive' ? 7 : 365} step={1} value={restoreDays} onChange={(e) => setRestoreDays(Number(e.target.value))} />
-                </label>
-                {details.storageClass !== 'Archive' ? (
-                  <label>
-                    {t('解冻优先级', 'Restore priority')}
-                    <select value={restorePriority} onChange={(e) => setRestorePriority(e.target.value as OssRestorePriority)}>
-                      <option>Standard</option>
-                      <option>Expedited</option>
-                      {details.storageClass === 'ColdArchive' ? <option>Bulk</option> : null}
-                    </select>
-                  </label>
-                ) : null}
-                <p className="file-manager-muted">
-                  {t('解冻可能产生请求、取回及存储费用。提交仅代表受理，实际解冻需刷新核对。', 'Restore may incur request, retrieval and storage costs. Submission means acceptance only; refresh for actual restore status.')}
+                <div className="oss-controls">
+                  <Button size="compact" disabled={writeBlocked || source.requesterPays} onClick={() => onObjectAction('share', [entry])}>
+                    {t('获取地址', 'Get URL')}
+                  </Button>
+                  <Button size="compact" disabled={writeBlocked || !['Standard', 'IA'].includes(details.storageClass ?? '')} onClick={() => onObjectAction('headers', [entry])}>
+                    {t('HTTP 头与存储类型', 'HTTP headers and storage')}
+                  </Button>
+                  <Button size="compact" disabled={busy} onClick={() => onObjectAction('versions', [entry])}>
+                    {t('版本历史', 'Versions')}
+                  </Button>
+                </div>
+                <dl className="oss-properties">
+                  <dt>{t('当前 ACL', 'Current ACL')}</dt>
+                  <dd>{details.acl ?? '—'}</dd>
+                  <dt>{t('存储类型', 'Storage class')}</dt>
+                  <dd>{storageName(details.storageClass, zh)}</dd>
+                  <dt>{t('版本 ID', 'Version ID')}</dt>
+                  <dd>{details.versionId ?? '—'}</dd>
+                  <dt>{t('解冻状态', 'Restore status')}</dt>
+                  <dd>{details.restoreStatus ?? '—'}</dd>
+                  {(
+                    [
+                      ['ETag', details.entry.identity],
+                      ['CRC64 (ECMA)', details.crc64],
+                    ] as const
+                  ).map(([key, value]) => (
+                    <div className="oss-property-pair" key={key}>
+                      <dt>{key}</dt>
+                      <dd className="oss-controls">
+                        <span>{value ?? '—'}</span>
+                        {value && (
+                          <Button
+                            size="compact"
+                            aria-label={t('复制 ', 'Copy ') + key}
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(value);
+                                setMessage(t('已复制 ', 'Copied ') + key);
+                                setError('');
+                              } catch {
+                                setError(t('请手动选择并复制。', 'Select and copy the value manually.'));
+                              }
+                            }}
+                          >
+                            {t('复制', 'Copy')}
+                          </Button>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                  {Object.entries(details.headers).map(([k, v]) => (
+                    <div className="oss-property-pair" key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+            {panel === 'acl' && (
+              <>
+                <p>
+                  {t('当前 ACL', 'Current ACL')} · {details.acl ?? t('未能读取', 'Unavailable')}
                 </p>
+                {aclSelect(true)}
                 {submitButton(
-                  t('提交解冻请求', 'Submit restore request'),
-                  () =>
-                    confirm(t('确认接受可能产生的 OSS 费用并提交解冻请求？', 'Accept potential OSS charges and submit a restore request?'), {
-                      kind: 'restore',
-                      entry,
-                      days: restoreDays,
-                      ...(details.storageClass === 'Archive' ? {} : { priority: restorePriority }),
-                      confirmed: true,
-                    }),
-                  !Number.isInteger(restoreDays) || restoreDays < 1 || restoreDays > (details.storageClass === 'Archive' ? 7 : 365) || (details.storageClass === 'DeepColdArchive' && restorePriority === 'Bulk'),
+                  t('修改对象 ACL', 'Change object ACL'),
+                  () => {
+                    if (acl)
+                      confirm(t('确认修改对象 ACL？继承或公开权限可能允许外部访问。', 'Change ACL? Inherited or public permissions may expose the object.'), {
+                        kind: 'object-acl',
+                        entry,
+                        acl,
+                        confirmed: true,
+                        ...(acl !== 'private' ? { acceptPublicExposure: true as const } : {}),
+                      });
+                  },
+                  !acl || acl === details.acl,
                 )}
               </>
-            ) : null}
-            <h3>{t('复制与版本', 'Copy and versions')}</h3>
-            {label(t('目标 Bucket', 'Destination bucket'), destination.container, (v) => setDestination((old) => ({ ...old, container: v })))}
-            {label(t('目标完整 Key', 'Destination exact key'), destination.path, (v) => setDestination((old) => ({ ...old, path: v })))}
-            {submitButton(t('复制对象', 'Copy object'), () => confirm(t('确认复制到此确切对象 key？', 'Copy to this exact object key?'), { kind: 'copy', entry, destination, confirmed: true }), !destination.container || !destination.path)}
-            <div className="oss-controls">
-              {submitButton(
-                t('删除当前对象', 'Delete current object'),
-                () => confirm(t('确认删除当前对象？与远端并发操作不是原子的。', 'Delete current object? This operation is not atomic with remote concurrent writes.'), { kind: 'delete', entry, confirmed: true, acceptNonAtomic: true }),
-                Boolean(details.versionId && details.versionId !== 'null'),
-                true,
-              )}
-              {submitButton(
-                t('创建删除标记', 'Hide versioned object'),
-                () =>
-                  confirm(t('确认隐藏当前版本（创建删除标记）？不会删除历史版本，操作非原子。', 'Hide the current object with a delete marker? Historical versions remain; this is non-atomic.'), {
-                    kind: 'hide-versioned',
-                    entry,
-                    confirmed: true,
-                    acceptNonAtomic: true,
-                  }),
-                !details.versionId || details.versionId === 'null',
-                true,
-              )}
-              <p className="file-manager-muted">{t('永久删除请在版本历史中核对并确认选定版本。', 'For permanent deletion, verify and confirm the selected version in Version history.')}</p>
-            </div>
-            <h3>{t('临时分享', 'Temporary share')}</h3>
-            {label(t('有效期（秒，1–604800）', 'Lifetime (seconds, 1–604800)'), String(seconds), (v) => setSeconds(Number(v)), 'number')}
-            {submitButton(
-              t('生成签名链接', 'Generate signed URL'),
-              () => {
-                if (window.confirm(t('分享链接持有人可在有效期内访问此对象，确认生成？', 'Anyone with the URL may access this object during its lifetime. Generate?')))
-                  void manage({ kind: 'share', entry, expiresSeconds: seconds }, 'secret');
-              },
-              source.requesterPays || !Number.isInteger(seconds) || seconds < 1 || seconds > 604800,
+            )}
+            {panel === 'operations' && (
+              <>
+                <div className="oss-controls">
+                  <Button size="compact" onClick={() => onObjectAction('copy-to', [entry])} disabled={writeBlocked || !entry.canCopy}>
+                    {t('复制到…', 'Copy to…')}
+                  </Button>
+                  <Button size="compact" onClick={() => onObjectAction('move-to', [entry])} disabled={writeBlocked || !entry.canCopy}>
+                    {t('移动到…', 'Move to…')}
+                  </Button>
+                  <Button size="compact" onClick={() => onObjectAction('symlink', [entry])} disabled={writeBlocked}>
+                    {t('设置软链接', 'Create symlink')}
+                  </Button>
+                </div>
+                {['Archive', 'ColdArchive', 'DeepColdArchive'].includes(details.storageClass ?? '') ? (
+                  <>
+                    <h3>{t('归档解冻', 'Archive restore')}</h3>
+                    <label>
+                      {t('保留天数', 'Retention days')} (1–{details.storageClass === 'Archive' ? 7 : 365})
+                      <input type="number" min={1} max={details.storageClass === 'Archive' ? 7 : 365} step={1} value={restoreDays} onChange={(e) => setRestoreDays(Number(e.target.value))} />
+                    </label>
+                    {details.storageClass !== 'Archive' ? (
+                      <label>
+                        {t('解冻优先级', 'Restore priority')}
+                        <select value={restorePriority} onChange={(e) => setRestorePriority(e.target.value as OssRestorePriority)}>
+                          <option>Standard</option>
+                          <option>Expedited</option>
+                          {details.storageClass === 'ColdArchive' ? <option>Bulk</option> : null}
+                        </select>
+                      </label>
+                    ) : null}
+                    <p className="file-manager-muted">
+                      {t('解冻可能产生请求、取回及存储费用。提交仅代表受理，实际解冻需刷新核对。', 'Restore may incur request, retrieval and storage costs. Submission means acceptance only; refresh for actual restore status.')}
+                    </p>
+                    {submitButton(
+                      t('提交解冻请求', 'Submit restore request'),
+                      () =>
+                        confirm(t('确认接受可能产生的 OSS 费用并提交解冻请求？', 'Accept potential OSS charges and submit a restore request?'), {
+                          kind: 'restore',
+                          entry,
+                          days: restoreDays,
+                          ...(details.storageClass === 'Archive' ? {} : { priority: restorePriority }),
+                          confirmed: true,
+                        }),
+                      !Number.isInteger(restoreDays) || restoreDays < 1 || restoreDays > (details.storageClass === 'Archive' ? 7 : 365) || (details.storageClass === 'DeepColdArchive' && restorePriority === 'Bulk'),
+                    )}
+                  </>
+                ) : null}
+                <details className="oss-action-extra">
+                  <summary>{t('按完整 Key 复制', 'Copy by exact key')}</summary>
+                  <section className="oss-action-form">
+                    {label(t('目标 Bucket', 'Destination bucket'), destination.container, (v) => setDestination((old) => ({ ...old, container: v })))}
+                    {label(t('目标完整 Key', 'Destination exact key'), destination.path, (v) => setDestination((old) => ({ ...old, path: v })))}
+                    {submitButton(
+                      t('复制对象', 'Copy object'),
+                      () => confirm(t('确认复制到此确切对象 key？', 'Copy to this exact object key?'), { kind: 'copy', entry, destination, confirmed: true }),
+                      !destination.container || !destination.path,
+                    )}
+                  </section>
+                </details>
+                <h3>{t('删除与版本', 'Delete and versions')}</h3>
+                <div className="oss-controls">
+                  {submitButton(
+                    t('删除当前对象', 'Delete current object'),
+                    () => confirm(t('确认删除当前对象？与远端并发操作不是原子的。', 'Delete current object? This operation is not atomic with remote concurrent writes.'), { kind: 'delete', entry, confirmed: true, acceptNonAtomic: true }),
+                    Boolean(details.versionId && details.versionId !== 'null'),
+                    true,
+                  )}
+                  {submitButton(
+                    t('创建删除标记', 'Hide versioned object'),
+                    () =>
+                      confirm(t('确认隐藏当前版本（创建删除标记）？不会删除历史版本，操作非原子。', 'Hide the current object with a delete marker? Historical versions remain; this is non-atomic.'), {
+                        kind: 'hide-versioned',
+                        entry,
+                        confirmed: true,
+                        acceptNonAtomic: true,
+                      }),
+                    !details.versionId || details.versionId === 'null',
+                    true,
+                  )}
+                  <p className="file-manager-muted">{t('永久删除请在版本历史中核对并确认选定版本。', 'For permanent deletion, verify and confirm the selected version in Version history.')}</p>
+                </div>
+              </>
             )}
           </>
         ) : null}
@@ -424,7 +466,7 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
             {submitButton(
               t('创建软链接', 'Create link'),
               () => confirm(t('确认创建此软链接，不覆盖已有对象？', 'Create this link without overwriting existing objects?'), { kind: 'symlink', location: { container: bucket, path: name }, target: linkTarget, confirmed: true }),
-              !name || !linkTarget,
+              !name || name.endsWith('/') || name === linkTarget || !linkTarget,
             )}
           </>
         ) : null}
@@ -518,31 +560,6 @@ export function OssManagementDialog({ zh, source, location, target, request, onC
               <Button onClick={() => setSecretResult(null)}>{t('隐藏结果', 'Hide result')}</Button>
             </div>
           </div>
-        ) : null}
-        {settings ? (
-          <>
-            <p className="file-manager-muted">
-              {t(
-                '宿主全局最多10个活跃任务；单个任务最多有效32个下载 Range，全局32个并发 Range。较高设定会等待空闲资源，不终止已开始请求。',
-                'Host: up to 10 active jobs and 32 concurrent ranges globally; per-job effective maximum 32. Higher settings wait for available capacity.',
-              )}
-            </p>
-            <small>
-              {t('当前设置实际有效单任务 Range 并发上限：', 'Current effective per-job Range maximum: ')}
-              {Math.min(settings.downloadPartConcurrency, 32)} · {t('已有断点仍沿用已冻结分片配置。', 'Existing checkpoints retain their frozen part settings.')}
-            </small>
-            {settingFields.map(([key, min, max, cn, en]) => (
-              <label key={key}>
-                {t(cn, en)}
-                <input type="number" min={min} max={max} step={1} value={settings[key]} onChange={(e) => setSettings((old) => (old ? { ...old, [key]: Number(e.target.value) } : old))} />
-              </label>
-            ))}
-            {submitButton(
-              t('保存传输设置', 'Save transfer settings'),
-              () => void run({ action: 'save-oss-transfer-settings', settings }, 'write'),
-              settingFields.some(([key, min, max]) => !Number.isInteger(settings[key]) || settings[key] < min || settings[key] > max),
-            )}
-          </>
         ) : null}
       </div>
     </FormDialog>

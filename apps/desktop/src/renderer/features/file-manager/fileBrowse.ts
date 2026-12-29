@@ -1,7 +1,87 @@
-import { ossTransferEntryLimit, ossBatchEntryLimit, type FileManagerEntry, type FileManagerLocation, type FileManagerResponse, type OssConnectionCode } from '@astra/shared';
+import {
+  ossTransferEntryLimit,
+  ossBatchEntryLimit,
+  type FileManagerEntry,
+  type FileManagerListing,
+  type FileManagerRequest,
+  type FileManagerLocation,
+  type FileManagerTransfer,
+  type FileManagerSource,
+  type FileManagerResponse,
+  type OssConnectionCode,
+} from '@astra/shared';
 
+export function bytes(value: number | null) {
+  if (value === null || !Number.isFinite(value) || value < 0) return '—';
+  if (value < 1024) return value + ' B';
+  const unit = Math.min(4, Math.floor(Math.log(value) / Math.log(1024)));
+  return (value / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit];
+}
+export type PrefixQuery = { prefix: string; recursive: boolean };
+export type PageOptions = { query?: PrefixQuery | null; cursor?: string };
+export async function readListing(
+  request: (input: FileManagerRequest) => Promise<FileManagerResponse>,
+  visit: { sourceId: string; location: FileManagerLocation; browseScope?: string },
+  { query = null, cursor }: PageOptions = {},
+): Promise<FileManagerListing> {
+  const scope = { sourceId: visit.sourceId, expectedBrowseScope: visit.browseScope };
+  const response = await request(
+    query === null
+      ? { ...scope, action: 'list', location: visit.location, cursor }
+      : { ...scope, action: 'oss-manage', operation: { kind: 'search', location: { container: visit.location.container, path: query.prefix }, delimiter: query.recursive ? undefined : '/', cursor } },
+  );
+  if (response && !Array.isArray(response)) {
+    if ('kind' in response && response.kind === 'browse-failure') throw new BrowseFailure(response.code);
+    if (query !== null && 'kind' in response && response.kind === 'search') return { entries: response.entries, nextCursor: response.nextCursor, canCreateDirectory: false, canUpload: false, browseScope: visit.browseScope };
+    if (query === null && 'canUpload' in response && Array.isArray(response.entries)) {
+      if (visit.browseScope && response.browseScope !== visit.browseScope) throw new BrowseFailure('location_changed');
+      return response;
+    }
+  }
+  throw new BrowseFailure('unknown');
+}
+export function confirmOssTransfer(location: FileManagerLocation, zh: boolean) {
+  return window.confirm(
+    zh
+      ? '确认传输到 ' + ossAddress(location) + '？跨连接或跨地域复制会经由本机，可能产生出网流量、请求和存储费用。只复制文件内容，不保留 ACL、标签和元数据。移动后需另行确认删除源文件。'
+      : 'Transfer to ' +
+          ossAddress(location) +
+          '? Cross-connection or cross-region copies stream via this computer and may incur egress, request and storage costs. Only file contents are copied. Deleting the originals requires separate confirmation.',
+  );
+}
+
+export const transferNeedsReview = (job: FileManagerTransfer) => job.moveReview || job.status === 'interrupted' || job.status === 'failed' || (job.status === 'paused' && !!job.error);
 export const canTransferOss = (entries: FileManagerEntry[]) => entries.length > 0 && entries.length <= ossTransferEntryLimit && entries.every((item) => item.kind === 'directory' || (item.kind === 'file' && item.canRead && item.canCopy));
+export const canEditOssHeaders = (entries: FileManagerEntry[]) =>
+  entries.length > 0 && entries.length <= 100 && entries.every((entry) => entry.kind === 'file' && entry.identity && (!entry.storageClass || ['Standard', 'IA'].includes(entry.storageClass)));
 export const canDeleteOss = (entries: FileManagerEntry[]) => entries.length > 0 && entries.length <= ossBatchEntryLimit && entries.every((item) => ['directory', 'file', 'link'].includes(item.kind));
+
+export type OssPathEntry = { location: FileManagerLocation; label: string };
+
+// 只生成授权根以内的真实祖先。保留连续斜线、空格和百分号，避免 URL 解析改变原始对象键。
+export function ossAncestors(source: FileManagerSource, { container, path }: FileManagerLocation): OssPathEntry[] {
+  const root = { container: source.bucket ?? '', path: source.prefix ?? '' };
+  const result = [{ location: root, label: source.bucket ? source.bucket + (root.path ? '/' + root.path : '') : source.name }];
+  if (!container || !path.startsWith(root.path) || (root.container && root.container !== container)) return result;
+  if (!root.container) result.push({ location: { container, path: '' }, label: container });
+  for (let offset = root.path.length; offset < path.length;) {
+    const slash = path.indexOf('/', offset);
+    if (slash < 0) break;
+    result.push({ location: { container, path: path.slice(0, slash + 1) }, label: path.slice(offset, slash) || '/' });
+    offset = slash + 1;
+  }
+  return result;
+}
+
+export function ossFolderAt(address: string, source: Pick<FileManagerSource, 'name' | 'bucket' | 'prefix'>): OssPathEntry | null {
+  if (address === 'oss://' && !source.bucket) return { location: { container: '', path: '' }, label: source.name };
+  const parts = /^oss:\/\/([a-z0-9][a-z0-9-]{1,61}[a-z0-9])(?:\/(.*))?$/u.exec(address);
+  if (!parts || (source.bucket && parts[1] !== source.bucket)) return null;
+  const container = parts[1];
+  const path = parts[2] && !parts[2].endsWith('/') ? parts[2] + '/' : (parts[2] ?? '');
+  if (!path.startsWith(source.prefix ?? '') || /\p{Cc}/u.test(path) || new TextEncoder().encode(path).length > 1023) return null;
+  return { location: { container, path }, label: path.split('/').at(-2) || container };
+}
 
 export function ossAddress(location: FileManagerLocation) {
   return location.container ? 'oss://' + location.container + '/' + location.path : 'oss://';

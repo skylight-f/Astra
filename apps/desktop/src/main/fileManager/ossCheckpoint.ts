@@ -458,6 +458,18 @@ export async function planOssDownload(
   }
   return { version: 1, id: randomUUID(), binding, direction: 'download', partSizeMiB, downloadPartConcurrency, items };
 }
+/** 只定位由当前下载断点确认完成的文件。这里不复用会创建目录的写入逻辑。 */
+export async function completedDownloadPath(cp: OssCheckpoint, itemId: string) {
+  const item = cp.items.find((entry) => entry.view.id === itemId);
+  if (cp.direction !== 'download' || item?.phase !== 'done' || !item.target || item.view.skipped) fail();
+  const { root, relative } = item.target;
+  await verifyLocalDirectory(root);
+  const path = join(root.path, ...relative.map(segment));
+  const info = await lstat(path, { bigint: true });
+  if ((await realpath(path)) !== path || (item.marker ? !info.isDirectory() : !regular(info) || info.size !== BigInt(item.view.total))) fail();
+  await verifyLocalDirectory(root);
+  return path;
+}
 async function destination(item: OssCheckpointItem) {
   const { root, relative } = item.target!;
   await verifyLocalDirectory(root);

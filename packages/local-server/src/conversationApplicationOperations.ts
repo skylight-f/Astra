@@ -99,7 +99,7 @@ import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApp
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import type { NativeConversationSkillInput } from './codexNativeConversationContracts.js';
 import { appendConversationResourceContext, failedTurnRetryPrompt, conversationTurnHasCompletedOutput, readNativeConversationSkills, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
-import type { ConversationQuitResumeEntry } from './conversationQuitResumeApplication.js';
+import { isConfirmedQuitInterruption, type ConversationQuitResumeEntry } from './conversationQuitResumeApplication.js';
 import type { CreateConversationMessageBody, NativeConversationAttachment, ProjectConversationAcceptanceReservation, StartProjectConversationBody, StartTaskConversationBody, TaskConversationAcceptanceReservation } from './index.js';
 import { createModelConnectionService } from './modelConnectionService.js';
 import { resolveWritableNonCodexLegacyConversation, type WritableNonCodexLegacyConversationContext } from './nonCodexLegacyRuntime.js';
@@ -2577,16 +2577,21 @@ export function createConversationApplicationOperations(dependencies: Conversati
   }
 
   /** 重启后恢复关闭 Astra 时暂停的会话：先恢复退出时暂停的队列，没有待发消息时再续接被中断的末轮。 */
-  async function resumeConversationPausedByQuit(entry: ConversationQuitResumeEntry): Promise<'resumed' | 'skipped'> {
+  async function resumeConversationPausedByQuit(entry: ConversationQuitResumeEntry): Promise<'resumed' | 'skipped' | 'pending'> {
     const conversation = conversations.getById(entry.conversationId);
     if (!conversation || conversation.archived || conversation.transportKind !== 'codex_native' || conversation.originKind !== 'ordinary') return 'skipped';
-    if (['archived', 'closed', 'failed', 'paused', 'waiting', 'binding'].includes(conversation.providerState)) return 'skipped';
+    if (['archived', 'closed', 'failed', 'waiting', 'binding'].includes(conversation.providerState)) return 'skipped';
     if (conversationRequests.listPendingByConversation(conversation.id).length > 0) return 'skipped';
     if (conversationPlanActions.listByConversation(conversation.id).some((request) => request.status === 'pending')) return 'skipped';
     const submissions = conversationSubmissions.listByConversation(conversation.id);
     if (submissions.some((submission) => submission.submissionOutcome === 'outcome_unknown' || submission.pausedReason === 'outcome_unknown')) return 'skipped';
     const turns = conversationTurns.listByConversation(conversation.id);
-    if (turns.some((turn) => turn.status === 'dispatching' || turn.status === 'running' || turn.status === 'waiting' || isProviderStopPendingTurn(turn))) return 'skipped';
+    const latestTurn = turns.at(-1);
+    // Codex 可能在首轮启动核对后才确认已停止。仅延后原线程、原末轮的恢复，明确要求人工处理时不自动重试。
+    if (latestTurn?.providerTurnId && latestTurn.providerTurnId === entry.interruptedTurnProviderTurnId && latestTurn.providerThreadId === conversation.providerThreadId && isProviderStopPendingTurn(latestTurn)) {
+      return parseJsonObject(latestTurn.errorJson ?? '{}').recoveryRequired === true ? 'skipped' : 'pending';
+    }
+    if (conversation.providerState === 'paused' || turns.some((turn) => turn.status === 'dispatching' || turn.status === 'running' || turn.status === 'waiting' || isProviderStopPendingTurn(turn))) return 'skipped';
     const updatedAt = now().toISOString();
     const pausedIds = new Set(entry.pausedSubmissionIds);
     const requeueable = submissions.filter((submission) => pausedIds.has(submission.id) && submission.status === 'paused' && !submission.providerTurnId && submission.pausedReason === 'interrupted');
@@ -2597,19 +2602,16 @@ export function createConversationApplicationOperations(dependencies: Conversati
       publishNativeConversationEvent('conversation.queue.changed', { conversationId: conversation.id });
       return 'resumed';
     }
-    const remainingSubmissions = conversationSubmissions.listByConversation(conversation.id);
-    if (remainingSubmissions.some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status))) return 'skipped';
-    if (!entry.interruptedTurnProviderTurnId || conversationTurns.getLatestActiveByConversation(conversation.id)) return 'skipped';
-    const latestTurn = [...turns].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)).at(-1);
-    if (!latestTurn?.providerTurnId || latestTurn.providerTurnId !== entry.interruptedTurnProviderTurnId || latestTurn.status !== 'interrupted') return 'skipped';
-    const turnError = parseJsonObject(latestTurn.errorJson ?? '{}');
-    if ((typeof turnError.code === 'string' ? turnError.code : typeof turnError.error === 'string' ? turnError.error : null) !== 'ASTRA_FORCED_QUIT_INTERRUPTED') return 'skipped';
+    if (submissions.some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status))) return 'skipped';
+    if (!latestTurn?.providerTurnId || latestTurn.providerTurnId !== entry.interruptedTurnProviderTurnId) return 'skipped';
+    if (conversation.agentKind === 'codex' && latestTurn.providerThreadId !== conversation.providerThreadId) return 'skipped';
+    const originalSubmission = submissions.find((submission) => submission.id === latestTurn.clientSubmissionId);
+    if (!isConfirmedQuitInterruption(latestTurn, originalSubmission)) return 'skipped';
     // 正式回答或计划可能在退出前已持久交付，而 Provider 的轮次终态还未到达。
     // 自动恢复不能因此重新执行已完成的请求；保留真实中断记录与用户主动续接入口。
     if (conversationTurnHasCompletedOutput(conversation.id, latestTurn.providerTurnId, { turns: conversationTurns, providerItems: conversationProviderItems, planActions: conversationPlanActions })) return 'skipped';
     const idempotencyKey = `connection-retry:${latestTurn.providerTurnId}`;
-    const existingContinuation = remainingSubmissions.find((submission) => submission.idempotencyKey === idempotencyKey);
-    if (existingContinuation) return existingContinuation.status === 'queued' ? 'resumed' : 'skipped';
+    if (submissions.some((submission) => submission.idempotencyKey === idempotencyKey)) return 'skipped';
     const continuation = readCurrentRetryContinuation(conversation.id, latestTurn.clientSubmissionId);
     const body: CreateConversationMessageBody = {
       clientUserMessageId: idempotencyKey,

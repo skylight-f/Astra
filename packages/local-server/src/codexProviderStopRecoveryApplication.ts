@@ -32,6 +32,7 @@ type ProviderStopAuthority = { type: 'terminal'; status: 'completed' | 'interrup
 
 export interface CodexProviderStopRequestResult {
   terminalConfirmed: boolean;
+  providerTerminalStatus?: 'completed' | 'interrupted' | 'failed';
 }
 
 interface CodexProviderStopRecoveryOptions {
@@ -164,7 +165,7 @@ export function createCodexProviderStopRecoveryApplication(options: CodexProvide
         const authority = await withTimeout(readProviderStopAuthority(input.providerThreadId, input.providerTurnId), remainingMs, () =>
           coordinatorError('ASTRA_PROVIDER_STOP_CONFIRMATION_TIMEOUT', 'Provider turn terminal confirmation exceeded its bounded exit window.'),
         );
-        if (authority.type === 'terminal') return { terminalConfirmed: true };
+        if (authority.type === 'terminal') return { terminalConfirmed: true, providerTerminalStatus: authority.status };
       } catch {
         // 退出确认窗口只决定是否需要持久恢复；线程缺失等明确故障由下一代恢复边界呈现。
       }

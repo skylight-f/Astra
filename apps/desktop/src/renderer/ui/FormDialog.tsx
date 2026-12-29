@@ -7,6 +7,8 @@ import { Form } from './Form.js';
 /** 表单操作共用标题、滚动表单和操作区，焦点与关闭行为交给全局弹窗。 */
 export function FormDialog(props: {
   title: string;
+  /** 随标题常驻的补充说明，独立于弹窗的可访问名称。 */
+  titleHint?: ReactNode;
   /** 业务只扩展内容布局，不重写按钮与弹窗行为。 */
   className?: string;
   description?: string;
@@ -31,11 +33,20 @@ export function FormDialog(props: {
 }) {
   /** 同页多层弹窗保持独立的可访问名称。 */
   const id = useId();
+  const title = <h2 id={`${id}-title`}>{props.title}</h2>;
+  const describedBy = [props.titleHint && `${id}-title-hint`, props.description && `${id}-description`].filter(Boolean).join(' ');
   return (
-    <ModalPortal dismissDisabled={props.busy} onDismiss={props.onClose} role={props.danger ? 'alertdialog' : 'dialog'} aria-labelledby={`${id}-title`} aria-describedby={props.description ? `${id}-description` : undefined}>
+    <ModalPortal dismissDisabled={props.busy} onDismiss={props.onClose} role={props.danger ? 'alertdialog' : 'dialog'} aria-labelledby={`${id}-title`} aria-describedby={describedBy || undefined}>
       <Form className={['astra-form-dialog astra-solid-form-surface', props.className].filter(Boolean).join(' ')} onSubmit={props.onSubmit} data-modal-surface={props.danger ? 'alertdialog' : 'dialog'}>
         <header>
-          <h2 id={`${id}-title`}>{props.title}</h2>
+          {props.titleHint ? (
+            <div className="astra-form-title-with-hint">
+              {title}
+              <span id={`${id}-title-hint`}>{props.titleHint}</span>
+            </div>
+          ) : (
+            title
+          )}
           <Button className="astra-form-dialog-close" aria-label={props.zh ? '关闭' : 'Close'} onClick={props.onClose} disabled={props.busy}>
             <X aria-hidden="true" />
           </Button>

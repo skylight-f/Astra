@@ -1,9 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { homedir } from 'node:os';
-import { createInterface } from 'node:readline';
 import { isIgnoredDingTalkServiceConversation, type MessageInput, type MessageSourceSettings, type MessageSourceState } from '@astra/shared';
-import { findDingTalkCli } from './dingTalkCalendarSource.js';
-import { restartDwsEventBusForConsumer, stopStaleDwsEventBus } from './dingTalkEventBus.js';
+import type { DingTalkEventBus } from './dingTalkEventBus.js';
+import { DingTalkEventStream } from './dingTalkEventStream.js';
 import { readDingTalkSelfIds } from './dingTalkSelf.js';
 
 const directEvent = 'user_im_message_receive_o2o_all';
@@ -47,20 +44,20 @@ export function parseDingTalkEvent(event: Record<string, unknown>, settings: Mes
   };
 }
 
-/** 订阅回执只代表本地消费者就绪。上游 Stream 的状态由 transport 事件和真实消息更新。 */
+/** 配置切换时先等旧消费者退出，身份查询与重连都绑定到这一份配置。 */
 export class DingTalkMessageSource {
-  private current: ChildProcessWithoutNullStreams | null = null;
-  private retry?: ReturnType<typeof setTimeout>;
+  private stream: DingTalkEventStream | null = null;
   private closing: Promise<void> = Promise.resolve();
   private generation = 0;
   private state: MessageSourceState = 'off';
-  private selfIdsByProfile = new Map<string, Promise<string[]>>();
 
   constructor(
     private readonly handlers: {
+      bus: DingTalkEventBus;
       receive(profile: string, message: IncomingMessage): void;
       changed(state: MessageSourceState): void;
       canListen(): boolean;
+      resume(): void;
     },
   ) {}
 
@@ -72,175 +69,52 @@ export class DingTalkMessageSource {
 
   async configure(settings: MessageSourceSettings | null) {
     const generation = ++this.generation;
-    clearTimeout(this.retry);
-    const previous = this.current;
-    this.current = null;
+    if (this.stream) this.closing = this.stream.close();
+    this.stream = null;
     this.update(settings?.listening ? 'connecting' : 'off');
-    if (previous)
-      this.closing = new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(deadline);
-          resolve();
-        };
-        const deadline = setTimeout(finish, 10000);
-        previous.once('close', finish);
-        previous.stdin.end();
-        previous.kill('SIGTERM');
-      });
     await this.closing;
-    if (generation === this.generation && settings?.listening) this.start(settings, 0);
-  }
-
-  private start(settings: MessageSourceSettings, attempt: number) {
-    const cli = findDingTalkCli();
-    if (!cli || !this.handlers.canListen()) {
-      this.update('unavailable');
-      return;
-    }
+    if (generation !== this.generation || !settings?.listening) return;
     const keys = [...(settings.direct ? [directEvent] : []), ...(settings.mentions ? [mentionEvent] : [])];
-    if (!keys.length) {
-      this.update('off');
-      return;
-    }
-    const generation = this.generation;
-    const profile = settings.profile;
-    void Promise.all([stopStaleDwsEventBus(profile), this.resolveSelfIds(profile, cli)])
-      .then(([, selfIds]) => {
-        if (generation !== this.generation || this.current || !this.handlers.canListen()) return;
-        if (!selfIds.length) {
-          this.update('unavailable');
+    if (!keys.length) return this.update('off');
+    let selfIds: string[] = [];
+    let transport: MessageSourceState = 'connecting';
+    this.stream = new DingTalkEventStream({
+      bus: this.handlers.bus,
+      profile: settings.profile,
+      keys,
+      active: this.handlers.canListen,
+      resume: this.handlers.resume,
+      changed: (state) => {
+        transport = state;
+        this.update(state);
+      },
+      prepare: async (cli, signal) => {
+        if (!selfIds.length) selfIds = await readDingTalkSelfIds(cli, settings.profile, signal);
+        return selfIds.length > 0;
+      },
+      receive: (line) => {
+        let message: IncomingMessage | null;
+        try {
+          message = parseDingTalkEvent(JSON.parse(line) as Record<string, unknown>, settings, selfIds);
+        } catch {
+          this.update('invalid_event');
           return;
         }
-        this.spawnConsumer(cli, keys, settings, attempt, selfIds);
-      })
-      .catch(() => {
-        if (generation === this.generation && !this.current) this.update('unavailable');
-      });
+        if (!message) return;
+        try {
+          this.handlers.receive(settings.profile, message);
+          if (this.state === 'invalid_event') this.update(transport);
+        } catch {
+          this.update('storage_error');
+          if (this.stream) this.closing = this.stream.close();
+          this.stream = null;
+        }
+      },
+    });
   }
 
-  private resolveSelfIds(profile: string, cli: string) {
-    let pending = this.selfIdsByProfile.get(profile);
-    if (!pending) {
-      pending = readDingTalkSelfIds(cli, profile).catch((error) => {
-        this.selfIdsByProfile.delete(profile);
-        throw error;
-      });
-      this.selfIdsByProfile.set(profile, pending);
-    }
-    return pending;
-  }
-
-  private spawnConsumer(cli: string, keys: string[], settings: MessageSourceSettings, attempt: number, selfIds: readonly string[]) {
-    const child = spawn(cli, ['--profile', settings.profile, 'event', 'consume', ...keys, '--flatten', '--format', 'ndjson'], { cwd: homedir(), windowsHide: true, stdio: 'pipe' });
-    this.current = child;
-    child.stdin.on('error', () => {});
-    const events = createInterface({ input: child.stdout });
-    const diagnostic = createInterface({ input: child.stderr });
-    let ready = false;
-    let failed = false;
-    let connection: MessageSourceState = 'subscribed';
-    let retryAttempt = attempt;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    const timeout = setTimeout(() => {
-      if (this.current === child && !ready) child.kill('SIGTERM');
-    }, 60000);
-    const buffered: string[] = [];
-    const clearWatchdog = () => {
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = undefined;
-    };
-    /** 长期重连通常是总线仍在使用旧宿主的回环代理，主动重启总线以刷新环境。 */
-    const armWatchdog = () => {
-      if (watchdog || !ready || failed || connection !== 'reconnecting' || this.current !== child) return;
-      watchdog = setTimeout(() => {
-        watchdog = undefined;
-        if (this.current !== child || failed || !ready || connection !== 'reconnecting') return;
-        void restartDwsEventBusForConsumer(settings.profile, child.pid ?? 0);
-      }, 20000);
-      watchdog.unref();
-    };
-    const markConnected = () => {
-      connection = 'connected';
-      retryAttempt = 0;
-      clearWatchdog();
-    };
-    function transport(line: string) {
-      if (!line.startsWith('[event] transport ')) return;
-      try {
-        const payload = JSON.parse(line.slice('[event] transport '.length)) as { state?: string };
-        if (payload.state === 'connected') connection = 'connected';
-        if (payload.state === 'reconnecting' || payload.state === 'disconnected') connection = 'reconnecting';
-      } catch {
-        /* 未识别的诊断不改变连接状态。 */
-      }
-    }
-    const receive = (line: string) => {
-      if (this.current !== child || failed || !line.trim()) return;
-      if (!ready) {
-        if (buffered.length >= 100) {
-          failed = true;
-          this.update('unavailable');
-          child.kill('SIGTERM');
-          return;
-        }
-        buffered.push(line);
-        return;
-      }
-      let message: IncomingMessage | null;
-      try {
-        message = parseDingTalkEvent(JSON.parse(line) as Record<string, unknown>, settings, selfIds);
-      } catch {
-        this.update('invalid_event');
-        return;
-      }
-      if (!message) return;
-      try {
-        if (!this.handlers.canListen()) throw new Error('存储不可写');
-        this.handlers.receive(settings.profile, message);
-        markConnected();
-        this.update(connection);
-      } catch {
-        failed = true;
-        this.update('storage_error');
-        child.kill('SIGTERM');
-      }
-    };
-    events.on('line', receive);
-    diagnostic.on('line', (line) => {
-      if (this.current !== child || failed) return;
-      if (line.startsWith('[event] transport ')) {
-        transport(line);
-        if (ready) {
-          if (connection === 'connected') markConnected();
-          else if (connection === 'reconnecting') armWatchdog();
-          this.update(connection);
-        }
-      }
-      if (!line.startsWith('[event] ready ')) return;
-      clearTimeout(timeout);
-      ready = true;
-      if (connection === 'reconnecting') armWatchdog();
-      this.update(connection);
-      for (const raw of buffered.splice(0)) receive(raw);
-    });
-    child.once('error', () => {
-      if (this.current === child) this.update('unavailable');
-    });
-    child.once('close', () => {
-      clearTimeout(timeout);
-      clearWatchdog();
-      events.close();
-      diagnostic.close();
-      if (this.current !== child) return;
-      this.current = null;
-      if (failed) return;
-      // 建联前的权限或订阅保护错误交给用户处理，已建立的流意外退出后有限重建。
-      if (!ready || retryAttempt >= 2) {
-        this.update('unavailable');
-        return;
-      }
-      this.update('reconnecting');
-      this.retry = setTimeout(() => this.start(settings, retryAttempt + 1), 15000 * (retryAttempt + 1));
-    });
+  /** 主动核对不重置补收游标，也不重启健康的订阅。 */
+  check() {
+    this.stream?.checkNow(true);
   }
 }

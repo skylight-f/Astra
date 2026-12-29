@@ -7,6 +7,7 @@ import { request as httpsRequest } from 'node:https';
 import type { IncomingHttpHeaders, ClientRequest } from 'node:http';
 import { Readable, Transform } from 'node:stream';
 import { createRequire } from 'node:module';
+import { isOssHeaderName, isOssHeaderValue, validOssHeaderPatch } from '@astra/shared';
 import type { FileManagerEntry, FileManagerLocation, OssManagementRequest, OssManagementResponse, OssVersioning, OssObjectAcl, OssBucketAcl, OssTransferSettings, OssTextSave } from '@astra/shared';
 import { isDeepStrictEqual } from 'node:util';
 import { OssMutationBlocked } from './ossMutationGuard.js';
@@ -423,11 +424,8 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
 
   const aclValues = ['private', 'public-read', 'public-read-write', 'default'];
   const classes = ['Standard', 'IA', 'Archive', 'ColdArchive', 'DeepColdArchive'];
-  const metadataKeys = ['content-type', 'content-encoding', 'content-language', 'content-disposition', 'cache-control', 'expires'];
-  const safeHeader = (key: string, value: unknown): value is string =>
-    (metadataKeys.includes(key) || /^x-oss-meta-[a-z0-9_-]{1,128}$/u.test(key)) && typeof value === 'string' && value.length <= 2048 && Array.from(value).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) <= 126);
   function safeHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-    return Object.fromEntries(Object.entries(headers).filter(([key, value]) => safeHeader(key, value))) as Record<string, string>;
+    return Object.fromEntries(Object.entries(headers).filter(([key, value]) => isOssHeaderName(key) && isOssHeaderValue(value))) as Record<string, string>;
   }
   function aclValue(value: unknown, object: false): OssBucketAcl | null;
   function aclValue(value: unknown, object: true): OssObjectAcl | null;
@@ -748,15 +746,15 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           const afterMeta = { ...beforeMeta };
           let requestedClass = storageClass;
           if (request.kind === 'metadata') {
-            if (!request.headers || typeof request.headers !== 'object' || Array.isArray(request.headers) || Object.keys(request.headers).length > 100) throw safeError('元数据无效。');
-            for (const [key, value] of Object.entries(request.headers)) {
-              if (!safeHeader(key, value)) throw safeError('不支持的元数据名称或值。');
-              afterMeta[key] = value;
-            }
+            if (!request.headers || typeof request.headers !== 'object' || Array.isArray(request.headers) || !validOssHeaderPatch(request.headers, request.removeHeaders)) throw safeError('元数据无效。');
+            if (request.entry.modifiedAt && date(headers['last-modified']) !== request.entry.modifiedAt) throw safeError('对象修改时间已变化，请刷新后重新确认。');
+            for (const key of request.removeHeaders ?? []) delete afterMeta[key];
+            Object.assign(afterMeta, request.headers);
             if (request.storageClass) {
               if (!classes.includes(request.storageClass)) throw safeError('存储类型无效。');
               requestedClass = request.storageClass;
             }
+            if (requestedClass === storageClass && JSON.stringify(afterMeta) === JSON.stringify(beforeMeta)) return result('completed', '对象已符合设置，未重复写入。');
           }
           if (metadata && size > 1024 ** 3 && requestedClass !== storageClass) throw safeError('大于1GiB的存储类型变更需要分片改写，本次不执行。');
           // SDK copy() 会为每个 header 自动追加 x-oss-copy-source-*。这里走同一固定 SDK 的签名请求器，精确设置官方字段。

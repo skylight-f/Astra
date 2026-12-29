@@ -3,15 +3,15 @@ import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, unlink, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertPrivatePathSync, ensurePrivatePathSync, publishPrivateFile, readPrivateFileSync } from '@astra/storage/platform-security';
-import type { OssTransferSettings, OssTransferSettingsView } from '@astra/shared';
+import { defaultOssTransferSettings, ossTransferLimits, type OssTransferSettings, type OssTransferSettingsView } from '@astra/shared';
 
 export const invalidTransferSettings = 'OSS 传输设置无效：任务并发1–10、分片并发1–100，分片5–100 MiB，每页30–1000，超时15–180秒。';
 export const transferSettingsStorageError = 'OSS 传输设置无法保存或读取，请重启后核对，原设置未自动改写。';
-export const defaultOssTransferSettings: Readonly<OssTransferSettings> = { uploadConcurrency: 3, downloadConcurrency: 1, downloadPartConcurrency: 2, partSizeMiB: 10, objectsPerPage: 100, requestTimeoutSeconds: 60 };
+export { defaultOssTransferSettings };
 export function decodeOssTransferSettings(raw: unknown): OssTransferSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(invalidTransferSettings);
   const x = raw as Record<string, unknown>;
-  const limits = { uploadConcurrency: [1, 10], downloadConcurrency: [1, 10], downloadPartConcurrency: [1, 100], partSizeMiB: [5, 100], objectsPerPage: [30, 1000], requestTimeoutSeconds: [15, 180] } as const;
+  const limits = ossTransferLimits;
   if (Object.keys(x).length !== Object.keys(limits).length || Object.keys(x).some((key) => !Object.hasOwn(limits, key))) throw new Error(invalidTransferSettings);
   for (const [name, [min, max]] of Object.entries(limits)) {
     const value = x[name];

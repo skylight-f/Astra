@@ -170,7 +170,8 @@
   color: var(--astra-product-muted);
   font-size: var(--astra-text-small);
 }
-.file-manager-list-meta input,
+.file-manager-list-meta input:not([type='checkbox']),
+.file-manager-bookmark-search,
 .file-manager-form input,
 .file-manager-form textarea,
 .file-manager-name-input input {
@@ -187,6 +188,24 @@
 .file-manager-list-meta {
   flex: none;
   border-bottom: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-bookmark-search {
+  width: 100%;
+  margin: 2px 0 5px;
+  font-size: var(--astra-text-small);
+}
+.file-manager-search-modes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.file-manager-search-modes > select {
+  flex: none;
+  max-width: 100%;
+  font: inherit;
 }
 .file-manager-filter {
   position: relative;
@@ -330,17 +349,65 @@
   font-weight: 500;
 }
 .file-manager-preview {
-  flex: 0 0 clamp(200px, 24vw, 320px);
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 clamp(304px, 29vw, 440px);
+  background: var(--astra-product-panel);
+  gap: 8px;
   min-width: 0;
+  min-height: 0;
+  padding: 8px 12px 0;
   overflow: auto;
-  padding: 12px;
   border-inline-start: 1px solid var(--astra-product-line-soft);
 }
-.file-manager-preview header strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.file-manager-content:has(> .file-manager-preview[data-expanded='true']) > .file-manager-table-scroll {
+  display: none;
 }
-.file-manager-preview dl {
+.file-manager-content .file-manager-preview[data-expanded='true'] {
+  flex: 1 1 100%;
+  border: 0;
+}
+.file-manager-preview > header {
+  flex: none;
+  gap: 4px;
+}
+.file-manager-preview header strong {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--astra-text-ui);
+  line-height: 1.45;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.file-manager-preview-tools,
+.file-manager-preview-steps {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+.file-manager-preview-tools {
+  flex-wrap: wrap;
+  flex: none;
+}
+.file-manager-preview-steps {
+  margin-inline-end: auto;
+}
+.file-manager-preview-steps small {
+  font-variant-numeric: tabular-nums;
+  color: var(--astra-product-muted);
+}
+.file-manager-preview-body {
+  flex: 1 0 80px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 0 14px;
+  border-top: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-preview-body dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
@@ -352,15 +419,50 @@
 .file-manager-preview dd {
   margin: 0;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 .file-manager-preview pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--astra-text-small);
+  margin: 0;
+  line-height: 1.65;
+  user-select: text;
 }
-.file-manager-preview img {
-  max-width: 100%;
-  object-fit: contain;
+.file-manager-image {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  height: clamp(180px, 40vh, 520px);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.file-manager-preview[data-expanded='true'] .file-manager-image {
+  height: max(200px, 100%);
+}
+.file-manager-image-viewport {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--astra-product-panel-muted);
+  border-radius: var(--astra-radius-control);
+}
+.file-manager-image-viewport > div {
+  position: relative;
+  flex: none;
+  margin: auto;
+  overflow: clip;
+}
+.file-manager-image-viewport img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  max-height: none;
+}
+.file-manager-image .file-manager-preview-tools {
+  justify-content: center;
 }
 .file-manager-empty {
   display: grid;
@@ -372,7 +474,58 @@
 }
 .file-manager-welcome {
   flex: 1 1 0;
-  align-content: center;
+  min-height: 0;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: safe center;
+  overflow: auto;
+}
+.file-manager-welcome > svg {
+  color: var(--astra-product-accent);
+}
+.file-manager-welcome > strong {
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-ui);
+}
+.file-manager-quick-sources {
+  display: grid;
+  inline-size: min(100%, 420px);
+  max-block-size: 34vh;
+  overflow: auto;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--astra-product-line-soft);
+}
+.file-manager-quick-sources button {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 18px minmax(0, 1fr) 16px;
+  align-items: center;
+  padding: 10px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--astra-product-text);
+  font: inherit;
+  font-size: var(--astra-text-small);
+  text-align: start;
+  cursor: pointer;
+  border-radius: 7px;
+}
+.file-manager-quick-sources button > svg {
+  color: var(--astra-product-muted);
+}
+.file-manager-quick-sources button:hover:enabled {
+  background: var(--astra-accent-soft);
+}
+.file-manager-quick-sources button:hover:enabled > svg {
+  color: var(--astra-product-accent);
+}
+.file-manager-quick-add {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
 }
 .file-manager-more {
   padding: 10px;
@@ -392,46 +545,188 @@
   overflow-wrap: anywhere;
 }
 .file-manager-transfers {
+  display: flex;
   flex: 0 1 auto;
-  max-height: 32%;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(42%, 430px);
   overflow: auto;
   border-top: 1px solid var(--astra-product-line-soft);
+  background: var(--astra-card-background, var(--astra-product-panel));
   padding: 8px 14px;
 }
+.file-manager-transfers[data-expanded='true'] {
+  flex: 1 1 60%;
+  max-height: 75%;
+}
 .file-manager-transfers > header {
+  flex: none;
   flex-wrap: wrap;
 }
 .file-manager-transfer-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-}
-.file-manager-job-ack {
-  flex: 0 0 auto;
-  max-width: 100%;
-}
-.file-manager-job {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid var(--astra-product-line-soft);
-  padding: 5px 0;
-}
-.file-manager-job > span:first-child {
-  flex: 1;
+  gap: 5px;
   min-width: 0;
-  display: grid;
-  gap: 2px;
-  overflow-wrap: anywhere;
 }
-.file-manager-job small {
-  font-size: var(--astra-text-micro);
+.file-manager-transfers > header [role='group'] {
+  gap: 2px;
+  padding: 3px;
+  background: var(--astra-product-panel-muted);
+  border-radius: 8px;
+}
+.file-manager-transfer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 5px 8px;
+  white-space: nowrap;
+  font-size: var(--astra-text-small);
   color: var(--astra-product-muted);
 }
+.file-manager-transfer-tab:hover {
+  color: var(--astra-product-text);
+}
+.file-manager-transfer-tab[aria-pressed='true'] {
+  background: var(--astra-accent-soft);
+  color: var(--astra-product-accent);
+  font-weight: 600;
+}
+.file-manager-transfer-tab:focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+}
+.file-manager-transfer-tab span {
+  font-variant-numeric: tabular-nums;
+}
+.macos-ai-app .file-manager-transfers :is(input, select) {
+  min-block-size: 28px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--astra-product-line-soft);
+  border-radius: 6px;
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-small);
+}
+.macos-ai-app .file-manager-transfers input[type='search'] {
+  inline-size: clamp(146px, 19cqi, 252px);
+  flex: 1 1 146px;
+  min-inline-size: 120px;
+}
+.macos-ai-app .file-manager-transfers select,
+.macos-ai-app .file-manager-search-modes > select {
+  flex: 0 0 auto;
+  inline-size: auto;
+  padding-inline: 9px 31px;
+}
+.file-manager-transfers > header > .file-manager-transfer-actions:last-child {
+  margin-inline-start: auto;
+  flex: 1 1 386px;
+  max-inline-size: 540px;
+  justify-content: flex-end;
+}
+.file-manager-transfer-summary {
+  flex: none;
+  margin-block: 6px;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+.file-manager-transfer-summary > span {
+  margin-inline-end: 6px;
+}
+.file-manager-transfer-list {
+  overflow: auto;
+  min-height: 44px;
+}
+.file-manager-transfer-list > p {
+  text-align: center;
+}
+.file-manager-job {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(125px, 20%) minmax(100px, auto);
+  align-items: start;
+  gap: 8px;
+  border-top: 1px solid var(--astra-product-line-soft);
+  padding: 9px 0;
+  font-size: var(--astra-text-small);
+}
+.file-manager-job-summary,
+.file-manager-job-progress {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.file-manager-job-summary strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-manager-job small,
+.file-manager-job-items {
+  font-size: var(--astra-text-micro);
+}
+.file-manager-job small:not(.file-manager-error),
+.file-manager-job-items {
+  color: var(--astra-product-muted);
+}
+.file-manager-transfer-alert {
+  font-variant-numeric: tabular-nums;
+  color: var(--astra-danger-text);
+  font-size: var(--astra-text-micro);
+}
+.file-manager-job-items > .file-manager-transfer-actions {
+  justify-content: flex-start;
+}
+.file-manager-job-items summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.file-manager-job-items > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 5px;
+}
+.file-manager-job-items small {
+  display: block;
+}
+.file-manager-job-progress {
+  font-variant-numeric: tabular-nums;
+}
 .file-manager-job progress {
-  width: min(100px, 20%);
+  width: 100%;
+  height: 5px;
+  accent-color: var(--astra-product-accent);
+}
+.file-manager-job:is([data-status='failed'], [data-status='interrupted']) .file-manager-job-progress span {
+  color: var(--astra-product-danger);
+}
+.file-manager-job > .file-manager-transfer-actions {
+  justify-content: flex-end;
+  max-width: 288px;
+}
+@container file-pane (max-width: 800px) {
+  .file-manager-transfers {
+    padding: 6px 9px;
+    max-height: 48%;
+  }
+  .file-manager-job {
+    grid-template-columns: 18px minmax(0, 1fr) minmax(96px, 28%);
+  }
+  .file-manager-job > .file-manager-transfer-actions {
+    grid-column: 2/-1;
+    justify-content: flex-start;
+    max-width: none;
+  }
+  .file-manager-transfer-tab {
+    padding-inline: 5px;
+  }
 }
 .file-manager-form {
   display: grid;

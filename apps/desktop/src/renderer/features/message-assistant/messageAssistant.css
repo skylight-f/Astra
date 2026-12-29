@@ -2036,8 +2036,14 @@
   border-radius: 50%;
   background: currentColor;
 }
-.ma-connection:is([data-state='connected'], [data-state='subscribed']):before {
+.ma-connection[data-state='connected']:before {
   background: #25ad73;
+}
+.ma-connection:is([data-state='connecting'], [data-state='subscribed'], [data-state='reconnecting']):before {
+  background: var(--astra-warning, #b7791f);
+}
+.ma-connection:is([data-state='unavailable'], [data-state='storage_error'], [data-state='invalid_event']):before {
+  background: var(--astra-control-danger-text);
 }
 .ma-icon {
   flex: none;

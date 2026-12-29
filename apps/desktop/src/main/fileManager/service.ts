@@ -1,5 +1,5 @@
 import { createWriteReview, reviewNewOssWrite, reviewOssWrite, targetChanged, writeUnverified, writePaused, type AskWrite, type WriteReview } from './ossWriteReview.js';
-import { ossBatchEntryLimit, ossTransferEntryLimit } from '@astra/shared';
+import { validOssHeaderPatch, ossBatchEntryLimit, ossTransferEntryLimit } from '@astra/shared';
 import { connectionConfigCode, connectionNetworkCode, OssConnectionFailure } from './ossConnectionDiagnostic.js';
 import { createOssMutationGuard, OssMutationBlocked, ossMutationBusy, ossMutationPending, ossMutationCheckpoint, type OssMutationTarget } from './ossMutationGuard.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -41,6 +41,7 @@ import { createOssAuthorizationCode, assertOssCredentialCurrent } from './ossAcc
 import {
   checkpointBusy,
   checkpointCanClear,
+  completedDownloadPath,
   checkpointCanResume,
   checkpointError,
   checkpointItems,
@@ -69,6 +70,7 @@ type Store = ReturnType<typeof createFileManagerProfileStore>;
 export interface FileManagerDialogs {
   askWrite?: AskWrite;
   confirmDroppedFiles?(target: FileManagerLocation): Promise<string[]>;
+  revealDownload?(path: string): void;
   chooseRoot(): Promise<string | null>;
   confirmOfficePreview?(sourceId: string, entry: FileManagerEntry): Promise<boolean>;
   openOfficePreview?(sourceId: string, preview: { url: string; region: string; identity: string }, signal: AbortSignal): Promise<{ status: 'opened' | 'failed' | 'unknown'; message: string }>;
@@ -402,18 +404,16 @@ function ossOperation(raw: unknown): OssManagementRequest {
       exact(x, ['kind', 'entry', 'versionId', 'confirmed']);
       return { kind, entry: entry(x.entry), versionId: string(x.versionId, 512), confirmed: confirm() };
     case 'metadata': {
-      exact(x, ['kind', 'entry', 'headers', 'storageClass', 'confirmed', 'acceptNonAtomic']);
-      const headers = object(x.headers),
-        items = Object.entries(headers);
-      if (items.length > 100) fail();
-      for (const [name, value] of items) {
-        if (!['content-type', 'content-encoding', 'content-language', 'content-disposition', 'cache-control', 'expires'].includes(name) && !/^x-oss-meta-[a-z0-9_-]{1,128}$/u.test(name)) fail();
-        if (typeof value !== 'string' || value.length > 2048 || Array.from(value).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) > 126)) fail();
-      }
+      exact(x, ['kind', 'entry', 'headers', 'removeHeaders', 'storageClass', 'confirmed', 'acceptNonAtomic']);
+      const headers = object(x.headers);
+      if (!validOssHeaderPatch(headers, x.removeHeaders)) fail();
+      const removed = x.removeHeaders as string[] | undefined;
+      if (!Object.keys(headers).length && !removed?.length && x.storageClass === undefined) fail();
       return {
         kind,
         entry: entry(x.entry),
-        headers: Object.fromEntries(items) as Record<string, string>,
+        headers: Object.fromEntries(Object.entries(headers)) as Record<string, string>,
+        ...(removed?.length ? { removeHeaders: [...removed] } : {}),
         ...(x.storageClass === undefined ? {} : { storageClass: storageClass(x.storageClass) }),
         confirmed: confirm(),
         acceptNonAtomic: nonAtomic(),
@@ -471,7 +471,12 @@ function ossBatchOperation(raw: unknown): OssBatchRequest {
 function requestValue(value: unknown): FileManagerRequest {
   const x = object(value);
   const action = x.action;
-  if (action === 'sources' || action === 'choose-local' || action === 'jobs' || action === 'oss-transfer-settings') {
+  if (action === 'jobs') {
+    exact(x, ['action', 'summaryOnly']);
+    if (x.summaryOnly !== undefined && x.summaryOnly !== true) fail();
+    return { action, ...(x.summaryOnly ? { summaryOnly: true as const } : {}) };
+  }
+  if (action === 'sources' || action === 'choose-local' || action === 'oss-transfer-settings') {
     exact(x, ['action']);
     return { action };
   }
@@ -508,9 +513,20 @@ function requestValue(value: unknown): FileManagerRequest {
     return { action, jobId: identifier(x.jobId) };
   }
   if (action === 'clear-finished-jobs') {
-    exact(x, ['action', 'confirmed']);
+    exact(x, ['action', 'confirmed', 'jobIds']);
     if (x.confirmed !== true) fail();
-    return { action, confirmed: true };
+    if (x.jobIds === undefined) return { action, confirmed: true };
+    if (!Array.isArray(x.jobIds) || !x.jobIds.length || x.jobIds.length > maxJobs) fail();
+    return { action, confirmed: true, jobIds: [...new Set(x.jobIds.map(identifier))] };
+  }
+  if (action === 'keep-move-originals') {
+    exact(x, ['action', 'jobId', 'confirmed']);
+    if (x.confirmed !== true) fail();
+    return { action, jobId: identifier(x.jobId), confirmed: true };
+  }
+  if (action === 'reveal-oss-download') {
+    exact(x, ['action', 'jobId', 'itemId']);
+    return { action, jobId: identifier(x.jobId), itemId: identifier(x.itemId) };
   }
   if (action === 'acknowledge-interrupted-job') {
     exact(x, ['action', 'jobId', 'confirmed']);
@@ -576,12 +592,14 @@ function requestValue(value: unknown): FileManagerRequest {
       if (x.confirmed !== true || x.acceptCosts !== true || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > 100) fail(ossRestoreInvalid);
       return { action, sourceId, entries: x.entries.map(entry), days: restoreDays(x.days), ...(x.priority === undefined ? {} : { priority: restorePriority(x.priority) }), confirmed: true, acceptCosts: true };
     case 'oss-transfer-copy':
-      exact(x, ['action', 'sourceId', 'entries', 'destinationSourceId', 'destination', 'name', 'move', 'confirmed', 'acceptCosts']);
+      exact(x, ['action', 'sourceId', 'browseScope', 'destinationBrowseScope', 'entries', 'destinationSourceId', 'destination', 'name', 'move', 'confirmed', 'acceptCosts']);
       if (x.confirmed !== true || x.acceptCosts !== true || typeof x.move !== 'boolean' || !Array.isArray(x.entries) || !x.entries.length || x.entries.length > ossTransferEntryLimit) fail();
       return {
         action,
         sourceId,
         entries: x.entries.map(entry),
+        browseScope: scope(x.browseScope),
+        destinationBrowseScope: scope(x.destinationBrowseScope),
         destinationSourceId: identifier(x.destinationSourceId),
         destination: location(x.destination),
         ...(x.name === undefined ? {} : { name: validateResourceName(x.name) }),
@@ -611,14 +629,17 @@ function requestValue(value: unknown): FileManagerRequest {
         confirmed: true,
       };
     case 'oss-batch':
-      exact(x, ['action', 'sourceId', 'operation']);
-      return { action, sourceId, operation: ossBatchOperation(x.operation) };
+      exact(x, ['action', 'sourceId', 'operation', 'expectedBrowseScope']);
+      return { action, sourceId, operation: ossBatchOperation(x.operation), ...(x.expectedBrowseScope === undefined ? {} : { expectedBrowseScope: scope(x.expectedBrowseScope) }) };
     case 'oss-manage':
       exact(x, ['action', 'sourceId', 'operation', 'expectedBrowseScope']);
       return { action, sourceId, operation: ossOperation(x.operation), ...(x.expectedBrowseScope === undefined ? {} : { expectedBrowseScope: scope(x.expectedBrowseScope) }) };
     case 'remove-source':
       exact(x, ['action', 'sourceId']);
       return { action, sourceId };
+    case 'set-oss-home':
+      exact(x, ['action', 'sourceId', 'location', 'browseScope']);
+      return { action, sourceId, location: x.location === null ? null : location(x.location), browseScope: scope(x.browseScope) };
     case 'toggle-favorite':
       exact(x, ['action', 'sourceId', 'location', 'browseScope', 'favorite']);
       if (typeof x.favorite !== 'boolean') fail();
@@ -1012,7 +1033,9 @@ export function createFileManagerService(options: { root: string; store?: Store;
     });
     return next;
   }
-  async function mutateHistory(jobId?: string): Promise<FileManagerTransfer[]> {
+  async function mutateHistory(request: Extract<FileManagerRequest, { action: 'clear-finished-jobs' | 'keep-move-originals' | 'acknowledge-interrupted-job' }>): Promise<FileManagerTransfer[]> {
+    const jobId = request.action === 'acknowledge-interrupted-job' ? request.jobId : undefined;
+    const selected = request.action === 'clear-finished-jobs' && request.jobIds ? new Set(request.jobIds) : null;
     if (historyMutation || active.size || live.size || checkpointLocks.size) fail('请等待当前传输结束后再清理记录。');
     if (persistenceFailed) fail('传输记录保存未能确认，请重启后核对；不会自动清除或继续传输。');
     // 等待最后一个已结束作业的持久化回执；期间新的 enqueue 必须拒绝。
@@ -1021,7 +1044,12 @@ export function createFileManagerService(options: { root: string; store?: Store;
       if (persistenceFailed) fail('传输记录保存未能确认，请重启后核对；不会自动清除或继续传输。');
       if (jobId && !records.some((record) => record.id === jobId && record.status === 'interrupted')) fail('此中断记录已不存在或尚未结束，请刷新。');
       if (jobId && records.some((record) => record.id === jobId && record.resumable && !checkpointCanClear(checkpoints.get(jobId) ?? fail(checkpointStoreError)))) fail(checkpointBusy);
-      const next = records.filter((record) => (jobId ? record.id !== jobId : !['completed', 'failed', 'cancelled'].includes(record.status)));
+      // 普通清理只处理用户看到的已结束项。移动复核与结果未知项均须逐项明确处理。
+      if (request.action === 'keep-move-originals' && !records.some((r) => r.id === request.jobId && r.status === 'completed' && r.moveReview)) fail(changedError);
+      const next = records.filter((record) => {
+        if (request.action !== 'clear-finished-jobs') return record.id !== request.jobId;
+        return record.moveReview || (selected && !selected.has(record.id)) || !['completed', 'failed', 'cancelled'].includes(record.status);
+      });
       const removed = records.filter((record) => !next.includes(record) && record.resumable);
       for (const record of removed) {
         const cp = checkpoints.get(record.id);
@@ -1681,7 +1709,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
       case 'sources':
         return store.list();
       case 'browse-favorites':
-        return { kind: 'browse-favorites', items: await store.favorites() };
+        return store.favorites();
       case 'cancel-preview':
         previews.get(ownerId + ':' + req.requestId)?.abort();
         return { ok: true };
@@ -1715,15 +1743,24 @@ export function createFileManagerService(options: { root: string; store?: Store;
           return { ok: true };
         });
       case 'jobs':
-        return records.map(cloneJob);
+        // 队列收起时只返回任务摘要，避免定时把大目录的全部对象明细送入渲染进程。
+        return req.summaryOnly ? records.map((job) => ({ ...job, items: undefined, queuedIds: undefined })) : records.map(cloneJob);
       case 'oss-transfer-settings':
         return transferSettingsView(currentTransferSettings());
       case 'save-oss-transfer-settings':
         return saveTransferSettings(req.settings);
       case 'clear-finished-jobs':
-        return mutateHistory();
+      case 'keep-move-originals':
       case 'acknowledge-interrupted-job':
-        return mutateHistory(req.jobId);
+        return mutateHistory(req);
+      case 'reveal-oss-download': {
+        const cp = checkpoints.get(req.jobId);
+        if (!cp || !dialogs.revealDownload || !records.some((item) => item.id === req.jobId && item.direction === 'download')) fail(changedError);
+        const path = await completedDownloadPath(cp, req.itemId);
+        if (historyMutation || checkpoints.get(req.jobId) !== cp) fail(changedError);
+        dialogs.revealDownload(path);
+        return { ok: true };
+      }
       case 'oss-batch':
         if (req.operation.kind === 'status') return ossBatch.status(req.sourceId, req.operation.planId);
         if (req.operation.kind === 'cancel') return ossBatch.cancel(req.sourceId, req.operation.planId);
@@ -2068,6 +2105,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
         case 'oss-transfer-copy': {
           if (!src.ossTransfer?.stat) fail(checkpointError);
           const dst = await adapter(req.destinationSourceId);
+          if (currentBrowseScope(req.sourceId) !== req.browseScope || currentBrowseScope(req.destinationSourceId) !== req.destinationBrowseScope) fail(changedError);
           if (!dst.ossTransfer?.stat) fail(checkpointError);
           if (req.destinationSourceId === req.sourceId) {
             const targetRegion = dst.ossTransfer.bucketRegion(req.destination.container);
@@ -2138,6 +2176,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
           return (options.createGrant ?? createOssAuthorizationCode)({ ...profile.oss, region }, { roleArn: req.roleArn, ttlSeconds: req.ttlSeconds, permission: req.permission, location: directory.location }, signal);
         }
         case 'oss-batch': {
+          if (req.expectedBrowseScope && req.expectedBrowseScope !== currentBrowseScope(req.sourceId)) fail(changedError);
           const operation = req.operation;
           if (operation.kind === 'status' || operation.kind === 'cancel') return fail();
           const context = await ossBatchContext(req.sourceId, src, dialogs.askWrite);
@@ -2148,9 +2187,13 @@ export function createFileManagerService(options: { root: string; store?: Store;
         case 'oss-manage':
           if (req.expectedBrowseScope && currentBrowseScope(req.sourceId) !== req.expectedBrowseScope) fail(changedError);
           return manageOss(req.sourceId, src, req.operation, signal, dialogs.askWrite);
+        case 'set-oss-home': {
+          if (!ossScopes.has(req.sourceId) || currentBrowseScope(req.sourceId) !== req.browseScope || (req.location && !browsed.get(req.sourceId)?.has(keyFor(req.location)))) fail(changedError);
+          return store.setOssHome(req.sourceId, req.browseScope, req.location);
+        }
         case 'toggle-favorite': {
           if (currentBrowseScope(req.sourceId) !== req.browseScope || (req.favorite && !browsed.get(req.sourceId)?.has(keyFor(req.location)))) fail(changedError);
-          return { kind: 'browse-favorites', items: await store.toggleFavorite({ sourceId: req.sourceId, location: req.location, browseScope: req.browseScope }, req.favorite) };
+          return store.toggleFavorite({ sourceId: req.sourceId, location: req.location, browseScope: req.browseScope }, req.favorite);
         }
         case 'list': {
           const scope = currentBrowseScope(req.sourceId);

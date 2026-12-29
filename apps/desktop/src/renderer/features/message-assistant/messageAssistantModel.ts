@@ -18,7 +18,7 @@ export function sourceLabel(state: MessageSourceState, zh: boolean) {
     subscribed: ['已订阅，等待消息', 'Subscribed'],
     connected: ['监听中', 'Listening'],
     reconnecting: ['连接重试中', 'Reconnecting'],
-    unavailable: ['连接失败，检查账号后重试', 'Connection failed'],
+    unavailable: ['监听暂停，检查网络或授权后重试', 'Listening paused. Check your network or authorization.'],
     storage_error: ['存储失败，监听已停止', 'Storage failure'],
     invalid_event: ['消息解析异常', 'Invalid event'],
   };

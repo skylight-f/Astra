@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
-import { ShareNetworkIcon as ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { conversationAttachmentIdentity } from './ConversationComposerAttachments.js';
 import { isImageResource, isPendingImageAttachment, ResourceIcon } from './ConversationResources.js';
 import { SessionCodeReviewDialog, type SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
@@ -563,7 +563,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     />
                   ) : null}
                   <SessionBranchCard kind="current" zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} />
+                </div>
 
+                <div className="session-quick-actions-list" role="group" aria-label={zh ? '快捷操作' : 'Quick actions'}>
                   {subagentCount > 0 && props.onOpenSubagents ? (
                     <Button unstyled type="button" className="session-quick-actions-row" onClick={(event) => openSubagents(event.currentTarget)}>
                       <WorkspaceIcon name="users" />
@@ -672,12 +674,12 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       {visibleSources.map((source) => (
                         <li key={source.id}>
                           {source.resource && props.onOpenSource ? (
-                            <Button unstyled type="button" data-icon-tooltip={source.label} onClick={() => props.onOpenSource?.(source.resource as ConversationResource)}>
+                            <Button unstyled type="button" className="session-quick-actions-row" data-icon-tooltip={source.label} onClick={() => props.onOpenSource?.(source.resource as ConversationResource)}>
                               <SessionQuickActionSourceVisual source={source} onLoadResourcePreview={props.onLoadResourcePreview} />
                               <span className="session-quick-actions-source-label">{source.label}</span>
                             </Button>
                           ) : (
-                            <span data-icon-tooltip={source.label}>
+                            <span className="session-quick-actions-row" data-icon-tooltip={source.label}>
                               <SessionQuickActionSourceVisual source={source} onLoadResourcePreview={props.onLoadResourcePreview} />
                               <span className="session-quick-actions-source-label">{source.label}</span>
                             </span>
@@ -689,8 +691,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     <p>{zh ? '当前会话还没有来源。' : 'No sources in this conversation yet.'}</p>
                   )}
                   {sources.length > DEFAULT_VISIBLE_SOURCE_COUNT ? (
-                    <Button unstyled type="button" className="session-quick-actions-view-all" aria-expanded={showAllSources} onClick={() => setShowAllSources((current) => !current)}>
-                      <ShareNetwork aria-hidden="true" weight="regular" />
+                    <Button unstyled type="button" className="session-quick-actions-row session-quick-actions-view-all" aria-expanded={showAllSources} onClick={() => setShowAllSources((current) => !current)}>
+                      <CaretDown aria-hidden="true" weight="regular" />
                       <span>{showAllSources ? (zh ? '收起' : 'Show less') : zh ? '查看全部' : 'View all'}</span>
                     </Button>
                   ) : null}

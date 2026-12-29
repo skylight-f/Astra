@@ -90,6 +90,15 @@
   font-weight: 600;
 }
 
+.astra-form-title-with-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .macos-ai-app .astra-modal-backdrop .astra-form-dialog > footer,
 .macos-ai-app .astra-modal-backdrop .project-command-dialog .command-center-footer {
   padding: 11px 18px;

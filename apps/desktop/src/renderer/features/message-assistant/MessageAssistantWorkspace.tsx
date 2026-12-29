@@ -105,6 +105,8 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
   const [prefs, setPrefs] = useState(readPreferences);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [recovering, setRecovering] = useState(false);
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const recoverLabel = data?.settings.listening ? (zh ? '检查连接并补收消息' : 'Check connection and catch up') : zh ? '补收消息' : 'Catch up';
   const [adding, setAdding] = useState(false);
   const [starting, setStarting] = useState(false);
   const [privateSource, setPrivateSource] = useState<{ threadId: string; sequence: number; sender: string; draft: string } | null>(null);
@@ -241,7 +243,7 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
                   {zh ? '钉钉' : 'DingTalk'} · {data ? sourceLabel(data.state, zh) : '…'}
                 </Button>
                 {data?.settings.profile && (data.settings.mentions || data.settings.direct) && (
-                  <Button unstyled className="ma-icon" aria-label={zh ? '补收消息' : 'Catch up'} title={zh ? '补收消息' : 'Catch up'} disabled={data.recovery === 'running' || !client} onClick={() => setRecovering(true)}>
+                  <Button unstyled className="ma-icon" aria-label={recoverLabel} title={recoverLabel} disabled={data.recovery === 'running' || !client} onClick={() => setRecovering(true)}>
                     <ArrowsClockwiseIcon size={17} />
                   </Button>
                 )}
@@ -371,8 +373,8 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
                 {new Date(data.lastCheck).toLocaleTimeString(zh ? 'zh-CN' : 'en-GB', { hour: '2-digit', minute: '2-digit' })} ·{' '}
                 {data.recovery === 'failed'
                   ? zh
-                    ? '补收失败，请检查授权'
-                    : 'Retrieval failed'
+                    ? '补收失败，请检查网络或钉钉授权'
+                    : 'Retrieval failed. Check your network or DingTalk authorization.'
                   : (zh ? '补收 ' + data.recovered + ' 条' : 'Retrieved ' + data.recovered) + (data.recovery === 'partial' ? (zh ? ' · 部分会话未能读取' : ' · Partial') : '')}
               </div>
             ) : null}
@@ -462,18 +464,25 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
         <FormDialog
           zh={zh}
           title={zh ? '补收最近 30 分钟的消息？' : 'Retrieve the last 30 minutes?'}
-          busy={false}
-          submitLabel={zh ? '补收' : 'Retrieve'}
+          busy={recoverBusy || data.recovery === 'running'}
+          submitLabel={recoverLabel}
           onClose={() => setRecovering(false)}
           onSubmit={async (event) => {
             event.preventDefault();
-            await inbox.recover();
-            setRecovering(false);
+            if (recoverBusy || data.recovery === 'running') return;
+            setRecoverBusy(true);
+            try {
+              await inbox.recover();
+              setRecovering(false);
+            } finally {
+              setRecoverBusy(false);
+            }
           }}
         >
           <p>
             {data.account?.label} · {[data.settings.direct && (zh ? '私聊' : 'Direct'), data.settings.mentions && (zh ? '群聊 @ 我' : 'Mentions')].filter(Boolean).join(' / ')}
           </p>
+          {data.settings.listening && <p>{zh ? '同时检查钉钉连接，订阅缺失时自动恢复。' : 'Check the DingTalk connection and restore missing subscriptions.'}</p>}
           <p>{zh ? '按当前范围查找并保存到本机。已有消息会跳过，不改变监听开关。' : 'Retrieve matching messages into this inbox. Duplicates are skipped. The live subscription setting will not change.'}</p>
         </FormDialog>
       )}

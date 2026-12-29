@@ -4,7 +4,7 @@ import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { LockSimpleIcon } from '@phosphor-icons/react/dist/csr/LockSimple';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
-import { ossConnectionMessages } from './fileBrowse.js';
+import { ossConnectionMessages, ossFolderAt } from './fileBrowse.js';
 
 type AuthMode = 'ak' | 'sts' | 'grant';
 const networks: OssEndpointMode[] = ['public', 'internal', 'cname'];
@@ -81,27 +81,24 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
   const grant = auth === 'grant';
   const temporary = auth === 'sts';
   const keys = temporary ? form.sts : form.ak;
-  const bucket = form.bucket.trim();
+  // 支持把地址栏复制的 OSS 路径放入 Bucket 输入框。保留前缀原始内容，不做 URL 解码。
+  const address = !grant && !legacy && form.bucket.startsWith('oss://') ? ossFolderAt(form.bucket, { name: 'OSS' })?.location : null;
+  const bucket = address?.container || form.bucket.trim();
+  const prefix = address?.container ? address.path : form.prefix;
   const network = form.network;
   const custom = network === 'cname';
-  const requiresBucket = network !== 'public' || Boolean(form.prefix);
+  const requiresBucket = network !== 'public' || Boolean(prefix);
   const scoped = !grant && (requiresBucket || Boolean(bucket));
   // 账号入口与 Bucket 地域分开。新增账号由宿主选择入口，编辑旧账号不改变已有入口。
   const region = scoped ? regionId(form.region) : !grant && !source?.bucket ? source?.region : undefined;
   // 公网和内网地址由宿主生成。未改变目标时保留已保存的标准地址，避免改名时误判范围变化。
   const endpoint = custom ? customEndpoint(form.cname.trim()) : !grant && network === initial.network && region === source?.region ? source?.endpoint : undefined;
-  const scopeChanged = Boolean(source && !grant && (region !== source.region || bucket !== initial.bucket || form.prefix !== initial.prefix || network !== initial.network || endpoint !== source.endpoint || form.payer !== initial.payer));
+  const scopeChanged = Boolean(source && !grant && (region !== source.region || bucket !== initial.bucket || prefix !== initial.prefix || network !== initial.network || endpoint !== source.endpoint || form.payer !== initial.payer));
   const canRetain = Boolean(source?.hasCredential && !legacy && !scopeChanged && auth === (source.credentialKind ?? 'ak') && (!temporary || (source.expiresAt && Date.parse(source.expiresAt) > Date.now())));
   const retain = canRetain && !keys.id && !keys.secret && (!temporary || (!form.sts.token && !form.sts.expiry));
   const keyPlaceholder = retain ? t('已保存，留空保留', 'Saved, leave blank to keep') : '';
   const networkLabel = { public: t('公网', 'Public'), internal: t('内网', 'Internal'), cname: t('自定义域名', 'Custom domain') };
-  const scopeLabel = grant
-    ? t('使用授权码指定的范围', 'Scope from grant')
-    : bucket
-      ? bucket + (form.prefix ? '/' + form.prefix : '')
-      : requiresBucket
-        ? t('需指定 Bucket', 'Bucket required')
-        : t('所有可访问的 Bucket', 'All accessible buckets');
+  const scopeLabel = grant ? t('使用授权码指定的范围', 'Scope from grant') : bucket ? bucket + (prefix ? '/' + prefix : '') : requiresBucket ? t('需指定 Bucket', 'Bucket required') : t('所有可访问的 Bucket', 'All accessible buckets');
   const summary = [custom && endpoint ? new URL(endpoint).hostname : networkLabel[network], scopeLabel, form.payer && t('请求者付费', 'Requester Pays')].filter(Boolean).join(' · ');
 
   function change(patch: Partial<typeof form>) {
@@ -115,9 +112,7 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
   const regionError = scoped && region && (region.length > 64 || !/^oss-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region) || region.endsWith('-internal'));
   const bucketError = !grant && bucket && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u.test(bucket);
   const prefixError =
-    !grant &&
-    form.prefix &&
-    (form.prefix.startsWith('/') || !form.prefix.endsWith('/') || /[?*\\\p{Cc}]/u.test(form.prefix) || form.prefix.split('/').some((part) => part === '.' || part === '..') || new TextEncoder().encode(form.prefix).length > 1023);
+    !grant && prefix && (prefix.startsWith('/') || !prefix.endsWith('/') || /[?*\\\p{Cc}]/u.test(prefix) || prefix.split('/').some((part) => part === '.' || part === '..') || new TextEncoder().encode(prefix).length > 1023);
   const expiry = form.sts.expiry.trim();
   const expiryError = temporary && expiry && (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/u.test(expiry) || !(Date.parse(expiry) > Date.now()) || new Date(expiry).toISOString().slice(0, 19) !== expiry.slice(0, 19));
   const keyTypeError = !grant && keys.id && keys.id.startsWith('STS.') !== temporary;
@@ -144,7 +139,7 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
       ...common,
       ...(region ? { region } : {}),
       bucket,
-      prefix: form.prefix,
+      prefix,
       credentialKind: auth,
       ...(retain ? {} : { accessKeyId: keys.id, accessKeySecret: keys.secret }),
       ...(temporary && !retain ? { stsToken: form.sts.token, expiresAt: expiry } : {}),
@@ -204,6 +199,7 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
       optional?: boolean;
       list?: string;
       limit?: number;
+      onBlur?: () => void;
       error?: string;
       type?: 'text' | 'url';
       readOnly?: boolean;
@@ -225,6 +221,7 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
           aria-label={label}
           aria-invalid={options.error ? true : undefined}
           maxLength={options.limit}
+          onBlur={options.onBlur}
           onChange={(event) => update(event.target.value)}
         />
         {options.error && <small className="oss-field-error">{options.error}</small>}
@@ -363,11 +360,13 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
               {field(t('连接名称（可选）', 'Connection name (optional)'), form.name, (name) => change({ name }), { placeholder: source?.name || t('留空自动命名', 'Name automatically'), optional: true, limit: 128 })}
               {!grant &&
                 field(requiresBucket ? 'Bucket' : t('Bucket（可选）', 'Bucket (optional)'), form.bucket, (bucket) => change({ bucket }), {
-                  placeholder: requiresBucket ? t('需指定 Bucket 名称', 'Bucket required') : t('留空列出可访问的 Bucket', 'All accessible buckets'),
+                  placeholder: t('名称或 oss://bucket/目录/', 'Name or oss://bucket/folder/'),
+                  onBlur: () => {
+                    if (address?.container) change({ bucket, prefix });
+                  },
                   optional: !requiresBucket,
                   readOnly: legacy,
-                  limit: 63,
-                  error: bucketError ? t('请填写 3 至 63 位小写字母、数字或连字符。', 'Use 3–63 lowercase letters, digits or hyphens.') : undefined,
+                  error: bucketError ? t('请填写有效的 Bucket 名称或 oss://bucket/目录/。', 'Use a valid bucket name or oss://bucket/folder/.') : undefined,
                 })}
             </div>
             {scoped && (
@@ -384,9 +383,9 @@ export function OssConnectionDialog({ source, zh, request, onClose, onSaved }: P
                     <option key={code} value={'oss-' + code} label={t(cn, en)} />
                   ))}
                 </datalist>
-                {field(t('目录前缀（可选）', 'Folder prefix (optional)'), form.prefix, (prefix) => change({ prefix }), {
+                {field(t('目录前缀（可选）', 'Folder prefix (optional)'), prefix, (value) => change({ prefix: value }), {
                   placeholder: bucket ? t('例如 images/', 'e.g. images/') : t('先指定 Bucket', 'Specify a bucket first'),
-                  disabled: !bucket && !form.prefix,
+                  disabled: !bucket && !prefix,
                   readOnly: legacy,
                   optional: true,
                   limit: 1023,

@@ -192,12 +192,12 @@
 .session-codex-parity-v1 .session-quick-actions-card {
   background: var(--astra-popover-bg, var(--session-control));
   border: 1px solid var(--astra-card-border, var(--session-line));
-  border-radius: 18px;
+  border-radius: var(--astra-radius-card);
   box-sizing: border-box;
   box-shadow: none;
   color: var(--session-text);
   inline-size: 100%;
-  padding: 14px;
+  padding: var(--astra-space-12);
   position: relative;
   text-align: start;
   z-index: 80;
@@ -219,8 +219,7 @@
 /* ASTRA-0160：宽屏空闲区直接承载环境卡；右侧工作面或窄窗口继续使用顶部按钮。 */
 .session-codex-parity-v1 .session-quick-actions-surface[data-presentation='persistent'] {
   inline-size: 300px;
-  /* 顶部对齐会话主面板上沿，与左侧导航面板顶部保持同一水平线。 */
-  inset-block-start: 0;
+  inset-block-start: var(--astra-space-12);
   inset-inline: 16px auto;
   max-block-size: var(--session-quick-actions-available-height, calc(100vh - 90px));
   pointer-events: auto;
@@ -265,11 +264,9 @@
   align-items: center;
   display: flex;
   justify-content: space-between;
-}
-
-.session-codex-parity-v1 .session-quick-actions-card > [data-astra-primitive='collapsible'] > div > header {
-  min-block-size: 32px;
-  padding: 0 2px 6px;
+  min-block-size: 28px;
+  padding-inline: var(--astra-space-8) 6px;
+  margin-block-end: 4px;
 }
 
 .session-codex-parity-v1 .session-quick-actions-card > [data-astra-primitive='collapsible'] > div > header > strong,
@@ -304,28 +301,45 @@
 
 .session-codex-parity-v1 .session-quick-actions-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
+}
+
+/* 目录与分支、快捷操作、来源按用途分组，组内共用图标与文字起点。 */
+.session-codex-parity-v1 .session-quick-actions-list + .session-quick-actions-list,
+.session-codex-parity-v1 .session-quick-actions-sources {
+  border-block-start: 1px solid var(--session-line-soft);
+  margin-block-start: var(--astra-space-8);
+  padding-block-start: var(--astra-space-8);
 }
 
 .session-codex-parity-v1 .session-quick-actions-row {
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--astra-radius-control);
   color: inherit;
   display: grid;
-  /* 静态行与按钮采用同一盒模型，避免百分比宽度叠加内边距产生横向滚动。 */
   box-sizing: border-box;
-  gap: 10px;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
+  font-size: var(--astra-text-ui);
+  gap: var(--astra-space-8);
+  /* 仅在有尾部操作时生成第三列，长分支名和来源名称可用满其余空间。 */
+  grid-template-columns: var(--astra-space-24) minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(var(--astra-space-24), max-content);
   inline-size: 100%;
-  min-block-size: 42px;
-  padding: 6px 8px;
+  min-inline-size: 0;
+  min-block-size: var(--astra-size-control);
+  padding: 4px var(--astra-space-8);
   text-align: start;
 }
 
-.session-codex-parity-v1 button.session-quick-actions-row:hover:not(:disabled):not([aria-disabled='true']) {
+.session-codex-parity-v1 button.session-quick-actions-row:hover:where(:not(:disabled, [aria-disabled='true'], [aria-pressed='true'])) {
   background: var(--session-control-hover);
+}
+
+.session-codex-parity-v1 button.session-quick-actions-row:focus-visible {
+  outline-offset: -2px;
 }
 
 .session-codex-parity-v1 button.session-quick-actions-row:disabled {
@@ -336,18 +350,13 @@
 /* 打开和选应用共用一块背景，窄卡片内只收缩应用名称。 */
 .session-codex-parity-v1 .session-working-directory-launcher {
   background: var(--session-control-hover);
-  border-radius: 9px;
+  border-radius: var(--astra-radius-control);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .session-codex-parity-v1 .session-working-directory-launcher:is(:hover, :has(> .session-working-directory-apps[data-open='true'])) {
-  background: var(--session-selected);
-}
-
-.session-codex-parity-v1 .session-working-directory-launcher .session-working-directory-open {
-  grid-template-columns: 20px minmax(0, 1fr);
-  min-block-size: 34px;
+  background: var(--astra-interaction-pressed);
 }
 
 .session-codex-parity-v1 .session-working-directory-launcher:has(.session-working-directory-apps) .session-working-directory-open {
@@ -357,7 +366,7 @@
 
 .session-codex-parity-v1 .session-working-directory-app-icon {
   display: grid;
-  place-items: center start;
+  place-items: center;
 }
 
 .session-codex-parity-v1 .session-working-directory-app-icon > :is(img, svg) {
@@ -372,13 +381,17 @@
   block-size: 100%;
   border: 0;
   border-radius: 0;
-  border-start-end-radius: 9px;
-  border-end-end-radius: 9px;
+  border-start-end-radius: var(--astra-radius-control);
+  border-end-end-radius: var(--astra-radius-control);
   box-shadow: none;
   grid-template-columns: 1fr;
-  inline-size: 36px;
-  justify-items: center;
+  inline-size: 40px;
   padding: 0;
+}
+
+/* 下拉箭头与下方复制按钮居中对齐，保留独立的选择区域。 */
+.session-codex-parity-v1 .session-working-directory-apps .astra-select-chevron {
+  justify-self: center;
 }
 
 /* 悬停与展开由整行着色，子按钮只在键盘焦点时显示各自的轮廓。 */
@@ -393,8 +406,12 @@
 }
 
 /* 环境工具行显示当前打开状态，使用会话已有的选中配色。 */
-.session-quick-actions-list button.session-quick-actions-row[aria-pressed='true'] {
-  background: var(--session-selected);
+.session-codex-parity-v1 .session-quick-actions-list button.session-quick-actions-row[aria-pressed='true'] {
+  background: var(--astra-product-selected);
+}
+
+.session-codex-parity-v1 .session-quick-actions-row[aria-pressed='true'] > svg {
+  color: var(--astra-brand-text);
 }
 
 /* 交付状态同时使用图形和语义色，加载及非 Git 目录沿用中性色。 */
@@ -418,10 +435,10 @@
 .session-quick-actions-delivery {
   min-inline-size: 0;
 }
-/* 步骤与入口文字对齐，38px 由按钮内边距、图标列和列间距组成。 */
+/* 步骤与入口文字对齐，左侧依次留出内边距、图标列和列间距。 */
 .session-quick-actions-delivery-progress {
-  padding-block-end: 8px;
-  padding-inline: 38px 8px;
+  padding-block-end: var(--astra-space-8);
+  padding-inline: calc(var(--astra-space-8) * 2 + var(--astra-space-24)) var(--astra-space-8);
 }
 
 .session-codex-parity-v1 .session-quick-actions-row.is-static {
@@ -435,32 +452,25 @@
   gap: 2px;
 }
 
-/* 来源和目标占独立卡片，复制图标与同一行的分支对应。 */
-.session-codex-parity-v1 .session-quick-actions-row.session-quick-actions-branch {
-  background: var(--session-message-background);
-  border: 1px solid var(--session-line-soft);
-  gap: 8px;
-  margin-block: 2px;
-  min-block-size: 38px;
-  padding-block: 4px;
-}
-
 /* 分支值可以截断，标签和复制按钮保持各自宽度。 */
 .session-codex-parity-v1 .session-quick-actions-branch > .session-quick-actions-copy {
   align-items: center;
-  gap: 8px;
-  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--astra-space-8);
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
 }
 
-/* 独立分支标签需要与旁边的单行值清楚区隔。 */
 .session-codex-parity-v1 .session-quick-actions-branch .session-quick-actions-copy > small {
-  font-size: var(--astra-text-micro);
+  font-size: var(--astra-text-small);
+}
+
+.session-codex-parity-v1 .session-quick-actions-row > :is(svg, .astra-icon-tooltip-trigger) {
+  justify-self: center;
 }
 
 .session-codex-parity-v1 .session-quick-actions-row > svg {
-  block-size: 17px;
+  block-size: 16px;
   color: var(--session-text-muted);
-  inline-size: 17px;
+  inline-size: 16px;
 }
 
 .session-codex-parity-v1 .session-quick-actions-copy {
@@ -471,7 +481,7 @@
 
 .session-codex-parity-v1 .session-quick-actions-copy > strong {
   font-size: var(--astra-text-ui);
-  font-weight: 560;
+  font-weight: 500;
   line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -487,12 +497,6 @@
   white-space: nowrap;
 }
 
-.session-codex-parity-v1 .session-quick-actions-sources {
-  border-block-start: 0;
-  margin-block-start: 8px;
-  padding-block-start: 10px;
-}
-
 .session-codex-parity-v1 .session-quick-actions-card[data-sources-expanded='true'] .session-quick-actions-sources {
   display: flex;
   flex: 1 1 auto;
@@ -501,18 +505,13 @@
   overflow: hidden;
 }
 
-.session-codex-parity-v1 .session-quick-actions-sources > header {
-  min-block-size: 30px;
-  padding-inline: 2px;
-}
-
 .session-codex-parity-v1 .session-quick-actions-sources ol {
   display: grid;
   /* 长文件名允许在来源列内省略，不让 Grid 的最小内容宽度撑开面板。 */
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   list-style: none;
-  margin: 2px 0 0;
+  margin: 0;
   padding: 0;
 }
 
@@ -524,41 +523,29 @@
   scrollbar-gutter: stable;
 }
 
-.session-codex-parity-v1 .session-quick-actions-sources li > :where(button, span) {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  /* 按钮与只读来源共用盒模型，100% 宽度包含内边距，避免撑出横向滚动条。 */
-  box-sizing: border-box;
+.session-codex-parity-v1 .session-quick-actions-sources .session-quick-actions-row {
   color: var(--session-text-muted);
-  display: flex;
-  gap: 9px;
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: 34px;
-  padding: 5px 8px;
-  text-align: start;
 }
 
-.session-codex-parity-v1 .session-quick-actions-sources li > button:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--session-control-hover);
+.session-codex-parity-v1 .session-quick-actions-sources button.session-quick-actions-row:is(:hover, :focus-visible) {
   color: var(--session-text);
 }
 
 .session-codex-parity-v1 .session-quick-actions-source-visual {
   align-items: center;
-  background: var(--session-control);
-  border: 1px solid var(--session-line);
-  border-radius: 5px;
-  block-size: 26px;
+  block-size: var(--astra-space-24);
   box-sizing: border-box;
   color: var(--session-text-muted);
   display: inline-flex;
-  flex: 0 0 26px;
-  inline-size: 26px;
+  inline-size: var(--astra-space-24);
   justify-content: center;
   overflow: hidden;
+}
+
+.session-codex-parity-v1 .session-quick-actions-source-visual[data-image='true'] {
+  background: var(--session-control);
+  border: 1px solid var(--session-line);
+  border-radius: 5px;
 }
 
 .session-codex-parity-v1 .session-quick-actions-source-visual img:not(.file-type-icon) {
@@ -573,8 +560,6 @@
 }
 
 .session-codex-parity-v1 .session-quick-actions-source-label {
-  flex: 1 1 auto;
-  max-inline-size: 100%;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -595,25 +580,11 @@
 }
 
 .session-codex-parity-v1 .session-quick-actions-view-all {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  color: var(--session-text-muted);
-  display: inline-flex;
-  gap: 8px;
   margin-block-start: 2px;
-  padding: 5px 8px;
 }
 
-.session-codex-parity-v1 .session-quick-actions-view-all:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--session-control-hover);
-  color: var(--session-text);
-}
-
-.session-codex-parity-v1 .session-quick-actions-view-all svg {
-  block-size: 15px;
-  inline-size: 15px;
+.session-codex-parity-v1 .session-quick-actions-view-all[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
 }
 
 @media (max-width: 760px) {

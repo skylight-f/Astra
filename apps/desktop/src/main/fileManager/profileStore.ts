@@ -4,7 +4,7 @@ import { lstat, open, realpath, readdir, unlink, writeFile } from 'node:fs/promi
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertPrivatePathSync, ensurePrivatePathSync, publishPrivateFile, readPrivateFileSync } from '@astra/storage/platform-security';
-import type { FileManagerFavorite, FileManagerRemoteInput, FileManagerSource } from '@astra/shared';
+import type { FileManagerFavorite, FileManagerFavorites, FileManagerRemoteInput, FileManagerSource } from '@astra/shared';
 import type { SecretStore } from '@astra/local-server/security-core';
 import { createFileManagerCredentialCipher, isSecureFileManagerCiphertext } from './fileManagerCredentialCipher.js';
 import { validateLocation, validateResourceName } from './adapter.js';
@@ -314,7 +314,7 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
     await reseal({ id: source.id, kind: source.kind, ...oss });
     return { source, oss, ...revisions };
   }
-  async function currentFavorites(): Promise<FileManagerFavorite[]> {
+  async function currentFavorites(): Promise<FileManagerFavorites> {
     const root = await ensureRoot();
     let raw: unknown;
     try {
@@ -322,12 +322,13 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       await lstat(target); // Windows 原生私有文件读取的缺失错误并非 POSIX ENOENT。
       raw = JSON.parse(readPrivateFileSync(target, maxFavoritesBytes).toString('utf8'));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'browse-favorites', items: [], homes: [] };
       throw invalid();
     }
     if (!object(raw)) throw invalid();
     const value = raw;
-    if (value.version !== 1 || !Array.isArray(value.items) || value.items.length > maxFavorites) throw invalid();
+    const starts = value.homes ?? [];
+    if (value.version !== 1 || !Array.isArray(value.items) || value.items.length > maxFavorites || !Array.isArray(starts) || starts.length > maxProfiles) throw invalid();
     const scopes = new Map<string, string>();
     for (const id of await ids()) scopes.set(id, scopeOf(await record(id)));
     const result: FileManagerFavorite[] = [];
@@ -335,14 +336,19 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
       const favorite = favoriteValue(candidate);
       if (scopes.get(favorite.sourceId) === favorite.browseScope && !result.some((x) => sameFavorite(x, favorite))) result.push(favorite);
     }
-    return result;
+    const homes: FileManagerFavorite[] = [];
+    for (const candidate of starts) {
+      const home = favoriteValue(candidate);
+      if (scopes.get(home.sourceId) === home.browseScope && !homes.some((x) => x.sourceId === home.sourceId)) homes.push(home);
+    }
+    return { kind: 'browse-favorites', items: result, homes };
   }
-  async function persistFavorites(items: FileManagerFavorite[]) {
+  async function persistFavorites({ items, homes }: FileManagerFavorites) {
     const root = await ensureRoot();
     const target = join(root, 'browse-favorites.json'),
       temporary = join(root, '.favorites-' + randomUUID() + '.tmp');
-    const bytes = Buffer.from(JSON.stringify({ version: 1, items }));
-    if (items.length > maxFavorites || bytes.length > maxFavoritesBytes) throw invalid();
+    const bytes = Buffer.from(JSON.stringify({ version: 1, items, homes }));
+    if (items.length > maxFavorites || homes.length > maxProfiles || bytes.length > maxFavoritesBytes) throw invalid();
     let identity: { dev: bigint; ino: bigint } | undefined;
     try {
       let replace = false;
@@ -492,11 +498,25 @@ export function createFileManagerProfileStore(options: { root: string; crypto?: 
         const ref = favoriteValue(input),
           recordValue = await record(ref.sourceId);
         if (scopeOf(recordValue) !== ref.browseScope) throw invalid();
-        const items = await currentFavorites();
-        const next = items.filter((item) => !sameFavorite(item, ref));
-        if (favorite) next.unshift(ref);
-        await persistFavorites(next);
-        return next;
+        const state = await currentFavorites();
+        state.items = state.items.filter((item) => !sameFavorite(item, ref));
+        if (favorite) state.items.unshift(ref);
+        await persistFavorites(state);
+        return state;
+      }),
+    setOssHome: (sourceId: string, browseScope: string, location: FileManagerFavorite['location'] | null) =>
+      serial(async () => {
+        const profile = await record(sourceId);
+        if (profile.source.kind !== 'oss' || scopeOf(profile) !== browseScope) throw invalid();
+        const state = await currentFavorites();
+        state.homes = state.homes.filter((item) => item.sourceId !== sourceId);
+        if (location) {
+          const home = favoriteValue({ sourceId, location, browseScope });
+          if (!location.container || (location.path && !location.path.endsWith('/')) || (profile.source.bucket && profile.source.bucket !== location.container) || !location.path.startsWith(profile.source.prefix ?? '')) throw invalid();
+          state.homes.push(home);
+        }
+        await persistFavorites(state);
+        return state;
       }),
     list: () =>
       serial(async () => {

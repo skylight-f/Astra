@@ -1,11 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { homedir } from 'node:os';
-import { createInterface } from 'node:readline';
 import { personalScheduleResponses, personalScheduleStages, type PersonalScheduleAccount, type PersonalScheduleEvent, type PersonalScheduleResponse, type PersonalScheduleSnapshot, type PersonalScheduleStage } from '@astra/shared';
 import type { SettingRepository } from '@astra/storage';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { DingTalkCalendarError, findDingTalkCli, readDingTalkAccounts, readPrimaryDingTalkCalendar, respondPrimaryDingTalkEvent, searchScheduleMinutes } from './dingTalkCalendarSource.js';
-import { restartDwsEventBusForConsumer, stopStaleDwsEventBus } from './dingTalkEventBus.js';
+import type { DingTalkEventBus } from './dingTalkEventBus.js';
+import { DingTalkEventStream } from './dingTalkEventStream.js';
 
 interface CachedScheduleEvent extends PersonalScheduleEvent {
   isMeeting?: boolean;
@@ -20,22 +18,6 @@ interface CachedSchedule {
 
 const connectionKey = 'personal-schedule.dingtalk.account';
 const emptySchedule: CachedSchedule = { range: null, events: [], syncedAt: null };
-
-function closeCalendarStream(child: ChildProcessWithoutNullStreams): Promise<void> {
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(signalTimer);
-      clearTimeout(deadline);
-      child.removeListener('close', finish);
-      resolve();
-    };
-    const signalTimer = setTimeout(() => child.kill('SIGTERM'), 1500);
-    const deadline = setTimeout(finish, 10_000);
-    child.once('close', finish);
-    /** 先关闭管道输入，让 DWS 正常退订，再等待退出回执。 */
-    child.stdin.end();
-  });
-}
 
 function calendarRange() {
   const now = new Date();
@@ -102,20 +84,18 @@ function mergeSchedule(previous: CachedSchedule, incoming: Awaited<ReturnType<ty
   return { events: sourceEvents, range, syncedAt: new Date().toISOString() };
 }
 
-export function registerPersonalScheduleRoutes(options: { server: FastifyInstance; settings: SettingRepository; enabled: boolean; canSync: () => boolean; save: () => Promise<void> }): void {
+export function registerPersonalScheduleRoutes(options: { server: FastifyInstance; eventBus: DingTalkEventBus; settings: SettingRepository; enabled: boolean; canSync: () => boolean; save: () => Promise<void> }): void {
   const { server, settings, enabled, canSync, save } = options;
   const cacheKey = (profile: string) => `personal-schedule.dingtalk.cache.${profile}`;
   let account = enabled ? (settings.getJson<PersonalScheduleAccount>(connectionKey) ?? null) : null;
   let cache = account ? (settings.getJson<CachedSchedule>(cacheKey(account.profile)) ?? emptySchedule) : emptySchedule;
   let error: PersonalScheduleSnapshot['error'] = null;
-  let stream: ChildProcessWithoutNullStreams | null = null;
+  let stream: DingTalkEventStream | null = null;
   let stoppingStream: Promise<void> | null = null;
   let connected = false;
   let inFlight: Promise<void> | null = null;
   let abort = new AbortController();
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let connectionDeadline: ReturnType<typeof setTimeout> | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   let pendingCacheWrite = Promise.resolve();
   const cancellations = new Set<string>();
@@ -156,7 +136,7 @@ export function registerPersonalScheduleRoutes(options: { server: FastifyInstanc
         await writeCache(selected.profile, (previous) => (signal.aborted || !canSync() ? previous : mergeSchedule(previous, events, range, new Set(observedCancellations))));
         if (signal.aborted) return;
         for (const id of observedCancellations) cancellations.delete(id);
-        error = connected ? null : stream ? null : 'stream_unavailable';
+        error = connected ? null : 'stream_unavailable';
       })
       .catch(() => {
         if (!signal.aborted) error = 'calendar_unavailable';
@@ -182,120 +162,55 @@ export function registerPersonalScheduleRoutes(options: { server: FastifyInstanc
   }
 
   function startStream(): void {
-    if (!account || stream || stoppingStream || closed || !canSync()) return;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    const cli = findDingTalkCli();
-    if (!cli) {
-      error = 'cli_missing';
+    if (!account || stoppingStream || closed || !canSync()) return;
+    if (stream) {
+      stream.checkNow(true);
       return;
     }
     const profile = account.profile;
-    void stopStaleDwsEventBus(profile).then(() => {
-      if (closed || !canSync() || stream || stoppingStream || account?.profile !== profile) return;
-      spawnStream(cli, profile);
-    });
-  }
-
-  function spawnStream(cli: string, profile: string): void {
-    const child = spawn(cli, ['--profile', profile, 'event', 'consume', 'user_calendar_event_changed', '--calendar-ids', 'primary', '--change-types', 'eventCreated,eventUpdated,eventCancelled', '--flatten', '--format', 'ndjson'], {
-      cwd: homedir(),
-      windowsHide: true,
-      stdio: 'pipe',
-    });
-    stream = child;
-    connectionDeadline = setTimeout(() => {
-      if (stream === child && !connected) child.kill('SIGTERM');
-    }, 60_000);
-    connectionDeadline.unref();
-    const output = createInterface({ input: child.stdout });
-    const diagnostics = createInterface({ input: child.stderr });
-    let reconnecting = false;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    const clearWatchdog = () => {
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = undefined;
-    };
-    /** 长期重连通常是总线仍在使用旧宿主的回环代理，主动重启总线以刷新环境。 */
-    const armWatchdog = () => {
-      if (watchdog || !connected || !reconnecting || stream !== child) return;
-      watchdog = setTimeout(() => {
-        watchdog = undefined;
-        if (stream !== child || !connected || !reconnecting) return;
-        void restartDwsEventBusForConsumer(profile, child.pid ?? 0);
-      }, 20000);
-      watchdog.unref();
-    };
-    output.on('line', (line) => {
-      if (stream !== child) return;
-      try {
-        const message = JSON.parse(line) as { calendar_event_id?: unknown; change_type?: unknown };
-        if (typeof message.calendar_event_id !== 'string') return;
-        if (message.change_type === 'eventCancelled') cancellations.add(message.calendar_event_id);
-        reconcileSoon();
-      } catch {
-        // JSON 之外的 CLI 输出不参与日程状态计算。
-      }
-    });
-    diagnostics.on('line', (line) => {
-      if (stream !== child) return;
-      if (line.startsWith('[event] transport ')) {
-        try {
-          const payload = JSON.parse(line.slice('[event] transport '.length)) as { state?: string };
-          if (payload.state === 'connected') {
-            reconnecting = false;
-            clearWatchdog();
-          } else if (payload.state === 'reconnecting' || payload.state === 'disconnected') {
-            reconnecting = true;
-            armWatchdog();
-          }
-        } catch {
-          // 未识别的诊断不改变连接状态。
+    stream = new DingTalkEventStream({
+      bus: options.eventBus,
+      profile,
+      keys: ['user_calendar_event_changed'],
+      args: ['--calendar-ids', 'primary', '--change-types', 'eventCreated,eventUpdated,eventCancelled'],
+      active: () => !closed && account?.profile === profile && canSync(),
+      resume: reconcileSoon,
+      changed(state) {
+        const wasConnected = connected;
+        connected = state === 'connected' || state === 'subscribed';
+        if (connected && !wasConnected) {
+          if (error === 'stream_unavailable' || error === 'cli_missing') error = null;
+          reconcileSoon();
+        } else if (!connected && state !== 'connecting') {
+          error = findDingTalkCli() ? 'stream_unavailable' : 'cli_missing';
         }
-      }
-      if (!line.startsWith('[event] ready ')) return;
-      if (connectionDeadline) clearTimeout(connectionDeadline);
-      connected = true;
-      if (reconnecting) armWatchdog();
-      reconcileSoon();
+      },
+      receive(line) {
+        try {
+          const message = JSON.parse(line) as { calendar_event_id?: unknown; change_type?: unknown };
+          if (typeof message.calendar_event_id !== 'string') return;
+          if (message.change_type === 'eventCancelled') cancellations.add(message.calendar_event_id);
+          reconcileSoon();
+        } catch {
+          // JSON 之外的 CLI 输出不参与日程状态计算。
+        }
+      },
     });
-    const ended = () => {
-      clearWatchdog();
-      output.close();
-      diagnostics.close();
-      if (stream !== child) return;
-      if (connectionDeadline) clearTimeout(connectionDeadline);
-      const wasConnected = connected;
-      stream = null;
-      connected = false;
-      error ??= 'stream_unavailable';
-      if (wasConnected && canSync() && !closed) {
-        reconnectTimer = setTimeout(startStream, 15_000);
-        reconnectTimer.unref();
-      }
-    };
-    child.once('error', ended);
-    child.once('close', ended);
   }
 
   function stopSource(): Promise<void> {
-    if (connectionDeadline) clearTimeout(connectionDeadline);
     if (refreshTimer) clearTimeout(refreshTimer);
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    connectionDeadline = null;
     refreshTimer = null;
-    reconnectTimer = null;
     abort.abort();
     abort = new AbortController();
     inFlight = null;
     cancellations.clear();
     connected = false;
-    const child = stream;
-    stream = null;
-    if (child) {
-      stoppingStream = closeCalendarStream(child).finally(() => {
+    if (stream) {
+      stoppingStream = stream.close().finally(() => {
         stoppingStream = null;
       });
+      stream = null;
     }
     return stoppingStream ?? Promise.resolve();
   }

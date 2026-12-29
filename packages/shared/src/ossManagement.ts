@@ -1,5 +1,23 @@
 import type { FileManagerEntry, FileManagerLocation } from './fileManager.js';
 
+/** 浏览、编辑与写入回读使用同一组允许修改的 HTTP 头。 */
+export const ossEditableHeaders: readonly string[] = ['content-type', 'content-encoding', 'content-language', 'content-disposition', 'cache-control', 'expires'];
+export function isOssHeaderName(name: string) {
+  return ossEditableHeaders.includes(name) || /^x-oss-meta-[a-z0-9_-]{1,128}$/u.test(name);
+}
+export function isOssHeaderValue(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 2048 && !/[^ -~]/u.test(value);
+}
+export function validOssHeaderPatch(headers: Record<string, unknown>, remove: unknown = []) {
+  const entries = Object.entries(headers);
+  return (
+    Array.isArray(remove) &&
+    entries.length + remove.length <= 100 &&
+    new Set(remove).size === remove.length &&
+    remove.every((name) => typeof name === 'string' && name !== 'content-type' && isOssHeaderName(name) && !Object.hasOwn(headers, name)) &&
+    entries.every(([name, value]) => isOssHeaderName(name) && isOssHeaderValue(value) && !!value.trim())
+  );
+}
 export type OssRestorePriority = 'Expedited' | 'Standard' | 'Bulk';
 export type OssStorageClass = 'Standard' | 'IA' | 'Archive' | 'ColdArchive' | 'DeepColdArchive';
 export type OssBucketAcl = 'private' | 'public-read' | 'public-read-write';
@@ -17,7 +35,7 @@ export type OssManagementRequest =
   | { kind: 'delete'; entry: FileManagerEntry; confirmed: true; acceptNonAtomic: true }
   | { kind: 'hide-versioned'; entry: FileManagerEntry; confirmed: true; acceptNonAtomic: true }
   | { kind: 'delete-version'; entry: FileManagerEntry; versionId: string; confirmed: true }
-  | { kind: 'metadata'; entry: FileManagerEntry; headers: Record<string, string>; storageClass?: OssStorageClass; confirmed: true; acceptNonAtomic: true }
+  | { kind: 'metadata'; entry: FileManagerEntry; headers: Record<string, string>; removeHeaders?: string[]; storageClass?: OssStorageClass; confirmed: true; acceptNonAtomic: true }
   | { kind: 'restore'; entry: FileManagerEntry; days?: number; priority?: OssRestorePriority; confirmed: true }
   | { kind: 'symlink'; location: FileManagerLocation; target: string; confirmed: true }
   | { kind: 'share'; entry: FileManagerEntry; expiresSeconds: number }

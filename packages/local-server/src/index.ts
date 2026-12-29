@@ -152,7 +152,7 @@ import { accountChangedError, readCodexSubmissionAccount, type CodexSubmissionAc
 import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
 import { createConversationApplicationOperations, isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
-import { clearConversationQuitResumeIntent, readConversationQuitResumeIntent } from './conversationQuitResumeApplication.js';
+import { consumeConversationQuitResumeEntries, readConversationQuitResumeIntent, type ConversationQuitResumeEntry } from './conversationQuitResumeApplication.js';
 import { createConversationTitleGeneration } from './conversationTitleGeneration.js';
 import { routeConversationExpertEvent } from './conversationExpertEventRouting.js';
 import { ConversationCapabilityQueryApplication, resolveModelCapability } from './conversationCapabilityQueryApplication.js';
@@ -184,6 +184,7 @@ import { IntegrationCommandApplication } from './integrationCommandApplication.j
 import { migrateLegacyCodexThreads } from './legacyCodexThreadMigration.js';
 import { configureManagedDingTalkCli } from './dingTalkCalendarSource.js';
 import { registerDwsCliRoutes } from './dwsCliRoutes.js';
+import { DingTalkEventBus } from './dingTalkEventBus.js';
 import { registerDouyinCliRoutes } from './douyinCliRoutes.js';
 import { registerLocalServerPlatformRoutes } from './localServerPlatformRoutes.js';
 import { registerMessageAssistantRoutes } from './messageAssistantRoutes.js';
@@ -2091,6 +2092,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   let startupRecoveryStopping = false;
   /** 关闭流程等待本次恢复收口，启动流程不等待远端响应。 */
   let startupRecovery: Promise<void> = Promise.resolve();
+  // 只消费启动时已有的意图，本次运行退出时新记录的任务留给下一次启动。
+  const startupQuitResumeEntries = new Map((executionHostDispatchMayResume ? readConversationQuitResumeIntent(settings) : []).map((entry) => [entry.conversationId, entry]));
   const officialCodexConversationDiscovery = officialCodexHistoryAvailable
     ? createOfficialCodexConversationDiscovery({
         home: officialCodexHome,
@@ -3320,6 +3323,13 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   }
 
   function publishNativeConversationEvent(type: string, payload: Record<string, unknown>): void {
+    // 停止确认可能晚于启动扫描。与启动恢复串行，只重新检查该轮，避免两个入口同时续接。
+    if ((type === 'conversation.native.provider_stop_recovered' || type === 'conversation.native.recovery_failed') && typeof payload.conversationId === 'string') {
+      const entry = startupQuitResumeEntries.get(payload.conversationId);
+      if (entry?.interruptedTurnProviderTurnId && entry.interruptedTurnProviderTurnId === payload.providerTurnId) {
+        startupRecovery = startupRecovery.then(() => resumeConversationsPausedByQuitAfterRestart(entry.conversationId)).catch(reportStartupRecoveryFailure);
+      }
+    }
     /** 在读取显示位置及路由专家事件前统一 Provider 身份，所有出口使用同一组字段。 */
     payload = {
       ...payload,
@@ -4378,7 +4388,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     jenkinsCredentials,
     robotCredentials,
   });
+  const dingTalkEventBus = new DingTalkEventBus();
   registerMessageAssistantRoutes({
+    eventBus: dingTalkEventBus,
     ocrExecutable: options.knowledgeOcrExecutable,
     replyImagesRoot: join(dataLayout.artifactsDirectory, 'message-assistant-reply-images'),
     codeBuddy: () => (settings.getJson('codebuddy.enabled') === true ? codeBuddyNativeCoordinator.antigravityDriver : null),
@@ -4394,6 +4406,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     changed: () => publishRealtimeEvent('message-assistant.changed', {}),
   });
   registerPersonalScheduleRoutes({
+    eventBus: dingTalkEventBus,
     server,
     settings,
     enabled: executionHostDispatchMayResume,
@@ -4431,7 +4444,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       return { id: result.record.id, memoryKey: result.record.memoryKey, scope: { kind: result.record.scope.kind === 'project' ? 'project' : 'global', id: result.record.scope.id }, content: result.record.content };
     },
   });
-  registerDwsCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume });
+  registerDwsCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume, eventBus: dingTalkEventBus });
   registerDouyinCliRoutes({ server, dataRoot: dataLayout.dataDirectory, enabled: executionHostDispatchMayResume });
   const unsubscribeCodexRpcRetries = codexAppServerManager.subscribeRpcRetries((progress) => {
     publishRealtimeEvent('codex.rpc.retrying', { ...progress });
@@ -4497,15 +4510,16 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     taskEventFileProjection.recover();
   }
   /** 关闭 Astra 时暂停的会话按退出意图自动恢复；失败保留暂停状态和手动入口，不反复重试。 */
-  async function resumeConversationsPausedByQuitAfterRestart(): Promise<void> {
-    if (startupRecoveryStopping || readOnlyValidation || !executionHostDispatchMayResume) return;
-    const entries = readConversationQuitResumeIntent(settings);
-    if (entries.length === 0) return;
+  async function resumeConversationsPausedByQuitAfterRestart(confirmedConversationId?: string): Promise<void> {
+    if (startupRecoveryStopping || readOnlyValidation || !executionHostDispatchMayResume || startupQuitResumeEntries.size === 0) return;
+    const processed: ConversationQuitResumeEntry[] = [];
     const resumedConversationIds: string[] = [];
-    for (const entry of entries) {
+    for (const entry of startupQuitResumeEntries.values()) {
       if (startupRecoveryStopping) return;
+      if (confirmedConversationId && entry.conversationId !== confirmedConversationId) continue;
       try {
         const outcome = await conversationOperations.resumeConversationPausedByQuit(entry);
+        if (outcome === 'pending') continue;
         if (outcome === 'resumed') resumedConversationIds.push(entry.conversationId);
       } catch (error) {
         auditLogs.append({
@@ -4516,11 +4530,13 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           payload: { error: userFacingErrorCause(error) },
           createdAt: now().toISOString(),
         });
-        await db.save();
       }
+      processed.push(entry);
     }
-    clearConversationQuitResumeIntent(settings, now().toISOString());
+    if (startupRecoveryStopping || processed.length === 0) return;
+    consumeConversationQuitResumeEntries(settings, processed, now().toISOString());
     await db.save();
+    for (const entry of processed) startupQuitResumeEntries.delete(entry.conversationId);
     for (const conversationId of resumedConversationIds) {
       queueMicrotask(() => void dispatchUnifiedConversationQueueHead?.(conversationId).catch(() => undefined));
     }
@@ -4631,20 +4647,22 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     await resumeConversationsPausedByQuitAfterRestart();
   }
 
+  async function reportStartupRecoveryFailure(error: unknown): Promise<void> {
+    if (startupRecoveryStopping) return;
+    // 远端恢复失败保留诊断，不关闭已经完成本地恢复的消息派发。
+    auditLogs.append({
+      actorType: 'system',
+      action: 'conversation.startup_recovery.failed',
+      resourceType: 'conversation',
+      payload: { errorType: error instanceof Error ? error.name : typeof error, cause: userFacingErrorCause(error) },
+      createdAt: now().toISOString(),
+    });
+    await db.save();
+  }
+
   if (!readOnlyValidation && executionHostDispatchMayResume) {
     conversationTitles.recover();
-    startupRecovery = recoverStartupProviders().catch(async (error: unknown) => {
-      if (startupRecoveryStopping) return;
-      // 远端恢复失败保留诊断，不关闭已经完成本地恢复的消息派发。
-      auditLogs.append({
-        actorType: 'system',
-        action: 'conversation.startup_recovery.failed',
-        resourceType: 'conversation',
-        payload: { errorType: error instanceof Error ? error.name : typeof error, cause: userFacingErrorCause(error) },
-        createdAt: now().toISOString(),
-      });
-      await db.save();
-    });
+    startupRecovery = recoverStartupProviders().catch(reportStartupRecoveryFailure);
     /** 每个会话独立唤醒，不能等旧 Provider 或目标恢复完成才消费新队首。 */
     const queuedConversationIds = new Set(
       conversationSubmissions

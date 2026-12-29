@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { ossTransferEntryLimit } from '@astra/shared';
 import type { WriteChoice } from './ossWriteReview.js';
 import { basename, isAbsolute, join } from 'node:path';
@@ -194,6 +194,10 @@ export function registerFileManager(options: FileManagerRegistration) {
                       ? '无法安全打开 Office 预览，请检查 IMM 绑定、HTTPS 自定义域名和权限。'
                       : outcome.message,
             };
+          },
+          revealDownload(path) {
+            if (!trusted()) throw new Error('文件管理工作区已关闭。');
+            shell.showItemInFolder(path);
           },
           chooseRoot: async () => {
             const result = await dialog.showOpenDialog(window, { title: zh ? '授权本地文件夹或已挂载 NAS 目录' : 'Authorize a local or mounted NAS folder', properties: ['openDirectory'] });

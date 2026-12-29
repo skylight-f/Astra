@@ -28,6 +28,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { MessageAssistantStore, type SettingRepository, type AstraDatabase } from '@astra/storage';
 import type { MessageInput, MessageEdits, MessageSourceSnapshot, MessageSourceSettings, DingTalkContact } from '@astra/shared';
 import { DingTalkMessageSource } from './dingTalkMessageSource.js';
+import { dwsFailure, type DingTalkEventBus } from './dingTalkEventBus.js';
 import { findDingTalkCli, readDingTalkAccounts } from './dingTalkCalendarSource.js';
 import { isDingTalkRealContact, listDingTalkDepartmentMembers, listDingTalkDepartments, listDingTalkFriends, resolveDingTalkContactByUserId, searchDingTalkContacts } from './dingTalkContacts.js';
 import { readDingTalkGroupName } from './dingTalkGroups.js';
@@ -83,6 +84,7 @@ function validPatch(value: Partial<MessageEdits>) {
 
 export function registerMessageAssistantRoutes(
   options: MessageGenerationOptions & {
+    eventBus: DingTalkEventBus;
     ocrExecutable?: string;
     server: FastifyInstance;
     db: AstraDatabase;
@@ -107,6 +109,7 @@ export function registerMessageAssistantRoutes(
   let recovered = 0;
   let job: AbortController | null = null;
   let clock: ReturnType<typeof setTimeout> | undefined;
+  let followUp = false;
   let closed = false;
   let configuring = false;
   const active = () => enabled && !closed && options.canSync();
@@ -208,12 +211,18 @@ export function registerMessageAssistantRoutes(
     for (const { conversationId } of store.placeholderGroupConversations(profile)) resolveGroupName(profile, conversationId);
   }
   const source = new DingTalkMessageSource({
+    bus: options.eventBus,
     canListen: active,
+    resume: () => schedule(1000),
     changed(next) {
       const previous = state;
       state = next;
       if (!closed) changed();
       if (next === 'reconnecting' || (previous === 'reconnecting' && next === 'connected')) schedule(1000);
+      if (next === 'off' || next === 'storage_error' || next === 'unavailable') {
+        clearTimeout(clock);
+        followUp = false;
+      }
     },
     receive(profile, message) {
       if (profile !== config.settings.profile || !config.settings.listening) return;
@@ -240,7 +249,12 @@ export function registerMessageAssistantRoutes(
   });
   function schedule(delay: number) {
     clearTimeout(clock);
-    if (!config.settings.listening || closed || job) return;
+    if (!config.settings.listening || closed) return;
+    // 建联恢复可能恰好发生在上一轮补收中。完成后再查一次，覆盖查询启动后的空隙。
+    if (job) {
+      followUp = true;
+      return;
+    }
     clock = setTimeout(() => {
       void recover(false);
     }, delay);
@@ -248,6 +262,7 @@ export function registerMessageAssistantRoutes(
   }
   function cancelRecovery() {
     clearTimeout(clock);
+    followUp = false;
     job?.abort();
     job = null;
     recovery = 'idle';
@@ -267,6 +282,7 @@ export function registerMessageAssistantRoutes(
       schedule(3000);
       return;
     }
+    let retryDelay: number | null = 45_000;
     recovery = 'running';
     recovered = 0;
     changed();
@@ -313,14 +329,18 @@ export function registerMessageAssistantRoutes(
       if (scope.listening) since = end;
       recovery = result.complete ? 'complete' : 'partial';
       backfillGroupNames(scope.profile);
-    } catch {
+    } catch (error) {
+      const failure = dwsFailure((error as { stderr?: string })?.stderr);
+      if (failure.blocked || failure.retryable === false) retryDelay = null;
+      else if (failure.retryAt) retryDelay = Math.max(45_000, failure.retryAt - Date.now());
       if (job === controller) recovery = 'failed';
     } finally {
       if (job === controller) {
         job = null;
         lastCheck = Date.now();
         changed();
-        if (state === 'reconnecting' && recovery !== 'failed') schedule(45000);
+        if (retryDelay !== null && (followUp || state === 'reconnecting')) schedule(followUp && recovery !== 'failed' ? 1000 : retryDelay);
+        followUp = false;
       }
     }
   }
@@ -610,6 +630,10 @@ export function registerMessageAssistantRoutes(
   });
   server.post<{ Body: { profile: string } }>(api + '/recover', async (req, reply) => {
     if (!active() || job || configuring || !config.settings.profile || req.body?.profile !== config.settings.profile || (!config.settings.direct && !config.settings.mentions)) return unavailable(reply);
+    if (config.settings.listening) {
+      if (state === 'storage_error') await source.configure(config.settings);
+      else source.check();
+    }
     await recover(true);
     return status();
   });
@@ -676,12 +700,18 @@ export function registerMessageAssistantRoutes(
       replies.invalidate();
       if (!validAi(nextAi)) return invalid(reply);
       const aiChanged = JSON.stringify(nextAi) !== JSON.stringify(ai);
-      if (JSON.stringify(config.settings) === JSON.stringify(next.settings) && state !== 'unavailable' && state !== 'storage_error' && state !== 'invalid_event') {
+      if (JSON.stringify(config.settings) === JSON.stringify(next.settings)) {
         if (aiChanged) {
           db.durableTransactionSync(() => settings.setJson(key + '.ai', nextAi));
           ai = nextAi;
           analysis.reset();
           changed();
+        }
+        // 同一账号恢复监听时保留上次补收位置和 DWS 要求的等待时间。
+        if (listening && ['storage_error', 'invalid_event', 'unavailable', 'reconnecting'].includes(state)) {
+          if (state === 'storage_error' || state === 'invalid_event') await source.configure(config.settings);
+          else source.check();
+          schedule(1000);
         }
         return status();
       }

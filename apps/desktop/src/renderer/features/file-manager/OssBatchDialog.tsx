@@ -1,12 +1,17 @@
-import { ossAddress, planFailureText } from './fileBrowse.js';
+import { OssDestinationPicker, type OssDestination } from './OssDestinationPicker.js';
+import { ossAddress, ossFolderAt, confirmOssTransfer, planFailureText } from './fileBrowse.js';
 import { useEffect, useRef, useState } from 'react';
-import type { FileManagerEntry, FileManagerLocation, FileManagerRequest, FileManagerResponse, FileManagerSource, OssBatchAction, OssBatchRequest, OssBatchView } from '@astra/shared';
+import type { FileManagerFavorite, FileManagerEntry, FileManagerLocation, FileManagerRequest, FileManagerResponse, FileManagerSource, OssBatchAction, OssBatchRequest, OssBatchView } from '@astra/shared';
 import { Button } from '../../ui/Button.js';
 import { FormDialog } from '../../ui/FormDialog.js';
 type Props = {
   zh: boolean;
   source: FileManagerSource;
   location: FileManagerLocation;
+  region?: string;
+  sources: FileManagerSource[];
+  favorites: FileManagerFavorite[];
+  onTransfer: (target: OssDestination, name?: string) => Promise<boolean>;
   entries: FileManagerEntry[];
   action: OssBatchAction;
   intent?: 'rename' | 'paste';
@@ -21,14 +26,18 @@ function copyName(name: string, folder: boolean) {
   return name.slice(0, end) + ' (1)' + name.slice(end);
 }
 
-export function OssBatchDialog({ zh, source, location, entries, action, intent, request, onClose, onChanged }: Props) {
+export function OssBatchDialog({ zh, source, location, region, sources, favorites, entries, action, intent, request, onTransfer, onClose, onChanged }: Props) {
   const t = (a: string, b: string) => (zh ? a : b);
   const item = entries.length === 1 ? entries[0] : undefined;
   const originalPath = item?.location.path.replace(/\/$/u, '') ?? '';
   const original = originalPath.split('/').at(-1) ?? '';
   const duplicate = action === 'copy' && item?.location.container === location.container && location.path + original === originalPath;
   const rename = intent === 'rename';
-  const [destination, setDestination] = useState(location);
+  const [target, setTarget] = useState<OssDestination>({ source, location, region });
+  const [picking, setPicking] = useState(false);
+  const destination = target.location;
+  const remoteTransfer = target.source.id !== source.id || Boolean(target.region && region && target.region !== region);
+  const canRenameTarget = item && (!remoteTransfer || item.kind === 'file');
   const [renameTo, setRenameTo] = useState(intent && item ? (duplicate ? copyName(original, item.kind === 'directory') : original) : '');
   const [view, setView] = useState<OssBatchView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,15 +66,17 @@ export function OssBatchDialog({ zh, source, location, entries, action, intent, 
   const invalidName = !preservingName && (rename || (intent && item) || renameTo) && (!renameTo.trim() || renameTo === '.' || renameTo === '..' || /[\\/\p{Cc}]/u.test(renameTo) || renameTo.length > 255);
   const unchanged = item && destination.container === item.location.container && destination.path + (renameTo || original) === originalPath;
   const nested = entries.some((entry) => entry.kind === 'directory' && entry.location.container === destination.container && destination.path.startsWith(entry.location.path));
-  const validDestination = Boolean(destination.container && (!destination.path || destination.path.endsWith('/')) && (!source.bucket || source.bucket === destination.container) && destination.path.startsWith(source.prefix ?? ''));
+  const validDestination = Boolean(destination.container && ossFolderAt(ossAddress(destination), target.source)?.location.path === destination.path);
   const canStart = deleting || (!invalidName && validDestination && !nested && !(unchanged && (action === 'move' || renameTo)));
   const pending = view?.items.some((row) => (deleting ? row.deleteStatus === 'pending' : row.copyStatus === 'pending'));
   const canSubmit = !view ? canStart : terminal || (!uncertain && (review ? pending : Boolean(moveReview)));
   const copyLabel = rename ? t('复制为新名称', 'Copy under new name') : t('开始复制', 'Copy');
   const submitLabel = !view
-    ? intent
-      ? copyLabel
-      : t('检查所选项目', 'Review items')
+    ? remoteTransfer
+      ? t('加入传输队列', 'Queue transfer')
+      : intent
+        ? copyLabel
+        : t('检查所选项目', 'Review items')
     : review
       ? deleting
         ? t('确认删除', 'Delete')
@@ -92,7 +103,7 @@ export function OssBatchDialog({ zh, source, location, entries, action, intent, 
     setError('');
     let operation = first;
     const ask = async (op: OssBatchRequest) => {
-      const result = await request({ action: 'oss-batch', sourceId: source.id, operation: op });
+      const result = await request({ action: 'oss-batch', sourceId: source.id, expectedBrowseScope: source.browseScope, operation: op });
       if (result && !Array.isArray(result) && 'kind' in result && result.kind === 'oss-plan-failure' && op.kind === 'plan') {
         if (step === epoch.current) setError(planFailureText(result.code, zh));
         return null;
@@ -136,14 +147,45 @@ export function OssBatchDialog({ zh, source, location, entries, action, intent, 
     }
     onClose();
   };
-  function submit() {
+  async function submit() {
     if (!canSubmit || busy) return;
     if (!view) {
+      if (remoteTransfer && !deleting) {
+        if (active.current || !confirmOssTransfer(destination, zh)) return;
+        active.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          if (await onTransfer(target, canRenameTarget && renameTo ? renameTo : undefined)) onClose();
+          else setError(t('未确认加入队列，请先核对传输队列与两端的权限。', 'Queueing was not confirmed. Check the queue and permissions on both connections.'));
+        } finally {
+          active.current = false;
+          setBusy(false);
+        }
+        return;
+      }
       void invoke({ kind: 'plan', action, entries, ...(!deleting ? { destination, ...(renameTo && !preservingName ? { renameTo } : {}) } : {}) });
     } else if (terminal) close();
     else if (review) void invoke({ kind: 'execute', planId: view.planId, confirmed: true, ...(deleting ? { acceptNonAtomicRisk: true as const } : {}) });
     else if (moveReview) void invoke({ kind: 'confirm-move-delete', moveReviewId: moveReview.moveReviewId, confirmed: true, acceptNonAtomicRisk: true });
   }
+  if (picking)
+    return (
+      <OssDestinationPicker
+        zh={zh}
+        sources={sources}
+        favorites={favorites}
+        request={request}
+        initial={{ ...target, location: validDestination ? destination : { container: target.source.bucket ?? '', path: target.source.prefix ?? '' } }}
+        onChoose={(choice) => {
+          setTarget(choice);
+          setPicking(false);
+          setError('');
+          if (item?.kind !== 'file') setRenameTo('');
+        }}
+        onCancel={() => setPicking(false)}
+      />
+    );
   return (
     <FormDialog
       zh={zh}
@@ -155,7 +197,7 @@ export function OssBatchDialog({ zh, source, location, entries, action, intent, 
       footerHint={moveReview ? t('取消可保留两份文件。', 'Cancel to keep both copies.') : undefined}
       onSubmit={(e) => {
         e.preventDefault();
-        submit();
+        return submit();
       }}
       onClose={close}
       className="oss-management-dialog"
@@ -172,33 +214,50 @@ export function OssBatchDialog({ zh, source, location, entries, action, intent, 
               <>
                 {!intent && (
                   <>
-                    <label>
-                      {t('目标 Bucket', 'Destination bucket')}
-                      <input value={destination.container} readOnly={Boolean(source.bucket)} onChange={(e) => setDestination({ ...destination, container: e.target.value })} />
-                    </label>
+                    <div className="oss-picker-target">
+                      <div>
+                        <small>{t('目标连接和 Bucket', 'Destination connection and bucket')}</small>
+                        <strong>
+                          {target.source.name} / {destination.container}
+                        </strong>
+                      </div>
+                      <Button size="compact" onClick={() => setPicking(true)}>
+                        {t('浏览目录', 'Browse folders')}
+                      </Button>
+                    </div>
                     <label>
                       {t('目标目录', 'Destination folder')}
-                      <input value={destination.path} placeholder={t('留空表示根目录，子目录以 / 结尾', 'Leave blank for root or end the folder path with /')} onChange={(e) => setDestination({ ...destination, path: e.target.value })} />
+                      <input
+                        value={destination.path}
+                        aria-invalid={!validDestination}
+                        spellCheck={false}
+                        placeholder={t('留空表示根目录，子目录以 / 结尾', 'Leave blank for root or end the folder path with /')}
+                        onChange={(e) => setTarget({ ...target, location: { ...destination, path: e.target.value } })}
+                      />
                     </label>
                   </>
                 )}
-                {item && (
+                {canRenameTarget && (
                   <label>
                     {rename ? t('新名称', 'New name') : t('目标名称', 'Destination name')}
                     <input ref={nameInput} value={renameTo} maxLength={255} placeholder={original} spellCheck={false} onChange={(e) => setRenameTo(e.target.value)} />
                   </label>
                 )}
-                {invalidName || nested || (!intent && !canStart) ? (
-                  <p className="file-manager-error">{t('请使用有效的新名称或其他目录。目录不能移动到自身或子目录。', 'Choose a valid name or another folder outside the source tree.')}</p>
+                {invalidName || nested || !validDestination || (unchanged && renameTo) ? (
+                  <p className="file-manager-error">{t('请使用有效的新名称或其他目录。目录路径以 / 结尾，且不能指向所选目录或它的子目录。', 'Choose a valid name or another folder outside the source tree.')}</p>
                 ) : null}
               </>
             )}
             <p className="file-manager-muted">
               {deleting
                 ? t('将先展开目录并核对对象，确认后才会删除。', 'Review all objects before confirming deletion.')
-                : action === 'move'
-                  ? t('先复制并核对内容，再由你确认删除原件。', 'Copies are verified before you confirm deletion of the originals.')
-                  : t('使用 OSS 服务端复制，同名文件会在写入前询问。', 'Server-side copy. You will be asked before replacing existing files.')}
+                : remoteTransfer
+                  ? t('将通过本机中转，仅复制内容，会产生流量和请求费用。移动时会先保留原件供核对。', 'This transfer streams file contents only via this computer. Transfer and request costs apply. Originals are retained for review.')
+                  : unchanged && action === 'move' && !intent
+                    ? t('请选择其他目标目录或更改名称。', 'Choose a different destination or change the name.')
+                    : action === 'move'
+                      ? t('先复制并核对内容，再由你确认删除原件。', 'Copies are verified before you confirm deletion of the originals.')
+                      : t('使用 OSS 服务端复制，同名文件会在写入前询问。', 'Server-side copy. You will be asked before replacing existing files.')}
             </p>
           </>
         )}

@@ -2959,7 +2959,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         style={{ '--session-context-width': `${contextOpen ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
       >
         {primaryPane}
-        {/* 常驻环境卡挂到会话主面板上沿，顶部与左侧导航面板对齐。 */}
+        {/* 常驻环境卡相对会话主面板定位，独立于正文滚动。 */}
         {!legacy && props.conversation && props.state ? <div ref={setQuickActionsPersistentHost} className="session-quick-actions-persistent-layer" /> : null}
       </div>
     </section>

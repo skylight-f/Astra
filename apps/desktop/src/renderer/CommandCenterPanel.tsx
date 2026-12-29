@@ -2234,7 +2234,7 @@ function CommandPermissionModal(props: { request: CommandPermissionRequest; proj
   );
 }
 
-/** 运行确认只填写必填参数，技术配置与字段说明按需查看。 */
+/** 风险提示随标题常驻，参数区上方可展开查看命令详情。 */
 function CommandRunModal(props: {
   command: CommandDefinition;
   project: ProjectRecord;
@@ -2331,14 +2331,17 @@ function CommandRunModal(props: {
         }
         setJenkinsSchema(schema);
         setJenkinsParameterValues(initial);
-        props.onValuesChange({
+        const parsedValues: typeof props.values = {
           ...currentValues(),
           JENKINS_JOB: schema.jobPath,
           JENKINS_INSTANCE: schema.baseUrl,
-          BASE_VERSION: '',
-          APP_VERSION: '',
           JENKINS_PARAMETERS: JSON.stringify(initial),
-        });
+        };
+        // 仅清空命令已声明的手动版本参数，避免它们覆盖 Jenkins 动态表单中的同名值。
+        for (const { key } of parameters) {
+          if (key === 'BASE_VERSION' || key === 'APP_VERSION') parsedValues[key] = '';
+        }
+        props.onValuesChange(parsedValues);
         setJenkinsParseMessage(zh ? `已解析 ${schema.parameters.length} 个构建参数，默认值来自 Jenkins。` : `Loaded ${schema.parameters.length} build parameters using Jenkins defaults.`);
       } catch (error) {
         if (cancelled) return;
@@ -2354,7 +2357,7 @@ function CommandRunModal(props: {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isJenkinsCommand, boundJob, open, instance, jenkinsJobValue, reload, props.client, props.onValuesChange, zh]);
+  }, [isJenkinsCommand, boundJob, open, instance, jenkinsJobValue, reload, parameters, props.client, props.onValuesChange, zh]);
 
   function updateJenkinsParameter(name: string, value: string | string[]): void {
     const next = { ...jenkinsParameterValues, [name]: value };
@@ -2372,6 +2375,17 @@ function CommandRunModal(props: {
     <FormDialog
       className="command-run-dialog"
       title={props.command.title}
+      titleHint={
+        highRisk ? (
+          <span className="command-run-risk">
+            <WarningCircle aria-hidden="true" />
+            <span>
+              {zh ? '涉及：' : 'Includes: '}
+              {riskLabels.join(zh ? '、' : ', ')}
+            </span>
+          </span>
+        ) : null
+      }
       zh={zh}
       busy={props.busy}
       submitDisabled={jenkinsParsing || waitingForJob}
@@ -2386,13 +2400,20 @@ function CommandRunModal(props: {
           <VisibleApplicationError error={props.error} language={props.language} />
         </p>
       ) : null}
-      <div className="command-run-context">
-        <FileTypeIcon path={props.project.localPath} kind="directory" />
-        <span data-icon-tooltip={props.project.localPath} aria-label={`${zh ? '项目目录' : 'Project directory'} ${props.project.localPath}`}>
-          {props.project.localPath}
-        </span>
-        <small data-icon-tooltip={zh ? '超时上限' : 'Timeout limit'}>{timeoutLabel}</small>
-      </div>
+      <details className="command-run-details">
+        <summary>
+          <CaretDown aria-hidden="true" />
+          {zh ? '命令详情' : 'Command details'}
+          <span className="command-run-context">
+            <FileTypeIcon path={props.project.localPath} kind="directory" />
+            <span data-icon-tooltip={props.project.localPath} aria-label={`${zh ? '项目目录' : 'Project directory'} ${props.project.localPath}`}>
+              {props.project.localPath}
+            </span>
+            <small data-icon-tooltip={zh ? '超时上限' : 'Timeout limit'}>{timeoutLabel}</small>
+          </span>
+        </summary>
+        <CommandDefinitionDetails command={props.command} zh={zh} />
+      </details>
       {props.command.packageScript ? (
         <p className="command-package-risk">
           {zh
@@ -2543,22 +2564,6 @@ function CommandRunModal(props: {
             })}
           </div>
         </section>
-      ) : null}
-      <details className="command-run-details">
-        <summary>
-          <CaretDown aria-hidden="true" />
-          {zh ? '命令详情' : 'Command details'}
-        </summary>
-        <CommandDefinitionDetails command={props.command} zh={zh} />
-      </details>
-      {highRisk ? (
-        <p className="command-run-risk" id={`${fieldPrefix}-risk`}>
-          <WarningCircle aria-hidden="true" />
-          <span>
-            {zh ? '涉及：' : 'Includes: '}
-            {riskLabels.join(zh ? '、' : ', ')}
-          </span>
-        </p>
       ) : null}
     </FormDialog>
   );

@@ -8,8 +8,8 @@ import { Button } from '../../ui/Button.js';
 type Request = (request: FileManagerRequest) => Promise<FileManagerResponse>;
 const mediaTypes = new Set(['video/mp4', 'audio/mp4', 'video/webm', 'audio/webm', 'audio/mpeg', 'audio/wav', 'audio/ogg']);
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-export function safeImageSource(preview: FileManagerPreview): string | null {
-  if (preview.kind !== 'image' || !imageTypes.has(preview.mime) || preview.base64.length > 6 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(preview.base64)) return null;
+export function safeImageSource(preview: FileManagerPreview, full = false): string | null {
+  if (preview.kind !== 'image' || !imageTypes.has(preview.mime) || preview.base64.length > (full ? 20 : 6) * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(preview.base64)) return null;
   return 'data:' + preview.mime + ';base64,' + preview.base64;
 }
 function binary(preview: Extract<FileManagerPreview, { kind: 'binary' }>, max: number): Uint8Array<ArrayBuffer> | null {

@@ -1,3 +1,4 @@
+import { isOssHeaderName, isOssHeaderValue } from '@astra/shared';
 export type OssRestorePriority = 'Expedited' | 'Standard' | 'Bulk';
 export const ossRestoreInvalid = 'OSS 归档解冻的保留天数或优先级无效。';
 export function ossCrc64(raw: unknown): string | null {
@@ -31,7 +32,6 @@ export function parseOssRestore(raw: unknown, now = Date.now()): OssRestoreState
   return { state: expiry > now ? 'restored' : 'expired', expiresAt: new Date(expiry).toISOString() };
 }
 /** 仅已知可写元数据或明确的 HTTP/OSS 事实；未知自定义头不得静默丢失。 */
-const metadataNames = new Set(['content-type', 'content-encoding', 'content-language', 'content-disposition', 'cache-control', 'expires']);
 const responseFacts = new Set([
   'date',
   'server',
@@ -74,8 +74,8 @@ export function ossMetadataPreservation(headers: Record<string, unknown>): { edi
     unsupported: string[] = [];
   for (const [raw, value] of Object.entries(headers)) {
     const key = raw.toLowerCase();
-    if (metadataNames.has(key) || /^x-oss-meta-[a-z0-9_-]{1,128}$/u.test(key)) {
-      if (typeof value !== 'string' || value.length > 2048 || Array.from(value).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) > 126) || Object.hasOwn(editable, key)) {
+    if (isOssHeaderName(key)) {
+      if (!isOssHeaderValue(value) || Object.hasOwn(editable, key)) {
         unsupported.push(key);
         continue;
       }

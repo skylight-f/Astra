@@ -4,6 +4,7 @@ import type { DwsCliAuthStatus, DwsCliStatus } from '@astra/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { findDingTalkCli } from './dingTalkCalendarSource.js';
 import { installManagedDws } from './dwsCliInstallation.js';
+import type { DingTalkEventBus } from './dingTalkEventBus.js';
 
 /** 去掉终端颜色控制序列，避免把 TUI 样式写入状态或错误提示。 */
 const ansiEscape = new RegExp(String.fromCharCode(27) + '\\[[0-?]*[ -/]*[@-~]', 'gu');
@@ -60,7 +61,7 @@ function authorizationSummary(stdout: string): string | undefined {
 }
 
 /** DWS CLI 的检测与受管安装状态；安装过程可被取消，状态供界面轮询。 */
-export function registerDwsCliRoutes(options: { server: FastifyInstance; dataRoot: string; enabled: boolean }): void {
+export function registerDwsCliRoutes(options: { server: FastifyInstance; dataRoot: string; enabled: boolean; eventBus: DingTalkEventBus }): void {
   const { server, dataRoot, enabled } = options;
   let status: DwsCliStatus = { status: 'missing' };
   let abort: AbortController | null = null;
@@ -80,6 +81,11 @@ export function registerDwsCliRoutes(options: { server: FastifyInstance; dataRoo
 
   server.get('/api/dws-cli/status', async () => current());
 
+  server.post('/api/dws-cli/events/resume', async (_, reply) => {
+    if (enabled) options.eventBus.resume();
+    return reply.code(204).send();
+  });
+
   server.post('/api/dws-cli/install', async (_, reply: FastifyReply) => {
     if (!enabled) return reply.code(403).send({ code: 'ASTRA_DWS_INSTALL_UNAVAILABLE', message: '此运行环境不可安装 DWS CLI。' });
     if (operation || findDingTalkCli()) return current();
@@ -92,7 +98,10 @@ export function registerDwsCliRoutes(options: { server: FastifyInstance; dataRoo
         await installManagedDws(dataRoot, controller.signal, (installation) => {
           if (revision === currentRevision) status = { status: 'installing', installation };
         });
-        if (revision === currentRevision) status = { status: 'ready' };
+        if (revision === currentRevision) {
+          status = { status: 'ready' };
+          options.eventBus.resume(true);
+        }
       } catch (cause) {
         if (revision !== currentRevision) return;
         status = controller.signal.aborted ? { status: 'missing' } : { status: 'error', message: cause instanceof Error ? cause.message : '安装 DWS CLI 失败。' };
@@ -181,6 +190,7 @@ export function registerDwsCliRoutes(options: { server: FastifyInstance; dataRoo
         if (code === 0) {
           const message = authorizationSummary(stdout);
           finish(message ? { status: 'succeeded', message } : { status: 'succeeded' });
+          options.eventBus.resume(true);
           return;
         }
         finish({ status: 'error', message: cliFailure(stderr, 'DWS 授权失败，请重试。') });

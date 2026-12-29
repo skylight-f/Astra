@@ -95,6 +95,8 @@ export interface FileManagerFavorite {
 export interface FileManagerFavorites {
   kind: 'browse-favorites';
   items: FileManagerFavorite[];
+  /** 每个配置和授权范围的默认打开位置，和收藏独立。 */
+  homes: FileManagerFavorite[];
 }
 export type FileManagerPreview = { kind: 'text'; text: string; truncated: boolean } | { kind: 'image'; mime: string; base64: string } | { kind: 'binary'; mime: string; bytes: Uint8Array } | { kind: 'unavailable'; reason: string };
 export type FileManagerTransferStatus = 'queued' | 'running' | 'pausing' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
@@ -136,6 +138,8 @@ export interface OssTransferSettings {
   objectsPerPage: number;
   requestTimeoutSeconds: number;
 }
+export const defaultOssTransferSettings: Readonly<OssTransferSettings> = { uploadConcurrency: 3, downloadConcurrency: 1, downloadPartConcurrency: 2, partSizeMiB: 10, objectsPerPage: 100, requestTimeoutSeconds: 60 };
+export const ossTransferLimits = { uploadConcurrency: [1, 10], downloadConcurrency: [1, 10], downloadPartConcurrency: [1, 100], partSizeMiB: [5, 100], objectsPerPage: [30, 1000], requestTimeoutSeconds: [15, 180] } as const;
 export interface OssTransferSettingsView extends OssTransferSettings {
   kind: 'oss-transfer-settings';
   effective?: { maxActiveJobs: number; maxDownloadRangesPerJob: number };
@@ -176,6 +180,7 @@ export type FileManagerRequest =
   | { action: 'test-oss-source'; input: Extract<FileManagerRemoteInput, { kind: 'oss' }>; confirmed: true }
   | { action: 'remove-source'; sourceId: string }
   | { action: 'browse-favorites' }
+  | { action: 'set-oss-home'; sourceId: string; location: FileManagerLocation | null; browseScope: string }
   | { action: 'toggle-favorite'; sourceId: string; location: FileManagerLocation; browseScope: string; favorite: boolean }
   | { action: 'list'; sourceId: string; location: FileManagerLocation; cursor?: string | null; expectedBrowseScope?: string }
   | { action: 'preview'; sourceId: string; entry: FileManagerEntry; requestId?: string; mode?: 'thumbnail' | 'full'; expectedBrowseScope?: string }
@@ -186,7 +191,7 @@ export type FileManagerRequest =
   | { action: 'upload'; sourceId: string; location: FileManagerLocation }
   | { action: 'download'; sourceId: string; entry: FileManagerEntry }
   | { action: 'copy'; sourceId: string; entry: FileManagerEntry; destinationSourceId: string; destination: FileManagerLocation; name: string }
-  | { action: 'oss-batch'; sourceId: string; operation: OssBatchRequest }
+  | { action: 'oss-batch'; sourceId: string; expectedBrowseScope?: string; operation: OssBatchRequest }
   | { action: 'oss-grant'; sourceId: string; roleArn: string; directory: FileManagerEntry; browseScope: string; ttlSeconds: number; permission: OssGrantPermission; confirmed: true }
   | { action: 'oss-manage'; sourceId: string; operation: OssManagementRequest; expectedBrowseScope?: string }
   | { action: 'oss-office-preview'; sourceId: string; entry: FileManagerEntry; confirmed: true; acceptCosts: true }
@@ -195,7 +200,19 @@ export type FileManagerRequest =
   | { action: 'oss-text-open'; sourceId: string; entry: FileManagerEntry }
   | { action: 'oss-text-save-as'; sourceId: string; editId: string; destination: FileManagerLocation; name: string; text: string; confirmed: true }
   | { action: 'oss-restore-batch'; sourceId: string; entries: FileManagerEntry[]; days: number; priority?: OssRestorePriority; confirmed: true; acceptCosts: true }
-  | { action: 'oss-transfer-copy'; sourceId: string; entries: FileManagerEntry[]; destinationSourceId: string; destination: FileManagerLocation; name?: string; move: boolean; confirmed: true; acceptCosts: true }
+  | {
+      action: 'oss-transfer-copy';
+      sourceId: string;
+      browseScope: string;
+      destinationBrowseScope: string;
+      entries: FileManagerEntry[];
+      destinationSourceId: string;
+      destination: FileManagerLocation;
+      name?: string;
+      move: boolean;
+      confirmed: true;
+      acceptCosts: true;
+    }
   | { action: 'oss-confirm-move-delete'; jobId: string; confirmed: true; acceptNonAtomic: true; acceptAttributeLoss: true }
   | { action: 'oss-upload'; sourceId: string; location: FileManagerLocation; selection: 'files' | 'directory' | 'drop'; browseScope: string }
   | { action: 'oss-download'; sourceId: string; entries: FileManagerEntry[]; selection: 'file' | 'directory' }
@@ -203,8 +220,10 @@ export type FileManagerRequest =
   | { action: 'resume'; jobId: string; confirmed: true }
   | { action: 'oss-transfer-settings' }
   | { action: 'save-oss-transfer-settings'; settings: OssTransferSettings }
-  | { action: 'jobs' }
-  | { action: 'clear-finished-jobs'; confirmed: true }
+  | { action: 'jobs'; summaryOnly?: true }
+  | { action: 'clear-finished-jobs'; jobIds?: string[]; confirmed: true }
+  | { action: 'keep-move-originals'; jobId: string; confirmed: true }
+  | { action: 'reveal-oss-download'; jobId: string; itemId: string }
   | { action: 'acknowledge-interrupted-job'; jobId: string; confirmed: true }
   | { action: 'cancel'; jobId: string };
 

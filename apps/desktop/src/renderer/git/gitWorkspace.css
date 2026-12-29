@@ -283,7 +283,7 @@
   text-align: start;
 }
 .git-checkout-head,
-.git-checkout-row .git-checkout-name:disabled:not([aria-current]) {
+.git-checkout-row:not([aria-current]) > span.git-checkout-name {
   color: var(--astra-product-muted);
 }
 .git-checkout-head > span,
@@ -310,6 +310,12 @@
   padding-inline-end: 4px;
   border-radius: 6px;
 }
+.git-branch-collapsible-group > .git-checkout-row {
+  margin-inline-start: 16px;
+}
+.git-checkout-row .git-checkout-name > small {
+  flex-shrink: 0;
+}
 .git-checkout-row .git-checkout-name {
   flex: 1;
 }
@@ -324,10 +330,10 @@
   height: 15px;
   color: var(--astra-product-muted);
 }
-.git-checkout-row[data-current] {
+.git-checkout-row[aria-current] {
   background: var(--astra-source-list-selected);
 }
-.git-checkout-row[data-current] .git-checkout-name > svg:last-child {
+.git-checkout-row[aria-current] .git-checkout-name > svg:last-child {
   color: var(--astra-control-accent);
 }
 .git-checkout-row .git-checkout-action,
@@ -370,12 +376,12 @@
 }
 /* 给行内操作预留宽度，悬停和键盘聚焦时分支名不会跳动。 */
 @media (hover: hover) {
-  .git-checkout-row:not([data-current], :hover, :focus-within) .git-checkout-action {
+  .git-checkout-row:not([aria-current], :hover, :focus-within, :has([aria-busy='true'])) .git-checkout-action {
     opacity: 0;
     pointer-events: none;
   }
 }
-.git-checkout-row:not([data-current]):has(.git-checkout-action):is(:hover, :focus-within),
+.git-checkout-row:not([aria-current]):has(.git-checkout-action):is(:hover, :focus-within),
 .git-checkout-create:hover:not(:disabled),
 [data-checkout] .git-branch-collapsible-group > summary:hover {
   background: var(--astra-interaction-hover);

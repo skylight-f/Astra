@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CodexUsageRange, UsageAnalyticsSnapshot, UsageProviderAnalytics } from '@astra/shared';
+import { useEffect, useRef, useState } from 'react';
+import type { UsageAnalyticsSnapshot, UsageProviderAnalytics } from '@astra/shared';
 import { ChartBarIcon as ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
 import { ChartLineUpIcon as ChartLineUp } from '@phosphor-icons/react/dist/csr/ChartLineUp';
 import { CompassIcon as Compass } from '@phosphor-icons/react/dist/csr/Compass';
@@ -23,14 +23,9 @@ import { UsageProjectBoard } from './usage/UsageRankingList.js';
 import { UsageSkillToolPanel } from './usage/UsageSkillToolPanel.js';
 import { UsageTodayTasksPanel, type UsageTaskClient } from './usage/UsageTodayTasks.js';
 import { UsageTrendPanel } from './usage/UsageTrendPanel.js';
+import { startUsageAnalyticsRefresh, type UsageClient } from './usage/usageAnalyticsRefresh.js';
 import { formatDateTime, localDateKey, type UsageLanguage } from './usage/usageFormat.js';
 import './usage/usageStatistics.css';
-
-/** 用量详情只依赖统一分析接口。 */
-type UsageClient = {
-  /** 读取当前供应商的本地明细与独立官方账户快照。 */
-  loadUsageAnalytics: (input: { range: CodexUsageRange; projectId?: string; model?: string }) => Promise<UsageAnalyticsSnapshot>;
-};
 
 /** 用量页沿用应用语言。 */
 type Language = UsageLanguage;
@@ -70,7 +65,7 @@ export function CodexUsageSettingsPane(props: {
   const [localProviderId, setLocalProviderId] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
-  const loadRevision = useRef(0);
+  const refresh = useRef<ReturnType<typeof startUsageAnalyticsRefresh> | null>(null);
   const providers = snapshot?.providers ?? [];
   const selectedProviderId = props.providerId ?? localProviderId;
   const selectedProvider = providers.find((entry) => entry.provider.providerId === selectedProviderId);
@@ -78,33 +73,25 @@ export function CodexUsageSettingsPane(props: {
 
   const selectProvider = (providerId: string) => (props.onProviderChange ?? setLocalProviderId)(providerId);
 
-  const load = useCallback(async () => {
-    const revision = ++loadRevision.current;
-    if (!props.client) {
+  useEffect(() => {
+    const client = props.client;
+    if (!client) {
       setLoading(false);
       setError(copy.unavailable);
       return;
     }
-    setLoading(true);
-    try {
-      const next = await props.client.loadUsageAnalytics({ range: 'all' });
-      if (revision !== loadRevision.current) return;
-      setSnapshot(next);
-      setError(null);
-    } catch (cause) {
-      if (revision === loadRevision.current) setError(cause);
-    } finally {
-      if (revision === loadRevision.current) setLoading(false);
-    }
+
+    const controller = startUsageAnalyticsRefresh(client, { setSnapshot, setLoading, setError });
+    refresh.current = controller;
+    return () => {
+      controller.dispose();
+      refresh.current = null;
+    };
   }, [copy.unavailable, props.client]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), props.refreshRevision > 0 ? 180 : 0);
-    return () => {
-      window.clearTimeout(timer);
-      loadRevision.current += 1;
-    };
-  }, [load, props.refreshRevision]);
+    refresh.current?.schedule();
+  }, [props.refreshRevision]);
 
   return (
     <section className="settings-product-pane codex-usage-settings astra-usage-pane" aria-label={copy.title}>
@@ -115,7 +102,7 @@ export function CodexUsageSettingsPane(props: {
         </span>
         <div className="astra-usage-header-actions">
           {snapshot ? <UsageProviderSwitcher providers={providers} selectedProviderId={selectedProvider ? selectedProviderId : 'all'} onSelect={selectProvider} language={props.language} /> : null}
-          <Button size="compact" onClick={() => load()} busy={loading}>
+          <Button size="compact" onClick={() => refresh.current?.manual()} busy={loading}>
             {loading ? copy.loading : copy.refresh}
           </Button>
         </div>

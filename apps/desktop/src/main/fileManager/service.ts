@@ -367,6 +367,8 @@ function ossOperation(raw: unknown): OssManagementRequest {
   };
   switch (kind) {
     case 'share-domains':
+      exact(x, ['kind', 'bucket', 'entry']);
+      return { kind, bucket: ossBucket(x.bucket), entry: entry(x.entry) };
     case 'bucket-info':
       exact(x, ['kind', 'bucket']);
       return { kind, bucket: ossBucket(x.bucket) };
@@ -427,9 +429,16 @@ function ossOperation(raw: unknown): OssManagementRequest {
       exact(x, ['kind', 'location', 'target', 'confirmed']);
       return { kind, location: location(x.location), target: string(x.target, 4096), confirmed: confirm() };
     case 'share':
-      exact(x, ['kind', 'entry', 'expiresSeconds', 'domain']);
-      if (!Number.isInteger(x.expiresSeconds) || Number(x.expiresSeconds) < 1 || Number(x.expiresSeconds) > 604800) fail();
-      return { kind, entry: entry(x.entry), expiresSeconds: Number(x.expiresSeconds), ...(x.domain === undefined ? {} : { domain: string(x.domain, 253) }) };
+      exact(x, ['kind', 'entry', 'persistent', 'expiresSeconds', 'domain']);
+      if (typeof x.persistent !== 'boolean') fail();
+      if (x.persistent ? x.expiresSeconds !== undefined : !Number.isInteger(x.expiresSeconds) || Number(x.expiresSeconds) < 1 || Number(x.expiresSeconds) > 604800) fail();
+      return {
+        kind,
+        entry: entry(x.entry),
+        persistent: x.persistent,
+        ...(x.persistent ? {} : { expiresSeconds: Number(x.expiresSeconds) }),
+        ...(x.domain === undefined ? {} : { domain: string(x.domain, 253) }),
+      };
     case 'multipart-list':
       exact(x, ['kind', 'bucket', 'prefix', 'cursor']);
       return { kind, bucket: ossBucket(x.bucket), ...(x.prefix === undefined ? {} : { prefix: string(x.prefix, 1023, true) }), cursor: cursor() };

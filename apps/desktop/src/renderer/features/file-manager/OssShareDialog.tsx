@@ -18,7 +18,7 @@ const durations = [
 type Link = Extract<OssManagementResponse, { kind: 'share' }>;
 type Domains = Extract<OssManagementResponse, { kind: 'share-domains' }>;
 
-function ShareCode({ url, zh }: { url: string; zh: boolean }) {
+function ShareCode({ url, zh, persistent }: { url: string; zh: boolean; persistent: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -46,7 +46,7 @@ function ShareCode({ url, zh }: { url: string; zh: boolean }) {
   ) : (
     <div className="oss-share-code">
       <canvas ref={canvas} role="img" aria-label={zh ? '扫码下载' : 'Scan to download'} />
-      <small>{zh ? '扫码下载，二维码与链接同时过期。' : 'Scan to download. The QR code expires with the URL.'}</small>
+      <small>{persistent ? (zh ? '扫码打开公开地址。' : 'Scan to open the public URL.') : zh ? '扫码下载，二维码与链接同时过期。' : 'Scan to download. The QR code expires with the URL.'}</small>
     </div>
   );
 }
@@ -64,12 +64,15 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [showCode, setShowCode] = useState(false);
+  const [linkMode, setLinkMode] = useState<'public' | 'signed'>('public');
   const linkInput = useRef<HTMLTextAreaElement>(null);
   const active = useRef(false);
   const duration = Number(seconds);
   const invalid = !Number.isInteger(duration) || duration < 1 || duration > 604800;
   const exceeds = !(now + duration * 1000 < credentialEnd);
-  const enabled = !busy && !source.requesterPays && !invalid && !exceeds;
+  const persistent = domains?.persistent === true;
+  const publicMode = persistent && linkMode === 'public';
+  const enabled = !busy && !source.requesterPays && (publicMode || (!invalid && !exceeds));
   const bucket = entry.location.container;
   const selectedDomain = domain || domains?.defaultDomain;
   const domainLabel = t('访问域名', 'Access domain');
@@ -80,7 +83,7 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
     async function loadDomains() {
       if (disposed) return;
       try {
-        const response = await request({ action: 'oss-manage', sourceId: source.id, expectedBrowseScope: source.browseScope, operation: { kind: 'share-domains', bucket } });
+        const response = await request({ action: 'oss-manage', sourceId: source.id, expectedBrowseScope: source.browseScope, operation: { kind: 'share-domains', bucket, entry } });
         if (disposed) return;
         if (response && !Array.isArray(response) && 'kind' in response && response.kind === 'share-domains') {
           setDomains(response);
@@ -89,19 +92,20 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
       } catch {
         // 域名查询失败时保留当前连接的签发能力。
       }
-      if (!disposed) setDomains({ kind: 'share-domains', defaultDomain: '', alternatives: [], warning: 'unavailable' });
+      if (!disposed) setDomains({ kind: 'share-domains', defaultDomain: '', alternatives: [], persistent: false, warning: 'unavailable' });
     }
     queueMicrotask(() => void loadDomains());
     return () => {
       disposed = true;
     };
-  }, [bucket, source.id, source.browseScope, source.requesterPays, request, refresh]);
+  }, [bucket, entry, source.id, source.browseScope, source.requesterPays, request, refresh]);
   useEffect(() => {
+    if (result && !result.expiresAt) return;
     if (!result && !Number.isFinite(credentialEnd)) return;
     const timer = window.setInterval(() => {
       const time = Date.now();
       setNow(time);
-      if (result && Date.parse(result.expiresAt) <= time) {
+      if (result?.expiresAt && Date.parse(result.expiresAt) <= time) {
         setResult(null);
         setShowCode(false);
         setCopied(false);
@@ -119,10 +123,19 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
     setCopied(false);
     setNow(Date.now());
   }
+  function chooseMode(next: 'public' | 'signed') {
+    if (next === linkMode) return;
+    setLinkMode(next);
+    setShowCode(false);
+    setResult(null);
+    setError('');
+    setCopied(false);
+    setNow(Date.now());
+  }
   async function submit() {
     if (active.current) return;
     if (result) {
-      if (Date.parse(result.expiresAt) <= Date.now()) {
+      if (result.expiresAt && Date.parse(result.expiresAt) <= Date.now()) {
         change(seconds);
         setError(t('链接已过期。', 'The URL expired.'));
         return;
@@ -139,7 +152,10 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
       }
       return;
     }
-    if (!enabled || !window.confirm(t('持有链接的任何人都可以在有效期内下载此文件。确认生成？', 'Anyone with the URL can download this file before it expires. Generate it?'))) return;
+    const confirmText = publicMode
+      ? t('任何持有此公开地址的人都可以访问该对象；地址不会过期，改为私有后立即失效。确认获取？', 'Anyone with this public URL can access the object. It does not expire and stops working if the object becomes private. Get it?')
+      : t('持有链接的任何人都可以在有效期内下载此文件。确认生成？', 'Anyone with the URL can download this file before it expires. Generate it?');
+    if (!enabled || !window.confirm(confirmText)) return;
     active.current = true;
     setBusy(true);
     setError('');
@@ -148,24 +164,30 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
         action: 'oss-manage',
         sourceId: source.id,
         expectedBrowseScope: source.browseScope,
-        operation: { kind: 'share', entry, expiresSeconds: duration, ...(domain ? { domain } : {}) },
+        operation: publicMode ? { kind: 'share', entry, persistent: true, ...(domain ? { domain } : {}) } : { kind: 'share', entry, persistent: false, expiresSeconds: duration, ...(domain ? { domain } : {}) },
       });
       if (response && !Array.isArray(response) && 'kind' in response) {
         if (response.kind === 'browse-failure') {
           setError(browseFailureText(response.code, zh));
           return;
         }
-        if (response.kind === 'share' && response.url.startsWith('https://') && (!selectedDomain || new URL(response.url).hostname === selectedDomain) && Date.parse(response.expiresAt) > Date.now()) {
-          setResult(response);
-          return;
+        if (response.kind === 'share' && response.url.startsWith('https://') && (!selectedDomain || new URL(response.url).hostname === selectedDomain)) {
+          if (publicMode ? response.persistent === true && response.expiresAt === null : response.persistent === false && Boolean(response.expiresAt) && Date.parse(response.expiresAt!) > Date.now()) {
+            setResult(response);
+            return;
+          }
         }
       }
       throw Error('unconfirmed');
     } catch {
       setError(
-        domain
-          ? t('未能生成链接，请确认所选域名仍绑定到此 Bucket，并检查凭据和读取权限。', 'Could not generate a URL. Check the domain mapping, credentials and read permissions.')
-          : t('未能生成链接，请检查对象、凭据有效期和读取权限。', 'Could not generate a URL. Check the object, credential lifetime and read permissions.'),
+        publicMode
+          ? domain
+            ? t('未能获取公开地址，所选域名可能不支持匿名读取，请切换域名或改用签名链接。', 'Could not get a public URL. The selected domain may not allow anonymous reads; try another domain or a signed URL.')
+            : t('当前对象不是公开可读，请检查对象或 Bucket 的公开访问权限。', 'The object is not publicly readable. Check the object or bucket public access permissions.')
+          : domain
+            ? t('未能生成链接，请确认所选域名仍绑定到此 Bucket，并检查凭据和读取权限。', 'Could not generate a URL. Check the domain mapping, credentials and read permissions.')
+            : t('未能生成链接，请检查对象、凭据有效期和读取权限。', 'Could not generate a URL. Check the object, credential lifetime and read permissions.'),
       );
     } finally {
       active.current = false;
@@ -179,7 +201,7 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
       title={t('获取地址', 'Get URL')}
       busy={busy}
       submitBusyLabel={t('生成中…', 'Generating…')}
-      submitLabel={result ? t('复制链接', 'Copy URL') : t('生成签名链接', 'Generate signed URL')}
+      submitLabel={result ? t('复制链接', 'Copy URL') : publicMode ? t('获取公开地址', 'Get public URL') : t('生成签名链接', 'Generate signed URL')}
       submitDisabled={!result && !enabled}
       onSubmit={(event) => {
         event.preventDefault();
@@ -232,23 +254,42 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
             )}
           </div>
         )}
-        <div className="oss-controls oss-options" role="group" aria-label={t('常用有效期', 'Common lifetimes')}>
-          {durations.map(([value, cn, en]) => (
-            <Button size="compact" key={value} disabled={now + value * 1000 >= credentialEnd} aria-pressed={value === duration} onClick={() => change(String(value))}>
-              {t(cn, en)}
+        {persistent && (
+          <div className="oss-controls oss-options" role="group" aria-label={t('链接类型', 'Link type')}>
+            <Button size="compact" disabled={busy} aria-pressed={linkMode === 'public'} onClick={() => chooseMode('public')}>
+              {t('公开地址（长期有效）', 'Public URL (permanent)')}
             </Button>
-          ))}
-        </div>
-        <label>
-          {t('有效期（秒）', 'Lifetime in seconds')}
-          <input type="number" min={1} max={604800} step={1} aria-invalid={invalid || exceeds} value={seconds} onChange={(event) => change(event.target.value)} />
-        </label>
-        {source.expiresAt && (
-          <small>
-            {t('当前凭据到期时间', 'Credential expiry')} · {new Date(credentialEnd).toLocaleString()}
-          </small>
+            <Button size="compact" disabled={busy} aria-pressed={linkMode === 'signed'} onClick={() => chooseMode('signed')}>
+              {t('临时签名链接', 'Time-limited signed URL')}
+            </Button>
+          </div>
         )}
-        {!result && (source.requesterPays || invalid || exceeds) ? (
+        {publicMode ? (
+          <p className="file-manager-muted" role="status">
+            {t('当前对象可公开读取，将返回不含签名参数的长期地址，不受当前凭据有效期影响。', 'This object is publicly readable. The returned URL has no signature and does not depend on the current credential lifetime.')}
+          </p>
+        ) : (
+          <>
+            {persistent && <small>{t('当前对象也可公开读取；已选择生成可控制有效期的临时签名链接。', 'This object is also publicly readable; a time-limited signed URL will be generated instead.')}</small>}
+            <div className="oss-controls oss-options" role="group" aria-label={t('常用有效期', 'Common lifetimes')}>
+              {durations.map(([value, cn, en]) => (
+                <Button size="compact" key={value} disabled={now + value * 1000 >= credentialEnd} aria-pressed={value === duration} onClick={() => change(String(value))}>
+                  {t(cn, en)}
+                </Button>
+              ))}
+            </div>
+            <label>
+              {t('有效期（秒）', 'Lifetime in seconds')}
+              <input type="number" min={1} max={604800} step={1} aria-invalid={invalid || exceeds} value={seconds} onChange={(event) => change(event.target.value)} />
+            </label>
+            {source.expiresAt && (
+              <small>
+                {t('当前凭据到期时间', 'Credential expiry')} · {new Date(credentialEnd).toLocaleString()}
+              </small>
+            )}
+          </>
+        )}
+        {!result && !publicMode && (source.requesterPays || invalid || exceeds) ? (
           <small role="alert" className="file-manager-error">
             {source.requesterPays
               ? t('请求者付费连接不支持生成链接。', 'URLs are unavailable for requester-pays connections.')
@@ -259,10 +300,17 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
         ) : null}
         {result ? (
           <div className="oss-secret">
-            <strong>
-              {t('到期时间', 'Expires')} · {new Date(result.expiresAt).toLocaleString()}
-            </strong>
-            <textarea ref={linkInput} readOnly spellCheck={false} autoComplete="off" value={result.url} rows={4} onFocus={(event) => event.currentTarget.select()} aria-label={t('签名链接', 'Signed URL')} />
+            <strong>{result.persistent ? t('长期有效 · 公开地址（不含签名）', 'Permanent · public URL (unsigned)') : `${t('到期时间', 'Expires')} · ${new Date(result.expiresAt!).toLocaleString()}`}</strong>
+            <textarea
+              ref={linkInput}
+              readOnly
+              spellCheck={false}
+              autoComplete="off"
+              value={result.url}
+              rows={4}
+              onFocus={(event) => event.currentTarget.select()}
+              aria-label={result.persistent ? t('公开地址', 'Public URL') : t('签名链接', 'Signed URL')}
+            />
             <div className="oss-controls">
               <Button size="compact" aria-expanded={showCode} onClick={() => setShowCode((v) => !v)}>
                 <QrCodeIcon size={15} aria-hidden="true" />
@@ -273,7 +321,7 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
               </Button>
               {copied && <small role="status">{t('链接已复制', 'URL copied')}</small>}
             </div>
-            {showCode && <ShareCode url={result.url} zh={zh} />}
+            {showCode && <ShareCode url={result.url} zh={zh} persistent={result.persistent} />}
           </div>
         ) : null}
         {error && (
@@ -282,7 +330,12 @@ export function OssShareDialog({ zh, source, entry, request, onClose }: Props) {
           </div>
         )}
         <p className="file-manager-muted">
-          {t('请只发给可信的人。切换域名或调整有效期后需重新生成链接，原链接不会被撤销。', 'Share only with trusted recipients. Changing the domain or lifetime requires a new URL and does not revoke the previous one.')}
+          {result?.persistent || (!result && publicMode)
+            ? t(
+                '请只发给可信的人。公开地址不会过期；将对象或 Bucket 改为私有后立即失效，切换域名后需重新获取。',
+                'Share only with trusted recipients. The public URL does not expire; it stops working if the object becomes private. Changing the domain requires getting it again.',
+              )
+            : t('请只发给可信的人。切换域名或调整有效期后需重新生成链接，原链接不会被撤销。', 'Share only with trusted recipients. Changing the domain or lifetime requires a new URL and does not revoke the previous one.')}
         </p>
         {source.endpointMode === 'internal' && !domain && <small>{t('此地址仅适用于可访问 OSS 内网的环境。', 'This URL requires access to the OSS internal network.')}</small>}
       </section>

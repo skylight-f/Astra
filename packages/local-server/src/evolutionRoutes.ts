@@ -32,7 +32,7 @@ export interface RegisterEvolutionRoutesOptions {
   now?: () => Date;
   /** 由工作管理域创建真实任务；未提供时只保留建议审核。 */
   createTask?: (input: EvolutionTaskInput) => EvolutionTaskReference;
-  readTask?: (taskId: string) => EvolutionTaskReference | undefined;
+  readTasks?: (taskIds: readonly string[]) => EvolutionTaskReference[];
   /** 用户明确确认后把已验证经验写入长期记忆；只创建 advisory 记录。 */
   applyMemory?: (input: { proposalId: string; title: string; content: string; reference: string; observedAt: string; scope: { kind: 'global' | 'project'; id: string } }) => {
     id: string;
@@ -220,11 +220,23 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     const limit = 100;
     const lastOffset = Math.max(0, Math.ceil(stats.totalProposals / limit) - 1) * limit;
     const offset = Math.min(lastOffset, Math.max(0, Math.floor(requestedOffset / limit) * limit));
+    const proposals = repository.listProposals({ limit, offset });
+    // 提案记录的是生成时的快照。显示时批量核对当前任务，兼容尚未存入任务编码的旧提案。
+    const ids = proposals.flatMap(({ appliedAction }) => (appliedAction?.kind === 'task' ? [appliedAction.taskId] : []));
+    const references = new Map(options.readTasks?.(ids).map((task) => [task.id, task]));
     return {
       settings: readSettings(),
       stats,
       clusters: repository.listClusters({ limit: 100 }),
-      proposals: repository.listProposals({ limit, offset }),
+      proposals: proposals.map((proposal) => {
+        const action = proposal.appliedAction;
+        if (action?.kind !== 'task' || !options.readTasks) return proposal;
+        const task = references.get(action.taskId);
+        return {
+          ...proposal,
+          appliedAction: task ? { ...action, projectId: task.projectId, taskCode: task.taskCode, title: task.title } : { ...action, unavailable: true },
+        };
+      }),
       proposalPage: { offset, limit, total: stats.totalProposals },
       analysisRuns: repository.listAnalysisRuns(10),
       captureEnabled: options.enabled,
@@ -448,7 +460,7 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       if (!proposal) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '提案不存在。');
       if (proposal.appliedAction?.kind === 'task') {
         if (proposal.appliedAction.projectId !== projectId) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已在另一个项目创建任务。');
-        const task = options.readTask?.(proposal.appliedAction.taskId);
+        const task = options.readTasks?.([proposal.appliedAction.taskId])[0];
         if (!task) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '关联任务已删除或归档。');
         if (task.projectId !== projectId) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '关联任务已移至另一个项目。');
         return { proposal, task };

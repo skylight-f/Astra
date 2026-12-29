@@ -287,6 +287,10 @@ const copyByLanguage = {
   },
 } as const;
 
+function canCreateTask(proposal: EvolutionProposal): boolean {
+  return (proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction && !proposal.implementedAt && !['memory', 'skill'].includes(proposal.category);
+}
+
 function formatTime(value: string | null, language: 'zh-CN' | 'en-US'): string {
   if (!value) return '—';
   const parsed = new Date(value);
@@ -306,8 +310,10 @@ export function EvolutionInsightsPane({ language, client, projects, activeProjec
   const [status, setStatus] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [projectSelection, setSelectedProjectId] = useState<string>();
+  // 独立设置窗口会自行恢复一个项目，不能据此推断主窗口的目标。多项目时由用户选择。
   const selectedProject = projects.find((item) => item.id === (projectSelection ?? activeProjectId)) ?? (projectSelection === undefined && projects.length === 1 ? projects[0] : undefined);
   const selectedProjectId = selectedProject?.id ?? '';
+  const taskLabel = (task: Extract<EvolutionProposal['appliedAction'], { kind: 'task' }>) => [projects.find((project) => project.id === task.projectId)?.name, task.taskCode || task.title].filter(Boolean).join(' · ');
   const [taskError, setTaskError] = useState<{ proposalId: string; message: string } | null>(null);
   const taskNavigation = useRef<AbortController | null>(null);
   const settingsChanged = Boolean(draft && overview && JSON.stringify(draft) !== JSON.stringify(overview.settings));
@@ -499,7 +505,7 @@ export function EvolutionInsightsPane({ language, client, projects, activeProjec
   const openProposalTask = async (proposal: EvolutionProposal, action: 'create' | 'details' | 'development') => {
     if (!client || !overview || taskNavigation.current || busyAction) return;
     const linked = proposal.appliedAction?.kind === 'task' ? proposal.appliedAction : null;
-    if (action === 'create' ? !selectedProject || linked : !linked) return;
+    if (action === 'create' ? !selectedProject || !canCreateTask(proposal) : !linked || linked.unavailable) return;
     const controller = new AbortController();
     taskNavigation.current = controller;
     setBusyAction(`${action}:${proposal.id}`);
@@ -751,20 +757,22 @@ export function EvolutionInsightsPane({ language, client, projects, activeProjec
                 </Button>
               </div>
             ) : null}
-            <div className="evolution-proposal-toolbar">
-              <span>{text.targetProject}</span>
-              {projects.length > 0 ? (
-                <AstraSelect
-                  size="regular"
-                  ariaLabel={text.targetProject}
-                  value={selectedProjectId}
-                  onChange={setSelectedProjectId}
-                  options={[{ value: '', label: text.chooseProject }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
-                />
-              ) : (
-                <small>{text.noProjects}</small>
-              )}
-            </div>
+            {overview.proposals.some(canCreateTask) ? (
+              <div className="evolution-proposal-toolbar">
+                <span>{text.targetProject}</span>
+                {projects.length > 0 ? (
+                  <AstraSelect
+                    size="regular"
+                    ariaLabel={text.targetProject}
+                    value={selectedProjectId}
+                    onChange={setSelectedProjectId}
+                    options={[{ value: '', label: text.chooseProject }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
+                  />
+                ) : (
+                  <small>{text.noProjects}</small>
+                )}
+              </div>
+            ) : null}
             {overview.proposals.some((proposal) => proposal.category === 'memory' && !proposal.appliedAction && (proposal.status === 'pending' || proposal.status === 'accepted')) ? (
               <div className="evolution-proposal-toolbar">
                 <span>{text.memoryScope}</span>
@@ -851,19 +859,24 @@ export function EvolutionInsightsPane({ language, client, projects, activeProjec
                     <div className="evolution-proposal-actions">
                       {proposal.appliedAction?.kind === 'task' ? (
                         <>
-                          <Button variant="primary" size="compact" disabled={loading || busyAction !== null} onClick={() => void openProposalTask(proposal, 'development')}>
+                          <Button
+                            variant="primary"
+                            size="compact"
+                            aria-label={`${text.develop} · ${taskLabel(proposal.appliedAction)}`}
+                            disabled={loading || busyAction !== null || proposal.appliedAction.unavailable}
+                            onClick={() => void openProposalTask(proposal, 'development')}
+                          >
                             {busyAction === `development:${proposal.id}` ? text.opening : text.develop}
                           </Button>
-                          <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void openProposalTask(proposal, 'details')}>
+                          <Button
+                            size="compact"
+                            aria-label={`${text.viewTask} · ${taskLabel(proposal.appliedAction)}`}
+                            disabled={loading || busyAction !== null || proposal.appliedAction.unavailable}
+                            onClick={() => void openProposalTask(proposal, 'details')}
+                          >
                             {busyAction === `details:${proposal.id}` ? text.opening : text.viewTask}
                           </Button>
-                          <span className="evolution-applied-task">
-                            {text.taskCreated(
-                              [projects.find((project) => proposal.appliedAction?.kind === 'task' && project.id === proposal.appliedAction.projectId)?.name, proposal.appliedAction.taskCode || proposal.appliedAction.title]
-                                .filter(Boolean)
-                                .join(' · '),
-                            )}
-                          </span>
+                          <span className="evolution-applied-task">{proposal.appliedAction.unavailable ? `${taskLabel(proposal.appliedAction)} · ${text.taskUnavailable}` : text.taskCreated(taskLabel(proposal.appliedAction))}</span>
                         </>
                       ) : proposal.appliedAction?.kind === 'memory' ? (
                         <span className="evolution-applied-task">{text.memoryCreated(proposal.appliedAction.memoryKey)}</span>
@@ -873,7 +886,7 @@ export function EvolutionInsightsPane({ language, client, projects, activeProjec
                           {busyAction === `memory:${proposal.id}` ? text.writingMemory : text.writeMemory}
                         </Button>
                       ) : null}
-                      {(proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction && !proposal.implementedAt && !['memory', 'skill'].includes(proposal.category) ? (
+                      {canCreateTask(proposal) ? (
                         <Button variant="primary" size="compact" disabled={loading || busyAction !== null || !selectedProjectId} onClick={() => void openProposalTask(proposal, 'create')}>
                           {busyAction === `create:${proposal.id}` ? text.creatingTask : selectedProject ? `${text.createTask} · ${selectedProject.name}` : text.createTask}
                         </Button>

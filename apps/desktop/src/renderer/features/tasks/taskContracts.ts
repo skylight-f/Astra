@@ -34,6 +34,7 @@ export interface TaskTableEnumSortOrders {
 }
 
 export interface TaskRecord {
+  archived?: boolean;
   schedule?: TaskSchedule | null;
   /** 截止配置；显式空值清除截止和提醒。 */
   deadline?: TaskDeadline | null;

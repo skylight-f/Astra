@@ -77,6 +77,8 @@ export interface AstraProjectSharedPathRecord {
 }
 
 export interface AstraTaskRecord {
+  /** 详情可读取归档记录，开发入口须单独校验。 */
+  archived?: boolean;
   schedule?: TaskSchedule | null;
   /** 截止日期、具体时间、时区及提醒方式。 */
   deadline?: TaskDeadline | null;
@@ -1125,7 +1127,7 @@ export class TaskRepository {
   /** 备注按需读取，避免正文进入任务列表、运行时上下文及命令回执。 */
   getById(taskId: string, { includeArchived = true, includeNote = false }: { includeArchived?: boolean; includeNote?: boolean } = {}): AstraTaskRecord | undefined {
     const row = this.db.get<DbTaskRow>(
-      `SELECT ${selectTaskFields}${includeNote ? ', note' : ''}
+      `SELECT ${selectTaskFields}, archived${includeNote ? ', note' : ''}
        FROM tasks WHERE id = ? AND deleted_at IS NULL${includeArchived ? '' : ' AND archived = 0'}`,
       [taskId],
     );
@@ -1593,6 +1595,17 @@ export class TaskRepository {
     const items = rows.slice(0, limit);
     const last = items.at(-1);
     return { items, hasMore, nextCursor: hasMore && last ? Buffer.from(JSON.stringify({ projectId, createdAt: last.createdAt, id: last.id })).toString('base64url') : null };
+  }
+
+  /** 按页补齐关联入口，只返回可用任务的当前身份，不读取正文、标签和会话。 */
+  activeReferencesByIds(taskIds: readonly string[]): Pick<AstraTaskRecord, 'id' | 'projectId' | 'taskCode' | 'title'>[] {
+    if (!taskIds.length) return [];
+    const rows = this.db.select<Pick<DbTaskRow, 'id' | 'project_id' | 'task_code' | 'task_sequence' | 'title'>>(
+      `SELECT id, project_id, task_code, task_sequence, title FROM tasks
+       WHERE archived = 0 AND deleted_at IS NULL AND id IN (${taskIds.map(() => '?').join(',')})`,
+      [...taskIds],
+    );
+    return rows.map((row) => ({ id: row.id, projectId: row.project_id, taskCode: normalizeTaskCode(row.task_code, normalizeTaskSequence(row.task_sequence)), title: row.title }));
   }
 
   /** 会话入口补齐分页之外的任务，不读取正文或丢失活动与未读入口。 */
@@ -2528,6 +2541,7 @@ interface DbTaskEnvironmentRow {
 }
 
 interface DbTaskRow {
+  archived?: number;
   /** 只有查询显式选择备注列时才有值。 */
   note?: string;
   /** 已标准化的截止配置。 */
@@ -2699,6 +2713,7 @@ function mapTaskEnvironmentRow(row: DbTaskEnvironmentRow): AstraTaskEnvironmentR
 function mapTaskRow(row: DbTaskRow): AstraTaskRecord {
   const sequence = normalizeTaskSequence(row.task_sequence);
   return {
+    ...(row.archived === undefined ? {} : { archived: row.archived === 1 }),
     id: row.id,
     projectId: row.project_id,
     taskCode: normalizeTaskCode(row.task_code, sequence),

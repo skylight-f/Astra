@@ -466,6 +466,25 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
   function bucketDomain(name: string) {
     return name + '.' + buckets.get(name) + suffix;
   }
+  function objectAddress(host: string, loc: FileManagerLocation, versionId: string | null) {
+    const encoded = loc.path
+      .split('/')
+      .map((part) => encodeURIComponent(part))
+      .join('/');
+    return 'https://' + host + '/' + encoded + (versionId ? '?versionId=' + encodeURIComponent(versionId) : '');
+  }
+  // 公开地址以匿名 HEAD 实测为准，同时覆盖 ACL、Bucket Policy 与公开回源的 CDN 域名。
+  async function publicReadable(host: string, loc: FileManagerLocation, versionId: string | null, signal: AbortSignal): Promise<boolean> {
+    try {
+      throwIfAborted(signal);
+      const response = await transport(objectAddress(host, loc, versionId), { method: 'HEAD', headers: { host } }, signal, settings().requestTimeoutSeconds * 1000);
+      throwIfAborted(signal);
+      return response.status === 200;
+    } catch {
+      throwIfAborted(signal);
+      return false;
+    }
+  }
   async function boundDomains(oss: ServiceClient, name: string): Promise<string[]> {
     // ali-oss 未提供 ListCname 封装，沿用 SDK 的 Bucket 子资源签名和 XML 解析。
     const { data } = await oss.request({ method: 'GET', bucket: name, subres: 'cname', xmlResponse: true, successStatuses: [200] });
@@ -520,7 +539,17 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             }
           }
           alternatives.delete(defaultDomain);
-          return { kind: 'share-domains', defaultDomain, alternatives: [...alternatives], warning };
+          let persistent = false;
+          if (request.entry) {
+            const loc = exactObject(request.entry);
+            if (loc.container !== name) throw safeError('分享对象与 Bucket 不匹配。');
+            const oss = client(name, signal);
+            const head = await headChecked(oss, request.entry, loc.path);
+            const versionId = typeof head['x-oss-version-id'] === 'string' ? head['x-oss-version-id'] : null;
+            persistent = await publicReadable(defaultDomain, loc, versionId, signal);
+            if (!persistent && defaultDomain !== standard) persistent = await publicReadable(standard, loc, versionId, signal);
+          }
+          return { kind: 'share-domains', defaultDomain, alternatives: [...alternatives], persistent, warning };
         }
         case 'bucket-info': {
           const name = exactBucket(request.bucket),
@@ -666,7 +695,6 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
         }
         case 'share': {
           if (config.requesterPays) throw safeError('请求者付费来源暂不签发分享链接。');
-          if (!Number.isInteger(request.expiresSeconds) || request.expiresSeconds < 1 || request.expiresSeconds > 604800) throw safeError('分享链接有效期必须为 1–604800 秒。');
           const standard = bucketDomain(loc.container);
           const defaultDomain = custom?.hostname ?? standard;
           const host = request.domain ?? defaultDomain;
@@ -674,9 +702,29 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           if (host !== defaultDomain && host !== standard && !(await boundDomains(oss, loc.container)).includes(host)) throw safeError('所选域名未绑定到当前 Bucket 或已停用。');
           throwIfAborted(signal);
           assertOssCredentialCurrent(config);
-          if (config.expiresAt && Date.now() + request.expiresSeconds * 1000 >= Date.parse(config.expiresAt)) throw safeError('分享链接有效期不能超过 STS 凭据有效期。');
+          if (request.persistent) {
+            const url = objectAddress(host, loc, versionId);
+            const parsed = new URL(url);
+            if (
+              parsed.protocol !== 'https:' ||
+              parsed.hostname !== host ||
+              parsed.port ||
+              parsed.hash ||
+              parsed.username ||
+              parsed.password ||
+              decodeURIComponent(parsed.pathname.slice(1)) !== loc.path ||
+              [...parsed.searchParams.keys()].some((key) => key !== 'versionId') ||
+              (parsed.searchParams.has('versionId') ? parsed.searchParams.get('versionId') !== versionId : Boolean(versionId))
+            )
+              throw safeError('公开地址无法核验。');
+            if (!(await publicReadable(host, loc, versionId, signal))) throw safeError('当前地址不是公开可读，无法获取长期地址，请改用签名链接。');
+            return { kind: 'share', url, expiresAt: null, persistent: true };
+          }
+          const expiresSeconds = request.expiresSeconds;
+          if (typeof expiresSeconds !== 'number' || !Number.isInteger(expiresSeconds) || expiresSeconds < 1 || expiresSeconds > 604800) throw safeError('分享链接有效期必须为 1–604800 秒。');
+          if (config.expiresAt && Date.now() + expiresSeconds * 1000 >= Date.parse(config.expiresAt)) throw safeError('分享链接有效期不能超过 STS 凭据有效期。');
           const signer = host === defaultDomain ? oss : client(loc.container, signal, { signOnlyHost: host });
-          const url = await signer.signatureUrlV4('GET', request.expiresSeconds, { headers: { host }, queries: versionId ? { versionId } : {} }, loc.path, ['host']);
+          const url = await signer.signatureUrlV4('GET', expiresSeconds, { headers: { host }, queries: versionId ? { versionId } : {} }, loc.path, ['host']);
           const parsed = new URL(url);
           if (
             parsed.protocol !== 'https:' ||
@@ -691,7 +739,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
             parsed.searchParams.get('x-oss-signature-version') !== 'OSS4-HMAC-SHA256'
           )
             throw safeError('签名链接无法核验。');
-          return { kind: 'share', url, expiresAt: new Date(Date.now() + request.expiresSeconds * 1000).toISOString() };
+          return { kind: 'share', url, expiresAt: new Date(Date.now() + expiresSeconds * 1000).toISOString(), persistent: false };
         }
         case 'object-acl': {
           const acl = aclValue(request.acl, true);

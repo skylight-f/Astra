@@ -38,8 +38,8 @@ export type OssManagementRequest =
   | { kind: 'metadata'; entry: FileManagerEntry; headers: Record<string, string>; removeHeaders?: string[]; storageClass?: OssStorageClass; confirmed: true; acceptNonAtomic: true }
   | { kind: 'restore'; entry: FileManagerEntry; days?: number; priority?: OssRestorePriority; confirmed: true }
   | { kind: 'symlink'; location: FileManagerLocation; target: string; confirmed: true }
-  | { kind: 'share-domains'; bucket: string }
-  | { kind: 'share'; entry: FileManagerEntry; expiresSeconds: number; domain?: string }
+  | { kind: 'share-domains'; bucket: string; entry: FileManagerEntry }
+  | { kind: 'share'; entry: FileManagerEntry; persistent: boolean; expiresSeconds?: number; domain?: string }
   | { kind: 'multipart-list'; bucket: string; prefix?: string; cursor?: string | null }
   | { kind: 'multipart-abort'; bucket: string; key: string; uploadId: string; confirmed: true };
 
@@ -54,8 +54,8 @@ export type OssManagementResponse =
   | { kind: 'object-info'; entry: FileManagerEntry; acl: OssObjectAcl | null; versionId: string | null; storageClass: string | null; restoreStatus: string | null; crc64?: string | null; headers: Record<string, string> }
   | { kind: 'search'; entries: FileManagerEntry[]; nextCursor: string | null }
   | { kind: 'multipart-list'; uploads: OssMultipartUpload[]; nextCursor: string | null }
-  | { kind: 'share-domains'; defaultDomain: string; alternatives: string[]; warning?: 'access_denied' | 'unavailable' }
-  | { kind: 'share'; url: string; expiresAt: string }
+  | { kind: 'share-domains'; defaultDomain: string; alternatives: string[]; persistent: boolean; warning?: 'access_denied' | 'unavailable' }
+  | { kind: 'share'; url: string; expiresAt: string | null; persistent: boolean }
   | { kind: 'mutation'; operation: OssManagementRequest['kind']; status: 'completed' | 'failed' | 'unknown'; message: string; destination?: FileManagerLocation; copiedEntry?: FileManagerEntry; region?: string; versionId?: string };
 
 export interface OssTextOpen {

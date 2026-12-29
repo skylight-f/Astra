@@ -4488,10 +4488,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     notify: () => publishRealtimeEvent('evolution.updated', {}),
     projectExists: (id) => Boolean(projects.getById(id)),
     createTask: platformRoutes.createEvolutionTask,
-    readTask: (taskId) => {
-      const task = tasks.getById(taskId, { includeArchived: false });
-      return task && { id: task.id, taskCode: task.taskCode, title: task.title, projectId: task.projectId };
-    },
+    readTasks: (taskIds) => tasks.activeReferencesByIds(taskIds),
     generateAiAnalysis: platformRoutes.generateEvolutionAnalysis,
     applyMemory: (input) => {
       if (input.scope.kind === 'project' && !projects.getById(input.scope.id)) throw new Error('目标项目不存在。');
@@ -4520,9 +4517,14 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   });
   /** 所有窗口收到目录变更后重新读取，后台失败不冒充更新完成。 */
   const unsubscribeCodexModels = codexAppServerManager.subscribe((event) => {
-    if (readOnlyValidation || (event.method !== 'astra/models/updated' && event.method !== 'astra/models/sync_failed')) return;
+    if (readOnlyValidation || (event.method !== 'astra/models/updated' && event.method !== 'astra/models/sync_failed' && event.method !== 'astra/account/availability_changed')) return;
     const state = codexAppServerManager.getState();
     if (state.type !== 'ready' || state.generationId !== event.generationId) return;
+    if (event.method === 'astra/account/availability_changed') {
+      // 登录状态就绪只刷新界面能力，不触发目录同步后的后台任务。
+      publishRealtimeEvent('codex.account.availability.changed', { generationId: event.generationId });
+      return;
+    }
     if (event.method === 'astra/models/updated') {
       void piNativeCoordinator.refreshModelRuntime().catch((error: unknown) => server.log.warn({ err: error }, 'Pi model catalog invalidation failed'));
     }

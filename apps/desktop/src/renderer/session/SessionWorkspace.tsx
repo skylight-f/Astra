@@ -3517,6 +3517,7 @@ export function NewConversationComposer(props: {
     return () => window.removeEventListener('online', refreshAfterReconnect);
   }, []);
 
+  const taskDraft = props.owner?.kind === 'task';
   useEffect(() => {
     const projectId = props.owner?.projectId;
     if (!projectId) return;
@@ -3525,7 +3526,7 @@ export function NewConversationComposer(props: {
     setCapabilitiesLoading(true);
     let active = true;
     void props
-      .onLoadCapabilities?.(projectId, capabilitiesRevision > 0)
+      .onLoadCapabilities?.(projectId, taskDraft || capabilitiesRevision > 0)
       .then((snapshot) => {
         if (active && snapshot) {
           setCapabilities(snapshot);
@@ -3546,7 +3547,7 @@ export function NewConversationComposer(props: {
     return () => {
       active = false;
     };
-  }, [props.onLoadCapabilities, props.owner?.projectId, capabilitiesRevision, networkRevision, systemScope, recoverDraftOperation]);
+  }, [props.onLoadCapabilities, props.owner?.projectId, taskDraft, capabilitiesRevision, networkRevision, systemScope, recoverDraftOperation]);
 
   /** 模型目录只应用于其所属项目，不用旧项目目录覆盖新选择。 */
   const activeCapabilities = capabilities?.projectId === props.owner?.projectId ? capabilities : null;

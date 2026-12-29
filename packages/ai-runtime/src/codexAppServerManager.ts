@@ -1666,7 +1666,12 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
               options.isolatedAccountEnvironment === true,
             );
             if (revision === modelAccountRevision) {
+              const previous = lastAccountSnapshot?.value;
               lastAccountSnapshot = { value: snapshot, cachedAt: Date.now() };
+              // 首次目录可能早于登录状态到达。只通知可用性发生变化，不在事件中携带账号信息。
+              if (previous?.generationId !== snapshot.generationId || previous.requiresOpenaiAuth !== snapshot.requiresOpenaiAuth || previous.signedIn !== snapshot.signedIn) {
+                emitEvent(snapshot.generationId, 'astra/account/availability_changed', {});
+              }
               return snapshot;
             }
             if (refreshToken) break;

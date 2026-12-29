@@ -3076,7 +3076,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           <EvolutionInsightsPane
                             language={appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en-US'}
                             client={props.commandClient?.evolution ?? null}
-                            activeProjectId={activeProjectId}
+                            activeProjectId={isStandaloneSettingsWindow() ? undefined : activeProjectId}
                             onOpenTask={openEvolutionTask}
                             subscribe={props.onSubscribeRealtimeEvents}
                             projects={orderedProjects.filter((project) => !isManagedWorkspaceId(project.id)).map((project) => ({ id: project.id, name: project.name }))}

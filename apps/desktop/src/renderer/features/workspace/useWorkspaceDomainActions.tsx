@@ -752,6 +752,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (props.nativeConversationClient && (event.type === 'conversation.submission.accepted' || event.type === 'runtime.session.created')) {
           void reloadProjects().catch((error: unknown) => recordRealtimeSynchronizationError('project-activity-refresh', error));
         }
+        if (event.type === 'codex.account.availability.changed') {
+          window.dispatchEvent(new Event(codexCapabilitiesChangedEvent));
+          return;
+        }
         if (event.type === 'codex.models.changed' || event.type === 'antigravity.models.changed' || event.type === 'codebuddy.models.changed' || event.type === 'doubao.models.changed') {
           // 当前连接发布新目录后，所有模型选择器共用一次能力变更通知。
           if (event.type === 'antigravity.models.changed' || event.type === 'codebuddy.models.changed' || event.type === 'doubao.models.changed' || event.payload.succeeded === true)
@@ -2909,7 +2913,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const workItem = await readTaskDetail(target.id);
     if (!current()) return false;
     const workItemProject = snapshot.projects.find((candidate) => candidate.id === workItem.projectId);
-    if (!workItemProject || workItem.id !== target.id || Reflect.get(workItem, 'archived') || (target.projectId && workItem.projectId !== target.projectId) || (target.evolution && !isEvolutionTask(workItem))) {
+    if (workItem.archived) throw new Error(zh ? '任务已归档，请先恢复任务。' : 'This task is archived. Restore it first.');
+    if (!workItemProject || workItem.id !== target.id || (target.projectId && workItem.projectId !== target.projectId) || (target.evolution && !isEvolutionTask(workItem))) {
       throw new Error(zh ? '任务所属项目已变更或不可用，请刷新后重试。' : 'The task has moved or its project is unavailable. Refresh and try again.');
     }
     mergeTaskRecord(workItem);

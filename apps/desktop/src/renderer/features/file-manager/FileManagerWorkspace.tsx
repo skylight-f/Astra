@@ -2215,7 +2215,7 @@ export function FileManagerWorkspace({ language, request: providedRequest }: { l
       {request && settingsOpen && (
         <OssTransferSettingsDialog request={request} zh={zh} onClose={() => setSettingsOpen(false)} onSaved={() => setNotice(fail('传输设置已保存，将用于后续请求。', 'Transfer settings saved for future requests.'))} />
       )}
-      {request && source && current && share && <OssShareDialog zh={zh} source={source} entry={share} request={request} onClose={() => setShare(null)} />}
+      {request && source && current && share && <OssShareDialog key={JSON.stringify([source.id, source.browseScope, share.location, share.identity])} zh={zh} source={source} entry={share} request={request} onClose={() => setShare(null)} />}
       {request && source && current && headers && <OssHeadersDialog zh={zh} source={source} entries={headers} request={request} onClose={() => setHeaders(null)} onChanged={() => void load(current)} />}
       {request && source && current && restoreBatch ? <OssRestoreBatchDialog zh={zh} source={source} entries={restoreBatch} request={request} onClose={() => setRestoreBatch(null)} onChanged={() => void load(current)} /> : null}
       {request && source && current && ossDialog ? (

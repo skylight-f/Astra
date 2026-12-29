@@ -29,7 +29,18 @@ import { publishFile } from '@astra/storage/platform-security';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { browserDevToolsGap, browserDevToolsWidth, defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments } from '@astra/shared';
+import { pathToFileURL } from 'node:url';
+import {
+  browserDevToolsGap,
+  browserDevToolsWidth,
+  defaultBrowserTranslationService,
+  isFreeBrowserTranslationService,
+  isLocalWebHost,
+  parseModelRef,
+  preferredWebOpenTarget,
+  serializeBrowserComments,
+  validBrowserTranslationSegments,
+} from '@astra/shared';
 import { normalizeModelConnectionIcon } from '@astra/ai-runtime';
 import type { createBrowserTranslationClient } from './browserTranslationClient.js';
 import type {
@@ -55,7 +66,7 @@ import {
   type BrowserFrozenContractEntry,
 } from '@astra/local-server/browser-frozen-contract';
 import { isConversationBrowserFileAllowed } from '@astra/local-server/conversation-resources';
-import type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
+import { usesPreferredBrowser, type BrowserAutomationContentItem, type BrowserAutomationPort, type BrowserAutomationToolCall } from '@astra/local-server/browser-automation';
 import { googleWorkspaceExportRequest, sanitizeBrowserArtifactName } from './browserArtifactExport.js';
 import { createSystemMainCommandEnvelope, type MainCommandLedger, type MainCommandRequest } from './mainCommandLedger.js';
 import { BrowserPasswordStore, browserPasswordOrigin } from './browserPasswords.js';
@@ -865,6 +876,7 @@ export class BrowserHost implements BrowserAutomationPort {
     success: boolean;
   }> {
     if (input.namespace && input.namespace !== 'astra_browser') return toolText(`Unsupported automation namespace for BrowserHost: ${input.namespace}`, false);
+    if (input.tool === 'open' || input.tool === 'navigate') return this.openAutomationUrl(input);
     if (!this.settings.enabled) return toolText('The Astra built-in browser is disabled in Settings.', false);
     const args = input.arguments;
     if (input.tool === 'catalog') return this.invokeAdvancedCatalog(args);
@@ -882,16 +894,6 @@ export class BrowserHost implements BrowserAutomationPort {
           loading,
         })),
       );
-    }
-    if (input.tool === 'open') {
-      const url = normalizeBrowserUrl(requireNonEmptyString(args.url, 'url'));
-      this.assertAgentUrlAllowed(url, input.localFileScope);
-      const window = this.preferredWindow(input.conversationId);
-      const snapshot = await this.openConversationResource(window, { conversationId: input.conversationId, url });
-      if (url !== 'about:blank' && snapshot.activeTabId) {
-        await this.waitForTabReady(this.requireConversationTab(input.conversationId, snapshot.activeTabId), 30_000);
-      }
-      return toolJson({ tabId: snapshot.activeTabId, url });
     }
     if (input.tool === 'clipboard') return this.invokeClipboardTool(input);
     if (input.tool === 'downloads') {
@@ -924,15 +926,6 @@ export class BrowserHost implements BrowserAutomationPort {
     }
 
     const tab = await this.resolveToolTab(input.conversationId, optionalString(args.tabId));
-    if (input.tool === 'navigate') {
-      const url = normalizeBrowserUrl(requireNonEmptyString(args.url, 'url'));
-      this.assertAgentUrlAllowed(url, input.localFileScope);
-      await this.ensureView(tab).webContents.loadURL(url);
-      await this.waitForTabReady(tab, 30_000);
-      this.emitOpenRequested(input.conversationId);
-      return toolJson({ tabId: tab.snapshot.id, url });
-    }
-
     this.assertAgentUrlAllowed(tab.snapshot.url, input.localFileScope);
     this.emitOpenRequested(input.conversationId);
     if (['snapshot', 'element', 'click', 'type', 'press', 'scroll', 'screenshot', 'invoke'].includes(input.tool)) {
@@ -953,6 +946,32 @@ export class BrowserHost implements BrowserAutomationPort {
       default:
         return toolText(`Unsupported Astra browser tool: ${input.tool}`, false);
     }
+  }
+
+  /** 先核对地址和文件权限，再决定是否需要内置窗口，避免系统打开时顺带创建空白标签。 */
+  private async openAutomationUrl(input: BrowserAutomationToolCall) {
+    this.assertWritableBrowserCapability();
+    const value = requireNonEmptyString(input.arguments.url, 'url');
+    /** 绝对路径只能进入会话文件校验，不能被补上 HTTPS 后当作网站。 */
+    const url = isAbsolute(value) ? pathToFileURL(value).href : normalizeBrowserUrl(value);
+    this.assertAgentUrlAllowed(url, input.localFileScope);
+    if (usesPreferredBrowser(input) && preferredWebOpenTarget(new URL(url), this.settings) === 'system_default') {
+      await this.options.openExternal(url);
+      return toolJson({ opened: true, target: 'system_default', url, controllable: false });
+    }
+    if (!this.settings.enabled) return toolText('The Astra built-in browser is disabled in Settings.', false);
+    if (input.tool === 'navigate') {
+      const tab = await this.resolveToolTab(input.conversationId, optionalString(input.arguments.tabId));
+      await this.ensureView(tab).webContents.loadURL(url);
+      await this.waitForTabReady(tab, 30_000);
+      this.emitOpenRequested(input.conversationId);
+      return toolJson({ tabId: tab.snapshot.id, url });
+    }
+    const snapshot = await this.openConversationResource(this.preferredWindow(input.conversationId), { conversationId: input.conversationId, url });
+    if (url !== 'about:blank' && snapshot.activeTabId) {
+      await this.waitForTabReady(this.requireConversationTab(input.conversationId, snapshot.activeTabId), 30_000);
+    }
+    return toolJson({ tabId: snapshot.activeTabId, url });
   }
 
   async close(): Promise<void> {
@@ -3728,8 +3747,10 @@ function normalizeBrowserUrl(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return 'about:blank';
   if (/\s/u.test(trimmed) && !/^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-  const withProtocol = /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) ? trimmed : /^(localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)(:\d+)?(?:\/|$)/iu.test(trimmed) ? `http://${trimmed}` : `https://${trimmed}`;
-  const url = new URL(withProtocol);
+  /** localhost:端口 在 URL 构造器中会被当作自定义协议，先识别无协议的本机地址。 */
+  const hostname = trimmed.match(/^(\[[^\]]+\]|[^:/?#]+)(?::\d+)?(?:[/?#]|$)/u)?.[1];
+  const local = hostname && isLocalWebHost(hostname);
+  const url = new URL(local ? `http://${trimmed}` : /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) ? trimmed : `https://${trimmed}`);
   if (!['http:', 'https:', 'file:', 'about:'].includes(url.protocol)) throw new TypeError(`Unsupported browser URL protocol: ${url.protocol}`);
   if ((url.protocol === 'http:' || url.protocol === 'https:') && (url.username || url.password)) throw new TypeError('Browser URLs with embedded credentials are not allowed.');
   if (url.protocol === 'about:' && url.href !== 'about:blank') throw new TypeError('Only about:blank is allowed.');

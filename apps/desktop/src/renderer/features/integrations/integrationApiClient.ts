@@ -43,6 +43,7 @@ import type {
 } from './integrationContracts.js';
 import { jsonRequest, AstraApiError, type LocalApiTransport } from '../../transport/localApiTransport.js';
 import { buildIntegrationCommandRequest, integrationClientCommandTypes } from './integrationCommandClient.js';
+import { createCodeHostingClient, type CodeHostingClient } from './codeHostingClient.js';
 import { codexCapabilitiesChangedEvent, notifyModelProviderAppearanceChanged } from './modelCatalogEvents.js';
 
 /** 禅道配置或认证结果变化后，工作区重新读取同一服务端状态。 */
@@ -53,6 +54,7 @@ export const jenkinsInstancesChangedEvent = 'astra-jenkins-instances-changed';
 export const robotInstancesChangedEvent = 'astra-robot-instances-changed';
 
 export interface IntegrationApiClient {
+  codeHosting: CodeHostingClient;
   /** 自动识别整份价格页面，返回只读结果。 */
   refreshModelConnectionPricing: (connectionId: string) => Promise<ModelConnectionRecord>;
   loadModelConnections: () => Promise<ModelConnectionRecord[]>;
@@ -298,6 +300,7 @@ export function createIntegrationApiClient(transport: LocalApiTransport): Integr
   }
 
   return {
+    codeHosting: createCodeHostingClient(transport),
     refreshModelConnectionPricing: (connectionId) =>
       modelConnectionCommand(connectionId, integrationClientCommandTypes.modelConnectionPricingRefresh, 'pricing_refresh', 'POST', '/pricing/refresh', {}) as ReturnType<IntegrationApiClient['refreshModelConnectionPricing']>,
     loadModelConnections: async () => (await transport.request<{ items: Awaited<ReturnType<IntegrationApiClient['loadModelConnections']>> }>('/api/model-connections')).items,

@@ -2,6 +2,7 @@ import { TaskLifecycleRepository, missingTaskLifecycle } from './taskLifecycleSt
 import type { TaskLifecycleSnapshot, TaskLifecycleCommandInput, TaskLifecycleState, TaskExecutionProgress } from '@astra/shared';
 import { randomId } from './randomId.js';
 import {
+  type CodeHostIssueSource,
   normalizeTaskDeadline,
   normalizeTaskSchedule,
   taskDeadlineTimes,
@@ -986,6 +987,21 @@ const selectTaskFields = `id, project_id, task_code, task_sequence, parent_task_
 /** 任务仓储保存真实任务定义，初始状态统一为 ready，等待用户或 runtime 执行。 */
 export class TaskRepository {
   constructor(private readonly db: AstraDatabasePort) {}
+
+  /** 同一项目按平台、实例和仓库 ID 查找来源，避免任务分页、筛选或改名影响查重。 */
+  codeHostIssueTaskIds(projectId: string, source: Pick<CodeHostIssueSource, 'provider' | 'baseUrl' | 'repositoryId'>, numbers: number[]): Map<number, string> {
+    if (!numbers.length) return new Map();
+    const rows = this.db.select<{ id: string; number: number }>(
+      `SELECT id, json_extract(source_context_json, '$.codeHostIssue.number') AS number FROM tasks
+       WHERE project_id = ? AND deleted_at IS NULL AND CASE WHEN json_valid(source_context_json) THEN
+         json_extract(source_context_json, '$.codeHostIssue.provider') = ?
+         AND json_extract(source_context_json, '$.codeHostIssue.baseUrl') = ?
+         AND json_extract(source_context_json, '$.codeHostIssue.repositoryId') = ?
+         AND json_extract(source_context_json, '$.codeHostIssue.number') IN (${numbers.map(() => '?').join(',')}) END`,
+      [projectId, source.provider, source.baseUrl, source.repositoryId, ...numbers],
+    );
+    return new Map(rows.map((row) => [row.number, row.id]));
+  }
 
   /** 已删除任务仍可能被分支、工作区和历史文档引用，分配新编号时继续保留其序号。 */
   private nextTaskSequence(projectId: string): number {

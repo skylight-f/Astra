@@ -1,4 +1,4 @@
-import { isConversationSourcePreviewable } from '@astra/shared';
+import { isConversationSourcePreviewable, isLocalHtmlPath, preferredWebOpenTarget } from '@astra/shared';
 import { getFileBlame } from '@astra/git-core';
 import { createReadStream } from 'node:fs';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -17,7 +17,6 @@ interface ConversationResourceOpenIntent {
   itemId: string;
   kind: 'file' | 'website' | 'attachment';
   presentation: 'inline' | 'card';
-  display: Record<string, unknown>;
   target: Record<string, unknown>;
   authority: Record<string, unknown>;
 }
@@ -279,7 +278,7 @@ async function listOpenTargetsForIntent(intent: ConversationResourceOpenIntent, 
   const file = await authorizedFile(intent);
   const sourcePreviewable = isConversationSourcePreviewable(file.absolutePath);
   const imagePreviewable = isImagePreviewable(file.absolutePath);
-  const localHtml = ['.html', '.htm'].includes(extname(file.absolutePath).toLocaleLowerCase());
+  const localHtml = isLocalHtmlPath(file.absolutePath);
   if (sourcePreviewable || imagePreviewable) {
     targets.push({
       id: 'astra_source',
@@ -350,7 +349,11 @@ async function openResourceIntent(
 ): Promise<OpenConversationResourceResult> {
   const available = await listOpenTargetsForIntent(intent, services);
   const preferredTarget = request.target === 'preferred' ? preferredOpenTarget(intent, services.getSettings()) : request.target;
-  const preferredAvailable = available.targets.some((candidate) => candidate.id === preferredTarget && candidate.available);
+  const selected = available.targets.find((candidate) => candidate.id === preferredTarget);
+  if (selected?.reason === 'built_in_browser_disabled') {
+    throw resourceOpenError('ASTRA_BROWSER_DISABLED', 'The built-in browser is disabled in Settings.');
+  }
+  const preferredAvailable = selected?.available;
   const target = request.target === 'preferred' && !preferredAvailable ? fallbackOpenTarget(intent, available.targets) : preferredAvailable ? preferredTarget : null;
   if (!target) {
     throw resourceOpenError('ASTRA_CONVERSATION_RESOURCE_TARGET_UNAVAILABLE', 'The selected open target is unavailable for this resource.');
@@ -382,6 +385,11 @@ async function openResourceIntent(
     return { opened: true, resourceId: intent.id, target, mode: 'astra_browser' };
   }
   if (target === 'system_default') {
+    /** 网页偏好指向默认浏览器；显式的“使用默认应用打开”仍使用文件关联。 */
+    if (request.target === 'preferred' && isLocalHtmlPath(file.absolutePath)) {
+      await services.openExternal(pathToFileURL(file.absolutePath).href);
+      return { opened: true, resourceId: intent.id, target, mode: 'external' };
+    }
     const error = await services.openPath(file.absolutePath);
     if (error) throw resourceOpenError('ASTRA_CONVERSATION_RESOURCE_SYSTEM_OPEN_FAILED', error);
     return { opened: true, resourceId: intent.id, target, mode: 'file' };
@@ -434,12 +442,11 @@ async function openResourceIntent(
 
 function preferredOpenTarget(intent: ConversationResourceOpenIntent, settings: AstraBrowserSettings): ConversationOpenTarget {
   if (intent.kind === 'website') {
-    const url = authorizedWebsiteUrl(intent);
-    if (url.protocol === 'mailto:') return 'system_default';
-    return intent.display.local === true ? settings.localWebOpenTarget : settings.webLinkOpenTarget;
+    /** 旧会话的展示信息可能缺失或过期，按本次获准打开的实际地址判断。 */
+    return preferredWebOpenTarget(authorizedWebsiteUrl(intent), settings) ?? 'system_default';
   }
   const absolutePath = typeof intent.target.absolutePath === 'string' ? intent.target.absolutePath : '';
-  if (['.htm', '.html'].includes(extname(absolutePath).toLocaleLowerCase())) return settings.localWebOpenTarget;
+  if (isLocalHtmlPath(absolutePath)) return settings.localWebOpenTarget;
   if (isImagePreviewable(absolutePath)) return 'astra_source';
   return settings.fileOpenTarget;
 }
@@ -473,7 +480,6 @@ async function loadConversationResourceIntent(request: ConversationResourceReque
     itemId: requireIdentifier(intent.itemId, 'itemId'),
     kind: intent.kind,
     presentation: intent.presentation,
-    display: asRecord(intent.display),
     target: asRecord(intent.target),
     authority: asRecord(intent.authority),
   };
@@ -503,7 +509,6 @@ async function loadTurnChangeFileIntent(request: TurnChangeFileRequest, services
     itemId: requireIdentifier(intent.itemId, 'itemId'),
     kind: 'file',
     presentation: 'inline',
-    display: asRecord(intent.display),
     target: asRecord(intent.target),
     authority: asRecord(intent.authority),
   };

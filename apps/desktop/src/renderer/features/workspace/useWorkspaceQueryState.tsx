@@ -671,15 +671,14 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     [setAppShellSettings],
   );
   useLayoutEffect(() => {
-    /** 外观不提供应用内开关，始终跟随系统。 */
     const root = document.documentElement;
-    root.dataset.astraTheme = 'system';
+    root.dataset.astraTheme = appShellSettings.appearance;
     return () => {
-      if (root.dataset.astraTheme === 'system') {
+      if (root.dataset.astraTheme === appShellSettings.appearance) {
         delete root.dataset.astraTheme;
       }
     };
-  }, []);
+  }, [appShellSettings.appearance]);
   errorLanguageRef.current = appShellSettings.appLanguage;
   const uiCopy = getLanguageCopy(appShellSettings.appLanguage);
   const taskWorkspaceCopy = uiCopy.taskWorkspace;

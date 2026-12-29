@@ -4,6 +4,7 @@ import type { ProjectSourcePreviewGrant, ProjectSourcePreviewKind } from '@astra
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
+import { useOpenWorkspaceWebLink } from '../features/workspace/WorkspaceBrowser.js';
 
 /** 只有显示文档效果时才加载 Markdown 与图表渲染。 */
 const Markdown = lazy(() => import('../session/ConversationMarkdown.js').then((module) => ({ default: module.ConversationMarkdown })));
@@ -23,6 +24,7 @@ export function ProjectSourceRenderedPreview(props: {
   /** 本地文件链接复用源码打开入口。 */
   openFile(path: string): Promise<void>;
 }) {
+  const openWebLink = useOpenWorkspaceWebLink();
   /** 后台更新不阻塞编辑器输入。 */
   const deferredDraft = useDeferredValue(props.draft);
   /** 只为当前预览内容生成字符串。 */
@@ -98,8 +100,7 @@ export function ProjectSourceRenderedPreview(props: {
           }
           if (/^https:\/\//iu.test(path)) {
             /** 用户点击外部链接后复用现有受信打开流程。 */
-            const result = await window.astra?.openExternalHttpsUrl(path);
-            if (!result?.opened) throw new Error(result?.error ?? (zh ? '链接无法打开。' : 'Could not open link.'));
+            if (!(await openWebLink(path))) throw new Error(zh ? '链接无法打开。' : 'Could not open link.');
             return;
           }
           if (!preview) return;
@@ -114,7 +115,7 @@ export function ProjectSourceRenderedPreview(props: {
         }
       },
     }),
-    [preview, props.openFile, zh],
+    [preview, props.openFile, openWebLink, zh],
   );
 
   return (

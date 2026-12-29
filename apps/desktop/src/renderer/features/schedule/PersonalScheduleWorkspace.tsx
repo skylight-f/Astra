@@ -1,4 +1,5 @@
 import { WorkspaceHeaderTabs, useWorkspaceTab } from '../../features/workspace/WorkspaceHeaderTabs.js';
+import { useOpenWorkspaceWebLink } from '../workspace/WorkspaceBrowser.js';
 import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
 import { UserIcon } from '@phosphor-icons/react/dist/csr/User';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
@@ -129,6 +130,7 @@ function eventTime(event: PersonalScheduleEvent, language: string): string {
 }
 
 function MeetingDetails({ event, profile, client, zh, labels }: { event: PersonalScheduleEvent; profile?: string; client: PersonalScheduleApiClient | null; zh: boolean; labels: Record<PersonalScheduleResponseStatus, string> }) {
+  const openWebLink = useOpenWorkspaceWebLink();
   const [minutes, setMinutes] = useState<ScheduleMinutes | 'loading' | 'error' | null>(null);
   const [feedback, setFeedback] = useState('');
   const people = event.attendees ?? [];
@@ -236,8 +238,8 @@ function MeetingDetails({ event, profile, client, zh, labels }: { event: Persona
                   key={item.url}
                   size="compact"
                   onClick={async () => {
-                    const result = await window.astra?.openExternalHttpsUrl(item.url).catch(() => null);
-                    setFeedback(result?.opened ? '' : failed);
+                    const opened = await openWebLink(item.url).catch(() => false);
+                    setFeedback(opened ? '' : failed);
                   }}
                 >
                   {new Date(item.start).toLocaleTimeString()} · {item.title}

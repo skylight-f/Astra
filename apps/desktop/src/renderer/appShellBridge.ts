@@ -218,7 +218,7 @@ export async function revealProjectInFinderInMain(input: { astra: AppShellBridge
   return input.astra.revealProjectInFinder(projectPath);
 }
 
-function normalizeRendererExternalHttpsUrl(value: unknown): string | null {
+export function normalizeRendererExternalHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);

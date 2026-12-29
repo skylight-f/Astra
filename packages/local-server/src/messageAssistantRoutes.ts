@@ -23,7 +23,7 @@ import {
 import { extractMessageFields, ExtractionError, createMessageAnalysis, matchMessageIntents, processMessageText, validAi, type MessageGenerationOptions } from './messageAssistantAnalysis.js';
 import { createDingTalkAiTableRecord, listDingTalkAiTableBases, readDingTalkAiTableCatalog, reconcileDingTalkAiTableRecord } from './dingTalkAiTable.js';
 import { createCodexTextPool } from './gitCommitCodexGeneration.js';
-import { recoverDingTalkMessages } from './dingTalkMessageRecovery.js';
+import { deferRecovery, recoverDingTalkMessages, recoveryWindow, type MessageRecoveryGap } from './dingTalkMessageRecovery.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { MessageAssistantStore, type SettingRepository, type AstraDatabase } from '@astra/storage';
 import type { MessageInput, MessageEdits, MessageSourceSnapshot, MessageSourceSettings, DingTalkContact } from '@astra/shared';
@@ -101,14 +101,19 @@ export function registerMessageAssistantRoutes(
   let config = (enabled ? settings.getJson<Pick<MessageSourceSnapshot, 'settings' | 'account'>>(key) : null) ?? { settings: initial, account: null };
   let state: MessageSourceSnapshot['state'] = 'off';
   const checkpointKey = key + '.checkpoint';
+  const gapsKey = key + '.recoveryGaps';
   let since = settings.getJson<number>(checkpointKey) ?? Date.now();
   // 已授权时间是自动补收的下界。手动补收才允许回看开启前的消息。
   let enabledAt = settings.getJson<number>(key + '.enabledAt') ?? since;
+  const storedGaps = settings.getJson<MessageRecoveryGap[]>(gapsKey);
+  let gaps = Array.isArray(storedGaps) ? storedGaps.filter((gap) => gap?.start >= enabledAt && gap.start < gap.end && gap.end <= since) : [];
+  let retryIncomplete = false;
   let recovery: MessageSourceSnapshot['recovery'] = 'idle';
   let lastCheck: number | null = null;
   let recovered = 0;
   let job: AbortController | null = null;
   let clock: ReturnType<typeof setTimeout> | undefined;
+  let storageClock: ReturnType<typeof setTimeout> | undefined;
   let followUp = false;
   let closed = false;
   let configuring = false;
@@ -213,17 +218,23 @@ export function registerMessageAssistantRoutes(
   const source = new DingTalkMessageSource({
     bus: options.eventBus,
     canListen: active,
-    resume: () => schedule(1000),
+    resume: (reauthorized) => {
+      if (reauthorized) retryIncomplete = true;
+      schedule(1000);
+    },
     changed(next) {
       const previous = state;
       state = next;
       if (!closed) changed();
       // 首次建联有时晚于启动补收，首次确认连接后也要补齐这段时间。
-      if (next === 'reconnecting' || (next === 'connected' && previous !== 'invalid_event')) schedule(1000);
+      if (next === 'subscribed') schedule(3000);
+      else if (recoveringStream() || (next === 'connected' && previous !== 'invalid_event')) schedule(1000);
       if (next === 'off' || next === 'storage_error' || next === 'unavailable') {
         clearTimeout(clock);
         followUp = false;
       }
+      if (next === 'storage_error') checkStorageLater();
+      else clearTimeout(storageClock);
     },
     receive(profile, message) {
       if (profile !== config.settings.profile || !config.settings.listening) return;
@@ -248,36 +259,76 @@ export function registerMessageAssistantRoutes(
       }
     },
   });
-  function schedule(delay: number) {
+  function recoveringStream() {
+    return state === 'subscribed' || state === 'reconnecting' || state === 'waiting_subscription' || state === 'waiting_bus';
+  }
+
+  function checkStorageLater() {
+    clearTimeout(storageClock);
+    if (closed || !enabled || !config.settings.listening) return;
+    storageClock = setTimeout(() => void restoreStorage(), 15_000);
+    storageClock.unref();
+  }
+
+  async function restoreStorage() {
+    if (state !== 'storage_error' || closed || !config.settings.listening) return false;
+    if (!active()) {
+      checkStorageLater();
+      return false;
+    }
+    try {
+      // 只在写入许可已恢复时验证 SQLite 能否取得写锁并提交，不解除宿主的只读保护。
+      db.durableTransactionSync(() => undefined);
+    } catch {
+      checkStorageLater();
+      return false;
+    }
+    await source.storageRestored(config.settings);
+    schedule(1000);
+    return true;
+  }
+
+  function schedule(delay: number, history = false) {
     clearTimeout(clock);
-    if (!config.settings.listening || closed) return;
+    if (!config.settings.listening || closed || state === 'storage_error' || state === 'unavailable') return;
     // 建联恢复可能恰好发生在上一轮补收中。完成后再查一次，覆盖查询启动后的空隙。
     if (job) {
       followUp = true;
       return;
     }
-    clock = setTimeout(() => {
-      void recover(false);
-    }, delay);
+    clock = setTimeout(
+      () => {
+        clock = undefined;
+        if (job) followUp = true;
+        else if (!active()) schedule(15_000, history);
+        else void recover(false, history);
+      },
+      Math.min(delay, 2_147_483_647),
+    );
     clock.unref();
   }
   function cancelRecovery() {
     clearTimeout(clock);
     followUp = false;
+    retryIncomplete = false;
     job?.abort();
     job = null;
     recovery = 'idle';
     recovered = 0;
     lastCheck = null;
   }
-  async function recover(manual: boolean) {
+  async function recover(manual: boolean, history = false) {
     const scope = config.settings;
     if (!active() || job || !scope.profile || (!manual && !scope.listening)) return;
     const controller = new AbortController();
     job = controller;
-    const end = Math.floor(Date.now() / 1000) * 1000;
-    const halfHour = 30 * 60 * 1000;
-    const start = manual ? end - halfHour : Math.max(enabledAt, since - 3000, end - halfHour);
+    if (!manual && retryIncomplete) {
+      gaps = gaps.map((gap) => (gap.paused ? { start: gap.start, end: gap.end } : gap));
+      retryIncomplete = false;
+    }
+    // 断线期间，即使旧空档很长，也要优先查询刚到的消息。
+    const processHistory = history && (!recoveringStream() || Date.now() - since < 45_000);
+    const { start, end, historical, remaining, retrying } = recoveryWindow(since, enabledAt, gaps, manual, processHistory);
     if (start >= end) {
       job = null;
       schedule(3000);
@@ -285,17 +336,19 @@ export function registerMessageAssistantRoutes(
     }
     let retryDelay: number | null = 45_000;
     recovery = 'running';
-    recovered = 0;
+    if (!historical) recovered = 0;
     changed();
     try {
-      const result = await recoverDingTalkMessages(scope, start, end, controller.signal);
+      const result = await recoverDingTalkMessages(scope, start, end, controller.signal, manual);
       if (job !== controller) return;
-      if (!active()) {
+      if (!active() || state === 'storage_error') {
         recovery = 'failed';
         return;
       }
       const fresh = new Set<string>();
       const backfilled = new Set<string>();
+      // 单个区间的临时查询故障只追加一次延迟重试，之后保留缺口，等待重新授权。
+      const pending = result.complete ? remaining : deferRecovery(remaining, start, end, retrying ? undefined : result.retryAt);
       const added = db.durableTransactionSync(() => {
         let count = 0;
         for (const message of result.messages) {
@@ -303,19 +356,29 @@ export function registerMessageAssistantRoutes(
           const id = store.append(scope.profile, message.input, { ...message, origin: 'dingtalk' });
           if (id) {
             count++;
-            if (!manual && !message.outgoing && message.createdAt >= enabledAt) fresh.add(id);
-            if (manual) backfilled.add(id);
+            if (manual || historical) backfilled.add(id);
+            else if (!message.outgoing && message.createdAt >= enabledAt) fresh.add(id);
           }
         }
-        if (scope.listening) settings.setJson(checkpointKey, end);
+        if (!manual) {
+          if (settings.getJson<number>(key + '.enabledAt') === undefined) settings.setJson(key + '.enabledAt', enabledAt);
+          if (!historical) settings.setJson(checkpointKey, end);
+          settings.setJson(gapsKey, pending);
+        }
         return count;
       });
-      recovered = added;
+      if (!manual) {
+        if (!historical) since = end;
+        gaps = pending;
+      }
+      recovered += added;
       for (const id of backfilled) {
         const thread = store.list(scope.profile, id)[0];
         if (thread && thread.lastSequence === thread.sequence) analysis.cancel(id);
       }
       for (const id of fresh) {
+        const thread = store.list(scope.profile, id)[0];
+        if (!thread || thread.lastSequence !== thread.sequence) continue;
         void autoReply
           .evaluate(scope.profile, id)
           .catch(() => false)
@@ -326,9 +389,7 @@ export function registerMessageAssistantRoutes(
             }
           });
       }
-      // 权限不够的会话不在后台反复重放。用户可在恢复授权后手动补收。
-      if (scope.listening) since = end;
-      recovery = result.complete ? 'complete' : 'partial';
+      recovery = result.complete && (manual || !gaps.some((gap) => gap.paused)) ? 'complete' : 'partial';
       backfillGroupNames(scope.profile);
     } catch (error) {
       const failure = dwsFailure((error as { stderr?: string })?.stderr);
@@ -340,7 +401,14 @@ export function registerMessageAssistantRoutes(
         job = null;
         lastCheck = Date.now();
         changed();
-        if (retryDelay !== null && (followUp || state === 'reconnecting')) schedule(followUp && recovery !== 'failed' ? 1000 : retryDelay);
+        if (retryDelay !== null) {
+          const earliest = gaps.reduce((time, gap) => (gap.paused ? time : Math.min(time, gap.retryAt ?? 0)), Infinity);
+          const historyDelay = Math.max(recovery === 'failed' ? retryDelay : 3000, earliest - Date.now());
+          if (followUp) schedule(recovery === 'failed' ? retryDelay : 1000);
+          else if (recoveringStream() && historyDelay >= retryDelay) schedule(retryDelay);
+          else if (Number.isFinite(historyDelay)) schedule(historyDelay, true);
+          else if (!manual && recovery === 'failed') schedule(retryDelay);
+        }
         followUp = false;
       }
     }
@@ -351,6 +419,7 @@ export function registerMessageAssistantRoutes(
     habits: enabled ? habits(config.settings.profile) : { count: 0, summary: '' },
     recovery,
     recovered,
+    historyPending: gaps.some((gap) => !gap.paused),
     lastCheck,
     state,
     unread: enabled ? store.unread(config.settings.profile) : 0,
@@ -632,7 +701,8 @@ export function registerMessageAssistantRoutes(
   server.post<{ Body: { profile: string } }>(api + '/recover', async (req, reply) => {
     if (!active() || job || configuring || !config.settings.profile || req.body?.profile !== config.settings.profile || (!config.settings.direct && !config.settings.mentions)) return unavailable(reply);
     if (config.settings.listening) {
-      if (state === 'storage_error') await source.configure(config.settings);
+      if (state === 'storage_error' && !(await restoreStorage())) return unavailable(reply);
+      if (state === 'off') await source.configure(config.settings);
       else source.check();
     }
     await recover(true);
@@ -709,8 +779,9 @@ export function registerMessageAssistantRoutes(
           changed();
         }
         // 同一账号恢复监听时保留上次补收位置和 DWS 要求的等待时间。
-        if (listening && ['storage_error', 'invalid_event', 'unavailable', 'reconnecting'].includes(state)) {
-          if (state === 'storage_error' || state === 'invalid_event') await source.configure(config.settings);
+        if (listening && (recoveringStream() || ['off', 'storage_error', 'invalid_event', 'unavailable'].includes(state))) {
+          if (state === 'storage_error' && !(await restoreStorage())) return unavailable(reply);
+          if (state === 'off' || state === 'invalid_event') await source.configure(config.settings);
           else source.check();
           schedule(1000);
         }
@@ -721,10 +792,12 @@ export function registerMessageAssistantRoutes(
         settings.setJson(key, next);
         settings.setJson(key + '.ai', nextAi);
         settings.setJson(checkpointKey, checkpoint);
+        settings.setJson(gapsKey, []);
         settings.setJson(key + '.enabledAt', checkpoint);
       });
       cancelRecovery();
       since = checkpoint;
+      gaps = [];
       enabledAt = checkpoint;
       if (next.settings.profile !== config.settings.profile) {
         reader.clear();
@@ -786,15 +859,20 @@ export function registerMessageAssistantRoutes(
     if (scopeChanged || preferencesChanged) changed();
     return { updated };
   });
+  const removeStorageListener = db.onWriteFault(() => {
+    if (enabled && !closed && config.settings.listening) source.storageFailed();
+  });
   server.addHook('onReady', async () => {
     if (active()) {
       await source.configure(config.settings);
       if (config.settings.listening) schedule(3000);
       backfillGroupNames(config.settings.profile);
-    }
+    } else if (enabled && config.settings.listening) source.storageFailed();
   });
   server.addHook('preClose', async () => {
     closed = true;
+    removeStorageListener();
+    clearTimeout(storageClock);
     autoReply.close();
     reader.clear();
     replies.invalidate();

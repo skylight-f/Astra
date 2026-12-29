@@ -11,7 +11,7 @@ const sourceRoot = join(repositoryRoot, 'packages/local-server/src');
 const slices = [
   slice('conversation', ['--require-conversation-slice', '--require-conversation-command-slice'], ['conversationCommandApplication.ts', 'conversationCommandRoutes.ts'], ['features/conversations/conversationCommandClient.ts']),
   slice('conversation-dispatch', ['--require-conversation-dispatch-command-slice'], ['conversationDispatchCommandApplication.ts', 'conversationDispatchCommandRoutes.ts'], ['features/conversations/conversationDispatchCommandClient.ts']),
-  slice('integration', ['--require-integration-command-slice'], ['integrationCommandApplication.ts', 'integrationCommandRoutes.ts'], ['features/integrations/integrationCommandClient.ts']),
+  slice('integration', ['--require-integration-command-slice'], ['integrationCommandApplication.ts', 'integrationCommandRoutes.ts', 'codeHostingCommandRoutes.ts'], ['features/integrations/integrationCommandClient.ts']),
   slice('settings', ['--require-settings-command-slice'], ['settingsCommandApplication.ts', 'localServerPlatformRoutes.ts'], ['features/settings/settingsCommandClient.ts']),
   slice('git', ['--require-git-command-slice'], ['gitCommandApplication.ts', 'gitCommandRoutes.ts'], ['features/git/gitCommandClient.ts']),
   slice('workspace-git', ['--require-workspace-git-command-slice'], ['workspaceGitCommandApplication.ts', 'workspaceGitCommandRoutes.ts'], ['features/git/workspaceGitCommandClient.ts']),

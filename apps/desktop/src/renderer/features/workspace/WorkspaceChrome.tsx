@@ -41,6 +41,7 @@ import { TrayIcon } from '@phosphor-icons/react/dist/csr/Tray';
 import '../message-assistant/messageAssistant.css';
 import { CalendarDotsIcon } from '@phosphor-icons/react/dist/csr/CalendarDots';
 import { BooksIcon } from '@phosphor-icons/react/dist/csr/Books';
+import { GitForkIcon } from '@phosphor-icons/react/dist/csr/GitFork';
 import { ChatCircleDotsIcon as ChatCircleDots } from '@phosphor-icons/react/dist/csr/ChatCircleDots';
 import { CodeIcon as Code } from '@phosphor-icons/react/dist/csr/Code';
 import { LightningIcon as Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
@@ -839,6 +840,18 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     globalEntry('file-manager', zh ? '文件管理' : 'File manager', <FolderOpen size={20} weight="duotone" />),
     globalEntry('douyin', zh ? '抖音' : 'Douyin', <TiktokLogoIcon size={20} weight="duotone" />),
   ];
+  if (local) {
+    entries.push({
+      id: 'remote',
+      label: zh ? '远程仓库' : 'Remote repositories',
+      icon: <GitForkIcon size={20} weight="duotone" />,
+      active: active && props.section === 'remote',
+      open: () => {
+        props.closeGit();
+        props.onOpen('remote');
+      },
+    });
+  }
   if (props.project)
     for (const item of installed.navigation ?? []) {
       if (item.placement !== 'left' || item.surface !== 'project.source') continue;
@@ -871,8 +884,9 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   const [focused, setFocused] = useState(false);
   const focusLabel = focused ? (zh ? '显示菜单' : 'Show navigation') : zh ? '隐藏菜单' : 'Hide navigation';
   // 仅记录已切换成功的模块，避免离开确认被取消时推进历史。
-  const page: WorkspaceViewId = active ? (props.section === 'code' ? 'projects' : 'conversations') : target;
-  const [trail, setTrail] = useState<{ pages: WorkspaceViewId[]; index: number }>({ pages: [page], index: 0 });
+  type HistoryPage = WorkspaceViewId | 'remote';
+  const page: HistoryPage = active ? (props.section === 'remote' ? 'remote' : props.section === 'code' ? 'projects' : 'conversations') : target;
+  const [trail, setTrail] = useState<{ pages: HistoryPage[]; index: number }>({ pages: [page], index: 0 });
   const pendingIndex = useRef<number | null>(null);
   useEffect(() => {
     if (page === trail.pages[trail.index]) return;
@@ -890,7 +904,8 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     if (!destination) return;
     pendingIndex.current = index;
     props.closeGit();
-    if (destination === 'projects' || destination === 'conversations') props.onOpen(destination === 'projects' ? 'code' : 'sessions');
+    if (destination === 'remote') props.onOpen(local ? 'remote' : 'sessions');
+    else if (destination === 'projects' || destination === 'conversations') props.onOpen(destination === 'projects' ? 'code' : 'sessions');
     else props.onNavigate(destination);
   }
   const titles = {

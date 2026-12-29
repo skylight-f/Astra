@@ -50,6 +50,7 @@ import { ProjectBottomPanel } from './ProjectBottomPanel.js';
 import { ProjectToolsWorkspace, ProjectGitPanel } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord } from '../../apiClient.js';
 import { openThirdPartyTaskExternalInMain } from '../../appShellBridge.js';
+import { readCodeHostIssue } from '../integrations/codeHostingClient.js';
 import { conversationDisplayTitle } from '../../session/conversationDisplayTitle.js';
 import { resolveConversationTreeRuntimeState } from '../../session/ProjectConversationTree.js';
 import { NotificationCenter } from '../notifications/NotificationCenter.js';
@@ -150,6 +151,7 @@ const NetworkSettingsPane = lazy(() => import('../../settings/NetworkSettingsPan
 const ModelConnectionsSettingsPane = lazy(() => import('../../settings/ModelConnectionsSettingsPane.js').then((module) => ({ default: module.ModelConnectionsSettingsPane })));
 /** ZentaoSettingsPane 仅在对应页面打开时加载。 */
 const ZentaoSettingsPane = lazy(() => import('../../settings/ZentaoSettingsPane.js').then((module) => ({ default: module.ZentaoSettingsPane })));
+const RemoteRepositories = lazy(() => import('../integrations/RemoteRepositories.js').then((module) => ({ default: module.RemoteRepositories })));
 /** CodexUsageSettingsPane 仅在对应页面打开时加载。 */
 const CodexUsageSettingsPane = lazy(() => import('../../settings/CodexUsageSettingsPane.js').then((module) => ({ default: module.CodexUsageSettingsPane })));
 /** MemorySettingsPane 仅在对应页面打开时加载。 */
@@ -1589,7 +1591,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           onRevealLocationIssue={location.reveal}
           project={selectedProject}
           projects={orderedProjects}
-          onSelectProject={(project) => openProjectView(project, sourceVisible ? 'code' : 'sessions')}
+          onSelectProject={(project) => openProjectView(project, sourceVisible ? 'code' : projectViewActive && activeProjectSection === 'remote' && !isManagedWorkspaceId(project.id) ? 'remote' : 'sessions')}
           canCreateProject={projectCreationReady && !creatingProjectBusy}
           createProjectBusy={creatingProjectBusy}
           activeNavTarget={activeNavTarget}
@@ -1857,7 +1859,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onAuthorizeFiles={authorizeTaskCreateFiles}
                       onMaterializeResources={materializeTaskCreateResources}
                       onReadClipboardResources={readTaskCreateClipboardResources}
-                      onParseThirdPartyLink={(url, onMetadata) => props.onParseThirdPartyTaskLink?.(url, onMetadata) ?? Promise.resolve({ kind: 'unsupported', sourceUrl: url })}
+                      onParseThirdPartyLink={async (url, onMetadata) =>
+                        (await readCodeHostIssue(props.commandClient?.codeHosting, taskCreateForm.projectId, url)) ?? props.onParseThirdPartyTaskLink?.(url, onMetadata) ?? { kind: 'unsupported', sourceUrl: url }
+                      }
                       onApplyThirdPartyTaskInfo={applyThirdPartyTaskExtract}
                       onOpenThirdPartyLink={openThirdPartyLinkInBrowser}
                       onAddAttachments={addTaskCreateAttachments}
@@ -2025,6 +2029,31 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                     ) : null}
                   </Suspense>
                 </Activity>
+              ) : null}
+
+              {projectViewActive && selectedProject && activeProjectSection === 'remote' ? (
+                <Suspense fallback={null}>
+                  {projectToolsVisible && props.commandClient ? (
+                    <RemoteRepositories
+                      key={selectedProject.id}
+                      project={selectedProject}
+                      client={props.commandClient}
+                      tasks={snapshot.tasks}
+                      zh={codeWorkspaceZh}
+                      onSettings={() => {
+                        setSettingsCategory('zentao');
+                        handleMainNavigate('settings');
+                      }}
+                      onImport={(draft) => {
+                        openTaskCreateModal(null, { projectId: selectedProject.id });
+                        applyThirdPartyTaskExtract(draft);
+                      }}
+                      onOpenTask={(id) => openTaskDetailPane(id)}
+                    />
+                  ) : (
+                    <div className="source-project-empty">{codeWorkspaceZh ? '请选择本地项目查看远程仓库。' : 'Choose a local project to view remote repositories.'}</div>
+                  )}
+                </Suspense>
               ) : null}
 
               {projectViewActive && snapshot.projects.length > 0 && (activeProjectSection === 'tasks' || activeProjectSection === 'sessions') ? (

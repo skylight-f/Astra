@@ -367,7 +367,10 @@ export function MessageAssistantWorkspace({ zh, client, appearance, projects, in
             )}
           </div>
           <footer>
-            {data?.state === 'reconnecting' && <div>{zh ? '实时连接恢复中，后台定期补收' : 'Stream reconnecting · Periodic catch-up'}</div>}
+            {data?.historyPending && <div>{zh ? '还有较早的消息待补收' : 'Earlier messages pending'}</div>}
+            {data && ['reconnecting', 'waiting_bus', 'waiting_subscription'].includes(data.state) && (
+              <div>{zh ? '后台定期检查并补收，可点右上角重新检查' : 'Checking and catching up in the background. Use the top right button to retry.'}</div>
+            )}
             {data?.lastCheck && data.recovery !== 'running' ? (
               <div role="status">
                 {new Date(data.lastCheck).toLocaleTimeString(zh ? 'zh-CN' : 'en-GB', { hour: '2-digit', minute: '2-digit' })} ·{' '}

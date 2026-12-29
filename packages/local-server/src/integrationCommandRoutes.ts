@@ -817,7 +817,7 @@ function routeError(code: string, message: string, statusCode: number): Error & 
   return Object.assign(new Error(message), { code, statusCode });
 }
 
-function sendIntegrationError(reply: FastifyReply, error: unknown, redactSensitiveText: (value: string) => { text: string }, fallback: string) {
+export function sendIntegrationError(reply: FastifyReply, error: unknown, redactSensitiveText: (value: string) => { text: string }, fallback: string) {
   const commandError = integrationCommandHttpError(error);
   if (commandError) return reply.code(commandError.statusCode).send(commandError.payload);
   const candidate = error as { code?: unknown; statusCode?: unknown; message?: unknown };

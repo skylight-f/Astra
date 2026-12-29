@@ -24,6 +24,12 @@ export const integrationCommandTypes = {
   jenkinsInstanceDelete: 'integration.jenkins_instance.delete',
   jenkinsInstanceTokenClear: 'integration.jenkins_instance.token.clear',
   jenkinsInstanceVerify: 'integration.jenkins_instance.verify',
+  codeHostAccountCreate: 'integration.code_host_account.create',
+  codeHostAccountUpdate: 'integration.code_host_account.update',
+  codeHostAccountDelete: 'integration.code_host_account.delete',
+  codeHostAccountVerify: 'integration.code_host_account.verify',
+  codeHostRepositoryBind: 'integration.code_host_repository.bind',
+  codeHostRepositoryUnbind: 'integration.code_host_repository.unbind',
   robotInstanceCreate: 'integration.robot_instance.create',
   robotInstanceUpdate: 'integration.robot_instance.update',
   robotInstanceDelete: 'integration.robot_instance.delete',
@@ -40,7 +46,7 @@ export const integrationCommandTypes = {
 } as const;
 
 export type IntegrationCommandType = (typeof integrationCommandTypes)[keyof typeof integrationCommandTypes];
-export type IntegrationCommandScopeKind = Extract<CommandScopeKind, 'settings' | 'integration_account' | 'provider_configuration' | 'provider_account'>;
+export type IntegrationCommandScopeKind = Extract<CommandScopeKind, 'settings' | 'integration_account' | 'project' | 'provider_configuration' | 'provider_account'>;
 export type IntegrationCommandPayload = { operationIdentity: string; inputSha256: string };
 
 export interface IntegrationCommandRequest<TInput extends object> {
@@ -110,6 +116,9 @@ export const integrationCommandRoutePolicy = {
     'PUT /api/jenkins-instances/:instanceId',
     'DELETE /api/jenkins-instances/:instanceId',
     'DELETE /api/jenkins-instances/:instanceId/token',
+    'POST /api/code-hosting/accounts',
+    'PUT /api/code-hosting/accounts/:accountId',
+    'DELETE /api/code-hosting/accounts/:accountId',
     'POST /api/robot-instances',
     'PUT /api/robot-instances/:instanceId',
     'DELETE /api/robot-instances/:instanceId',
@@ -121,8 +130,8 @@ export const integrationCommandRoutePolicy = {
     'PUT /api/security/secrets/external-api-key',
     'DELETE /api/security/secrets/external-api-key',
   ],
-  coreApplications: [],
-  readOnlyExternalProbes: ['POST /api/zentao-instances/:instanceId/verify', 'POST /api/jenkins-instances/:instanceId/verify'],
+  coreApplications: ['POST /api/code-hosting/projects/:projectId/repositories', 'DELETE /api/code-hosting/projects/:projectId/repositories/:bindingId'],
+  readOnlyExternalProbes: ['POST /api/zentao-instances/:instanceId/verify', 'POST /api/jenkins-instances/:instanceId/verify', 'POST /api/code-hosting/accounts/:accountId/verify'],
   probeReplay: { durable: false, maximumEntries: 128, ttlMs: 30_000, maximumResultBytes: 1024 * 1024 },
   secretPersistence: 'hash-only-command-envelope-and-non-secret-result-artifact',
   postWriteFailure: 'outcome_unknown_after_write',

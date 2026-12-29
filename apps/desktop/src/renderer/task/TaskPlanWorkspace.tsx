@@ -25,7 +25,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import type { AppShellSettings } from '../features/settings/settingsContracts.js';
 import { TLDesignScope } from '../ui/TLDesignScope.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
-import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
+import { useOpenWorkspaceWebLink } from '../features/workspace/WorkspaceBrowser.js';
 import { FormDialog } from '../ui/FormDialog.js';
 import { usePlanConfirm } from './PlanOperationControls.js';
 import { useAsyncAction } from '../ui/useAsyncAction.js';
@@ -221,6 +221,7 @@ function samePlanDates(left: TaskSchedule | null | undefined, right: TaskSchedul
 }
 
 export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
+  const openWebLink = useOpenWorkspaceWebLink();
   const lang = props.language;
   const zh = lang === 'zh-CN';
   const { confirm: confirmPlan, confirmation: planConfirmation } = usePlanConfirm(zh);
@@ -1263,7 +1264,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   async function openUnifiedLink(url: string): Promise<boolean> {
     const source = timelineItems.some((item) => item.sourceUrl === url) || sourceOptions.some(({ source }) => source.sourceUrl === url);
     try {
-      const opened = source ? await props.onOpenSource(url) : (await openExternalHttpsUrlInMain({ astra: window.astra, url })).opened;
+      const opened = source ? await props.onOpenSource(url) : await openWebLink(url);
       if (opened) {
         setFeedback(null);
         return true;

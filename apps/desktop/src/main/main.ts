@@ -19,6 +19,7 @@ import {
   type FilePreviewRequest,
   type FilePreviewSourceWorkspace,
   type MoveProjectSourceEntryInput,
+  isLocalHtmlPath,
   isScheduleMeetingUrl,
   normalizeInputSuggestionUiDiagnostic,
   type ReadOnlyValidationDescriptor,
@@ -1844,7 +1845,7 @@ function conversationResourceOpenServices(requestingWindow: BrowserWindow) {
         return false;
       }
     },
-    openExternal: (url: string) => shell.openExternal(url),
+    openExternal: openExternalBrowserResource,
     openPath: (path: string) => shell.openPath(path),
     showItemInFolder: (path: string) => shell.showItemInFolder(path),
     writeClipboardText: (text: string) => writeClipboardText(text),
@@ -1861,6 +1862,19 @@ function conversationResourceOpenServices(requestingWindow: BrowserWindow) {
       return browserHost.getSettings();
     },
   };
+}
+
+/** 已授权的本地网页交给 HTTPS 的默认浏览器，避免 .html 文件关联指向编辑器。 */
+async function openExternalBrowserResource(value: string): Promise<void> {
+  const url = new URL(value);
+  if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:') return shell.openExternal(url.href);
+  if (url.protocol !== 'file:' || url.host) throw new Error('不支持此网页地址。');
+  const path = fileURLToPath(url);
+  if (!isLocalHtmlPath(path) || !(await stat(path)).isFile()) throw new Error('只能用默认浏览器打开本地 HTML 文件。');
+  const browser = await app.getApplicationInfoForProtocol('https://localhost/');
+  if (!isAbsolute(browser.path)) throw new Error('找不到系统默认浏览器。');
+  if (process.platform === 'darwin') await launchConversationApplication('/usr/bin/open', ['-a', browser.path, url.href]);
+  else await launchConversationApplication(browser.path, [url.href]);
 }
 
 /** 用户主动打开外部应用时等待进程接纳，不等待编辑器或终端窗口关闭。 */
@@ -3558,8 +3572,8 @@ function setupIpc(): void {
       openAtLoginEnabled: typeof settings.openAtLoginEnabled === 'boolean' ? settings.openAtLoginEnabled : appShellSettings.openAtLoginEnabled,
     };
     browserHost?.syncPageLanguage();
-    /** 同步原生主题，外观不提供应用内开关，始终跟随系统。 */
-    const deliveryAppearance = 'system';
+    /** 同步原生主题，让后续窗口的加载页立即沿用应用选择。 */
+    const deliveryAppearance = settings.appearance === 'light' || settings.appearance === 'dark' ? settings.appearance : 'system';
     nativeTheme.themeSource = deliveryAppearance;
     /** 差异窗口保留当前文件和滚动位置，只更新主题。 */
     if (menuBarUsageWindow && !menuBarUsageWindow.isDestroyed()) updateMenuBarPopoverAppearance(menuBarUsageWindow);
@@ -4307,8 +4321,9 @@ function applyStartupAppearance(): void {
     /** 启动外观只读一条设置，不建库、不迁移、不修改业务数据。 */
     const database = new DatabaseSync(databasePath, { readOnly: true });
     try {
-      /** 外观不提供应用内开关，启动始终跟随系统。 */
-      nativeTheme.themeSource = 'system';
+      /** 只接受明确的外观枚举；首次使用、缺失或无效设置均跟随系统。 */
+      const setting = database.prepare("SELECT json_extract(value_json, '$.appearance') AS appearance FROM settings WHERE key = ?").get('app.shell.settings');
+      nativeTheme.themeSource = setting?.appearance === 'light' || setting?.appearance === 'dark' ? setting.appearance : 'system';
     } finally {
       database.close();
     }
@@ -4533,7 +4548,7 @@ async function initializeApplication(): Promise<void> {
       preloadPath: join(desktopRoot(), 'dist/preload/browser-page.cjs'),
       attachmentRoot: browserAttachmentRoot,
       defaultDownloadDirectory: dataLayout.browserDownloads,
-      openExternal: (url) => shell.openExternal(url),
+      openExternal: openExternalBrowserResource,
       mainCommandLedger: activeMainCommandLedger,
       legacySystemDownloadDirectory: app.getPath('downloads'),
       readOnlyValidation: Boolean(readOnlyValidationDescriptor),
@@ -5313,8 +5328,8 @@ async function loadMainAppShellSettings(config: { baseUrl: string; apiToken: str
   try {
     const body = await loadStartupSettings(config);
     if (!body) return appShellSettings;
-    // 设置就绪后同步原生主题，外观不提供应用内开关，始终跟随系统。
-    nativeTheme.themeSource = 'system';
+    // 设置就绪后同步原生主题，后续窗口的首屏 CSS 无需再等待页面设置请求。
+    nativeTheme.themeSource = body.appearance === 'light' || body.appearance === 'dark' ? body.appearance : 'system';
     return {
       appLanguage: body.appLanguage === 'en-US' ? 'en-US' : 'zh-CN',
       webviewDebugEnabled: body.webviewDebugEnabled === true,

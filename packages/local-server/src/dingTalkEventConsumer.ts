@@ -14,7 +14,8 @@ export function subscriptionPlan(status: DwsEventStatus, keys: string[]): DwsSub
   const missing: string[] = [];
   for (const key of keys) {
     const ids = status.subscriptions.get(key) ?? [];
-    if (ids.length > 1) throw new Error('存在多个同类订阅，无法确认订阅范围。');
+    // 同类订阅的范围不明确时只等待该事件，不妨碍其余事件恢复。
+    if (ids.length > 1) continue;
     if (ids.length === 1) plan.push({ keys: [key], id: ids[0] });
     else missing.push(key);
   }
@@ -44,15 +45,28 @@ export class DwsConsumer {
     return this.options.subscription.keys;
   }
 
+  get subscriptionId() {
+    return this.options.subscription.id;
+  }
+
+  /** 复用方可随时撤回。创建方退出会退订，不能连带取消仍被其他进程使用的订阅。 */
+  canWithdraw(status: DwsEventStatus) {
+    if (this.subscriptionId) return true;
+    const rows = status.consumers;
+    if (!rows || !this.child.pid) return false;
+    const ids = new Set(rows.filter((row) => row.pid === this.child.pid).map((row) => row.id));
+    return ids.size > 0 && rows.every((row) => row.pid && row.id && (row.pid === this.child.pid || !ids.has(row.id)));
+  }
+
   dropped(status: DwsEventStatus): number {
     return status.consumers?.reduce((total, row) => (row.pid === this.child.pid ? total + row.dropped : total), 0) ?? 0;
   }
 
-  /** 复用方关心同一订阅的其他接收进程是否离开，以补收两轮检查之间的订阅空档。 */
-  peers(status: DwsEventStatus): number[] {
-    const id = this.options.subscription.id;
-    if (!id || !status.consumers) return [];
-    return status.consumers.filter((row) => row.id === id && row.pid !== this.child.pid).map((row) => row.pid);
+  /** 混用不同版本时可能同时有两个创建方。按进程和订阅配对，识别两轮检查间的退出。 */
+  peers(status: DwsEventStatus): string[] {
+    const rows = status.consumers ?? [];
+    const ids = new Set(rows.filter((row) => row.pid === this.child.pid).map((row) => row.id));
+    return rows.filter((row) => row.pid !== this.child.pid && ids.has(row.id)).map((row) => row.pid + '/' + row.id);
   }
 
   constructor(private readonly options: ConsumerOptions) {
@@ -111,10 +125,16 @@ export class DwsConsumer {
     });
   }
 
-  /** 同时验证进程、事件类型与远端 active 订阅；同一进程内的部分订阅也可能单独消失。 */
-  matches(status: DwsEventStatus): boolean {
+  /** 同一消费进程的单聊和群聊 @ 可能只有一项失效，逐项验证远端和本地接收记录。 */
+  missingKeys(status: DwsEventStatus) {
     const { keys, id } = this.options.subscription;
-    return !this.exited && keys.every((key) => status.consumers?.some((row) => row.pid === this.child.pid && row.events.includes(key) && (!id || row.id === id) && status.subscriptions.get(key)?.includes(row.id)));
+    if (this.exited) return keys;
+    return keys.filter((key) => !status.consumers?.some((row) => row.pid === this.child.pid && row.events.includes(key) && (!id || row.id === id) && status.subscriptions.get(key)?.includes(row.id)));
+  }
+
+  /** 连续确认部分缺失后只交还缺失的事件，保留原进程中仍然健康的订阅。 */
+  relinquish(keys: string[]) {
+    this.options.subscription.keys = this.keys.filter((key) => !keys.includes(key));
   }
 
   close(): Promise<void> {

@@ -1,11 +1,49 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isIgnoredDingTalkServiceConversation, type MessageSourceSettings } from '@astra/shared';
 import { findDingTalkCli } from './dingTalkCalendarSource.js';
+import { dwsFailure } from './dingTalkEventBus.js';
 import { parseDingTalkEvent, type IncomingMessage } from './dingTalkMessageSource.js';
 
 const exec = promisify(execFile);
+const halfHour = 30 * 60 * 1000;
+export interface MessageRecoveryGap {
+  start: number;
+  end: number;
+  paused?: boolean;
+  retryAt?: number;
+}
+
+/** 优先恢复最近半小时，过往空档每轮处理一段。手动查询不改变后台进度。 */
+export function recoveryWindow(since: number, enabledAt: number, gaps: MessageRecoveryGap[], manual: boolean, history: boolean) {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const remaining = gaps.slice();
+  const gap = history && !manual && remaining.find((item) => !item.paused && (!item.retryAt || item.retryAt <= Date.now()));
+  if (gap) {
+    const end = Math.min(gap.end, Math.floor(gap.start / 1000) * 1000 + halfHour);
+    remaining.splice(remaining.indexOf(gap), 1, ...(end < gap.end ? [{ start: end, end: gap.end }] : []));
+    return { start: gap.start, end, historical: true, remaining, retrying: Boolean(gap.retryAt) };
+  }
+  const from = manual ? now - halfHour : Math.max(enabledAt, since - 3000);
+  const start = Math.max(from, now - halfHour);
+  if (from < start) remaining.push({ start: from, end: start });
+  return { start, end: now, historical: false, remaining, retrying: false };
+}
+
+/** 不完整的区间保留到重新授权，不在每轮巡检反复读取无权限的会话。 */
+export function deferRecovery(gaps: MessageRecoveryGap[], start: number, end: number, retryAt?: number): MessageRecoveryGap[] {
+  if (retryAt) return [...gaps, { start, end, retryAt }];
+  const remaining = gaps.filter((gap) => {
+    if (!gap.paused || gap.end < start || gap.start > end) return true;
+    start = Math.min(start, gap.start);
+    end = Math.max(end, gap.end);
+    return false;
+  });
+  return [...remaining, { start, end, paused: true }];
+}
+
 const iso = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
 type Result = {
   complete?: boolean;
@@ -15,7 +53,7 @@ type Result = {
 };
 
 /** 只取活跃会话的元数据。私聊逐个使用确定的会话 ID，群聊仅查直接提及，避免批量查询跨组织越权。 */
-export async function recoverDingTalkMessages(settings: MessageSourceSettings, start: number, end: number, signal: AbortSignal) {
+export async function recoverDingTalkMessages(settings: MessageSourceSettings, start: number, end: number, signal: AbortSignal, manual = false) {
   const cli = findDingTalkCli();
   if (!cli) throw new Error('未找到 DWS');
   const read = async (...args: string[]): Promise<Result> => {
@@ -37,7 +75,9 @@ export async function recoverDingTalkMessages(settings: MessageSourceSettings, s
   if (!Array.isArray(recent?.conversations)) throw new Error('会话目录不可用');
   const conversations = new Map(recent.conversations.map((c) => [c.conversationId, c]));
   const direct = settings.direct ? recent.conversations.filter((c) => c.type === 'direct' && c.conversationId && !isIgnoredDingTalkServiceConversation(c.name)) : [];
-  let complete = recent.complete === true && direct.length <= 15;
+  let complete = recent.complete === true && (!manual || direct.length <= 15);
+  let retryAt = 0;
+  let denied = false;
   const collected: IncomingMessage[] = [];
   const search = async (id?: string) => {
     try {
@@ -71,12 +111,19 @@ export async function recoverDingTalkMessages(settings: MessageSourceSettings, s
         );
         if (message) collected.push(message);
       }
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      const failure = dwsFailure((error as { stderr?: string })?.stderr);
+      if (failure.blocked || failure.retryable === false) denied = true;
+      else if (failure.retryable || (error as { killed?: boolean })?.killed) retryAt = Math.max(retryAt, Date.now() + 45_000, failure.retryAt ?? 0);
       complete = false;
     }
   };
   if (settings.mentions) await search();
-  for (const conversation of direct.slice(0, 15)) await search(conversation.conversationId);
-  return { messages: collected.sort((a, b) => a.createdAt - b.createdAt), complete };
+  for (let offset = 0; offset < direct.length; offset += 15) {
+    if (offset) await delay(1000, undefined, { signal });
+    for (const conversation of direct.slice(offset, offset + 15)) await search(conversation.conversationId);
+    if (manual) break;
+  }
+  return { messages: collected.sort((a, b) => a.createdAt - b.createdAt), complete, retryAt: denied ? 0 : retryAt };
 }

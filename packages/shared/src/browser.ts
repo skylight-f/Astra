@@ -121,6 +121,24 @@ export type AstraBrowserScreenshotMode = 'always' | 'necessary';
 export type AstraWebLinkOpenTarget = 'astra_browser' | 'system_default';
 export type AstraFileOpenTarget = 'astra_source' | 'system_default' | 'editor:vscode' | 'editor:vscode-insiders' | 'editor:cursor' | 'editor:windsurf';
 
+/** 只对 URL 解析后的主机名分类，端口、路径和查询串不影响本地网页偏好。 */
+export function isLocalWebHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/u, '');
+  return host === 'localhost' || host.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/u.test(host) || host === '[::1]' || host === '0.0.0.0' || host === '[::]';
+}
+
+/** 传入已解码且不含 URL 查询串和片段的文件路径。 */
+export function isLocalHtmlPath(path: string): boolean {
+  return /\.html?$/iu.test(path);
+}
+
+/** 链接点击与智能体打开共用当前设置；文件权限和协议校验仍由各入口负责。 */
+export function preferredWebOpenTarget(url: URL, settings: Pick<AstraBrowserSettings, 'webLinkOpenTarget' | 'localWebOpenTarget'>): AstraWebLinkOpenTarget | undefined {
+  if (url.protocol === 'file:') return isLocalHtmlPath(decodeURIComponent(url.pathname)) ? settings.localWebOpenTarget : undefined;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
+  return isLocalWebHost(url.hostname) ? settings.localWebOpenTarget : settings.webLinkOpenTarget;
+}
+
 /** 固定模型与速度一起保存，切换模型时不会沿用上一模型的档位。 */
 export interface AutomationModelSelection {
   /** 用于派发的完整模型目录引用。 */

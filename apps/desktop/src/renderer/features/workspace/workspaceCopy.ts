@@ -9,6 +9,11 @@ export const languageCopy = {
       'zh-CN': '简体中文',
       'en-US': '英语',
     },
+    appearance: {
+      system: '跟随系统',
+      light: '浅色',
+      dark: '深色',
+    },
     workModes: {
       plan: '规划',
       develop: '开发',
@@ -223,27 +228,31 @@ export const languageCopy = {
       taskCreateThirdPartyUrlLabel: '任务链接',
       /** 返回不会清空原草稿，读取中也可退出。 */
       taskCreateThirdPartyBack: '返回手动填写',
-      taskCreateThirdPartyLinkPlaceholder: '粘贴 GitHub Issue、Jira 或禅道详情链接',
+      taskCreateThirdPartyLinkPlaceholder: '粘贴 GitHub / GitLab Issue、Jira 或禅道详情链接',
       taskCreateThirdPartyLinkHelp: '粘贴详情链接即可自动读取，填入后仍可编辑，确认后再创建任务。',
       taskCreateThirdPartyParse: '读取并填入',
       taskCreateThirdPartyParsing: '正在读取任务内容…',
       taskCreateThirdPartyApplied: (title: string, provider: string, attachmentCount = 0, attachmentFailedCount = 0) =>
-        `已从 ${provider === 'github' ? 'GitHub Issue' : provider === 'jira' ? 'Jira' : '禅道'} 填入：${title}${attachmentCount > 0 ? `；已带入 ${attachmentCount} 个附件` : provider !== 'zentao' ? '；附件保留为原文链接' : attachmentFailedCount === 0 ? '；未发现可带入的附件' : ''}${attachmentFailedCount > 0 ? `；另有 ${attachmentFailedCount} 个附件下载失败` : ''}`,
+        `已从 ${provider === 'github' ? 'GitHub Issue' : provider === 'gitlab' ? 'GitLab Issue' : provider === 'jira' ? 'Jira' : '禅道'} 填入：${title}${attachmentCount > 0 ? `；已带入 ${attachmentCount} 个附件` : provider !== 'zentao' ? '；附件保留为原文链接' : attachmentFailedCount === 0 ? '；未发现可带入的附件' : ''}${attachmentFailedCount > 0 ? `；另有 ${attachmentFailedCount} 个附件下载失败` : ''}`,
       taskCreateThirdPartyLoginRequired: '需要登录或当前账号没有读取权限。请在 Astra 中登录有权限的账号，回到这里重新解析。禅道也可在设置中配置账号。',
       taskCreateThirdPartyCredentialMissing: '该禅道实例已配置但还没有保存密码，无法自动解析。请到设置中补全密码，或在内置浏览器登录后重试。',
       taskCreateThirdPartyAuthFailed: '禅道账号密码验证失败，无法自动解析。请到设置中检查账号密码，或手动填写任务信息。',
-      taskCreateThirdPartyUnsupported: '请粘贴 GitHub Issue、Jira 工作项或禅道详情链接；不支持列表页和 Pull Request。',
+      taskCreateThirdPartyUnsupported: '请粘贴 GitHub / GitLab Issue、Jira 工作项或禅道详情链接；不支持列表页、PR 和 MR。',
       /** 第三方读取失败按可行动原因解释，不把错误页面正文回显给用户。 */
       taskCreateThirdPartyFailed: (reason?: string) =>
-        reason === 'not_found_or_no_access'
-          ? '工作项不存在或当前账号无权访问。请核对链接，或在 Astra 登录后重试。'
-          : reason === 'rate_limited'
-            ? '第三方暂时限制了读取频率，请稍后重试。'
-            : reason === 'invalid_response'
-              ? '未能读取完整的工作项内容，请打开来源核对，或手动填写。'
-              : reason === 'timeout'
-                ? '读取超时，请检查网络后重试。'
-                : '读取失败，请检查网络与链接后重试。',
+        reason === 'code_host_binding'
+          ? '请先在当前项目的「远程仓库」中绑定这个 GitLab 仓库。'
+          : reason === 'code_host_access'
+            ? '未能读取 Issue，请检查仓库绑定、账号权限和网络。'
+            : reason === 'not_found_or_no_access'
+              ? '工作项不存在或当前账号无权访问。请核对链接，或在 Astra 登录后重试。'
+              : reason === 'rate_limited'
+                ? '第三方暂时限制了读取频率，请稍后重试。'
+                : reason === 'invalid_response'
+                  ? '未能读取完整的工作项内容，请打开来源核对，或手动填写。'
+                  : reason === 'timeout'
+                    ? '读取超时，请检查网络后重试。'
+                    : '读取失败，请检查网络与链接后重试。',
       taskCreateThirdPartyOpenFailed: '无法打开登录窗口，请确认已在设置中启用内置浏览器后重试。',
       taskCreateThirdPartyOpenLink: '在 Astra 中打开并登录',
       taskCreateTypeLabel: '任务类型',
@@ -874,6 +883,8 @@ export const languageCopy = {
       generalPaneTitle: '通用设置',
       appLanguageTitle: '应用语言',
       appLanguageDescription: '选择 Astra 使用的界面语言',
+      appearanceTitle: '深色/浅色模式',
+      appearanceDescription: '界面跟随系统，或固定为浅色、深色',
       desktopNotificationsTitle: '桌面通知',
       desktopNotificationsDescription: '任务与 AI 处理状态变化时提醒。',
       desktopNotificationsSwitchAria: '桌面通知开关',
@@ -1209,6 +1220,11 @@ export const languageCopy = {
       'zh-CN': 'Simplified Chinese',
       'en-US': 'English',
     },
+    appearance: {
+      system: 'Follow system',
+      light: 'Light',
+      dark: 'Dark',
+    },
     workModes: {
       plan: 'Plan',
       develop: 'Develop',
@@ -1423,27 +1439,31 @@ export const languageCopy = {
       taskCreateThirdPartyUrlLabel: 'Task link',
       /** 返回保留草稿内容。 */
       taskCreateThirdPartyBack: 'Back to manual entry',
-      taskCreateThirdPartyLinkPlaceholder: 'Paste a GitHub Issue, Jira, or ZenTao detail link',
+      taskCreateThirdPartyLinkPlaceholder: 'Paste a GitHub or GitLab issue, Jira, or ZenTao detail link',
       taskCreateThirdPartyLinkHelp: 'Paste a detail link to read it automatically. You can edit the filled content before creating the task.',
       taskCreateThirdPartyParse: 'Read and fill',
       taskCreateThirdPartyParsing: 'Reading task content…',
       taskCreateThirdPartyApplied: (title: string, provider: string, attachmentCount = 0, attachmentFailedCount = 0) =>
-        `Filled from ${provider === 'github' ? 'GitHub Issue' : provider === 'jira' ? 'Jira' : 'ZenTao'}: ${title}${attachmentCount > 0 ? `; imported ${attachmentCount} attachment${attachmentCount === 1 ? '' : 's'}` : provider !== 'zentao' ? '; attachments remain source links' : attachmentFailedCount === 0 ? '; no importable attachments found' : ''}${attachmentFailedCount > 0 ? `; ${attachmentFailedCount} attachment${attachmentFailedCount === 1 ? '' : 's'} failed to download` : ''}`,
+        `Filled from ${provider === 'github' ? 'GitHub Issue' : provider === 'gitlab' ? 'GitLab Issue' : provider === 'jira' ? 'Jira' : 'ZenTao'}: ${title}${attachmentCount > 0 ? `; imported ${attachmentCount} attachment${attachmentCount === 1 ? '' : 's'}` : provider !== 'zentao' ? '; attachments remain source links' : attachmentFailedCount === 0 ? '; no importable attachments found' : ''}${attachmentFailedCount > 0 ? `; ${attachmentFailedCount} attachment${attachmentFailedCount === 1 ? '' : 's'} failed to download` : ''}`,
       taskCreateThirdPartyLoginRequired: 'Sign in with an account that can access this item through Astra, then return and retry. ZenTao credentials can also be configured in Settings.',
       taskCreateThirdPartyCredentialMissing: 'This ZenTao instance is configured but has no saved password, so automatic parsing is unavailable. Add the password in Settings, or sign in through the built-in browser.',
       taskCreateThirdPartyAuthFailed: 'ZenTao account verification failed, so automatic parsing is unavailable. Check the account and password in Settings, or fill the task manually.',
-      taskCreateThirdPartyUnsupported: 'Paste a GitHub Issue, Jira work item, or ZenTao detail link. Lists and pull requests are not supported.',
+      taskCreateThirdPartyUnsupported: 'Paste a GitHub or GitLab issue, Jira work item, or ZenTao detail link. Lists, pull requests and merge requests are not supported.',
       /** 英文界面与中文界面使用一致的错误分类。 */
       taskCreateThirdPartyFailed: (reason?: string) =>
-        reason === 'not_found_or_no_access'
-          ? 'The item does not exist or your account cannot access it. Check the link or sign in through Astra and retry.'
-          : reason === 'rate_limited'
-            ? 'The source is rate limiting requests. Try again later.'
-            : reason === 'invalid_response'
-              ? 'The full work item could not be read. Check the source or enter the task manually.'
-              : reason === 'timeout'
-                ? 'The request timed out. Check your connection and retry.'
-                : 'Could not read the item. Check your connection and link, then retry.',
+        reason === 'code_host_binding'
+          ? 'Link this GitLab repository to the current project in Remote repositories first.'
+          : reason === 'code_host_access'
+            ? 'Check the repository link, account permissions and network connection.'
+            : reason === 'not_found_or_no_access'
+              ? 'The item does not exist or your account cannot access it. Check the link or sign in through Astra and retry.'
+              : reason === 'rate_limited'
+                ? 'The source is rate limiting requests. Try again later.'
+                : reason === 'invalid_response'
+                  ? 'The full work item could not be read. Check the source or enter the task manually.'
+                  : reason === 'timeout'
+                    ? 'The request timed out. Check your connection and retry.'
+                    : 'Could not read the item. Check your connection and link, then retry.',
       taskCreateThirdPartyOpenFailed: 'Could not open the sign-in window. Check that the built-in browser is enabled in Settings and retry.',
       taskCreateThirdPartyOpenLink: 'Open and sign in through Astra',
       taskCreateTypeLabel: 'Task type',
@@ -2074,6 +2094,8 @@ export const languageCopy = {
       generalPaneTitle: 'General settings',
       appLanguageTitle: 'App language',
       appLanguageDescription: 'Choose the interface language Astra uses',
+      appearanceTitle: 'Appearance',
+      appearanceDescription: 'Follow system, light, or dark',
       desktopNotificationsTitle: 'Desktop notifications',
       desktopNotificationsDescription: 'Notify me when tasks or AI work change status.',
       desktopNotificationsSwitchAria: 'Desktop notifications switch',

@@ -23,14 +23,16 @@ type SdkRequest = { method: string; headers: Record<string, string>; content?: B
 type SdkResponse = { status: number; headers: IncomingHttpHeaders; data: Buffer | null; res: Readable & { status: number; headers: IncomingHttpHeaders } };
 /** 仅供宿主内部隔离验收注入，正式入口固定使用 HTTPS 传输，不接受 IPC 传输实现。 */
 type Transport = (url: string, options: SdkRequest, signal: AbortSignal, timeoutMs: number) => Promise<SdkResponse>;
+type BucketCname = { Domain?: unknown; Status?: unknown; IsWildCard?: unknown };
 type ServiceClient = OSS & {
   listBuckets(query: OSS.ListBucketsQueryType): Promise<unknown>;
   getObjectTagging(name: string, options?: { versionId?: string }): Promise<{ tag: Record<string, string>; status: number }>;
   _objectRequestParams(method: string, name: string, options: { headers: Record<string, string>; subres?: Record<string, string | number> }): Record<string, unknown>;
-  request(params: Record<string, unknown>): Promise<{ status: number; data?: { ETag?: string; Bucket?: string; Key?: string }; headers: IncomingHttpHeaders }>;
+  request(params: Record<string, unknown>): Promise<{ status: number; data?: { ETag?: string; Bucket?: string; Key?: string; Cname?: BucketCname | BucketCname[] }; headers: IncomingHttpHeaders }>;
   getBucketVersioning(bucket: string): Promise<{ status: number; versionStatus?: string }>;
 };
 const bucketName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u;
+const cnameDomain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const regionName = /^oss-[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const maxObjectBytes = 5 * 1024 ** 3;
 class OssSafeError extends Error {}
@@ -237,7 +239,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     if (input.path.includes('\0') || Buffer.byteLength(input.path) > 4096) throw safeError('OSS 路径无效。');
     return { container: name, path: scopedPath(input.path) };
   }
-  function client(name: string, signal: AbortSignal, createRegion?: string): ServiceClient {
+  function client(name: string, signal: AbortSignal, { createRegion, signOnlyHost }: { createRegion?: string; signOnlyHost?: string } = {}): ServiceClient {
     throwIfAborted(signal);
     assertOssCredentialCurrent(config);
     // SDK 的 debug 输出包含签名头，绝不能在开启这些调试命名空间时发请求。
@@ -245,14 +247,14 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
     const debug = sdkRequire('debug') as { enabled(name: string): boolean };
     if (debug.enabled('ali-oss') || debug.enabled('ali-oss:object')) throw safeError('请先关闭 OSS SDK 的敏感调试输出。');
     const selectedRegion = createRegion ?? (name ? buckets.get(name)! : initialRegion);
-    const endpoint = custom?.cname ? custom.endpoint : 'https://' + selectedRegion + suffix;
-    const expectedHost = custom?.cname ? custom.hostname : (name ? name + '.' : '') + selectedRegion + suffix;
+    const cname = signOnlyHost ?? custom?.hostname;
+    const expectedHost = custom?.hostname ?? (name ? name + '.' : '') + selectedRegion + suffix;
     const timeoutMs = settings().requestTimeoutSeconds * 1000;
     const options = {
       region: selectedRegion,
-      endpoint,
+      endpoint: 'https://' + (cname ?? selectedRegion + suffix),
       ...(name ? { bucket: name } : {}),
-      ...(custom?.cname ? { cname: true } : {}),
+      ...(cname ? { cname: true } : {}),
       accessKeyId: config.accessKeyId,
       accessKeySecret: config.accessKeySecret,
       ...(config.stsToken ? { stsToken: config.stsToken } : {}),
@@ -263,6 +265,8 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       timeout: timeoutMs,
       urllib: {
         request: async (raw: string, args: SdkRequest) => {
+          // 备选域名只用于本地 V4 签名，不允许把 API 请求和认证头发往分享域名。
+          if (signOnlyHost) throw safeError('OSS 签名客户端禁止发送请求。');
           const url = new URL(raw);
           if (url.protocol !== 'https:' || url.hostname !== expectedHost || url.port || url.username || url.password || url.hash) throw safeError('OSS 请求目标超出授权范围。');
           throwIfAborted(signal);
@@ -459,9 +463,26 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
   function rawStatus(error: unknown): number | undefined {
     return typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
   }
+  function bucketDomain(name: string) {
+    return name + '.' + buckets.get(name) + suffix;
+  }
+  async function boundDomains(oss: ServiceClient, name: string): Promise<string[]> {
+    // ali-oss 未提供 ListCname 封装，沿用 SDK 的 Bucket 子资源签名和 XML 解析。
+    const { data } = await oss.request({ method: 'GET', bucket: name, subres: 'cname', xmlResponse: true, successStatuses: [200] });
+    if (data?.Bucket !== name) throw safeError('OSS 域名列表与当前 Bucket 不匹配。');
+    const rows = Array.isArray(data.Cname) ? data.Cname : data.Cname ? [data.Cname] : [];
+    const domains: string[] = [];
+    for (const row of rows) {
+      // 泛域名返回的是基础域名，不能据此为基础域名签发链接。
+      if (row?.Status !== 'Enabled' || (row.IsWildCard !== undefined && row.IsWildCard !== 'false') || typeof row.Domain !== 'string') continue;
+      const domain = row.Domain.toLowerCase();
+      if (domain.length <= 253 && cnameDomain.test(domain) && !domain.endsWith('.aliyuncs.com')) domains.push(domain);
+    }
+    return domains;
+  }
   /** 所有高级变更串行化仅保护此适配器；OSS 不提供针对当前对象的原子条件删除。 */
   let mutationBusy = false;
-  const readKinds = new Set(['bucket-info', 'object-info', 'search', 'multipart-list', 'share']);
+  const readKinds = new Set(['bucket-info', 'object-info', 'search', 'multipart-list', 'share-domains', 'share']);
   async function manage(request: OssManagementRequest, signal: AbortSignal, review?: OssMutationReview): Promise<OssManagementResponse> {
     if (!request || typeof request !== 'object' || typeof request.kind !== 'string') throw safeError('OSS 管理请求无效。');
     const mutation = !readKinds.has(request.kind);
@@ -482,6 +503,25 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
       assertOssCredentialCurrent(config);
       if (fixedPrefix && ['bucket-create', 'bucket-delete', 'bucket-acl'].includes(request.kind)) throw safeError('固定目录授权不允许修改整个 Bucket。');
       switch (request.kind) {
+        case 'share-domains': {
+          if (config.requesterPays) throw safeError('请求者付费来源暂不签发分享链接。');
+          const name = exactBucket(request.bucket);
+          const standard = bucketDomain(name);
+          const defaultDomain = custom?.hostname ?? standard;
+          const alternatives = new Set([standard]);
+          let warning: 'access_denied' | 'unavailable' | undefined;
+          try {
+            for (const domain of await boundDomains(client(name, signal), name)) alternatives.add(domain);
+          } catch (error) {
+            throwIfAborted(signal);
+            // 未绑定域名时 OSS 也可能直接返回 NoSuchCname。缺少列举权限不影响默认域名签发。
+            if (!(rawStatus(error) === 404 && error && typeof error === 'object' && 'code' in error && error.code === 'NoSuchCname')) {
+              warning = connectionNetworkCode(error) === 'access_denied' ? 'access_denied' : 'unavailable';
+            }
+          }
+          alternatives.delete(defaultDomain);
+          return { kind: 'share-domains', defaultDomain, alternatives: [...alternatives], warning };
+        }
         case 'bucket-info': {
           const name = exactBucket(request.bucket),
             oss = client(name, signal);
@@ -502,7 +542,7 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           const name = bucket(request.bucket),
             r = region(request.region);
           if (buckets.has(name)) throw safeError('该 Bucket 已存在。');
-          const proposed = client(name, signal, r);
+          const proposed = client(name, signal, { createRegion: r });
           try {
             await proposed.getBucketInfo(name);
             throw safeError('该 Bucket 已存在。');
@@ -625,20 +665,29 @@ export function createOssFileManagerAdapter(config: Config, transport: Transport
           };
         }
         case 'share': {
-          // STS 未持有可核验过期时间，避免签发虚假有效期。
           if (config.requesterPays) throw safeError('请求者付费来源暂不签发分享链接。');
-          assertOssCredentialCurrent(config);
           if (!Number.isInteger(request.expiresSeconds) || request.expiresSeconds < 1 || request.expiresSeconds > 604800) throw safeError('分享链接有效期必须为 1–604800 秒。');
+          const standard = bucketDomain(loc.container);
+          const defaultDomain = custom?.hostname ?? standard;
+          const host = request.domain ?? defaultDomain;
+          // 签发时重新核对绑定关系，不信任渲染进程提交的域名或之前读取的列表。
+          if (host !== defaultDomain && host !== standard && !(await boundDomains(oss, loc.container)).includes(host)) throw safeError('所选域名未绑定到当前 Bucket 或已停用。');
+          throwIfAborted(signal);
+          assertOssCredentialCurrent(config);
           if (config.expiresAt && Date.now() + request.expiresSeconds * 1000 >= Date.parse(config.expiresAt)) throw safeError('分享链接有效期不能超过 STS 凭据有效期。');
-          const host = custom?.cname ? custom.hostname : loc.container + '.' + buckets.get(loc.container) + suffix;
-          const url = await oss.signatureUrlV4('GET', request.expiresSeconds, { headers: { host }, queries: versionId ? { versionId } : {} }, loc.path, ['host']);
+          const signer = host === defaultDomain ? oss : client(loc.container, signal, { signOnlyHost: host });
+          const url = await signer.signatureUrlV4('GET', request.expiresSeconds, { headers: { host }, queries: versionId ? { versionId } : {} }, loc.path, ['host']);
           const parsed = new URL(url);
           if (
             parsed.protocol !== 'https:' ||
             parsed.hostname !== host ||
+            parsed.port ||
+            parsed.hash ||
             decodeURIComponent(parsed.pathname.slice(1)) !== loc.path ||
             parsed.username ||
             parsed.password ||
+            parsed.searchParams.get('versionId') !== versionId ||
+            parsed.searchParams.get('x-oss-additional-headers') !== 'host' ||
             parsed.searchParams.get('x-oss-signature-version') !== 'OSS4-HMAC-SHA256'
           )
             throw safeError('签名链接无法核验。');

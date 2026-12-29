@@ -18,6 +18,9 @@ import {
   isTaskPriority,
   normalizeTaskSchedule,
   parseZentaoSourceLink,
+  parseCodeHostIssueSource,
+  codeHostItemUrl,
+  codeHostNames,
   taskAttachmentLimit,
   taskNoteMaxLength,
   type TaskAttachmentField,
@@ -27,6 +30,7 @@ import {
 } from '@astra/shared';
 import { type ProjectRecord, type TaskEventRecord, type TaskManagementStatus, type TaskPriority, type TaskRecord, type TaskType, type UpdateTaskRelationshipsRequest, type UpdateTaskRequest, AstraApiError } from '../apiClient.js';
 import { Button } from '../ui/Button.js';
+import { HostLink } from '../features/integrations/codeHostingUi.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { FormDialog } from '../ui/FormDialog.js';
 import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
@@ -1113,7 +1117,9 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
   /** 登录验证控制所有禅道操作，不因旧任务含关联就展示入口。 */
   const zentaoInstances = useZentaoInstances(props.zentaoClient);
   /** 从任务来源上下文读取的受控关联。 */
-  const zentaoLink = parseZentaoSourceLink(readSourceContext(props.task.sourceContextJson).zentao);
+  const sourceContext = readSourceContext(props.task.sourceContextJson);
+  const zentaoLink = parseZentaoSourceLink(sourceContext.zentao);
+  const issue = parseCodeHostIssueSource(sourceContext.codeHostIssue);
   /** 仅对当前已登录实例显示任务操作。 */
   const zentaoAvailable = zentaoLink?.kind !== 'story' && zentaoInstances.length > 0 && (!zentaoLink || zentaoInstances.some((instance) => instance.id === zentaoLink.instanceId));
   /** 手动同步弹窗的打开状态。 */
@@ -1807,7 +1813,13 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
               </div>
               <div>
                 <dt>{props.copy.sourceLabel ?? (zh ? '来源' : 'Source')}</dt>
-                <dd>{formatTaskSource(props.task, props.copy.sourceLabels)}</dd>
+                <dd>
+                  {issue ? (
+                    <HostLink key={props.task.id} zh={zh} url={codeHostItemUrl(issue, issue.path, 'issue', issue.number)} label={`${codeHostNames[issue.provider]} #${issue.number}`} />
+                  ) : (
+                    formatTaskSource(props.task, props.copy.sourceLabels)
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>{props.copy.updatedAtLabel ?? (zh ? '更新于' : 'Updated')}</dt>

@@ -2039,7 +2039,7 @@
 .ma-connection[data-state='connected']:before {
   background: #25ad73;
 }
-.ma-connection:is([data-state='connecting'], [data-state='subscribed'], [data-state='reconnecting']):before {
+.ma-connection:is([data-state='connecting'], [data-state='subscribed'], [data-state='reconnecting'], [data-state='waiting_bus'], [data-state='waiting_subscription']):before {
   background: var(--astra-warning, #b7791f);
 }
 .ma-connection:is([data-state='unavailable'], [data-state='storage_error'], [data-state='invalid_event']):before {

@@ -6,6 +6,8 @@ import {
   defaultTaskBranchPrefix,
   defaultTaskManagementStatusConfig,
   extractThirdPartyTaskLink,
+  codeHostNames,
+  type CodeHostIssueSource,
   formatTaskManagementStatusLabel,
   isTaskStatusFilter,
   normalizeAppAccentColor,
@@ -99,8 +101,8 @@ import { ResourceLoading } from '../../ui/ResourceLoading.js';
 /** 全局数字员工与数字团队均从首页独立进入。 */
 export type MainNavTarget = 'projects' | 'conversations' | 'plan' | 'messages' | 'schedule' | 'knowledge' | 'douyin' | 'file-manager' | 'automations' | 'skills' | 'digital-collaboration' | 'digital-employees' | 'digital-teams' | 'settings';
 export type LegacyMainNavTarget = MainNavTarget | 'dashboard' | 'tasks' | 'runtime' | 'git-diff' | 'telegram' | 'settings-data';
-/** 项目工作区仅保留任务、源码和会话，Git 归属源码内部。 */
-export type ProjectWorkspaceSection = 'tasks' | 'code' | 'sessions';
+/** 远程仓库属于项目，独立于可选的源码和 Git 插件。 */
+export type ProjectWorkspaceSection = 'tasks' | 'code' | 'sessions' | 'remote';
 /** 源码编辑与完整 Git 工作台共用同一工作区。 */
 export type ProjectCodeWorkspaceMode = 'source' | 'git';
 export type ProjectDetailPanel = 'diff' | 'edit' | 'config' | 'archive' | undefined;
@@ -180,6 +182,7 @@ export type ControlBusyProps = { 'aria-busy'?: true; 'data-loading'?: 'true' };
 export type TaskCreateAttachment = TaskAttachmentView;
 export type TaskCreateAttachmentCandidate = TaskAttachmentCandidate;
 export type TaskCreateFormState = {
+  codeHostIssue?: CodeHostIssueSource;
   /** 复制任务时保留原备注，编辑入口在新任务的详情。 */
   note?: string;
   /** 仅供创建页展示知识引用，不进入任务存储。 */
@@ -217,6 +220,7 @@ export type TaskCreateTextField = Extract<
 >;
 export type TaskCreateAttachmentField = Exclude<TaskCreateTextField, 'title'>;
 export type TaskCreateDraft = {
+  codeHostIssue?: CodeHostIssueSource;
   /** 复制任务所带入的备注正文。 */
   note?: string;
   /** 独立的截止配置，不从父任务继承。 */
@@ -377,6 +381,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'probeModelConnectionModels'
     | 'diagnoseModelConnection'
     | 'loadZentaoInstances'
+    | 'codeHosting'
     | 'createZentaoInstance'
     | 'updateZentaoInstance'
     | 'deleteZentaoInstance'
@@ -1356,6 +1361,7 @@ export function normalizeTaskCreateDraft(form: TaskCreateFormState, titleRequire
   return {
     draft: {
       title,
+      codeHostIssue: form.codeHostIssue,
       parentTaskId: form.parentTaskId,
       taskType: form.taskType,
       description: form.description.trim(),
@@ -1405,7 +1411,7 @@ export function normalizeMainNavTarget(hash: string | undefined): MainNavTarget 
   const target = hash?.replace(/^#/, '');
   if (!target) return 'conversations';
   if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations') return 'conversations';
-  if (target === 'git-diff' || target === 'projects' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
+  if (target === 'git-diff' || target === 'projects' || target === 'project-remote' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
   if (target === 'skills' || target.split('?', 1)[0] === 'skills/plugin-settings') return 'skills';
   if (target === 'digital-collaboration') return 'digital-collaboration';
   if (target === 'digital-employees') return 'digital-employees';
@@ -1535,6 +1541,7 @@ export function inferInitialProjectSection(props: {
   snapshot?: WorkspaceSnapshot;
 }): ProjectWorkspaceSection {
   if (props.snapshot?.projects[0]?.id === temporaryWorkspaceId) return 'sessions';
+  if (typeof window !== 'undefined' && window.location.hash === '#project-remote') return 'remote';
   if (typeof window !== 'undefined' && ['#project-code-source', '#project-code'].includes(window.location.hash)) return 'code';
   if (props.initialMainNavTarget === 'tasks') return 'sessions';
   if (props.initialMainNavTarget === 'git-diff') return 'sessions';
@@ -2143,6 +2150,11 @@ export function TaskCreateModal(props: {
               {thirdPartyHint?.tone === 'ok' ? (
                 <small className="task-create-third-party-hint task-create-third-party-hint-ok" role="status">
                   {thirdPartyHint.text}
+                </small>
+              ) : null}
+              {props.form.codeHostIssue ? (
+                <small className="task-create-third-party-hint">
+                  {codeHostNames[props.form.codeHostIssue.provider]} · {props.form.codeHostIssue.path} #{props.form.codeHostIssue.number}
                 </small>
               ) : null}
               {props.form.copiedFromTaskId ? (

@@ -84,8 +84,8 @@ class LocalApiWriteOutcomeUnknownError extends Error {
 const localApiTaskPushCapabilitiesTimeoutMs = 5_000;
 /** 主动程序检测包含终端环境、版本和能力三段有界探针，预留完整返回时间。 */
 const localApiAdapterCheckTimeoutMs = 20_000;
-/** 禅道读取含一次登录和远端查询，覆盖服务端最长 12 秒加 24 秒的等待。 */
-const localApiZentaoReadTimeoutMs = 40_000;
+/** 远端读取可能先进行登录或仓库身份核验，预留两次请求的有界等待时间。 */
+const localApiIntegrationReadTimeoutMs = 40_000;
 /** 知识库问答等待模型完整回执，宿主负责中断已取消或超时的生成。 */
 const localApiKnowledgeAnswerTimeoutMs = 85_000;
 const localApiKnowledgeDirectoryTimeoutMs = 75_000;
@@ -430,8 +430,8 @@ async function runWithRequestTimeout<T>(init: RequestInit, path: string, traceId
             ? localApiAdapterCheckTimeoutMs
             : /^\/api\/projects\/[^/?]+\/codex-task-push-capabilities(?:\?.*)?$/.test(path)
               ? localApiTaskPushCapabilitiesTimeoutMs
-              : /^\/api\/(?:zentao|jenkins)-instances(?:\/|$)/u.test(path)
-                ? localApiZentaoReadTimeoutMs
+              : /^\/api\/(?:(?:zentao|jenkins)-instances|code-hosting)(?:\/|$)/u.test(path)
+                ? localApiIntegrationReadTimeoutMs
                 : path.startsWith('/api/knowledge/search?')
                   ? 16_000
                   : localApiReadTimeoutMs);

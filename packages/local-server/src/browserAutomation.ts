@@ -29,6 +29,13 @@ export interface BrowserAutomationToolResult {
   success: boolean;
 }
 
+/** 新开网址按用户偏好路由；指定浏览器或在已有标签中导航时保留目标。 */
+export function usesPreferredBrowser(input: BrowserAutomationToolCall): boolean {
+  const { surface, tabId } = input.arguments;
+  const hasTab = typeof tabId === 'string' && tabId.trim().length > 0;
+  return surface == null && (input.tool === 'open' || (input.tool === 'navigate' && !hasTab));
+}
+
 /** 内置浏览器目录和调用入口共用的 CUA 指针操作。参数由同一个 CUA 驱动公布和校验。 */
 export function isBrowserCuaPointerMethod(path: unknown): boolean {
   return path === 'browser_click' || path === 'browser_pointer';

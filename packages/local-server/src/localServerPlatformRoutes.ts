@@ -181,6 +181,8 @@ import type {
   SecuritySecretsSnapshot,
 } from './index.js';
 import { registerIntegrationCommandRoutes } from './integrationCommandRoutes.js';
+import { registerCodeHostingCommandRoutes } from './codeHostingCommandRoutes.js';
+import { CodeHostingService } from './codeHostingService.js';
 import { registerZentaoSyncRoutes } from './zentaoSyncRoutes.js';
 import { createZentaoSyncService } from './zentaoSyncService.js';
 import { registerImConnectionRoutes } from './imConnectionRoutes.js';
@@ -5291,6 +5293,14 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     readSecuritySecrets: async () => ({
       externalApiKey: getSecretPresenceLabel(await secretStore.getSecret('external.apiKey')),
     }),
+    appendAuditLog,
+    redactSensitiveText,
+  });
+
+  registerCodeHostingCommandRoutes({
+    server,
+    application: integrationCommands,
+    service: new CodeHostingService({ settings, secretStore, projects, tasks }),
     appendAuditLog,
     redactSensitiveText,
   });

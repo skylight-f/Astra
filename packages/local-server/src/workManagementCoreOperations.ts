@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { getNextTaskStatus } from './taskCore.js';
-import { type CommandActor, isTaskNote, type TaskBoardViewUpdateRequest, type TaskManagementStatus, taskNoteMaxLength } from '@astra/shared';
+import { type CommandActor, isTaskNote, parseCodeHostIssueSource, type TaskBoardViewUpdateRequest, type TaskManagementStatus, taskNoteMaxLength } from '@astra/shared';
 import {
   type AppendAuditLogInput,
   type ConversationRepository,
@@ -31,7 +31,7 @@ interface CoreOperationContext {
 
 interface WorkManagementCoreOperationPorts {
   projects: Pick<ProjectRepository, 'getById'>;
-  tasks: Pick<TaskRepository, 'create' | 'createFromTemplate' | 'getById' | 'updateStatus'>;
+  tasks: Pick<TaskRepository, 'create' | 'createFromTemplate' | 'getById' | 'updateStatus' | 'codeHostIssueTaskIds'>;
   taskBoards: Pick<TaskBoardRepository, 'getSnapshot' | 'updateSettings'>;
   taskTemplates: Pick<TaskTemplateRepository, 'createCustom' | 'getById'>;
   conversations: Pick<ConversationRepository, 'getById'>;
@@ -68,6 +68,12 @@ export class WorkManagementCoreOperations {
       throw routeError(400, 'ASTRA_INVALID_TASK_SOURCE_CONTEXT', 'Task source context must be an object.');
     }
     const sourceContext = { ...(input.sourceContext ?? {}) };
+    if (sourceContext.codeHostIssue !== undefined) {
+      const source = parseCodeHostIssueSource(sourceContext.codeHostIssue);
+      if (!source) throw routeError(400, 'ASTRA_INVALID_TASK_SOURCE_CONTEXT', '远程 Issue 来源无效。');
+      if (this.ports.tasks.codeHostIssueTaskIds(input.projectId, source, [source.number]).has(source.number)) throw routeError(409, 'ASTRA_CODE_HOST_ISSUE_IMPORTED', '该 Issue 已经导入当前项目，请刷新远程仓库并打开关联任务。');
+      sourceContext.codeHostIssue = source;
+    }
     /** 内部流程创建保留真实来源；普通用户不能用正文冒充系统来源。 */
     const internalSource = context.taskOrigin ?? (context.actor.kind === 'system' && ['automation', 'digital_team_workflow'].includes(String(sourceContext.type)) ? String(sourceContext.type) : null);
     if (Object.prototype.hasOwnProperty.call(sourceContext, 'attachments')) {

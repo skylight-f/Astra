@@ -328,20 +328,37 @@ function describeCredentialFailure(error: unknown, label: string): { status: 'si
   return { status: 'error', message: error instanceof Error ? error.message : `${label}积分暂时不可用。` };
 }
 
+/** 全局登录可能在 CLI 中切换，优先使用本次登录的 UID。没有身份依据时按档案区分，不能按昵称合并。 */
+function workBuddyIdentity(uid: unknown, profileId: string, savedKey?: string): string {
+  const userId = toText(uid).trim();
+  const key = userId ? codeBuddyAccountKey(userId) : savedKey;
+  return key ? `user:${key}` : `profile:${profileId}`;
+}
+
 /** 读取所有 CodeBuddy 账号和本机 WorkBuddy 登录，同一账号优先复用 CodeBuddy 凭据。 */
 async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBuddyCredentialSource[]> {
-  const sources: WorkBuddyCredentialSource[] = [];
-  const loadedKeys = new Set<string>();
+  const sources = new Map<string, WorkBuddyCredentialSource>();
   let protectorKeyPromise: Promise<Buffer> | null = null;
   const getProtectorKey = () => (protectorKeyPromise ??= readWorkBuddyProtectorKey());
-  const seenIds = new Set<string>();
+
+  /** 同一用户只占首个位置。优先使用可用凭据，其次选当前模型档案，回退到其他凭据时保留当前账号标记。 */
+  function addSource(identity: string, source: WorkBuddyCredentialSource): void {
+    const existing = sources.get(identity);
+    if (!existing) {
+      sources.set(identity, source);
+      return;
+    }
+    const preferSource = Boolean(source.credential) !== Boolean(existing.credential) ? Boolean(source.credential) : source.active;
+    const selected = preferSource ? source : existing;
+    if (existing.active || source.active) selected.active = true;
+    sources.set(identity, selected);
+  }
 
   if (dataRoot) {
     const store = readCodeBuddyAccountStore(dataRoot);
     for (const account of store.accounts) {
       const authPath = codeBuddyAccountAuthPath(dataRoot, account.id) ?? codeBuddyGlobalAuthPath();
       if (!existsSync(authPath)) continue;
-      seenIds.add(account.id);
       const label = account.name?.trim() || 'CodeBuddy 账号';
       const base = {
         id: account.id,
@@ -350,14 +367,13 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
         ...(account.id === store.activeId ? { active: true } : {}),
       };
       const raw = readJsonFile(authPath);
+      const accountInfo = isObjectRecord(raw) && isObjectRecord(raw.account) ? raw.account : {};
+      const identity = workBuddyIdentity(accountInfo.uid, account.id, account.key);
       if (!isObjectRecord(raw)) {
-        sources.push({ ...base, failure: { status: 'error', message: '登录信息无法解析，请重新登录该账号。' } });
+        addSource(identity, { ...base, failure: { status: 'error', message: '登录信息无法解析，请重新登录该账号。' } });
         continue;
       }
       const auth = isObjectRecord(raw.auth) ? raw.auth : {};
-      const accountInfo = isObjectRecord(raw.account) ? raw.account : {};
-      const uid = toText(accountInfo.uid);
-      const key = account.key || (uid ? codeBuddyAccountKey(uid) : '');
       let name = account.name?.trim() || '';
       if (!name) {
         try {
@@ -368,17 +384,16 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
       }
       base.name = name || 'CodeBuddy 账号';
       if (typeof auth.expiresAt === 'number' && Number.isFinite(auth.expiresAt) && auth.expiresAt <= Date.now()) {
-        sources.push({ ...base, failure: { status: 'signed_out', message: '登录已过期，请重新登录该账号。' } });
+        addSource(identity, { ...base, failure: { status: 'signed_out', message: '登录已过期，请重新登录该账号。' } });
         continue;
       }
       try {
         const accessToken = await readCredentialField(auth.accessToken, getProtectorKey, '该账号');
         if (!accessToken) throw new WorkBuddyCredentialError('credentials_unavailable', '登录凭据为空，请重新登录该账号。');
         const domain = typeof auth.domain === 'string' ? auth.domain : '';
-        sources.push({ ...base, credential: { accessToken, accountName: base.name, baseUrl: resolveWorkBuddyBaseUrl(domain) } });
-        if (key) loadedKeys.add(key);
+        addSource(identity, { ...base, credential: { accessToken, accountName: base.name, baseUrl: resolveWorkBuddyBaseUrl(domain) } });
       } catch (error) {
-        sources.push({ ...base, failure: describeCredentialFailure(error, '该账号') });
+        addSource(identity, { ...base, failure: describeCredentialFailure(error, '该账号') });
       }
     }
   }
@@ -389,13 +404,12 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
     if (isObjectRecord(raw)) {
       const auth = isObjectRecord(raw.auth) ? raw.auth : {};
       const accountInfo = isObjectRecord(raw.account) ? raw.account : {};
-      const uid = toText(accountInfo.uid);
-      const key = uid ? codeBuddyAccountKey(uid) : '';
-      const id = seenIds.has('workbuddy-desktop') ? 'workbuddy-desktop-local' : 'workbuddy-desktop';
-      if (!key || !loadedKeys.has(key)) {
+      const id = 'workbuddy-desktop';
+      const identity = workBuddyIdentity(accountInfo.uid, id);
+      if (!sources.get(identity)?.credential) {
         const base: WorkBuddyCredentialSource = { id, name: 'WorkBuddy 账号', source: 'workbuddy' };
         if (typeof auth.expiresAt === 'number' && Number.isFinite(auth.expiresAt) && auth.expiresAt <= Date.now()) {
-          sources.push({ ...base, failure: { status: 'signed_out', message: 'WorkBuddy 登录已过期，请重新打开 WorkBuddy 完成登录。' } });
+          addSource(identity, { ...base, failure: { status: 'signed_out', message: 'WorkBuddy 登录已过期，请重新打开 WorkBuddy 完成登录。' } });
         } else {
           try {
             const protectorKey = await getProtectorKey();
@@ -409,15 +423,15 @@ async function loadWorkBuddyCredentialSources(dataRoot?: string): Promise<WorkBu
             const accessToken = decryptWorkBuddyField(auth.accessToken, protectorKey).trim();
             if (!accessToken) throw new WorkBuddyCredentialError('credentials_unavailable', 'WorkBuddy 登录凭据为空，请重新登录 WorkBuddy。');
             const domain = typeof auth.domain === 'string' ? auth.domain : '';
-            sources.push({ ...base, credential: { accessToken, accountName: base.name, baseUrl: resolveWorkBuddyBaseUrl(domain) } });
+            addSource(identity, { ...base, credential: { accessToken, accountName: base.name, baseUrl: resolveWorkBuddyBaseUrl(domain) } });
           } catch (error) {
-            sources.push({ ...base, failure: describeCredentialFailure(error, 'WorkBuddy ') });
+            addSource(identity, { ...base, failure: describeCredentialFailure(error, 'WorkBuddy ') });
           }
         }
       }
     }
   }
-  return sources;
+  return [...sources.values()];
 }
 
 /** WorkBuddy 上传使用的是桌面端接口，保持与客户端一致的鉴权头和 JSON 请求体。 */

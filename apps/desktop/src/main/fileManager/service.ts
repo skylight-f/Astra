@@ -366,6 +366,7 @@ function ossOperation(raw: unknown): OssManagementRequest {
     return true as const;
   };
   switch (kind) {
+    case 'share-domains':
     case 'bucket-info':
       exact(x, ['kind', 'bucket']);
       return { kind, bucket: ossBucket(x.bucket) };
@@ -426,9 +427,9 @@ function ossOperation(raw: unknown): OssManagementRequest {
       exact(x, ['kind', 'location', 'target', 'confirmed']);
       return { kind, location: location(x.location), target: string(x.target, 4096), confirmed: confirm() };
     case 'share':
-      exact(x, ['kind', 'entry', 'expiresSeconds']);
+      exact(x, ['kind', 'entry', 'expiresSeconds', 'domain']);
       if (!Number.isInteger(x.expiresSeconds) || Number(x.expiresSeconds) < 1 || Number(x.expiresSeconds) > 604800) fail();
-      return { kind, entry: entry(x.entry), expiresSeconds: Number(x.expiresSeconds) };
+      return { kind, entry: entry(x.entry), expiresSeconds: Number(x.expiresSeconds), ...(x.domain === undefined ? {} : { domain: string(x.domain, 253) }) };
     case 'multipart-list':
       exact(x, ['kind', 'bucket', 'prefix', 'cursor']);
       return { kind, bucket: ossBucket(x.bucket), ...(x.prefix === undefined ? {} : { prefix: string(x.prefix, 1023, true) }), cursor: cursor() };
@@ -2413,7 +2414,7 @@ export function createFileManagerService(options: { root: string; store?: Store;
       }
     });
     // 浏览只能返回固定分类。不要将 SDK 错误、签名头或原始响应带入 IPC，也不能把写入失败当成可重试的读取。
-    if (req.action === 'list' || (req.action === 'oss-manage' && ['search', 'bucket-info', 'object-info', 'multipart-list'].includes(req.operation.kind))) {
+    if (req.action === 'list' || (req.action === 'oss-manage' && ['search', 'bucket-info', 'object-info', 'multipart-list', 'share-domains'].includes(req.operation.kind))) {
       return operation.catch((error: unknown): FileManagerResponse => {
         if (error instanceof OssConnectionFailure) return { kind: 'browse-failure', code: error.diagnostic };
         if (error instanceof Error && error.message === changedError) return { kind: 'browse-failure', code: 'location_changed' };

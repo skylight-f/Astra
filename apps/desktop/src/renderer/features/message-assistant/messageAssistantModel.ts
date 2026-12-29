@@ -18,8 +18,10 @@ export function sourceLabel(state: MessageSourceState, zh: boolean) {
     subscribed: ['已订阅，等待消息', 'Subscribed'],
     connected: ['监听中', 'Listening'],
     reconnecting: ['连接重试中', 'Reconnecting'],
+    waiting_subscription: ['等待订阅恢复', 'Waiting for subscription'],
+    waiting_bus: ['等待钉钉共享连接恢复', 'Waiting for shared connection'],
     unavailable: ['监听暂停，检查网络或授权后重试', 'Listening paused. Check your network or authorization.'],
-    storage_error: ['存储失败，监听已停止', 'Storage failure'],
+    storage_error: ['等待本地存储恢复', 'Waiting for local storage'],
     invalid_event: ['消息解析异常', 'Invalid event'],
   };
   return labels[state][zh ? 0 : 1];

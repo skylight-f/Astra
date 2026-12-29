@@ -1,4 +1,5 @@
 export * from './encryptedSettings.js';
+export * from './codeHosting.js';
 export * from './gitDelivery.js';
 /** 所有文件入口共用预览类型与格式策略。 */
 export * from './filePreview.js';

@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
@@ -667,7 +667,6 @@ interface RequestUserInputActionsProps {
   currentComplete: boolean;
   allComplete: boolean;
   showSubmit: boolean;
-  style?: CSSProperties;
   onPrevious: () => void;
   onSkip: () => void;
   /** 异步历史问题可明确改为新消息发送。 */
@@ -679,17 +678,17 @@ interface RequestUserInputActionsProps {
 function RequestUserInputActions(props: RequestUserInputActionsProps) {
   const zh = props.language === 'zh-CN';
   return (
-    <div className="session-rui-inline-actions" role="group" aria-label={zh ? '询问操作' : 'Question actions'} style={props.style}>
+    <div className="session-question-actions" role="group" aria-label={zh ? '询问操作' : 'Question actions'}>
       {props.questionIndex > 0 ? (
-        <Button unstyled type="button" disabled={props.resourcesProcessing} onClick={props.onPrevious}>
+        <Button type="button" disabled={props.resourcesProcessing} onClick={props.onPrevious}>
           {zh ? '上一个' : 'Previous'}
         </Button>
       ) : null}
-      <Button unstyled type="button" disabled={props.resourcesProcessing} onClick={props.onSkip}>
+      <Button type="button" disabled={props.resourcesProcessing} onClick={props.onSkip}>
         {props.dismissLabel ?? (zh ? '跳过' : 'Skip')}
       </Button>
       {props.showSubmit ? (
-        <Button unstyled type="submit" disabled={!props.currentComplete || (props.questionIndex === props.questionCount - 1 && !props.allComplete)}>
+        <Button variant="primary" type="submit" disabled={!props.currentComplete || (props.questionIndex === props.questionCount - 1 && !props.allComplete)}>
           {props.responding ? (zh ? '正在提交' : 'Submitting') : props.questionIndex === props.questionCount - 1 ? (props.submitLabel ?? (zh ? '提交' : 'Submit')) : zh ? '继续' : 'Continue'}
         </Button>
       ) : null}
@@ -713,6 +712,7 @@ export interface RequestUserInputPanelProps extends Omit<PendingRequestSurfacePr
 export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
   const zh = props.language === 'zh-CN';
   const copy = labels[props.language];
+  const questionTitleId = useId();
   const restored = useMemo(() => restoreRuiDraft(props.request.id, props.questions), [props.questions, props.request.id]);
   const [answers, setAnswers] = useState<Record<string, string[]>>(restored.answers);
   const [otherAnswers, setOtherAnswers] = useState<Record<string, string>>(restored.otherAnswers);
@@ -733,31 +733,34 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
   const [, setLocallySnoozed] = useState(snoozedRef.current);
   const currentQuestion = props.questions[Math.min(questionIndex, props.questions.length - 1)]!;
   const selectedValues = answers[currentQuestion.id] ?? [];
-  const currentOtherAnswer = otherAnswers[currentQuestion.id] ?? '';
+  const freeform = currentQuestion.kind === 'freeform';
+  const answerText = freeform ? (selectedValues[0] ?? '') : (otherAnswers[currentQuestion.id] ?? '');
   const currentAttachments = answerAttachments[currentQuestion.id] ?? [];
   const currentComplete = questionAnswerComplete(currentQuestion, selectedValues, otherAnswers[currentQuestion.id], currentAttachments);
   const allComplete = areRequiredRequestAnswersComplete(props.questions, answers, otherAnswers, answerAttachments);
   const responding = props.busy === true || locallyResponding;
   const hasSensitiveDraft = props.questions.some((question) => question.secret && ((answers[question.id] ?? []).some((value) => Boolean(value.trim())) || Boolean(otherAnswers[question.id]?.trim())));
   const otherSelected = selectedValues.includes(otherAnswerControlValue(currentQuestion));
-  const answerAttachmentsEnabled = props.answerAttachmentsSupported !== false && !currentQuestion.secret && (currentQuestion.kind === 'freeform' || currentQuestion.allowOther);
-  const actionsPlacement = currentQuestion.kind === 'freeform' ? 'freeform' : currentQuestion.allowOther ? 'other' : 'options';
+  const hasAnswerEditor = freeform || currentQuestion.allowOther;
+  const answerAttachmentsEnabled = props.answerAttachmentsSupported !== false && !currentQuestion.secret && hasAnswerEditor;
   /** 单选预设答案点击即提交；自由输入和多选仍保留提交按钮。 */
   const showSubmitAction = currentQuestion.kind !== 'single' || otherSelected;
+
+  function updateAnswerText(value: string): void {
+    if (freeform) {
+      setAnswers((current) => ({ ...current, [currentQuestion.id]: [value] }));
+    } else {
+      setOtherAnswers((current) => ({ ...current, [currentQuestion.id]: value }));
+    }
+  }
 
   const inputResources = useConversationInputResources({
     attachments: currentAttachments,
     language: props.language === 'zh-CN' ? 'zh-CN' : 'en',
     textareaRef: attachmentTextareaRef,
-    text: currentQuestion.kind === 'freeform' ? (selectedValues[0] ?? '') : currentOtherAnswer,
+    text: answerText,
     disabled: responding || !answerAttachmentsEnabled,
-    onTextChange: (value) => {
-      if (currentQuestion.kind === 'freeform') {
-        setAnswers((current) => ({ ...current, [currentQuestion.id]: [value] }));
-      } else {
-        setOtherAnswers((current) => ({ ...current, [currentQuestion.id]: value }));
-      }
-    },
+    onTextChange: updateAnswerText,
     onAddAttachments: (attachments) => {
       setResourceError(null);
       void snooze();
@@ -942,47 +945,25 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
     window.requestAnimationFrame(() => otherAnswerRef.current?.focus());
   }
 
-  function renderActions(style?: CSSProperties) {
-    return (
-      <RequestUserInputActions
-        resourcesProcessing={inputResources.processing}
-        language={props.language}
-        questionIndex={questionIndex}
-        questionCount={props.questions.length}
-        responding={responding}
-        currentComplete={currentComplete && !inputResources.processing}
-        allComplete={allComplete}
-        showSubmit={showSubmitAction}
-        submitLabel={props.submitLabel}
-        dismissLabel={props.onDismiss ? (zh ? '稍后回答' : 'Answer later') : undefined}
-        style={style}
-        onPrevious={() => {
-          if (inputResources.processing) return;
-          void snooze();
-          setQuestionIndex((value) => Math.max(0, value - 1));
-        }}
-        onSkip={() => skip()}
-      />
-    );
-  }
+  // 自由回答和其他回答共用输入布局，敏感内容仍只使用密码框。
+  const answerInputRef = freeform ? freeformRef : otherAnswerRef;
+  const answerInputProps = {
+    'aria-label': freeform ? undefined : `${zh ? '其他' : 'Other'}: ${currentQuestion.header}`,
+    'aria-labelledby': freeform ? questionTitleId : undefined,
+    value: answerText,
+    placeholder: freeform ? undefined : copy.otherPlaceholder,
+    readOnly: !freeform && !otherSelected,
+    onFocus: () => {
+      if (!freeform && !otherSelected) activateOtherAnswer();
+    },
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      void snooze();
+      updateAnswerText(event.currentTarget.value);
+    },
+  };
 
   return (
     <section className="session-request-user-input-surface" onKeyDown={handleKeyboard} onKeyUp={handleKeyboardKeyUp}>
-      <p className="session-question-status" role="status">
-        <Question aria-hidden="true" />
-        {responding ? (zh ? '正在处理回答' : 'Processing response') : zh ? `正在询问 ${props.questions.length} 个问题` : `Asking ${props.questions.length} question${props.questions.length === 1 ? '' : 's'}`}
-        {props.questions.length > 1 ? (
-          <small>
-            {questionIndex + 1}/{props.questions.length}
-          </small>
-        ) : null}
-        {remainingMs !== null && !snoozedRef.current ? <small>{zh ? `${Math.max(0, Math.ceil(remainingMs / 1_000))} 秒后自动跳过` : `Auto-skip in ${Math.max(0, Math.ceil(remainingMs / 1_000))}s`}</small> : null}
-      </p>
-      {props.error || resourceError ? (
-        <p className="session-request-invalid" role="alert">
-          <VisibleApplicationError error={props.error ?? resourceError} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
       <Form
         className="session-question-panel session-rui-request"
         aria-busy={responding || undefined}
@@ -992,14 +973,31 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
           if (currentComplete && !responding) return advance();
         }}
       >
-        <fieldset disabled={responding}>
+        <fieldset disabled={responding} aria-labelledby={questionTitleId}>
           <header>
-            <strong className="astra-fidelity-text">{currentQuestion.question}</strong>
+            <p className="session-question-status" role="status">
+              <Question aria-hidden="true" />
+              {responding ? (zh ? '正在处理回答' : 'Processing response') : zh ? `正在询问 ${props.questions.length} 个问题` : `Asking ${props.questions.length} question${props.questions.length === 1 ? '' : 's'}`}
+              {props.questions.length > 1 ? (
+                <small>
+                  {questionIndex + 1}/{props.questions.length}
+                </small>
+              ) : null}
+              {remainingMs !== null && !snoozedRef.current ? <small>{zh ? `${Math.max(0, Math.ceil(remainingMs / 1_000))} 秒后自动跳过` : `Auto-skip in ${Math.max(0, Math.ceil(remainingMs / 1_000))}s`}</small> : null}
+            </p>
             <Button unstyled type="button" aria-label={zh ? '关闭' : 'Close'} onClick={() => skip()}>
               <X aria-hidden="true" />
             </Button>
           </header>
-          <div className="session-question-options" data-actions-placement={actionsPlacement}>
+          <strong id={questionTitleId} className="session-question-title astra-fidelity-text">
+            {currentQuestion.question}
+          </strong>
+          {props.error || resourceError ? (
+            <p className="session-request-invalid" role="alert">
+              <VisibleApplicationError error={props.error ?? resourceError} language={zh ? 'zh-CN' : 'en'} />
+            </p>
+          ) : null}
+          <div className="session-question-options">
             {currentQuestion.options.map((option, optionIndex) => {
               const checked = selectedValues.includes(option.label);
               const presentation = recommendedOption(option.label);
@@ -1012,7 +1010,7 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
                   key={option.label}
                   type="button"
                   value={option.label}
-                  className={`session-question-option${presentation.recommended ? ' is-recommended' : ''}`}
+                  className="session-question-option"
                   aria-pressed={checked}
                   onClick={() => selectOption(option.label)}
                 >
@@ -1020,8 +1018,8 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
                   <span className="session-question-option-copy">
                     <strong>{presentation.label}</strong>
                     {presentation.recommended ? <em>{zh ? '推荐' : 'Recommended'}</em> : null}
+                    {option.description ? <small className="session-question-option-description astra-fidelity-text">{option.description}</small> : null}
                   </span>
-                  {option.description ? <small className="session-question-option-description astra-fidelity-text">{option.description}</small> : <small className="session-question-option-description" aria-hidden="true" />}
                   {currentQuestion.kind === 'multiple' ? (
                     <span className="session-question-check" aria-hidden="true">
                       {checked ? <Check /> : null}
@@ -1032,94 +1030,64 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
                 </Button>
               );
             })}
-            {currentQuestion.allowOther ? (
-              <div className="session-question-other" data-selected={selectedValues.includes(otherAnswerControlValue(currentQuestion)) || undefined}>
-                <Button
-                  unstyled
-                  data-icon-tooltip={zh ? '其他回答' : 'Other answer'}
-                  ref={(element) => {
-                    optionRefs.current[currentQuestion.options.length] = element;
-                  }}
-                  type="button"
-                  value={otherAnswerControlValue(currentQuestion)}
-                  className="session-question-index"
-                  aria-label={zh ? '其他回答' : 'Other answer'}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    activateOtherAnswer();
-                  }}
-                >
-                  <PencilSimple aria-hidden="true" />
-                </Button>
-                {currentQuestion.secret ? (
-                  <input
-                    ref={otherAnswerRef as React.RefObject<HTMLInputElement>}
-                    aria-label={`${zh ? '其他' : 'Other'}: ${currentQuestion.header}`}
-                    aria-keyshortcuts="Enter"
-                    {...answerInputSecurityAttributes(true)}
-                    value={otherAnswers[currentQuestion.id] ?? ''}
-                    placeholder={copy.otherPlaceholder}
-                    readOnly={!selectedValues.includes(otherAnswerControlValue(currentQuestion))}
-                    onFocus={() => {
-                      if (!selectedValues.includes(otherAnswerControlValue(currentQuestion))) activateOtherAnswer();
-                    }}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      void snooze();
-                      setOtherAnswers((current) => ({
-                        ...current,
-                        [currentQuestion.id]: value,
-                      }));
-                    }}
-                    onKeyDown={handleAnswerInputKeyDown}
+          </div>
+          <div className="session-question-response">
+            {hasAnswerEditor ? (
+              <div
+                className="session-question-answer-editor"
+                data-selected={otherSelected || undefined}
+                data-resource-dragging={inputResources.dragging || undefined}
+                onDragEnter={answerAttachmentsEnabled ? inputResources.handleDragEnter : undefined}
+                onDragOver={answerAttachmentsEnabled ? inputResources.handleDragOver : undefined}
+                onDragLeave={answerAttachmentsEnabled ? inputResources.handleDragLeave : undefined}
+                onDrop={answerAttachmentsEnabled ? inputResources.handleDrop : undefined}
+              >
+                {!currentQuestion.secret ? (
+                  <ConversationComposerAttachments
+                    attachments={currentAttachments}
+                    pendingResources={inputResources.pendingResources}
+                    language={props.language}
+                    disabled={responding || inputResources.processing}
+                    className="session-question-answer-attachments"
+                    onRemove={(attachment) => removeAnswerAttachment(currentQuestion.id, attachment)}
                   />
-                ) : (
-                  <div
-                    className="session-question-answer-editor"
-                    data-resource-dragging={inputResources.dragging || undefined}
-                    onDragEnter={inputResources.handleDragEnter}
-                    onDragOver={inputResources.handleDragOver}
-                    onDragLeave={inputResources.handleDragLeave}
-                    onDrop={inputResources.handleDrop}
+                ) : null}
+                {currentQuestion.allowOther ? (
+                  <Button
+                    unstyled
+                    data-icon-tooltip={zh ? '其他回答' : 'Other answer'}
+                    ref={(element) => {
+                      optionRefs.current[currentQuestion.options.length] = element;
+                    }}
+                    type="button"
+                    value={otherAnswerControlValue(currentQuestion)}
+                    className="session-question-edit-button"
+                    aria-label={zh ? '其他回答' : 'Other answer'}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      activateOtherAnswer();
+                    }}
                   >
-                    {/* 附件先于正文，视觉顺序与键盘阅读顺序保持一致。 */}
-                    <ConversationComposerAttachments
-                      attachments={currentAttachments}
-                      pendingResources={inputResources.pendingResources}
-                      language={props.language}
-                      disabled={responding || inputResources.processing}
-                      className="session-question-answer-attachments"
-                      onRemove={(attachment) => removeAnswerAttachment(currentQuestion.id, attachment)}
-                    />
-                    <textarea
-                      ref={(element) => {
-                        otherAnswerRef.current = element;
-                        attachmentTextareaRef.current = element;
-                      }}
-                      rows={1}
-                      aria-label={`${zh ? '其他' : 'Other'}: ${currentQuestion.header}`}
-                      aria-keyshortcuts="Enter Shift+Enter"
-                      value={currentOtherAnswer}
-                      placeholder={copy.otherPlaceholder}
-                      readOnly={!otherSelected}
-                      onFocus={() => {
-                        if (!otherSelected) activateOtherAnswer();
-                      }}
-                      onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        void snooze();
-                        setOtherAnswers((current) => ({
-                          ...current,
-                          [currentQuestion.id]: value,
-                        }));
-                      }}
-                      onPaste={inputResources.handlePaste}
-                      onKeyDown={(event) => {
-                        inputResources.handlePasteShortcut(event);
-                        handleAnswerInputKeyDown(event);
-                      }}
-                    />
-                  </div>
+                    <PencilSimple aria-hidden="true" />
+                  </Button>
+                ) : null}
+                {currentQuestion.secret ? (
+                  <input ref={answerInputRef as React.RefObject<HTMLInputElement>} aria-keyshortcuts="Enter" {...answerInputSecurityAttributes(true)} {...answerInputProps} onKeyDown={handleAnswerInputKeyDown} />
+                ) : (
+                  <textarea
+                    ref={(element) => {
+                      answerInputRef.current = element;
+                      attachmentTextareaRef.current = element;
+                    }}
+                    rows={1}
+                    aria-keyshortcuts="Enter Shift+Enter"
+                    {...answerInputProps}
+                    onPaste={inputResources.handlePaste}
+                    onKeyDown={(event) => {
+                      inputResources.handlePasteShortcut(event);
+                      handleAnswerInputKeyDown(event);
+                    }}
+                  />
                 )}
                 {answerAttachmentsEnabled && props.onChooseAttachments ? (
                   <Button
@@ -1135,89 +1103,26 @@ export function RequestUserInputPanel(props: RequestUserInputPanelProps) {
                     <Paperclip aria-hidden="true" />
                   </Button>
                 ) : null}
-                {actionsPlacement === 'other' ? renderActions() : null}
               </div>
             ) : null}
-            {currentQuestion.kind === 'freeform' ? (
-              currentQuestion.secret ? (
-                <div className="session-question-freeform-editor session-question-secret-freeform-editor session-question-answer-editor">
-                  <input
-                    ref={freeformRef as React.RefObject<HTMLInputElement>}
-                    className="session-question-freeform"
-                    aria-keyshortcuts="Enter"
-                    {...answerInputSecurityAttributes(true)}
-                    value={selectedValues[0] ?? ''}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      void snooze();
-                      setAnswers((current) => ({
-                        ...current,
-                        [currentQuestion.id]: [value],
-                      }));
-                    }}
-                    onKeyDown={handleAnswerInputKeyDown}
-                  />
-                  {actionsPlacement === 'freeform' ? renderActions() : null}
-                </div>
-              ) : (
-                <div
-                  className="session-question-freeform-editor session-question-answer-editor"
-                  data-resource-dragging={inputResources.dragging || undefined}
-                  onDragEnter={inputResources.handleDragEnter}
-                  onDragOver={inputResources.handleDragOver}
-                  onDragLeave={inputResources.handleDragLeave}
-                  onDrop={inputResources.handleDrop}
-                >
-                  {/* 自由回答也将附件置于输入行上方。 */}
-                  <ConversationComposerAttachments
-                    attachments={currentAttachments}
-                    pendingResources={inputResources.pendingResources}
-                    language={props.language}
-                    disabled={responding || inputResources.processing}
-                    className="session-question-answer-attachments"
-                    onRemove={(attachment) => removeAnswerAttachment(currentQuestion.id, attachment)}
-                  />
-                  <textarea
-                    ref={(element) => {
-                      freeformRef.current = element;
-                      attachmentTextareaRef.current = element;
-                    }}
-                    className="session-question-freeform"
-                    aria-keyshortcuts="Enter Shift+Enter"
-                    value={selectedValues[0] ?? ''}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      void snooze();
-                      setAnswers((current) => ({
-                        ...current,
-                        [currentQuestion.id]: [value],
-                      }));
-                    }}
-                    onPaste={inputResources.handlePaste}
-                    onKeyDown={(event) => {
-                      inputResources.handlePasteShortcut(event);
-                      handleAnswerInputKeyDown(event);
-                    }}
-                  />
-                  {answerAttachmentsEnabled && props.onChooseAttachments ? (
-                    <Button
-                      unstyled
-                      data-icon-tooltip={zh ? '添加附件' : 'Add attachment'}
-                      type="button"
-                      className="session-question-attachment-button"
-                      aria-label={zh ? '添加附件' : 'Add attachment'}
-                      disabled={inputResources.processing}
-                      aria-haspopup="menu"
-                      onClick={inputResources.chooseAttachments}
-                    >
-                      <Paperclip aria-hidden="true" />
-                    </Button>
-                  ) : null}
-                  {actionsPlacement === 'freeform' ? renderActions() : null}
-                </div>
-              )
-            ) : null}
-            {actionsPlacement === 'options' ? renderActions({ gridRow: currentQuestion.options.length }) : null}
+            <RequestUserInputActions
+              resourcesProcessing={inputResources.processing}
+              language={props.language}
+              questionIndex={questionIndex}
+              questionCount={props.questions.length}
+              responding={responding}
+              currentComplete={currentComplete && !inputResources.processing}
+              allComplete={allComplete}
+              showSubmit={showSubmitAction}
+              submitLabel={props.submitLabel}
+              dismissLabel={props.onDismiss ? (zh ? '稍后回答' : 'Answer later') : undefined}
+              onPrevious={() => {
+                if (inputResources.processing) return;
+                void snooze();
+                setQuestionIndex((value) => Math.max(0, value - 1));
+              }}
+              onSkip={() => skip()}
+            />
           </div>
           {currentQuestion.secret ? (
             <small className="session-secret-hint">{zh ? '敏感回答只用于本次请求，不保存到对话记录或草稿中。' : 'Sensitive answers are used only for this request and are not saved in the conversation history or drafts.'}</small>

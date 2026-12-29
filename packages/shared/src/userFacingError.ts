@@ -704,6 +704,10 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['ASTRA_ROBOT_WEBHOOK_HTTP_FAILED', 'ASTRA_ROBOT_WEBHOOK_REJECTED', 'ASTRA_ROBOT_WEBHOOK_TIMEOUT', 'ASTRA_ROBOT_WEBHOOK_CONNECT_FAILED'],
     ['机器人 Webhook 消息发送失败，请检查实例地址、签名密钥和网络后重试。', 'The bot Webhook message could not be sent. Check the instance URL, signing secret, and network, then try again.'],
   ],
+  [
+    ['ASTRA_BROWSER_DISABLED', 'The built-in browser is disabled in Settings.', 'The Astra built-in browser is disabled in Settings.'],
+    ['内置浏览器已关闭。请在“设置 → 电脑操控”中启用它或改用系统默认浏览器。', 'The built-in browser is off. Enable it in Settings or choose the system default browser.'],
+  ],
   [['ASTRA_BROWSER_SECURE_FIELD_BLOCKED'], ['密码等敏感信息需要由你在浏览器登录窗口中填写。', 'Enter sensitive information, such as passwords, yourself in the browser sign-in window.']],
   [['ASTRA_BROWSER_EXTENSION_TIMEOUT'], ['浏览器扩展未能及时响应。请检查目标浏览器和 Astra 扩展是否已打开。', 'The browser extension did not respond in time. Check that the target browser and Astra extension are open.']],
   [['ASTRA_MODEL_HTTP_401'], ['模型服务拒绝了访问密钥（API Key）。请在模型供应商设置中检查密钥。', 'The model service rejected the API key. Check it in model provider settings.', 'model_settings']],

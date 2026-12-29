@@ -201,6 +201,7 @@ async function renderWithClient(
                 deadline: draft.deadline,
                 sourceContext: {
                   path: await loadProjectPath(projectId),
+                  ...(draft.codeHostIssue ? { codeHostIssue: draft.codeHostIssue } : {}),
                   attachments: draft.attachments,
                 },
               });

@@ -21,6 +21,12 @@ export const integrationClientCommandTypes = {
   jenkinsInstanceDelete: 'integration.jenkins_instance.delete',
   jenkinsInstanceTokenClear: 'integration.jenkins_instance.token.clear',
   jenkinsInstanceVerify: 'integration.jenkins_instance.verify',
+  codeHostAccountCreate: 'integration.code_host_account.create',
+  codeHostAccountUpdate: 'integration.code_host_account.update',
+  codeHostAccountDelete: 'integration.code_host_account.delete',
+  codeHostAccountVerify: 'integration.code_host_account.verify',
+  codeHostRepositoryBind: 'integration.code_host_repository.bind',
+  codeHostRepositoryUnbind: 'integration.code_host_repository.unbind',
   robotInstanceCreate: 'integration.robot_instance.create',
   robotInstanceUpdate: 'integration.robot_instance.update',
   robotInstanceDelete: 'integration.robot_instance.delete',
@@ -38,7 +44,7 @@ export const integrationClientCommandTypes = {
 } as const;
 
 type IntegrationClientCommandType = (typeof integrationClientCommandTypes)[keyof typeof integrationClientCommandTypes];
-type IntegrationClientScopeKind = Extract<CommandScopeKind, 'settings' | 'integration_account' | 'provider_configuration' | 'provider_account'>;
+type IntegrationClientScopeKind = Extract<CommandScopeKind, 'settings' | 'integration_account' | 'project' | 'provider_configuration' | 'provider_account'>;
 
 /** 每次 UI 操作只构造一次 Envelope；连接刷新与 HTTP 重试复用同一个序列化 Body。 */
 export async function buildIntegrationCommandRequest<TInput extends object>(input: {

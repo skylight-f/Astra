@@ -305,6 +305,7 @@
   border-color: var(--astra-danger-text);
 }
 .oss-existing-headers,
+.oss-share-domain,
 .oss-secret,
 .oss-settings-note {
   display: grid;

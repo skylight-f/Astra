@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime } from '@astra/shared';
+import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime, isLocalWebHost } from '@astra/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants as fsConstants, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1180,11 +1180,10 @@ function normalizeWebsiteUrl(rawUrl: string): { url: string; domain: string; loc
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (!url.hostname) return null;
-    const host = url.hostname.toLocaleLowerCase();
     return {
       url: url.href,
       domain: url.host,
-      local: host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]',
+      local: isLocalWebHost(url.hostname),
     };
   } catch {
     return null;

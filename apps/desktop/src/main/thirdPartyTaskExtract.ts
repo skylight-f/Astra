@@ -1,7 +1,7 @@
 import { type BrowserWindow, screen, session } from 'electron';
 import { Readable } from 'node:stream';
 import { createPersistentWindow } from './persistentWindow.js';
-import { parseThirdPartyTaskUrl, type ThirdPartyTaskExtract, type ThirdPartyTaskLink } from '@astra/shared';
+import { parseCodeHostIssueSource, parseThirdPartyTaskUrl, type ThirdPartyTaskExtract, type ThirdPartyTaskLink } from '@astra/shared';
 import { browserPartition } from './browserHost.js';
 import { createDesktopProxyRequest } from './networkProxy.js';
 import { readBoundedZentaoResponse } from './zentaoApi.js';
@@ -14,12 +14,14 @@ const responseBytesLimit = 4 * 1024 * 1024;
 
 /** 统一读取结果，保留状态码供权限、限流和内容错误分别展示。 */
 type SourceResponse = { status: number; text: string; contentType: string };
+type IssueDraft = Extract<ThirdPartyTaskExtract, { kind: 'ok' }>;
 
 /** 根据真实来源读取草稿；所有外部请求都是读取，不创建或回写第三方工作项。 */
 export async function extractThirdPartyTaskInfo(rawUrl: string, services?: ZentaoExtractServices, onMetadata?: (extract: ThirdPartyTaskExtract) => void): Promise<ThirdPartyTaskExtract> {
   /** 读取前再次校验，不能信任渲染进程提交的来源地址。 */
   const link = parseThirdPartyTaskUrl(rawUrl);
   if (!link) return { kind: 'unsupported', sourceUrl: rawUrl };
+  if (link.provider === 'gitlab') return { kind: 'failed', sourceUrl: link.url, reason: 'code_host_binding' };
   if (link.provider === 'zentao') {
     /** 禅道保留原来的凭据、字段拆分与附件下载逻辑。 */
     const result = await extractZentaoTaskInfo(link.url, { ...services, onMetadata: (metadata) => onMetadata?.(normalizeZentaoExtract(metadata, link.url)) });
@@ -57,13 +59,22 @@ export async function extractThirdPartyTaskInfo(rawUrl: string, services?: Zenta
   }
 }
 
-/** GitHub 公共接口优先；私有 Issue 使用浏览器会话读取页面内同一工作项的预加载数据。 */
 /** 禅道各阶段保持同一字段口径和来源地址。 */
 function normalizeZentaoExtract(result: Extract<Awaited<ReturnType<typeof extractZentaoTaskInfo>>, { kind: 'ok' }>, url: string): Extract<ThirdPartyTaskExtract, { kind: 'ok' }> {
   const field = result.taskType === 'defect' ? 'reproductionSteps' : 'description';
   return { ...result, provider: 'zentao', [field]: [result[field], `禅道: ${url}`].filter(Boolean).join('\n\n') };
 }
 
+/** 未绑定时也尽量补齐仓库身份。只信任与已校验的 Issue 路径一致的仓库，不能用页面内的 URL 发请求。 */
+function withGithubSource(draft: IssueDraft, repository: Record<string, unknown>): IssueDraft {
+  const path = new URL(draft.sourceUrl).pathname.slice(1).split('/').slice(0, 2).join('/');
+  const name = repository.full_name ?? repository.nameWithOwner;
+  if (typeof name !== 'string' || name.toLowerCase() !== path.toLowerCase()) return draft;
+  const codeHostIssue = parseCodeHostIssueSource({ provider: 'github', baseUrl: 'https://github.com', path: name, repositoryId: String(repository.databaseId ?? repository.id), number: Number(draft.objectId) });
+  return codeHostIssue ? { ...draft, codeHostIssue } : draft;
+}
+
+/** GitHub 公共接口优先，私有 Issue 使用浏览器会话读取页面内同一工作项的预加载数据。 */
 async function extractGithubIssue(link: Extract<ThirdPartyTaskLink, { apiUrl: string }>): Promise<ThirdPartyTaskExtract> {
   /** 匿名接口不携带浏览器凭据，也不会将 cookies 发送到 API 域名。 */
   const response = await fetchSource(link.apiUrl, false);
@@ -79,7 +90,16 @@ async function extractGithubIssue(link: Extract<ThirdPartyTaskLink, { apiUrl: st
       !(typeof payload.body === 'string' || payload.body === null)
     )
       return invalidSource(link);
-    return buildIssueDraft(link, payload.title, payload.body ?? '', githubDefect(payload.labels));
+    const draft = buildIssueDraft(link, payload.title, payload.body ?? '', githubDefect(payload.labels));
+    const embedded = withGithubSource(draft, asRecord(payload.repository));
+    if (embedded.codeHostIssue) return embedded;
+    try {
+      const repository = await fetchSource(link.apiUrl.replace(/\/issues\/\d+$/u, ''), false);
+      if (repository.status === 200 && repository.contentType.includes('application/json')) return withGithubSource(draft, asRecord(JSON.parse(repository.text)));
+    } catch {
+      // 补充身份失败时保留已读取的正文及原文链接，兼容原有导入流程。
+    }
+    return draft;
   }
   if (![401, 403, 404, 429].includes(response.status)) return sourceFailure(link, response.status);
   /** 网页会话只发送给用户指定的 github.com，不跟随任何重定向。 */
@@ -95,11 +115,12 @@ async function extractGithubIssue(link: Extract<ThirdPartyTaskLink, { apiUrl: st
         /** 查询变量和详情地址必须同时指向输入的 Issue。 */
         const record = asRecord(query);
         /** 预加载数据中 repository.issue 是正文，timeline 中的内容不导入。 */
-        const issue = asRecord(asRecord(asRecord(asRecord(record.result).data).repository).issue);
+        const repository = asRecord(asRecord(asRecord(record.result).data).repository);
+        const issue = asRecord(repository.issue);
         if (String(issue.number) !== link.objectId || safeSourceUrl(issue.url)?.toLowerCase() !== link.url.toLowerCase() || typeof issue.title !== 'string' || !issue.title.trim() || typeof issue.body !== 'string') continue;
         /** 网页标签位于连接节点中，转为接口使用的标签数组。 */
         const edges = asRecord(issue.labels).edges;
-        return buildIssueDraft(link, issue.title, issue.body, githubDefect(Array.isArray(edges) ? edges.map((edge) => asRecord(edge).node) : []));
+        return withGithubSource(buildIssueDraft(link, issue.title, issue.body, githubDefect(Array.isArray(edges) ? edges.map((edge) => asRecord(edge).node) : [])), repository);
       }
     } catch {
       // 页面可能包含其他无关的 JSON 区块，继续查找明确的详情数据。
@@ -162,7 +183,7 @@ function invalidSource(link: ThirdPartyTaskLink): ThirdPartyTaskExtract {
 }
 
 /** 原始正文和来源链接一起进入当前任务类型的可见字段。 */
-function buildIssueDraft(link: ThirdPartyTaskLink, title: string, body: string, defect: boolean): ThirdPartyTaskExtract {
+function buildIssueDraft(link: ThirdPartyTaskLink, title: string, body: string, defect: boolean): IssueDraft {
   /** 来源链接必须持久保留，方便回看未下载的附件与原始讨论。 */
   const content = [body.trim(), `${link.provider === 'github' ? 'GitHub Issue' : 'Jira'}: ${link.url}`].filter(Boolean).join('\n\n');
   return {

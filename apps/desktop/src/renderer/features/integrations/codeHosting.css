@@ -1,0 +1,379 @@
+/* 代码托管账号与项目共享系统主题和表单控件。 */
+.code-host-actions,
+.code-host-paging,
+.code-host-identity,
+.code-host-account-row,
+.code-host-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.code-host-help,
+.code-host-paging,
+.code-host-identity,
+.code-host-account-row small,
+.code-host-dialog .astra-form-fields small {
+  margin: 0;
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.code-host-error {
+  color: var(--astra-control-danger-text);
+  font-size: var(--astra-text-small);
+  overflow-wrap: anywhere;
+}
+
+.code-host-accounts .model-connections-heading {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-host-account-row {
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--astra-product-line);
+  border-radius: 12px;
+  background: var(--astra-product-panel);
+}
+
+.code-host-account-row > div:first-of-type {
+  display: grid;
+  flex: 1 1 200px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.macos-ai-app .astra-form-dialog.code-host-dialog {
+  --astra-dialog-inline-size: min(620px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(700px, calc(100dvh - 32px));
+  block-size: auto;
+}
+
+.code-host-platforms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.code-host-platforms .astra-button[aria-pressed='true'] {
+  border-color: var(--astra-product-accent);
+  background: var(--astra-product-selected);
+  color: var(--astra-brand-text);
+}
+
+.code-host-dialog .astra-form-fields > label {
+  display: grid;
+  min-inline-size: 0;
+  gap: 6px;
+  font-size: var(--astra-text-ui);
+}
+
+.code-host-dialog .astra-form-fields :is(input, select),
+.code-host-workspace select {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  block-size: 32px;
+  border: 1px solid var(--astra-product-line);
+  border-radius: 8px;
+  color: var(--astra-product-text);
+  background: var(--astra-control-bg);
+  padding-inline: 9px;
+  font: inherit;
+}
+
+.code-host-dialog .astra-form-fields :is(input, select):focus-visible,
+.code-host-workspace select:focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: 1px;
+}
+
+.code-host-dialog .astra-form-fields select,
+.code-host-workspace select {
+  appearance: auto;
+}
+
+.code-host-paging {
+  justify-content: center;
+  padding-block: 8px;
+}
+
+.code-host-picker .code-host-options,
+.code-host-preview > div,
+.code-host-name {
+  display: grid;
+  min-inline-size: 0;
+  gap: 4px;
+}
+
+.code-host-picker .code-host-options {
+  max-block-size: min(30vh, 300px);
+  overflow: auto;
+}
+
+.code-host-picker .code-host-options > strong {
+  color: var(--astra-product-muted);
+  font-size: var(--astra-text-small);
+}
+
+.code-host-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--astra-product-selected);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.code-host-preview > div {
+  flex: 1;
+}
+
+.code-host-preview > svg:last-child,
+.code-host-row [data-state='open'] {
+  color: var(--astra-status-success-text);
+}
+
+.macos-ai-app .workspace-view.code-host-workspace {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-ui);
+  container: code-host / inline-size;
+}
+
+.code-host-workspace .code-host-toolbar {
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-block-end: 1px solid var(--astra-product-line);
+}
+
+.code-host-toolbar .code-host-name {
+  flex: 1 1 150px;
+}
+
+.code-host-workspace :is(h1, h2, p),
+.code-host-article h2 {
+  margin: 0;
+  color: var(--astra-product-text);
+  overflow-wrap: anywhere;
+}
+
+.code-host-workspace h1,
+.code-host-article h2 {
+  font-size: var(--astra-text-title-2);
+  line-height: 1.35;
+}
+
+.code-host-workspace h2 {
+  font-size: var(--astra-text-title-3);
+}
+
+.code-host-workspace small,
+.code-host-article small,
+.code-host-meta {
+  font-size: var(--astra-text-small);
+  color: var(--astra-product-muted);
+  overflow-wrap: anywhere;
+}
+
+.code-host-workspace .code-host-name > :is(h2, small, strong) {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.code-host-columns {
+  display: grid;
+  flex: 1;
+  min-block-size: 0;
+  grid-template-columns: clamp(190px, 25%, 310px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.code-host-columns > nav {
+  min-inline-size: 0;
+  overflow: auto;
+  padding: 12px 8px;
+  background: var(--astra-product-list);
+  border-inline-end: 1px solid var(--astra-product-line);
+}
+
+.code-host-feed {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--astra-product-panel);
+}
+
+.code-host-workspace .code-host-filters {
+  padding-block: 10px;
+}
+
+.code-host-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.code-host-tabs > button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: var(--astra-text-ui);
+  color: var(--astra-product-muted);
+}
+
+.code-host-tabs > button:hover,
+.code-host-list .code-host-row:hover {
+  background: var(--astra-interaction-hover);
+}
+
+.code-host-tabs > button[aria-pressed='true'] {
+  background: var(--astra-product-selected);
+  color: var(--astra-brand-text);
+  font-weight: 600;
+}
+
+.code-host-list {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.code-host-list .code-host-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 20px;
+  text-align: start;
+  inline-size: 100%;
+  border-block-end: 1px solid var(--astra-product-line-soft);
+  color: var(--astra-product-text);
+  font-size: var(--astra-text-ui);
+}
+
+.code-host-row .code-host-name {
+  flex: 1;
+  line-height: 1.5;
+}
+
+.code-host-row .code-host-name strong {
+  font-weight: 550;
+}
+
+.code-host-row [data-state='merged'] {
+  color: var(--astra-brand-text);
+}
+
+.code-host-meta,
+.code-host-labels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  text-align: start;
+}
+
+.code-host-workspace > :is(.code-host-help, .code-host-error),
+.code-host-list > :is(.code-host-help, .code-host-error) {
+  padding: 16px 20px;
+}
+
+.code-host-workspace .code-host-error {
+  color: var(--astra-control-danger-text);
+}
+
+.code-host-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+}
+
+.code-host-workspace .code-host-empty > :is(p, svg) {
+  color: var(--astra-product-muted);
+}
+
+.code-host-empty > p {
+  max-inline-size: 60ch;
+  text-wrap: balance;
+  line-height: 1.65;
+}
+
+.code-host-empty .code-host-actions {
+  justify-content: center;
+  margin-block-start: 6px;
+}
+
+.code-host-article {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 18px 22px;
+  min-inline-size: 0;
+  color: var(--astra-product-text);
+  overflow-wrap: anywhere;
+}
+
+.code-host-article code,
+.code-host-labels span {
+  font-size: var(--astra-text-small);
+  background: var(--astra-product-panel-muted);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.code-host-article code {
+  font-family: var(--astra-font-code);
+}
+
+.code-host-body {
+  border-block-start: 1px solid var(--astra-product-line);
+  padding-block: 16px;
+  font-size: var(--astra-text-body);
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+@container code-host (width < 680px) {
+  .code-host-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .code-host-columns > nav {
+    display: flex;
+    border: 0;
+    padding: 6px;
+  }
+
+  .code-host-columns > nav > div {
+    flex: 0 0 auto;
+    max-inline-size: 245px;
+  }
+
+  .code-host-workspace .code-host-toolbar,
+  .code-host-list .code-host-row {
+    padding: 10px 12px;
+  }
+}

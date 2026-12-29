@@ -32,6 +32,7 @@ function pid(value: unknown): number {
 export interface DwsFailure {
   retryable?: boolean;
   blocked?: boolean;
+  authorizationRequired?: boolean;
   retryAt?: number;
 }
 
@@ -51,6 +52,7 @@ export function dwsFailure(stderr: unknown): DwsFailure {
     const retryAt = Math.max(Number.isFinite(nextTime) ? nextTime : 0, delay > 0 && Number.isFinite(delay) ? Date.now() + delay * 1000 : 0);
     return {
       retryable: typeof info.retryable === 'boolean' ? info.retryable : undefined,
+      authorizationRequired: info.category === 'auth',
       blocked: info.category === 'auth' || (protectedAttempt ? !retryAt : info.category === 'validation'),
       retryAt: retryAt || undefined,
     };

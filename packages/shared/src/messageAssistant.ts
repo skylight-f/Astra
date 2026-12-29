@@ -9,7 +9,7 @@ export interface MessageSourceSettings {
   mentionAll: boolean;
 }
 
-export type MessageSourceState = 'off' | 'connecting' | 'subscribed' | 'connected' | 'reconnecting' | 'unavailable' | 'storage_error' | 'invalid_event';
+export type MessageSourceState = 'off' | 'connecting' | 'subscribed' | 'connected' | 'reconnecting' | 'waiting_subscription' | 'waiting_bus' | 'unavailable' | 'storage_error' | 'invalid_event';
 
 /** 实时事件可能缺少群名；旧版本还会把截断的会话 ID 拼成占位名，界面和后台都按缺失处理。 */
 export function isPlaceholderGroupName(value: string) {
@@ -31,6 +31,7 @@ export interface MessageSourceSnapshot {
   unread: number;
   recovery: 'idle' | 'running' | 'complete' | 'partial' | 'failed';
   recovered: number;
+  historyPending?: boolean;
   lastCheck: number | null;
 }
 

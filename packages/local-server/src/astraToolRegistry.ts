@@ -1,6 +1,6 @@
 import { astraWorkDynamicTools, type TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import type { CodexDynamicToolNamespaceSpec, CodexDynamicToolSpec, PiAstraToolDefinitionSpec } from '@astra/ai-runtime';
-import { isBrowserCuaPointerMethod, type BrowserAutomationPort, type BrowserAutomationToolCall, type BrowserAutomationToolResult } from './browserAutomation.js';
+import { isBrowserCuaPointerMethod, usesPreferredBrowser, type BrowserAutomationPort, type BrowserAutomationToolCall, type BrowserAutomationToolResult } from './browserAutomation.js';
 import { browserFrozenContractEntry, browserFrozenContractVersion, browserFrozenMethodSupportsSurface, validateBrowserFrozenArguments } from './browserFrozenContract.js';
 import { astraBrowserDynamicTools } from './browserDynamicTools.js';
 import { astraComputerDynamicTools } from './computerDynamicTools.js';
@@ -110,7 +110,9 @@ export function createAstraToolBroker(automation: BrowserAutomationPort | undefi
               ? 'computer'
               : typeof input.arguments.surface === 'string'
                 ? input.arguments.surface
-                : 'built_in';
+                : input.namespace === 'astra_browser' && usesPreferredBrowser(input)
+                  ? 'preferred'
+                  : 'built_in';
     if (input.namespace === 'astra_browser' && input.tool === 'invoke') {
       validateAdvancedBrowserCall(input.arguments, surface);
       const path = String(input.arguments.path);

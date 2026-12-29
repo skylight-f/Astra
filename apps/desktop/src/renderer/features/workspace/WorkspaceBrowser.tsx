@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { GlobeSimpleIcon } from '@phosphor-icons/react/dist/csr/GlobeSimple';
-import type { AstraBrowserPreparedSubmission } from '@astra/shared';
+import { preferredWebOpenTarget, type AstraBrowserPreparedSubmission } from '@astra/shared';
+import { normalizeRendererExternalHttpsUrl } from '../../appShellBridge.js';
 import { BrowserWorkspace } from '../../session/BrowserWorkspace.js';
 import { Button } from '../../ui/Button.js';
 import { platformShortcutLabel } from '../../platform.js';
@@ -10,6 +11,7 @@ type Stage = (submission: AstraBrowserPreparedSubmission) => void | Promise<void
 type Owner = { id: string; stage?: Stage };
 type BrowserState = {
   id: string | null;
+  standalone: string;
   bind: (owner: Owner) => () => void;
   show: (id: string) => void;
   hide: () => void;
@@ -32,9 +34,13 @@ export function WorkspaceBrowserProvider({ children }: { children: ReactNode }) 
     }
     return () => setOwner((current) => (current === next ? null : current));
   }, []);
+  const show = useCallback((next: string) => {
+    last.current = next;
+    setId(next);
+  }, []);
   const hide = useCallback(() => setId(null), []);
   const toggle = useCallback(() => setId((current) => (current ? null : last.current)), []);
-  const value = useMemo(() => ({ id, owner, bind, show: setId, hide, toggle }), [id, owner, bind, hide, toggle]);
+  const value = useMemo(() => ({ id, standalone, owner, bind, show, hide, toggle }), [id, standalone, owner, bind, show, hide, toggle]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
@@ -49,6 +55,27 @@ export function useWorkspaceBrowser(id: string | undefined, stage?: Stage) {
     return bind({ id, stage: enabled ? (submission) => handler.current?.(submission) : undefined });
   }, [bind, id, enabled]);
   return id ? browser : null;
+}
+
+/** 工作区普通链接沿用 HTTPS 校验。没有活动会话时使用本窗口的独立标签。 */
+export function useOpenWorkspaceWebLink() {
+  const browser = useContext(Context);
+  const conversationId = browser?.id ?? browser?.owner?.id ?? browser?.standalone;
+  const show = browser?.show;
+  return useCallback(
+    async (value: string): Promise<boolean> => {
+      const url = normalizeRendererExternalHttpsUrl(value);
+      const bridge = window.astra;
+      if (!url || !bridge) return false;
+      const settings = await bridge.getBrowserSettings();
+      if (preferredWebOpenTarget(new URL(url), settings) === 'system_default') return (await bridge.openExternalHttpsUrl(url)).opened;
+      if (!settings.enabled || !show || !conversationId) return false;
+      await bridge.openBrowserTab({ conversationId, url });
+      show(conversationId);
+      return true;
+    },
+    [conversationId, show],
+  );
 }
 
 export function WorkspaceBrowserButton({ zh }: { zh: boolean }) {

@@ -86,7 +86,7 @@ export const httpReadEffectPolicy = Object.freeze({
       id: 'keychain-read-port',
       effect: 'keychain',
       calleePatterns: Object.freeze([
-        '^(?:secretStore|options\\.secretStore)\\.(?:get|getSecret|hasSecret|list)$',
+        '^(?:secretStore|options\\.secretStore|this\\.ports\\.secretStore)\\.(?:get|getSecret|hasSecret|list)$',
         '^(?:readSecuritySecrets)$',
         '^(?:modelConnections|zentaoCredentials|jenkinsCredentials|robotCredentials)\\.(?:getCredential|list|readSecret|status|revealToken|revealWebhookUrl|revealSigningSecret|inspectJobParameters|listImportableViews|testSend|sendMessage|resolveConnection)$',
       ]),
@@ -341,6 +341,16 @@ export const httpReadEffectPolicy = Object.freeze({
       }),
     }),
     Object.freeze({
+      id: 'code-hosting-read-family',
+      operationPatterns: Object.freeze(['^GET /api/code-hosting(?:/|$)']),
+      effects: Object.freeze(['copied_db', 'keychain', 'provider_network']),
+      externalInValidation: true,
+      validation: Object.freeze({
+        disposition: 'fail_closed',
+        representativePaths: Object.freeze(['/api/code-hosting/accounts', '/api/code-hosting/issue', '/api/code-hosting/projects/project_read_only_validation_probe/repositories']),
+      }),
+    }),
+    Object.freeze({
       id: 'keychain-read-family',
       operationPatterns: Object.freeze([
         '^GET /api/security/secrets$',
@@ -411,7 +421,7 @@ export const httpReadEffectPolicy = Object.freeze({
     }),
   ]),
   validationEvidence: Object.freeze({
-    fenceSourceFile: 'packages/local-server/src/index.ts',
+    fenceSourceFile: 'packages/local-server/src/readOnlyValidation.ts',
     fenceFunction: 'isReadOnlyValidationExternalRead',
     verifierFile: 'scripts/verify-read-only-validation-fence.ts',
     verifierPathVariable: 'externalReadPaths',

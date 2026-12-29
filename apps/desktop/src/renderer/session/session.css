@@ -2214,23 +2214,6 @@
   }
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-option,
-.session-codex-parity-v1 .session-rui-request .session-question-other {
-  min-block-size: 44px;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other > :where(input, textarea) {
-  box-shadow: none;
-  resize: none;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other > :where(input, textarea):disabled {
-  background: transparent;
-  border-color: transparent;
-  color: var(--session-text-muted);
-  opacity: 1;
-}
-
 /* 会话标记相对所选文字偏移；浏览器批注按页面坐标独立定位。 */
 .macos-ai-app.astra-shell .session-response-annotation-marker {
   transform: translate(5px, -5px);
@@ -6452,12 +6435,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   inline-size: 100%;
 }
 
-/* 同步与异步询问共用底部内部尺寸。 */
-.session-codex-parity-v1 .session-interaction-dock .session-question-status {
-  inline-size: 100%;
-  margin-block-end: 10px;
-}
-
 .session-codex-parity-v1 .session-interaction-dock .session-question-panel,
 .session-codex-parity-v1 .session-interaction-dock .session-plan-implementation-request {
   inline-size: 100%;
@@ -7735,26 +7712,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   line-height: 26px;
 }
 
-.session-codex-parity-v1 .session-question-status {
-  align-items: center;
-  color: var(--session-text-muted);
-  display: flex;
-  font-size: var(--astra-text-ui);
-  gap: 8px;
-  inline-size: min(46rem, 100%);
-  margin: 0 auto 24px;
-  padding-inline: 3px;
-}
-
-.session-codex-parity-v1 .session-question-status > svg {
-  block-size: 18px;
-  inline-size: 18px;
-}
-
-.session-codex-parity-v1 .session-question-status > small:first-of-type {
-  margin-inline-start: auto;
-}
-
 .session-codex-parity-v1 .session-question-panel {
   /* 面板宽度包含内边距；按自身宽度调整回答与操作，兼容任务窄分栏。 */
   box-sizing: border-box;
@@ -7771,15 +7728,84 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   position: relative;
 }
 
-.session-codex-parity-v1 .session-question-panel fieldset {
+.session-codex-parity-v1 .session-question-panel.session-rui-request {
+  --astra-focus-line: var(--session-focus-outline);
+  background: var(--session-control);
+  border: 1px solid var(--session-line);
+  border-radius: var(--astra-radius-floating);
+  padding: 10px 14px 14px;
+}
+
+.session-codex-parity-v1 .session-rui-request fieldset {
   border: 0;
   margin: 0;
   min-inline-size: 0;
   padding: 0;
 }
 
-.session-codex-parity-v1 .session-question-panel > header,
-.session-codex-parity-v1 .session-question-panel fieldset > header {
+/* 进度与关闭入口共用首行，题干可使用完整行宽。 */
+.session-codex-parity-v1 .session-rui-request fieldset > header {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin-block-end: 4px;
+}
+
+.session-codex-parity-v1 .session-question-status {
+  align-items: center;
+  color: var(--session-text-muted);
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  font-size: var(--astra-text-ui);
+  gap: 4px 6px;
+  line-height: 1.5;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .session-question-status > svg {
+  block-size: 18px;
+  color: var(--astra-brand-text);
+  inline-size: 18px;
+}
+
+.session-codex-parity-v1 .session-question-status > small {
+  font-size: var(--astra-text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-codex-parity-v1 .session-question-status > small:first-of-type {
+  margin-inline-start: auto;
+}
+
+.session-codex-parity-v1 .session-rui-request header > button {
+  block-size: 28px;
+  inline-size: 28px;
+  margin-inline-end: -4px;
+  padding: 0;
+}
+
+.session-codex-parity-v1 .session-rui-request header > button svg {
+  block-size: 16px;
+  inline-size: 16px;
+}
+
+.session-codex-parity-v1 .session-question-title {
+  display: block;
+  font-size: var(--astra-text-callout);
+  font-weight: 600;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-secret-hint {
+  display: block;
+  line-height: 1.5;
+  margin-block-start: 8px;
+}
+
+.session-codex-parity-v1 .session-question-panel > header {
   align-items: center;
   display: flex;
   gap: 16px;
@@ -7836,15 +7862,12 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   background: var(--astra-interaction-hover);
 }
 
-.session-codex-parity-v1 .session-question-option.is-primary,
-.session-codex-parity-v1 .session-question-option.is-recommended,
-.session-codex-parity-v1 .session-question-option[aria-pressed='true'] {
+.session-codex-parity-v1 .session-question-option.is-primary {
   /* 主选项用浅底区分；常驻状态不冒充键盘焦点。 */
   background: var(--session-message-background);
 }
 
-.session-codex-parity-v1 .session-question-index,
-.session-codex-parity-v1 button.session-question-index {
+.session-codex-parity-v1 .session-question-index {
   align-items: center;
   appearance: none;
   background: color-mix(in oklab, var(--session-canvas) 78%, var(--session-canvas));
@@ -7875,20 +7898,21 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 }
 
 .session-codex-parity-v1 .session-question-option-copy > em {
-  background: var(--session-control-hover);
-  border-radius: 7px;
-  color: var(--session-text-muted);
+  background: color-mix(in srgb, var(--astra-brand-text) 9%, transparent);
+  border-radius: 5px;
+  color: var(--astra-brand-text);
   font-size: var(--astra-text-caption);
   font-style: normal;
-  font-weight: 620;
-  padding: 2px 6px;
+  font-weight: 550;
+  padding: 1px 6px;
 }
 
-.session-codex-parity-v1 .session-question-option-copy > small {
+.session-codex-parity-v1 .session-question-option-description {
   color: var(--session-text-muted);
-  flex: 1 1 14rem;
+  flex-basis: 100%;
   font-size: var(--astra-text-small);
   line-height: 18px;
+  min-inline-size: 0;
 }
 
 .session-codex-parity-v1 .session-question-option > svg,
@@ -7898,16 +7922,10 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   inline-size: 16px;
 }
 
-.session-codex-parity-v1 .session-question-option:not(:hover):not(:focus-visible):not(.is-primary):not(.is-recommended):not([aria-pressed='true']) > svg {
+.session-codex-parity-v1 .session-plan-implementation-request .session-question-option:not(:hover):not(:focus-visible):not(.is-primary) > svg {
   opacity: 0;
 }
 
-.session-codex-parity-v1 .session-question-check svg {
-  block-size: 16px;
-  inline-size: 16px;
-}
-
-.session-codex-parity-v1 .session-question-other,
 .session-codex-parity-v1 .session-plan-refinement {
   align-items: center;
   display: grid;
@@ -7917,54 +7935,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   padding: 4px 10px 4px 4px;
 }
 
-.session-codex-parity-v1 .session-question-other > :where(input, textarea),
-.session-codex-parity-v1 .session-question-freeform {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  min-block-size: 30px;
-  outline: 0;
-  padding: 5px 6px;
-  resize: vertical;
-  inline-size: 100%;
-}
-
-.session-codex-parity-v1 .session-question-other[data-selected='true'] > :where(input, textarea),
-.session-codex-parity-v1 .session-question-freeform {
-  border-color: var(--session-line);
-}
-
-.session-codex-parity-v1 .session-question-panel footer {
-  align-items: center;
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  padding: 6px 6px 0;
-}
-
-.session-codex-parity-v1 .session-question-panel footer > span {
-  display: flex;
-  gap: 8px;
-}
-
-.session-codex-parity-v1 .session-question-panel footer button {
-  appearance: none;
-  background: var(--session-canvas);
-  border: 1px solid var(--session-line);
-  border-radius: 999px;
-  cursor: pointer;
-  font-weight: 620;
-  min-block-size: 28px;
-  padding-inline: 11px;
-}
-
-.session-codex-parity-v1 .session-question-panel footer button[type='submit'] {
-  background: var(--session-text);
-  border-color: var(--session-text);
-  color: var(--session-canvas);
-}
-
-.session-codex-parity-v1 .session-question-panel button:disabled,
+.session-codex-parity-v1 .session-question-panel button:where(:not(.astra-button)):disabled,
 .session-codex-parity-v1 .session-question-panel textarea:disabled {
   cursor: default;
   opacity: 0.5;
@@ -8022,9 +7993,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 }
 
 /* 卡片内部输入由外框提供边界，避免嵌套边框与主题内阴影。 */
-.macos-ai-app.astra-shell .session-plan-refinement > textarea,
-.macos-ai-app.astra-shell .session-question-answer-editor > textarea,
-.macos-ai-app.astra-shell .session-question-freeform-editor > textarea {
+.macos-ai-app.astra-shell .session-plan-refinement > textarea {
   border: 0;
   box-shadow: none;
   outline: 0;
@@ -8032,12 +8001,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 
 .macos-ai-app.astra-shell .session-plan-refinement > textarea:focus {
   background: var(--session-message-background);
-}
-
-/* 回答框沿用透明正文背景，通过外框轮廓保留鼠标和键盘焦点提示。 */
-.macos-ai-app.astra-shell .session-question-answer-editor:focus-within {
-  outline: 2px solid var(--session-focus-outline);
-  outline-offset: 2px;
 }
 
 /* 空值按 rows 的单行尺寸显示，窄宽度下的长占位提示不参与自动增高。 */
@@ -8060,18 +8023,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 
 .session-codex-parity-v1 .session-plan-refinement:has(> .session-question-answer-attachments) > :is(.session-question-index, textarea, .session-rui-inline-actions) {
   grid-row: 2;
-}
-
-.session-codex-parity-v1 .session-rui-request[data-inline-footer='true']:not([data-error='true']) footer {
-  inset-block-end: 10px;
-  inset-inline-end: 18px;
-  padding: 0;
-  position: absolute;
-  z-index: 1;
-}
-
-.session-codex-parity-v1 .session-rui-request[data-inline-footer='true']:not([data-error='true']) .session-question-options > :last-child {
-  padding-inline-end: 84px;
 }
 
 .session-codex-parity-v1 .session-collaboration-mode {
@@ -10333,105 +10284,142 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   }
 }
 
-/* ASTRA-0240：统一选项行对齐，并把询问操作收进当前内容的行尾。 */
-.session-codex-parity-v1 .session-rui-request .session-question-options {
-  column-gap: 8px;
-  grid-template-columns: 32px fit-content(15rem) minmax(0, 1fr) auto;
-  row-gap: 6px;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-options[data-actions-placement='options'] {
-  grid-template-columns: 32px fit-content(15rem) minmax(0, 1fr) auto auto;
+/* 选项本身是完整点击区。序号、正文和操作提示各保留一列，说明跟随正文换行。 */
+.session-codex-parity-v1 .session-rui-request .session-question-options:not(:empty) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-block-start: 12px;
 }
 
 .session-codex-parity-v1 .session-rui-request .session-question-option {
-  border-radius: 14px;
-  column-gap: 8px;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
+  background: color-mix(in srgb, var(--session-text) 3.5%, var(--session-control));
+  border: 1px solid transparent;
+  border-radius: var(--astra-radius-segmented);
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr) 16px;
+  min-block-size: 42px;
+  padding: 8px 12px 8px 9px;
   transition:
-    background-color 120ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--astra-button-motion),
+    border-color var(--astra-button-motion);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-options[data-actions-placement='options'] .session-question-option {
-  grid-column: 1 / 5;
+.session-codex-parity-v1 .session-rui-request .session-question-option-copy {
+  gap: 2px 8px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-option:active:not(:disabled) {
-  background-color: var(--astra-interaction-pressed);
+.session-codex-parity-v1 .session-rui-request .session-question-option-copy > strong {
+  font-weight: 500;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-option.is-recommended:not(:hover):not(:focus-visible):not([aria-pressed='true']),
-.session-codex-parity-v1 .session-rui-request .session-question-option:focus-visible:not(:hover):not([aria-pressed='true']) {
-  background: transparent;
+.session-codex-parity-v1 .session-rui-request .session-question-index {
+  background: var(--session-control);
+  border-radius: 6px;
+  block-size: 24px;
+  inline-size: auto;
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  padding-inline: 4px;
+  font-size: var(--astra-text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-option > svg {
+  opacity: 0.65;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-check {
+  background: var(--session-control);
+  border: 1px solid var(--session-divider);
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-check svg {
+  block-size: 14px;
+  inline-size: 14px;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-option:is(:hover:not(:disabled), :focus-visible) {
+  background: var(--session-control-hover);
+  border-color: var(--astra-interaction-line);
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-option:is(:active:not(:disabled), [aria-pressed='true']) {
+  background: var(--astra-interaction-pressed);
+  border-color: var(--astra-interaction-line);
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-option:is(:hover:not(:disabled), :focus-visible, [aria-pressed='true']) > :is(.session-question-index, svg) {
+  color: var(--astra-brand-text);
+  opacity: 1;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-option[aria-pressed='true'] .session-question-check {
+  background: var(--session-accent);
+  border-color: var(--session-accent);
+  color: white;
 }
 
 .session-codex-parity-v1 .session-rui-request .session-question-option:focus-visible {
   outline: 2px solid var(--session-focus-outline);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-option-copy {
-  flex-wrap: nowrap;
+/* 输入区优先保留可编辑宽度。长操作文案或窄分栏会将按钮组整体推到下一行。 */
+.session-codex-parity-v1 .session-question-response,
+.session-codex-parity-v1 .session-question-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-}
-
-/* 没有补充说明时，标题使用说明列的空间，避免被标题列上限提前折行。 */
-.session-codex-parity-v1 .session-rui-request .session-question-option-copy:has(+ .session-question-option-description[aria-hidden='true']) {
-  grid-column: 2 / 4;
-}
-
-/* 空说明不占用网格位置，末尾箭头或多选标记继续留在原列。 */
-.session-codex-parity-v1 .session-rui-request .session-question-option-description[aria-hidden='true'] {
-  display: none;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-option-description {
-  align-self: center;
-  color: var(--session-text-muted);
-  font-size: var(--astra-text-small);
-  line-height: 18px;
+  justify-content: flex-end;
   min-inline-size: 0;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-other,
-.session-codex-parity-v1 .session-rui-request .session-question-freeform {
-  grid-column: 1 / -1;
+.session-codex-parity-v1 .session-question-response {
+  margin-block-start: 12px;
+}
+
+.session-codex-parity-v1 .session-question-actions .astra-button {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* 标准按钮已经有独立的禁用配色，避免再叠加会话按钮的半透明效果。 */
+.session-codex-parity-v1 .session-question-actions .astra-button:disabled {
+  opacity: 1;
 }
 
 .session-codex-parity-v1 .session-rui-request .session-question-answer-editor {
-  border: 1px solid transparent;
-  border-radius: 10px;
+  align-items: center;
+  background: var(--session-control);
+  border: 1px solid var(--session-line);
+  border-radius: var(--astra-radius-segmented);
   display: grid;
-  gap: 7px;
+  flex: 1 1 14rem;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   min-inline-size: 0;
-  padding: 2px;
+  padding: 4px 7px;
+  transition: border-color var(--astra-button-motion);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-other > .session-question-answer-editor {
-  grid-column: 2;
+.session-codex-parity-v1 .session-rui-request .session-question-answer-editor:hover {
+  border-color: var(--session-divider);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-other {
-  grid-template-columns: 32px minmax(0, 1fr) auto auto;
+/* 仅文本焦点落在输入框外沿，图标按钮继续使用独立键盘焦点。 */
+.session-codex-parity-v1 .session-rui-request .session-question-answer-editor:has(> :is(input, textarea):focus) {
+  border-color: var(--astra-field-focus-line);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-other > :where(input, textarea) {
-  grid-column: 2;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other > .session-question-attachment-button {
-  grid-column: 3;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other > .session-rui-inline-actions {
-  grid-column: 4;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other[data-selected='true'] > .session-question-answer-editor,
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor {
-  border-color: var(--session-line);
+.session-codex-parity-v1 .session-rui-request .session-question-answer-editor[data-selected='true'] > .session-question-edit-button {
+  color: var(--astra-brand-text);
 }
 
 .session-codex-parity-v1 .session-rui-request .session-question-answer-editor[data-resource-dragging='true'],
@@ -10440,121 +10428,40 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-accent) 16%, transparent);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-answer-editor > textarea,
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > textarea.session-question-freeform {
-  /* 同步、异步提问的自定义回答与自由回答共用内容测量，避免输入法期间反复归零高度。 */
-  field-sizing: content;
-  max-block-size: max(30px, 24vh);
+.session-codex-parity-v1 .session-rui-request .session-question-answer-editor > :is(input, textarea) {
   background: transparent;
   border: 0;
   box-shadow: none;
+  cursor: text;
+  grid-column: 2;
   inline-size: 100%;
+  line-height: 1.5;
   margin: 0;
-  min-block-size: 30px;
+  min-block-size: 28px;
+  min-inline-size: 0;
   outline: 0;
-  padding: 5px 6px;
+  padding: 4px 8px;
+}
+
+.session-codex-parity-v1 .session-rui-request .session-question-answer-editor > textarea {
+  /* 按真实内容撑高，多行答案占用不超过视口约四分之一。 */
+  field-sizing: content;
+  max-block-size: max(30px, 24vh);
   resize: none;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor {
-  grid-column: 1 / -1;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > textarea {
-  /* 按实际内容撑高并与行尾按钮居中，长答案限制高度后滚动。 */
-  align-self: center;
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-secret-freeform-editor {
-  border-color: transparent;
-  padding: 0;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-secret-freeform-editor > input.session-question-freeform {
-  grid-column: 1;
-  grid-row: 1;
-  min-inline-size: 0;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > .session-question-answer-attachments {
-  grid-column: 1 / -1;
-  grid-row: 1;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > .session-question-attachment-button {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > .session-rui-inline-actions {
-  grid-column: 3;
-  grid-row: 1;
-}
-
-/* 仅有附件时增加首行，移除最后一个附件后恢复单行输入。 */
-.session-codex-parity-v1 .session-rui-request .session-question-freeform-editor:has(> .session-question-answer-attachments) > :is(textarea, .session-question-attachment-button, .session-rui-inline-actions) {
-  grid-row: 2;
-}
-
-/* 窄问答框把提交操作换行，避免附件与自由输入被按钮挤成一条细缝。 */
-@container session-question (max-width: 480px) {
-  /* 长提交文案允许按钮换行，操作区始终留在输入边界内。 */
-  .session-codex-parity-v1 .session-rui-request .session-rui-inline-actions,
-  .session-codex-parity-v1 form.session-plan-refinement > .session-rui-inline-actions {
-    flex-wrap: wrap;
-    max-inline-size: 100%;
-    min-inline-size: 0;
-  }
-
-  /* 计划修改与问答输入共用窄栏换行策略。 */
-  .session-codex-parity-v1 form.session-plan-refinement {
-    grid-template-columns: 32px minmax(0, 1fr);
-  }
-
-  .session-codex-parity-v1 form.session-plan-refinement > .session-rui-inline-actions {
-    grid-column: 2;
-    grid-row: 2;
-    justify-self: end;
-  }
-
-  .session-codex-parity-v1 form.session-plan-refinement:has(> .session-question-answer-attachments) > .session-rui-inline-actions {
-    grid-row: 3;
-  }
-
-  .session-codex-parity-v1 .session-rui-request .session-question-other {
-    grid-template-columns: 32px minmax(0, 1fr) auto;
-  }
-
-  .session-codex-parity-v1 .session-rui-request .session-question-other > .session-rui-inline-actions {
-    grid-column: 2 / -1;
-    grid-row: 2;
-    justify-self: end;
-  }
-
-  .session-codex-parity-v1 .session-rui-request .session-question-freeform-editor {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .session-codex-parity-v1 .session-rui-request .session-question-freeform-editor > .session-rui-inline-actions {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-self: end;
-  }
-
-  .session-codex-parity-v1 .session-rui-request .session-question-freeform-editor:has(> .session-question-answer-attachments) > .session-rui-inline-actions {
-    grid-row: 3;
-  }
-}
-
 .session-codex-parity-v1 .session-rui-request .session-question-answer-attachments {
+  grid-column: 1 / -1;
   inline-size: 100%;
   min-inline-size: 0;
+  margin-block-end: 6px;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-attachment-button,
+.session-codex-parity-v1 .session-rui-request .session-question-attachment-button {
+  grid-column: 3;
+}
+
+.session-codex-parity-v1 .session-rui-request :is(.session-question-edit-button, .session-question-attachment-button),
 .session-codex-parity-v1 .session-plan-refinement .session-question-attachment-button {
   align-items: center;
   appearance: none;
@@ -10571,34 +10478,22 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   padding: 0;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-attachment-button:hover:not(:disabled):not([aria-disabled='true']),
+.session-codex-parity-v1 .session-rui-request :is(.session-question-edit-button, .session-question-attachment-button):hover:not(:disabled):not([aria-disabled='true']),
 .session-codex-parity-v1 .session-plan-refinement .session-question-attachment-button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--session-control-hover);
   color: var(--session-text);
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-attachment-button:focus-visible,
+.session-codex-parity-v1 .session-rui-request :is(.session-question-edit-button, .session-question-attachment-button):focus-visible,
 .session-codex-parity-v1 .session-plan-refinement .session-question-attachment-button:focus-visible {
   outline: 2px solid var(--session-focus-outline);
   outline-offset: 2px;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-attachment-button > svg,
+.session-codex-parity-v1 .session-rui-request :is(.session-question-edit-button, .session-question-attachment-button) > svg,
 .session-codex-parity-v1 .session-plan-refinement .session-question-attachment-button > svg {
   block-size: 16px;
   inline-size: 16px;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other:not([data-selected='true']) {
-  cursor: text;
-}
-
-.session-codex-parity-v1 .session-rui-request .session-question-other > :where(input, textarea)[readonly] {
-  background: transparent;
-  border-color: transparent;
-  color: var(--session-text-muted);
-  cursor: text;
-  opacity: 1;
 }
 
 .session-codex-parity-v1 .session-answered-request-attachments {
@@ -10606,10 +10501,32 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   max-inline-size: 100%;
 }
 
-.session-codex-parity-v1 .session-rui-request .session-question-options[data-actions-placement='options'] > .session-rui-inline-actions {
-  align-self: center;
-  grid-column: 5;
-  justify-self: end;
+/* 窄栏预先为操作区换行，激活其他回答时不会因出现提交按钮而挪动输入框。 */
+@container session-question (max-width: 480px) {
+  .session-codex-parity-v1 .session-rui-request .session-question-answer-editor {
+    flex-basis: 100%;
+  }
+
+  /* 长提交文案允许按钮换行，操作区始终留在输入边界内。 */
+  .session-codex-parity-v1 form.session-plan-refinement > .session-rui-inline-actions {
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .session-codex-parity-v1 form.session-plan-refinement {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .session-codex-parity-v1 form.session-plan-refinement > .session-rui-inline-actions {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .session-codex-parity-v1 form.session-plan-refinement:has(> .session-question-answer-attachments) > .session-rui-inline-actions {
+    grid-row: 3;
+  }
 }
 
 .session-codex-parity-v1 .session-rui-inline-actions {
@@ -10708,6 +10625,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
 
 @media (prefers-reduced-motion: reduce) {
   .session-codex-parity-v1 .session-rui-request .session-question-option,
+  .session-codex-parity-v1 .session-rui-request .session-question-answer-editor,
   .session-codex-parity-v1 .session-rui-inline-actions button {
     transition: none;
   }

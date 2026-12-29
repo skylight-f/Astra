@@ -50,6 +50,7 @@ export class DingTalkMessageSource {
   private closing: Promise<void> = Promise.resolve();
   private generation = 0;
   private state: MessageSourceState = 'off';
+  private transport: MessageSourceState = 'off';
 
   constructor(
     private readonly handlers: {
@@ -57,7 +58,7 @@ export class DingTalkMessageSource {
       receive(profile: string, message: IncomingMessage): void;
       changed(state: MessageSourceState): void;
       canListen(): boolean;
-      resume(): void;
+      resume(reauthorized?: boolean): void;
     },
   ) {}
 
@@ -71,13 +72,13 @@ export class DingTalkMessageSource {
     const generation = ++this.generation;
     if (this.stream) this.closing = this.stream.close();
     this.stream = null;
-    this.update(settings?.listening ? 'connecting' : 'off');
+    this.transport = settings?.listening ? 'connecting' : 'off';
+    this.update(this.transport);
     await this.closing;
     if (generation !== this.generation || !settings?.listening) return;
     const keys = [...(settings.direct ? [directEvent] : []), ...(settings.mentions ? [mentionEvent] : [])];
     if (!keys.length) return this.update('off');
     let selfIds: string[] = [];
-    let transport: MessageSourceState = 'connecting';
     this.stream = new DingTalkEventStream({
       bus: this.handlers.bus,
       profile: settings.profile,
@@ -85,17 +86,20 @@ export class DingTalkMessageSource {
       active: this.handlers.canListen,
       resume: this.handlers.resume,
       changed: (state) => {
-        transport = state;
-        this.update(state);
+        this.transport = state;
+        if (this.state !== 'storage_error') this.update(state);
       },
       prepare: async (cli, signal) => {
         if (!selfIds.length) selfIds = await readDingTalkSelfIds(cli, settings.profile, signal);
         return selfIds.length > 0;
       },
-      receive: (line) => {
+      receive: (line, keys) => {
+        if (this.state === 'storage_error') return;
         let message: IncomingMessage | null;
         try {
-          message = parseDingTalkEvent(JSON.parse(line) as Record<string, unknown>, settings, selfIds);
+          const event = JSON.parse(line) as Record<string, unknown>;
+          if (typeof event.type === 'string' && !keys.includes(event.type)) return;
+          message = parseDingTalkEvent(event, settings, selfIds);
         } catch {
           this.update('invalid_event');
           return;
@@ -103,14 +107,24 @@ export class DingTalkMessageSource {
         if (!message) return;
         try {
           this.handlers.receive(settings.profile, message);
-          if (this.state === 'invalid_event') this.update(transport);
+          if (this.state === 'invalid_event') this.update(this.transport);
         } catch {
-          this.update('storage_error');
-          if (this.stream) this.closing = this.stream.close();
-          this.stream = null;
+          this.storageFailed();
         }
       },
     });
+  }
+
+  /** 暂停写入期间保留订阅和创建次数。由宿主确认数据库可以提交后，再检查连接并补收。 */
+  storageFailed() {
+    this.update('storage_error');
+  }
+
+  async storageRestored(settings: MessageSourceSettings) {
+    if (this.state !== 'storage_error') return;
+    if (!this.stream) return this.configure(settings);
+    this.update(this.transport);
+    this.stream.checkNow();
   }
 
   /** 主动核对不重置补收游标，也不重启健康的订阅。 */

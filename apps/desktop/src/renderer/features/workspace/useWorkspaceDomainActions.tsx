@@ -1628,7 +1628,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         setTaskDetailPresentation('side_peek');
         setTaskDetailPaneTaskId(createdTask.id);
         /** 从项目会话页创建时留在当前会话列表；从计划等全局页面创建时保留原页面并打开详情抽屉。 */
-        if (originNavTarget === 'projects' || originNavTarget === 'conversations') setActiveProjectSection('sessions');
+        if ((originNavTarget === 'projects' || originNavTarget === 'conversations') && state.activeProjectSection !== 'remote') setActiveProjectSection('sessions');
         if (taskCreateTeamId && !pushAfterCreate) {
           setDigitalTeamTask(createdTask);
           setDigitalTeamEntrySelection({
@@ -1778,6 +1778,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setTaskCreateForm((current) => ({
       ...current,
       taskType: extract.taskType,
+      codeHostIssue: extract.codeHostIssue,
       title: extract.title.trim() ? extract.title : current.title,
       description: extract.description.trim() ? extract.description : current.description,
       defectCurrentState: extract.currentState.trim() ? extract.currentState : current.defectCurrentState,

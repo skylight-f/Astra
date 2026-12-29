@@ -1,4 +1,5 @@
 import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
+import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ModelOptionPresentation } from '../modelOptionPresentation.js';
 import { Button } from '../ui/Button.js';
@@ -23,7 +24,24 @@ interface ComposerModelPickerProps {
   onSettingsChange: (effort: string, tier: NativeServiceTierSelection) => void | Promise<void>;
 }
 
-function effortName(value: string) {
+/** 只翻译已知的通用档位，保留 Max、Ultra 等产品名称和供应商自己的取值。 */
+function effortName(value: string, zh: boolean) {
+  switch (value) {
+    case 'none':
+      return zh ? '无' : 'None';
+    case 'off':
+      return zh ? '关闭' : 'Off';
+    case 'minimal':
+      return zh ? '极低' : 'Minimal';
+    case 'low':
+      return zh ? '低' : 'Low';
+    case 'medium':
+      return zh ? '中' : 'Medium';
+    case 'high':
+      return zh ? '高' : 'High';
+    case 'xhigh':
+      return zh ? '极高' : 'Extra high';
+  }
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
@@ -36,11 +54,11 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
   const speeds = serviceTierOptions(model, language);
   const hasSpeed = Boolean(model && (speeds.length > 1 || tier.type === 'catalog'));
   const direct = !model?.supportedReasoningEfforts.length && !hasSpeed;
-  const menu = (
+  const renderMenu = (displayLabel: ReactNode = fullName) => (
     <ComposerDropdown
       label={label}
       triggerLabel={zh ? `模型：${fullName}` : `Model: ${fullName}`}
-      displayLabel={fullName}
+      displayLabel={displayLabel}
       className={direct ? 'session-model-direct' : 'session-model-menu'}
       triggerIcon={direct ? <ModelBrainIcon /> : undefined}
       value={presentation.selectedId}
@@ -54,18 +72,18 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
     />
   );
   // 没有运行参数时直接打开目录，切回可调模型时面板以关闭状态重新挂载。
-  if (direct || !model) return menu;
-  return <ModelSettingsPanel {...props} model={model} menu={menu} speeds={speeds} hasSpeed={hasSpeed} />;
+  if (direct || !model) return renderMenu();
+  return <ModelSettingsPanel {...props} model={model} renderMenu={renderMenu} speeds={speeds} hasSpeed={hasSpeed} />;
 }
 
 interface ModelSettingsPanelProps extends Pick<ComposerModelPickerProps, 'language' | 'presentation' | 'effort' | 'tier' | 'disabled' | 'onSettingsChange'> {
   model: CodexTaskPushModelCapability;
-  menu: ReactNode;
+  renderMenu: (displayLabel: ReactNode) => ReactNode;
   speeds: ReturnType<typeof serviceTierOptions>;
   hasSpeed: boolean;
 }
 
-function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSpeed, effort, tier, disabled, onSettingsChange }: ModelSettingsPanelProps) {
+function ModelSettingsPanel({ language, presentation, model, renderMenu, speeds, hasSpeed, effort, tier, disabled, onSettingsChange }: ModelSettingsPanelProps) {
   const id = useId();
   const anchor = `--session-model-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const panel = useRef<HTMLDivElement>(null);
@@ -77,12 +95,17 @@ function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSp
   const defaultEffort = efforts.find((item) => item === model.defaultReasoningEffort) ?? efforts[0] ?? '';
   const selected = efforts.includes(effort) ? effort : defaultEffort;
   const index = preview !== null && efforts[preview] ? preview : efforts.indexOf(selected);
+  const current = efforts[index] ?? selected;
+  const currentName = effortName(current, zh);
+  const selectedName = effortName(selected, zh);
+  const usageHint = zh ? '使用额度消耗更快' : 'Uses quota faster';
+  const showUsageHint = current === 'ultra' || current === 'persistent';
   const defaultTier = selectionFromEffectiveServiceTier(speeds.find((item) => item.value === model.defaultServiceTier)?.value);
   const canReset = selected !== defaultEffort || serviceTierSelectionValue(tier) !== serviceTierSelectionValue(defaultTier);
   const reset = zh ? '恢复当前模型的默认推理强度和速度' : 'Reset effort and speed for this model';
   const speedValue = serviceTierPickerValue(tier, model);
   const speed = speeds.find((item) => item.value === speedValue) ?? speeds[0]!;
-  const summary = [zh ? `模型：${presentation.triggerLabel}` : `Model: ${presentation.triggerLabel}`, selected && `${effortLabel} ${effortName(selected)}`, hasSpeed && speed.label].filter(Boolean).join(' · ');
+  const summary = [zh ? `模型：${presentation.triggerLabel}` : `Model: ${presentation.triggerLabel}`, selected && `${effortLabel} ${selectedName}`, hasSpeed && speed.label].filter(Boolean).join(' · ');
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -119,7 +142,11 @@ function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSp
           </span>
         )}
         <span className="session-model-name">{presentation.triggerLabel}</span>
-        {selected ? <span className="session-model-effort">{effortName(selected)}</span> : null}
+        {selected ? (
+          <span className="session-model-effort" data-effort={selected}>
+            {selectedName}
+          </span>
+        ) : null}
       </Button>
       <PopoverSurface
         ref={panel}
@@ -128,6 +155,7 @@ function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSp
         role="dialog"
         aria-label={zh ? '模型设置' : 'Model settings'}
         className="session-model-panel"
+        data-effort={current}
         data-astra-select-host=""
         style={{ positionAnchor: anchor }}
         onToggle={(event) => {
@@ -140,8 +168,20 @@ function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSp
             <div className="session-model-heading">
               <div className="session-model-speed">{hasSpeed ? <ServiceTierSelect language={language} model={model} value={tier} disabled={disabled} onChange={(next) => onSettingsChange(selected, next)} /> : null}</div>
               <div className="session-model-center">
-                {selected ? <strong>{effortName(efforts[index] ?? selected)}</strong> : null}
-                {menu}
+                {renderMenu(
+                  <>
+                    {current && <strong>{currentName}</strong>}
+                    {current === 'persistent' ? (
+                      <span>{usageHint}</span>
+                    ) : (
+                      <span className="session-model-caption">
+                        <span>{model.displayName?.trim() || model.model}</span>
+                        <CaretRightIcon size={10} aria-hidden="true" />
+                      </span>
+                    )}
+                  </>,
+                )}
+                {current === 'ultra' && <span className="session-model-usage-hint">{usageHint}</span>}
               </div>
               <Button
                 unstyled
@@ -163,6 +203,7 @@ function ModelSettingsPanel({ language, presentation, model, menu, speeds, hasSp
                 key={presentation.selectedId}
                 efforts={efforts}
                 label={effortLabel}
+                valueText={showUsageHint ? `${currentName} · ${usageHint}` : currentName}
                 index={index}
                 disabled={disabled}
                 onPreview={setPreview}

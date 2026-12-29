@@ -42,7 +42,7 @@ export interface AstraSelectProps<T extends string> {
   selectedValues?: readonly T[];
   options: readonly AstraSelectOption<T>[];
   onChange: (value: T) => void;
-  triggerLabel?: string;
+  triggerLabel?: ReactNode;
   triggerIcon?: ReactNode;
   triggerClassName?: string;
   triggerTitle?: string;

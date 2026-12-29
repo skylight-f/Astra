@@ -220,6 +220,30 @@
   padding-block: 10px;
 }
 
+.code-host-filters .code-host-actions {
+  flex-wrap: nowrap;
+}
+
+.code-host-filters .code-host-actions select {
+  inline-size: auto;
+}
+
+.code-host-tabs > button,
+.code-host-list .code-host-row {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.code-host-tabs > button:focus-visible,
+.code-host-list .code-host-row:focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: -2px;
+}
+
 .code-host-tabs {
   display: inline-flex;
   flex-wrap: wrap;

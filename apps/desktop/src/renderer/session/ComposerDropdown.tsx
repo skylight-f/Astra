@@ -22,7 +22,7 @@ export interface ComposerDropdownProps<Value extends string = string> {
   /** 浮层挂载到应用壳层，单独透传类名以限定业务选项样式。 */
   popoverClassName?: string;
   triggerLabel?: string;
-  displayLabel?: string;
+  displayLabel?: ReactNode;
   triggerIcon?: ReactNode;
   hideSelectedLabel?: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;

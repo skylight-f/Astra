@@ -55,7 +55,7 @@ import {
   type TaskResourcePayload,
   toPersistedTaskAttachment,
 } from './taskAttachments.js';
-import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, isEvolutionTask, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
+import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, isEvolutionTask, taskDevelopmentConversation, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
 import { useTaskDevelopment } from './useTaskDevelopment.js';
 
 import type { DashboardClient } from '../dashboardClient.js';
@@ -1140,10 +1140,9 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
   const editCopy = taskEditCopies[props.language];
   /** 会话按创建顺序展示任务的发展时间线。 */
   const conversations = [...props.conversations].sort(compareConversationCreatedAsc);
-  /** 重试仍进入原推送流程，避免产生第二套提交状态。 */
   const evolution = isEvolutionTask(props.task);
   const development = useTaskDevelopment(props.language, (signal) => props.onDevelop(props.task, signal));
-  const canResume = conversations.some((conversation) => !conversation.archived && !conversation.readOnly);
+  const canResume = evolution && Boolean(taskDevelopmentConversation(props.task, conversations));
   const developLabel = canResume ? (zh ? '继续开发' : 'Continue development') : zh ? '进入开发' : 'Start development';
   const pushLabel = zh ? '新建会话' : 'New conversation';
   const taskAttachments = parseTaskAttachments(props.task.sourceContextJson);

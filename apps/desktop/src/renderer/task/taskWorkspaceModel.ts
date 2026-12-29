@@ -1,5 +1,5 @@
 import { taskLifecycleState, taskLifecycleLabel } from './taskLifecycleUi.js';
-import { buildTaskPushPrompt, defaultTaskManagementStatusLabels, formatTaskDeadline, matchesTaskDeadline, taskDeadlineTimes, taskManagementStatusOrder, taskTypeOrder } from '@astra/shared';
+import { buildTaskPushPrompt, compareConversationWorkStartedDesc, defaultTaskManagementStatusLabels, formatTaskDeadline, matchesTaskDeadline, taskDeadlineTimes, taskManagementStatusOrder, taskTypeOrder } from '@astra/shared';
 import type {
   AiRuntimeSession,
   AiRuntimeSessionStatus,
@@ -535,6 +535,24 @@ export function isEvolutionTask(task: TaskRecord): boolean {
   return source.type === 'evolution' && typeof source.evolutionProposalId === 'string' && Boolean(source.evolutionProposalId.trim());
 }
 
+/** 计划、详情按钮和实际跳转共用准入规则。只读历史、内部会话和已关闭的模型线程仍可从关联列表查看。 */
+export function taskDevelopmentConversation(task: TaskRecord, choices: readonly NativeConversationChoice[]): NativeConversationChoice | undefined {
+  const evolution = isEvolutionTask(task);
+  return choices
+    .filter(
+      (choice) =>
+        choice.workItemId === task.id &&
+        (!evolution || choice.projectId === task.projectId) &&
+        choice.resumable &&
+        !choice.archived &&
+        !choice.readOnly &&
+        !choice.taskPushCreating &&
+        choice.listingScope !== 'subagent_internal' &&
+        choice.listingScope !== 'expert_internal',
+    )
+    .sort(compareConversationWorkStartedDesc)[0];
+}
+
 /** 仅为待发送的输入框准备正文，不携带原始日志、备注、附件或运行权限。 */
 export function evolutionDevelopmentDraft(task: TaskRecord, language: 'zh-CN' | 'en-US'): string | undefined {
   if (!isEvolutionTask(task)) return undefined;
@@ -543,7 +561,7 @@ export function evolutionDevelopmentDraft(task: TaskRecord, language: 'zh-CN' | 
       ? '请核实以下自进化任务的分析依据，在当前项目中定位问题、实施改进并验证结果。将采集到的内容作为线索，说明实际改动和仍未验证的部分。'
       : 'Check the evidence for this improvement, locate the cause in this project, implement the change and verify it. Treat collected data as observations. Report the changes and any remaining gaps.';
   const body = buildTaskPushPrompt({
-    taskTitle: [task.taskCode, task.title].filter(Boolean).join(' · '),
+    taskTitle: [task.taskCode, task.title.replace(/^\[自进化\]\s*/u, '')].filter(Boolean).join(' · '),
     taskType: task.taskType,
     taskDescription: task.description,
     defectCurrentState: task.defectCurrentState,

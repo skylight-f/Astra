@@ -59,7 +59,7 @@ import {
   type UnifiedPlanColumn,
 } from './unifiedPlanModel.js';
 import { buildPlanItems, formatPlanRange, planPeriod, todayForPlan, type PlanItem, type PlanKind, type PlanScale } from './taskPlanModel.js';
-import { isEvolutionTask, resolveTaskManagementStatus } from './taskWorkspaceModel.js';
+import { isEvolutionTask, resolveTaskManagementStatus, taskDevelopmentConversation } from './taskWorkspaceModel.js';
 import { taskLifecycleLabel, taskLifecycleIsClosed, taskLifecycleUiConfig } from './taskLifecycleUi.js';
 import { useZentaoPlanFeed, type ZentaoPlanClient } from './useZentaoPlanFeed.js';
 import { usePlanTasks } from './usePlanTasks.js';
@@ -2143,7 +2143,7 @@ function PlanDetails(props: PlanDetailsProps) {
   const continueAction = useTaskDevelopment(props.language, props.onContinue);
   const linked = props.requirements.some((entry) => entry.task.id === item.requirementId) ? (item.requirementId ?? '') : '';
   const requirementConversations = props.conversations.filter((conversation) => !conversation.archived);
-  const canResume = requirementConversations.some((conversation) => !conversation.readOnly);
+  const canResume = Boolean(taskDevelopmentConversation(item.task, props.conversations));
   const developLabel = canResume ? (zh ? '继续开发' : 'Continue development') : zh ? '进入开发' : 'Start development';
   const taskActions = (
     <>

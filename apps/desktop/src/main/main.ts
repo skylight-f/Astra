@@ -410,13 +410,26 @@ function requestFullAppRestart(): void {
  * 独立小进程等待当前 Main 真正退出后，再用当前可执行文件、参数和环境精确重启；
  * 这样新 Main 不会在旧单实例锁尚未释放时被误判为“第二实例”而退出。
  */
-function scheduleExactAppRelaunchAfterCurrentProcessExit(): void {
+function scheduleExactAppRelaunchAfterCurrentProcessExit(): number | undefined {
   if (fullRestartRelaunchScheduled) return;
   fullRestartRelaunchScheduled = true;
+  const devNode = !app.isPackaged && process.env.ASTRA_DEV_SERVER_READY === '1' && process.env.ASTRA_DEV_LAUNCHER_PID ? process.env.ASTRA_DEV_LAUNCHER_NODE : undefined;
+  // 退出码 75 通知 dev.mjs 在本进程退出后复用 Vite。普通退出和打包应用不进入此分支。
+  if (devNode && process.env.ASTRA_DEV_LAUNCHER_PID === String(process.ppid)) return 75;
+  // 开发启动器已经退出时，旧端口也随之失效。交给相同工作树的启动入口重新分配端口。
+  const execPath = devNode || process.execPath;
+  const args = devNode ? [join(desktopRoot(), 'scripts/dev.mjs')] : process.argv.slice(1);
   // Windows 使用 Electron 的原生重启接力，不能依赖系统不存在的 POSIX shell。
   if (process.platform === 'win32') {
-    app.relaunch({ execPath: process.execPath, args: process.argv.slice(1) });
+    app.relaunch({ execPath, args });
     return;
+  }
+  const env = { ...process.env };
+  if (devNode) {
+    delete env.ASTRA_DEV_SERVER_URL;
+    delete env.ASTRA_DEV_SERVER_READY;
+    delete env.ASTRA_DEV_LAUNCHER_NODE;
+    delete env.ASTRA_DEV_LAUNCHER_PID;
   }
   const relauncher = spawn(
     '/bin/sh',
@@ -425,12 +438,12 @@ function scheduleExactAppRelaunchAfterCurrentProcessExit(): void {
       'old_pid="$1"; shift; attempts=0; while kill -0 "$old_pid" 2>/dev/null && [ "$attempts" -lt 600 ]; do sleep 0.1; attempts=$((attempts + 1)); done; kill -0 "$old_pid" 2>/dev/null && exit 1; exec "$@"',
       'astra-relaunch',
       String(process.pid),
-      process.execPath,
-      ...process.argv.slice(1),
+      execPath,
+      ...args,
     ],
     {
       detached: true,
-      env: process.env,
+      env,
       stdio: 'ignore',
     },
   );
@@ -4432,6 +4445,14 @@ async function initializeApplication(): Promise<void> {
   );
   officialNetworkExtension = registerOfficialNetworkExtension({
     coreHelper: nativeDesktopHelperPath('AstraNetworkCoreGuardian'),
+    zh: () => appShellSettings.appLanguage === 'zh-CN',
+    routes: {
+      systemHelper: nativeDesktopHelperPath('AstraNetworkSystemProxy'),
+      setRoute: async (route) => {
+        if (!localServerRuntime || (route && (readOnlyValidationDescriptor || desktopShutdown.signal.aborted))) throw new Error('当前无法变更网络出口。');
+        await localServerRuntime.setNetworkRoute(route);
+      },
+    },
     isTrusted: (window) => windows.has(window),
     readOnly: () => Boolean(readOnlyValidationDescriptor),
     keychain: () => createPlatformSecretStore({ service: activeDesktopKeychainService(), dataRootPath: activeAstraDataLayout().root }),
@@ -5264,7 +5285,7 @@ app.on(
       }
       /** 正常退出与强制退出都完成已确认的重启接力，辅助进程等待旧 Main 退出再拉起。 */
       if (fullRestartRequested && !upgradeHandoffRequested && !readOnlyValidationDescriptor && !storageRecoveryRestart.isRequested()) {
-        scheduleExactAppRelaunchAfterCurrentProcessExit();
+        code = scheduleExactAppRelaunchAfterCurrentProcessExit() ?? code;
       }
       try {
         desktopFaultMonitor?.close();
@@ -5404,6 +5425,8 @@ function applySystemNotificationBridge(): void {
 
 /** 将本机开机启动偏好应用到 macOS 登录项；失败不影响 Astra 主流程启动。 */
 function applyLoginItemSettings(): void {
+  // macOS 源码开发版依赖 pnpm dev 的页面服务，通用 Electron 不能作为独立登录项启动。
+  if (process.platform === 'darwin' && !app.isPackaged && process.env.ASTRA_DEV_SERVER_READY === '1') return;
   try {
     app.setLoginItemSettings(
       buildLoginItemSettings({

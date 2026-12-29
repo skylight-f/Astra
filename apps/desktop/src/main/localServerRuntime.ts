@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createCodexRuntimeGenerationManager, inspectWindowsRuntimeIdentity, spawnDetachedWindowsRuntime, stopWindowsRuntimeIdentity } from '@astra/ai-runtime';
 import type { BrowserAutomationPort } from '@astra/local-server/browser-automation';
+import { setNetworkExtensionRoute, type NetworkExtensionRoute } from '@astra/local-server/network-proxy-runtime';
 import { hasCodexFinalizationOwnershipClaim } from '@astra/local-server/codex-finalization-ownership';
 import { prepareUnifiedConversationStoreMigration } from '@astra/local-server/conversation-store-migration';
 import { verifyReadOnlyValidationDescriptor } from '@astra/local-server/read-only-validation';
@@ -86,6 +87,7 @@ export interface DesktopLocalServerRuntime {
   };
   getStatus: () => Promise<ExecutionHostWorkStatus>;
   refreshConfig: () => Promise<RendererLocalServerConfig>;
+  setNetworkRoute: (route: NetworkExtensionRoute | null) => Promise<void>;
   stopActiveWork: () => Promise<void>;
   close: (mode?: DesktopLocalServerCloseMode) => Promise<void>;
 }
@@ -338,6 +340,7 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
     const initialConnection = await connectOrLaunchExecutionHost(options, currentAppVersion, shutdownSignal);
     let connection = initialConnection.rendezvous;
     let client = createExecutionHostControlClient(connection);
+    let networkRoute: NetworkExtensionRoute | null = null;
     const registration = {
       leaseId,
       baseUrl: browserBridge.baseUrl,
@@ -469,6 +472,7 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
       executionHost.pid = next.pid;
       executionHost.protocolVersion = next.protocolVersion;
       executionHost.lastControlHeartbeatAt = Date.now();
+      if (networkRoute) await client.setNetworkRoute(leaseId, networkRoute);
       if (changed && !closing) await options.onRestarted?.(config);
     };
 
@@ -480,6 +484,7 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
           try {
             lease = await client.registerBrowserBridge(registration);
             assertReportedDataRootIdentity(lease.capabilities, options.dataRootIdentity);
+            if (networkRoute) await client.setNetworkRoute(leaseId, networkRoute);
             executionHost.lastControlHeartbeatAt = Date.now();
             config.executionHostTransition = buildExecutionHostTransition(currentAppVersion, connection.appVersion, lease.capabilities);
             return;
@@ -545,6 +550,14 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
         }
       },
       refreshConfig,
+      setNetworkRoute: async (route) => {
+        if (closing || options.readOnlyValidation) throw new Error('当前执行宿主不能更改代理。');
+        if (!route) networkRoute = null;
+        const current = client;
+        const result = await current.setNetworkRoute(leaseId, route);
+        if (!result?.accepted || current !== client) throw new Error('执行宿主未确认网络出口。');
+        networkRoute = route;
+      },
       stopActiveWork: async () => {
         // 一次用户动作只生成一次命令；recover 后必须复用同一对象，不能重新发 interrupt 身份。
         const commandRequest = createExecutionHostStopActiveCommandRequest();
@@ -608,6 +621,7 @@ export async function prepareDesktopConversationStoreMigration(userDataPath: str
 
 /** Local Server、SQLite 与 Codex app-server 由当前进程直接持有。 */
 export async function startOwnedDesktopLocalServer(options: StartDesktopLocalServerOptions): Promise<DesktopLocalServerRuntime> {
+  let networkRoute: NetworkExtensionRoute | null = null;
   verifyAstraDataRootHostIdentity({ rootPath: options.userDataPath, expected: options.dataRootIdentity, keychainService: options.keychainService });
   const canonicalValidationLayout = assertReadOnlyValidationDesktopOptions(options);
   if (options.readOnlyValidation && !readOnlyValidationVerifiedBeforeOwnedCoreLock.delete(options.readOnlyValidation)) {
@@ -744,6 +758,7 @@ export async function startOwnedDesktopLocalServer(options: StartDesktopLocalSer
       return;
     }
     currentServer = restartedServer;
+    if (networkRoute) setNetworkExtensionRoute(networkRoute);
     config.baseUrl = restartedServer.baseUrl;
     await options.onRestarted?.(config);
   }
@@ -770,6 +785,11 @@ export async function startOwnedDesktopLocalServer(options: StartDesktopLocalSer
       return (await response.json()) as ExecutionHostWorkStatus;
     },
     refreshConfig: async () => cloneRendererLocalServerConfig(config),
+    setNetworkRoute: async (route) => {
+      if (options.readOnlyValidation || closingIntentionally) throw new Error('当前执行宿主不能更改代理。');
+      setNetworkExtensionRoute(route);
+      networkRoute = route;
+    },
     stopActiveWork: async () => {
       const commandRequest = createExecutionHostStopActiveCommandRequest();
       const serializedBody = JSON.stringify(commandRequest);

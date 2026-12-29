@@ -225,13 +225,16 @@ function forwardHeaders(request: http.IncomingMessage, target: URL, proxy?: URL)
 }
 
 /** 为所有网络客户端提供固定入口，每次建连读取当前出口配置。 */
-export async function startSystemProxyBridge(resolveRoutes: (target: URL) => Promise<SystemProxyRoute[]> = resolveSystemProxyRoutes): Promise<{ url: string; resetConnections: () => void; close: () => Promise<void> }> {
+export async function startSystemProxyBridge(
+  resolveRoutes: (target: URL) => Promise<SystemProxyRoute[]> = resolveSystemProxyRoutes,
+): Promise<{ url: string; resetConnections: (matches?: (hostname: string) => boolean) => void; close: () => Promise<void> }> {
   /** 代理认证密码只属于当前宿主，不写入配置或日志。 */
   const password = randomBytes(32).toString('hex');
   /** 每个宿主独立持有随机认证值，网页不能把回环端口当成开放代理。 */
   const credential = `Basic ${Buffer.from(`astra:${password}`).toString('base64')}`;
   /** 正向连接和 CONNECT 都需要在退出时收口。 */
   const sockets = new Set<net.Socket>();
+  const destinations = new WeakMap<Duplex, string>();
   /** CONNECT 和 WebSocket 共用透明转发，任一端关闭都会回收另一端。 */
   function pipeSockets(client: Duplex, upstream: net.Socket, head: Buffer): void {
     sockets.add(upstream);
@@ -259,6 +262,7 @@ export async function startSystemProxyBridge(resolveRoutes: (target: URL) => Pro
     void (async () => {
       /** 绝对形式的 HTTP 请求经当前配置选定的连接转发。 */
       const target = requestTarget(request.url || '', false);
+      destinations.set(request.socket, target.hostname);
       /** 当前请求有且仅有一个出口连接，不进入 Agent 的代理环境。 */
       const { socket, forwardProxy } = await openSystemConnection(target, false, await resolveRoutes(target));
       if (request.aborted || response.destroyed) {
@@ -307,6 +311,7 @@ export async function startSystemProxyBridge(resolveRoutes: (target: URL) => Pro
     void (async () => {
       /** WebSocket 的绝对地址按 HTTP 转发，保留路径、请求头及握手后数据。 */
       const target = requestTarget((request.url || '').replace(/^ws:/iu, 'http:'), false);
+      destinations.set(client, target.hostname);
       /** 普通 HTTP 代理仍使用正向请求，不要求它支持 CONNECT 到 80 端口。 */
       const { socket: upstream, forwardProxy } = await openSystemConnection(target, false, await resolveRoutes(target));
       if (client.destroyed) {
@@ -327,6 +332,7 @@ export async function startSystemProxyBridge(resolveRoutes: (target: URL) => Pro
     void (async () => {
       /** TLS 保留在模型与远端之间；Core 不解密模型请求。 */
       const target = requestTarget(request.url || '', true);
+      destinations.set(client, target.hostname);
       /** 以当前配置决定直达目标或经过上游代理。 */
       const { socket: upstream } = await openSystemConnection(target, true, await resolveRoutes(target));
       if (client.destroyed) {
@@ -350,8 +356,11 @@ export async function startSystemProxyBridge(resolveRoutes: (target: URL) => Pro
   return {
     url: url.href,
     /** 立即断开旧出口，保留监听地址和认证值供现有客户端重新建连。 */
-    resetConnections: () => {
-      for (const socket of sockets) socket.destroy();
+    resetConnections: (matches) => {
+      for (const socket of sockets) {
+        const host = destinations.get(socket);
+        if (!matches || (host && matches(host))) socket.destroy();
+      }
     },
     close: () =>
       new Promise<void>((resolve) => {

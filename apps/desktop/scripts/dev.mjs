@@ -34,10 +34,17 @@ if (mode === 'development') {
   // 开发服务退出后，分离启动的 Electron 仍可能存活。只匹配本工作树的桌面主进程。
   if (process.platform === 'darwin') {
     const command = `${createRequire(import.meta.url)('electron')} ${desktop}`;
-    const processes = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' });
-    const running = processes.split('\n').find((line) => line.trim().replace(/^\d+\s+/u, '') === command);
+    const processes = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' });
+    const running = processes
+      .split('\n')
+      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line))
+      .find((entry) => entry?.[3] === command);
     if (running) {
-      console.log(`Astra 开发版已在运行（PID ${running.trim().split(/\s+/u)[0]}），请使用现有窗口。`);
+      if (running[2] === '1') {
+        console.error(`Astra 开发进程（PID ${running[1]}）已与启动器分离。若页面无法加载，请在窗口中选择重新启动，或退出开发版后再运行 pnpm dev。`);
+        process.exit(1);
+      }
+      console.log(`Astra 开发版已在运行（PID ${running[1]}），请使用现有窗口。`);
       process.exit(0);
     }
   }
@@ -151,18 +158,28 @@ try {
     if (!['run', '--debug', 'debug', '--logs', 'logs', '--telemetry', 'telemetry'].includes(launchMode)) throw new Error('未知开发启动模式。');
     const windows = process.platform === 'win32';
     const electronPath = windows ? createRequire(import.meta.url)('electron') : null;
-    const exitCode = await run(
-      windows ? electronPath : 'bash',
-      windows ? [...(['debug', '--debug'].includes(launchMode) ? ['--inspect=9229'] : []), desktop] : ['script/build_and_run.sh', launchMode],
-      {
-        ...env,
-        ASTRA_DEV_SERVER_READY: '1',
-        ASTRA_DEV_SERVER_URL: url,
-        ASTRA_DESKTOP_DIR: desktop,
-        ASTRA_PROJECT_ROOT: root,
-      },
-      windows && ['--logs', 'logs', '--telemetry', 'telemetry'].includes(launchMode) ? resolve(root, '.tmp/astra-development.log') : undefined,
-    );
+    // 正常开发模式的重启交给持有 Vite 的父进程，等旧 Electron 退出再拉起下一代。
+    const managed = mode === 'development' && launchMode === 'run';
+    const launchEnv = {
+      ...env,
+      ASTRA_DEV_SERVER_READY: '1',
+      ASTRA_DEV_SERVER_URL: url,
+      ASTRA_DESKTOP_DIR: desktop,
+      ASTRA_PROJECT_ROOT: root,
+      ASTRA_DEV_LAUNCHER_PID: managed ? String(process.pid) : undefined,
+      ASTRA_DEV_LAUNCHER_NODE: managed ? process.execPath : undefined,
+    };
+    let exitCode;
+    do {
+      exitCode = await run(
+        windows ? electronPath : 'bash',
+        windows ? [...(['debug', '--debug'].includes(launchMode) ? ['--inspect=9229'] : []), desktop] : ['script/build_and_run.sh', launchMode],
+        launchEnv,
+        windows && ['--logs', 'logs', '--telemetry', 'telemetry'].includes(launchMode) ? resolve(root, '.tmp/astra-development.log') : undefined,
+      );
+      if (!managed || stopping || exitCode !== 75) break;
+      console.log('Astra 开发版正在重新启动，保留当前页面服务。');
+    } while (!stopping);
     await stop(exitCode);
   }
 } catch (error) {

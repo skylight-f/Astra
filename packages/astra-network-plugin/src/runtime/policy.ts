@@ -644,7 +644,7 @@ export function validateNetworkNodes(value: unknown): NetworkNode[] {
 }
 
 /** 运行时代理端点固定为已校验公网地址；TLS 仍验证原始主机或订阅明确指定的 SNI。 */
-export async function resolveNetworkNode(node: NetworkNode, rules?: NetworkRulesInput): Promise<Record<string, unknown>> {
+export async function resolveNetworkNode(node: NetworkNode, rules?: NetworkRulesInput, signal?: AbortSignal): Promise<Record<string, unknown>> {
   try {
     if (!/^[a-f0-9]{24}(?:-[2-9]|-[1-9]\d{1,2})?$/u.test(node.id) || node.config.name !== `ASTRA_${node.id}` || node.config.type !== node.type) invalid();
     const checked = prepareNode(mapping(configMapping(node.config)));
@@ -656,22 +656,17 @@ export async function resolveNetworkNode(node: NetworkNode, rules?: NetworkRules
       const identities = [checked.config.servername, checked.config.sni, ws?.headers?.Host];
       if (identities.some((value) => typeof value === 'string' && (enterprise.matchesDomain(value) || enterprise.matchesAddress(value, isIP(value))))) invalid();
     }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), subscriptionTimeoutMs);
-    try {
-      const selected = await selectPublicAddress(host, controller.signal, rules);
-      const config: Record<string, unknown> = { ...checked.config, server: selected.address, name: node.config.name };
-      const tls = checked.type === 'trojan' || config.tls === true;
-      if (tls) {
-        const tlsKey = checked.type === 'vmess' || checked.type === 'vless' ? 'servername' : 'sni';
-        // 对于域名节点，显式保留原始 TLS 身份，不把固定 IP 当作新证书身份。
-        if (!config[tlsKey] && !isIP(host)) config[tlsKey] = host;
-        config['skip-cert-verify'] = false;
-      }
-      return config;
-    } finally {
-      clearTimeout(timeout);
+    const timeout = AbortSignal.timeout(subscriptionTimeoutMs);
+    const selected = await selectPublicAddress(host, signal ? AbortSignal.any([signal, timeout]) : timeout, rules);
+    const config: Record<string, unknown> = { ...checked.config, server: selected.address, name: node.config.name };
+    const tls = checked.type === 'trojan' || config.tls === true;
+    if (tls) {
+      const tlsKey = checked.type === 'vmess' || checked.type === 'vless' ? 'servername' : 'sni';
+      // 对于域名节点，显式保留原始 TLS 身份，不把固定 IP 当作新证书身份。
+      if (!config[tlsKey] && !isIP(host)) config[tlsKey] = host;
+      config['skip-cert-verify'] = false;
     }
+    return config;
   } catch {
     throw new Error('代理节点不受支持或未能核验公网连接地址。');
   }

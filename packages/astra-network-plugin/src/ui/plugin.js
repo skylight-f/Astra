@@ -12,6 +12,10 @@
     'deleteSubscription',
     'loadExample',
     'selectNode',
+    'probeNodes',
+    'cancelProbes',
+    'setScope',
+    'setFailover',
     'setRules',
     'setPort',
     'apply',
@@ -22,16 +26,16 @@
     'testConnection',
   ]);
   const phases = new Set(['idle', 'ready', 'starting', 'running', 'stopping', 'error']);
+  const scopeNames = { astra: 'Astra', system: 'System', manual: 'Manual' };
+  const healthLabels = { unknown: 'unchecked', checking: 'checking', reachable: 'reachable', timeout: 'timedOut', unreachable: 'unreachable', unverified: 'unverified', stale: 'stale' };
   const ruleKeys = ['enterpriseDomains', 'enterpriseCidrs', 'publicDomains'];
   const $ = (id) => document.getElementById(id);
   const copy = {
     'zh-CN': {
       title: '本机网络代理',
       experimental: '预览版',
-      subtitle: '仅本机 HTTP/SOCKS 代理，其他应用须手动配置；不自动启动，不接管系统代理、TUN 或企业 VPN。',
       refresh: '刷新状态',
       proxyTitle: '外网本机代理',
-      proxySubtitle: '只运行固定回环地址上的代理服务，不修改系统代理。',
       selectedNode: '所选节点',
       activeNode: '实际在用',
       listenPort: '计划监听端口',
@@ -40,7 +44,7 @@
       apply: '应用切换',
       diagnose: '诊断',
       localEndpoint: '实际本机监听',
-      portHelp: '仅供明确配置代理的应用使用；监听成功不代表外网可达。',
+      portHelp: '其他本机应用可使用此地址。监听成功不代表外网可达。',
       subscriptionsTitle: '订阅',
       subscriptionsHelp: '支持内嵌节点的 Clash/Mihomo YAML 和受支持的节点链接列表（含 Base64），不保证所有协议兼容。仅导入节点，订阅自带规则、策略组与 DNS 配置不会应用；刷新失败保留旧数据。',
       subscriptionName: '订阅名称（可选）',
@@ -52,13 +56,56 @@
       example: '加载离线演示节点',
       demoSubscriptionHelp: '仅离线样例验证，不使用真实订阅；导入的外部演示节点不代表可连接。',
       nodesTitle: '节点',
-      nodesHelp: '选择节点只更改待应用配置。代理运行时，只有明确点击「应用切换」才切换实际节点。',
+      nodesHelp: '延迟为到节点的 TCP 建连耗时，5 分钟后过期。手动选点后请点击「应用切换」。',
+      nodeHealth: '节点健康',
+      nodeStatus: '状态',
+      nodeOrder: '排序',
+      originalOrder: '订阅顺序',
+      fastestFirst: '低延迟优先',
+      failedFirst: '异常优先',
+      allStatus: '全部状态',
+      reachable: '可达',
+      unreachable: '不可达',
+      unavailable: '异常',
+      unverified: '地址未通过校验',
+      timedOut: '连接超时',
+      unchecked: '待检测',
+      checking: '检测中',
+      stale: '已过期',
+      tcpLatency: 'TCP 延迟',
+      lastChecked: '最近检测',
+      actions: '操作',
+      probeOne: '检测',
+      probeAll: '检测全部节点',
+      probeFiltered: '检测筛选结果',
+      cancelProbes: '取消检测',
+      failoverTitle: '自动故障转移',
+      failoverHelp: '运行时每 30 秒检测当前节点。连续失败 3 次后，从同一订阅中选取本轮可达且延迟最低的备用节点。切换后冷却 2 分钟。',
+      failoverHttps: '每次还会通过代理向所选域名发送 HTTPS HEAD，备用节点也须通过检查。',
+      failoverTcp: '只测 TCP 建连，无法判断认证或网站访问是否正常。',
+      failoverMethod: '巡检方式',
+      tcpOnly: '仅 TCP 建连',
+      fo_off: '已关闭',
+      fo_waiting: '等待启动',
+      fo_healthy: '正常',
+      fo_paused: '待应用，已暂停',
+      fo_checking: '巡检中',
+      fo_failed: '连续失败',
+      fo_localError: '本机代理异常，请诊断',
+      fo_searching: '正在检测备用节点',
+      fo_noCandidate: '暂无可用备用节点',
+      fo_switching: '转移中',
+      fo_rollback: '切换失败，已尝试恢复',
+      cooling: '冷却中',
+      returnPreferred: '切回首选',
+      backupActive: '正在使用备用节点',
+      noBackup: '当前订阅没有其他节点可用作备用。',
       filterSubscription: '订阅来源',
       searchNodes: '搜索节点',
       allSubscriptions: '全部订阅',
       otherNodes: '其他 / 演示节点',
       testTitle: 'HTTPS 连接检查',
-      testHelp: '仅对明确选定的已应用公网域名，通过当前实际代理发送一次 HTTPS HEAD；不跟随跳转、不读取正文。这不是测速，也不自动探测。',
+      testHelp: '通过实际在用的节点向所选域名发送一次 HTTPS HEAD，不跟随跳转或读取正文。单次检查不会触发切换。',
       testDemo: '演示模式不访问外网，可使用本机诊断。',
       testInactive: '启动代理并应用配置后，才可检查连接。',
       testNoDomains: '当前没有明确放行且可检查的已应用公网域名。',
@@ -73,7 +120,7 @@
       testTime: '本次请求耗时',
       testFailed: 'HTTPS 检查未取得响应',
       portTitle: '本机监听设置',
-      portSettingsHelp: '仅使用 127.0.0.1，保存端口后需停止并重新启动；不会修改系统代理。',
+      portSettingsHelp: '仅监听 127.0.0.1。保存新端口后，请停止代理再重新启动。',
       savePort: '保存端口',
       rulesTitle: '分流规则',
       rulesHelp: '显式企业域名与命中企业网段的字面 IP 优先拒绝，未匹配请求默认拒绝。本插件不是企业隔离方案：无法判断上游 DNS 是否将已放行域名解析为企业地址。只放行明确公开且获准的目标，不使用包含企业 DNS 或私有服务的混合域名后缀。',
@@ -91,7 +138,16 @@
       explainHelp: '按已保存规则在本机解释域名或 IP，不执行 DNS 或网络请求；不是连通性测试。',
       explain: '查看命中',
       scopeTitle: '使用范围',
-      scopeText: '仅本机回环 HTTP/SOCKS 代理，不自动启动，其他应用须手动配置。不接管系统代理、TUN 或企业 VPN，不更改系统 DNS。订阅与规则由宿主管理，持久状态以宿主恢复结果为准。遵守企业安全政策。',
+      scopeAstra: '仅 Astra 使用',
+      scopeSystem: '共享给系统',
+      scopeManual: '手动配置',
+      hintAstra: '仅 Astra 的受管网络请求使用此代理。端口需要认证，不改系统设置。',
+      hintSystem: '确认后为当前 Wi-Fi 或以太网临时设置自动代理。仅支持系统代理的应用生效，停止后恢复原设置。',
+      hintManual: '仅开放本机 HTTP/SOCKS 端口。Astra 和其他应用需手动配置。',
+      routingTitle: '分流范围',
+      scopeText: '仅代理明确放行的公网域名。其他流量保留原有路径，直接发到本机代理的未匹配请求会被拒绝。不会自动启动，不修改系统 DNS、TUN 或企业 VPN。',
+      missingRules: '尚未放行公网域名。',
+      scopeSaved: '使用范围已保存。',
       connecting: '正在连接 Astra 宿主…',
       disconnected: '未连接 Astra 宿主，请在 Astra 内打开并刷新。',
       readyDemo: '演示模式 · 离线样例，不使用真实订阅',
@@ -197,10 +253,8 @@
     'en-US': {
       title: 'Local network proxy',
       experimental: 'Preview',
-      subtitle: 'Local HTTP/SOCKS only. Other apps require manual configuration. No automatic startup or takeover of the system proxy, TUN, or enterprise VPN.',
       refresh: 'Refresh status',
       proxyTitle: 'Local external proxy',
-      proxySubtitle: 'Local loopback proxy only; no system proxy changes.',
       selectedNode: 'Selected node',
       activeNode: 'Actually active',
       listenPort: 'Configured port',
@@ -209,7 +263,7 @@
       apply: 'Apply changes',
       diagnose: 'Diagnose',
       localEndpoint: 'Actual local listener',
-      portHelp: 'For explicitly configured apps only. A listening port is not proof of internet reachability.',
+      portHelp: 'Other local apps can use this address. Listening does not establish internet access.',
       subscriptionsTitle: 'Subscriptions',
       subscriptionsHelp:
         'Embedded Clash/Mihomo YAML or supported node-link lists (including Base64). Not all protocols are supported. Only nodes are imported: subscription rules, groups and DNS settings are not applied. Failed refreshes preserve existing data.',
@@ -222,13 +276,56 @@
       example: 'Load offline example nodes',
       demoSubscriptionHelp: 'Offline fixtures only; no real subscriptions. Imported demo nodes are not evidence of connectivity.',
       nodesTitle: 'Nodes',
-      nodesHelp: 'Selection changes pending configuration. While running, explicitly apply changes to switch the active node.',
+      nodesHelp: 'Latency measures the TCP handshake to the node. Results expire in 5 minutes. Apply manual changes to switch the live node.',
+      nodeHealth: 'Node health',
+      nodeStatus: 'Status',
+      nodeOrder: 'Sort',
+      originalOrder: 'Subscription order',
+      fastestFirst: 'Lowest latency',
+      failedFirst: 'Issues first',
+      allStatus: 'All statuses',
+      reachable: 'Reachable',
+      unreachable: 'Unreachable',
+      unavailable: 'Issues',
+      unverified: 'Unverified address',
+      timedOut: 'Timed out',
+      unchecked: 'Unchecked',
+      checking: 'Checking',
+      stale: 'Expired',
+      tcpLatency: 'TCP latency',
+      lastChecked: 'Last checked',
+      actions: 'Actions',
+      probeOne: 'Check',
+      probeAll: 'Check all nodes',
+      probeFiltered: 'Check filtered nodes',
+      cancelProbes: 'Cancel checks',
+      failoverTitle: 'Automatic failover',
+      failoverHelp: 'Checks the active node every 30 seconds. After 3 consecutive failures, switches to the fastest reachable backup checked in the same subscription. Waits 2 minutes between switches.',
+      failoverHttps: 'Also sends a proxied HTTPS HEAD to the selected domain. A backup must pass this check too.',
+      failoverTcp: 'TCP alone cannot verify authentication or website access.',
+      failoverMethod: 'Health check method',
+      tcpOnly: 'TCP only',
+      fo_off: 'Off',
+      fo_waiting: 'Waiting to start',
+      fo_healthy: 'Healthy',
+      fo_paused: 'Paused until applied',
+      fo_checking: 'Checking',
+      fo_failed: 'Consecutive failures',
+      fo_localError: 'Local issue. Run diagnostics.',
+      fo_searching: 'Checking backups',
+      fo_noCandidate: 'No reachable backup',
+      fo_switching: 'Switching',
+      fo_rollback: 'Switch failed. Recovery attempted.',
+      cooling: 'Cooldown',
+      returnPreferred: 'Use preferred node',
+      backupActive: 'Using backup',
+      noBackup: 'This subscription has no other nodes for failover.',
       filterSubscription: 'Subscription source',
       searchNodes: 'Search nodes',
       allSubscriptions: 'All subscriptions',
       otherNodes: 'Other / demo nodes',
       testTitle: 'HTTPS connection check',
-      testHelp: 'Only for an explicitly selected, applied public domain. Send one HTTPS HEAD via the actual active proxy, without redirects or response body. Not a speed test; never runs automatically.',
+      testHelp: 'Send one HTTPS HEAD through the active node without following redirects or reading the body. A manual check never triggers failover.',
       testDemo: 'Demo mode does not access the internet. Use local diagnostics.',
       testInactive: 'Start the proxy and apply configuration before checking a connection.',
       testNoDomains: 'No explicitly allowed, testable public domain in the applied rules.',
@@ -243,7 +340,7 @@
       testTime: 'This request took',
       testFailed: 'HTTPS check did not receive a response',
       portTitle: 'Local listener settings',
-      portSettingsHelp: 'Loopback 127.0.0.1 only. A changed port requires stop and start; no system proxy changes.',
+      portSettingsHelp: 'Listens on 127.0.0.1 only. Stop and restart the proxy to use a new port.',
       savePort: 'Save port',
       rulesTitle: 'Routing rules',
       rulesHelp:
@@ -262,8 +359,16 @@
       explainHelp: 'Explain a domain or IP against saved rules locally, without DNS or network requests. This is not a connectivity test.',
       explain: 'Explain match',
       scopeTitle: 'Scope',
-      scopeText:
-        'Local loopback HTTP/SOCKS only; no automatic startup. Other apps require manual proxy configuration. No system proxy, TUN or enterprise VPN control; system DNS remains unchanged. The host manages subscriptions and rules; restored host state is authoritative. Follow enterprise security policies.',
+      scopeAstra: 'Astra only',
+      scopeSystem: 'Share with macOS',
+      scopeManual: 'Manual setup',
+      hintAstra: 'Only managed Astra traffic uses this authenticated proxy. System settings stay unchanged.',
+      hintSystem: 'After confirmation, apps using system proxy settings on the current Wi-Fi or Ethernet service can use this proxy. Stopping restores the previous settings.',
+      hintManual: 'Expose a local HTTP/SOCKS port. Configure Astra and other apps manually.',
+      routingTitle: 'Routing scope',
+      scopeText: 'Only explicitly allowed public domains are proxied. Other traffic keeps its usual route. The local proxy rejects unmatched requests. No automatic startup or changes to DNS, TUN or VPN.',
+      missingRules: 'No public domains allowed yet.',
+      scopeSaved: 'Scope saved.',
       connecting: 'Connecting to Astra host…',
       disconnected: 'Not connected. Open the plugin within Astra and refresh.',
       readyDemo: 'Demo mode · Offline fixtures, no real subscriptions',
@@ -374,6 +479,7 @@
     stateVerified = false,
     stateReadVersion = 0,
     busy = false,
+    actionVersion = 0,
     rulesDirty = false,
     ruleSnapshot = null,
     ruleRows = {},
@@ -471,7 +577,7 @@
           waiting.delete(id);
           reject(new Error(t('timeout')));
         },
-        ['loadSubscription', 'refreshSubscription', 'apply'].includes(action) ? 60000 : 30000,
+        ['start', 'apply'].includes(action) ? 180000 : ['loadSubscription', 'refreshSubscription'].includes(action) ? 60000 : 35000,
       );
       waiting.set(id, { resolve, reject, timeout, action });
       try {
@@ -498,13 +604,14 @@
   }
   function setNotice(id, message, tone = 'neutral') {
     const e = $(id);
-    e.textContent = safeText(message);
+    const text = safeText(message);
+    if (e.textContent !== text) e.textContent = text;
     e.dataset.tone = tone;
     e.hidden = !e.textContent;
   }
   function setBadge(id, label, tone = 'neutral') {
     const e = $(id);
-    e.textContent = label;
+    if (e.textContent !== label) e.textContent = label;
     e.dataset.tone = tone;
   }
   function element(tag, text, className) {
@@ -520,12 +627,31 @@
     e.addEventListener('click', handler);
     return e;
   }
+  function parseHealth(health) {
+    if (!isRecord(health) || !Object.hasOwn(healthLabels, health.status)) return { status: 'unknown' };
+    return { status: health.status, latencyMs: count(health.latencyMs), checkedAt: count(health.checkedAt) };
+  }
+  function parseFailover(settings) {
+    if (!isRecord(settings) || typeof settings.enabled !== 'boolean' || !Object.hasOwn(copy[language], 'fo_' + settings.status)) return null;
+    const change = settings.lastSwitch;
+    return {
+      enabled: settings.enabled,
+      target: safeText(settings.target, 253),
+      status: settings.status,
+      failures: count(settings.failures),
+      failure: settings.failure === 'tcp' || settings.failure === 'https' ? settings.failure.toUpperCase() : '',
+      threshold: count(settings.threshold),
+      checkedAt: count(settings.checkedAt),
+      retryAt: count(settings.retryAt),
+      lastSwitch: isRecord(change) && count(change.at) !== null ? { at: change.at, from: change.from, to: change.to } : null,
+    };
+  }
   function parseState(value) {
     if (!isRecord(value) || !phases.has(value.phase) || !Array.isArray(value.nodes) || !validRules(value.rules)) throw new Error(t('operationFailed'));
     const nodes = new Map();
     for (const node of value.nodes) {
       if (isRecord(node) && typeof node.id === 'string' && node.id && typeof node.name === 'string' && typeof node.type === 'string' && !nodes.has(node.id))
-        nodes.set(node.id, { id: node.id, name: safeText(node.name, 200), type: safeText(node.type, 50), subscriptionId: typeof node.subscriptionId === 'string' ? node.subscriptionId : null });
+        nodes.set(node.id, { id: node.id, name: safeText(node.name, 200), type: safeText(node.type, 50), subscriptionId: typeof node.subscriptionId === 'string' ? node.subscriptionId : null, health: parseHealth(node.health) });
     }
     const subscriptions = new Map();
     for (const sub of Array.isArray(value.subscriptions) ? value.subscriptions : []) {
@@ -542,6 +668,11 @@
     }
     return {
       phase: value.phase,
+      scope: Object.hasOwn(scopeNames, value.scope) ? value.scope : null,
+      activeScope: Object.hasOwn(scopeNames, value.activeScope) ? value.activeScope : null,
+      usingBackup: value.usingBackup === true,
+      probes: isRecord(value.probes) && count(value.probes.total) && count(value.probes.completed) !== null ? { total: value.probes.total, completed: value.probes.completed } : null,
+      failover: parseFailover(value.failover),
       nodes: [...nodes.values()],
       subscriptions: [...subscriptions.values()],
       selectedNodeId: typeof value.selectedNodeId === 'string' && nodes.has(value.selectedNodeId) ? value.selectedNodeId : null,
@@ -641,28 +772,147 @@
     $('subscription-edit').hidden = true;
     $('rename-subscription').value = '';
   }
+  function setOptions(select, options, selected) {
+    if (select.options.length !== options.length || options.some(([id, label], index) => select.options[index].value !== id || select.options[index].textContent !== label)) {
+      select.replaceChildren(
+        ...options.map(([id, label]) => {
+          const option = element('option', label);
+          option.value = id;
+          return option;
+        }),
+      );
+    }
+    if (select.value !== selected) select.value = selected;
+  }
+  function timeText(timestamp) {
+    return timestamp ? new Date(timestamp).toLocaleTimeString(language, { hour12: false }) : '—';
+  }
+  function renderScope() {
+    const scope = stateVerified ? state?.scope : null;
+    const current = stateVerified ? state?.activeScope : null;
+    for (const option of document.querySelectorAll('[data-scope]')) {
+      option.setAttribute('aria-pressed', String(option.dataset.scope === scope));
+      option.disabled = !unlocked() || !scope || demo;
+    }
+    $('active-scope').hidden = !current;
+    if (current) setBadge('active-scope', t('scope' + scopeNames[current]), 'active');
+    const needsRules = scope && scope !== 'manual' && !demo && !state.rules.publicDomains;
+    $('scope-hint').textContent = scope ? [t('hint' + scopeNames[scope]), needsRules ? t('missingRules') : ''].filter(Boolean).join(' ') : '';
+    $('scope-rules').hidden = !needsRules;
+  }
+  function renderFailover() {
+    const settings = stateVerified ? state?.failover : null;
+    const enabled = Boolean(settings?.enabled);
+    const editable = Boolean(unlocked() && settings && !demo);
+    const toggle = $('failover-switch');
+    toggle.disabled = !editable;
+    toggle.setAttribute('aria-checked', String(enabled));
+    const method = $('failover-target');
+    method.setAttribute('aria-label', t('failoverMethod'));
+    const targets = settings && !demo ? publicHosts(state.rules) : [];
+    setOptions(method, [['', t('tcpOnly')], ...targets.map((host) => [host, 'TCP + HTTPS · ' + host])], settings?.target || '');
+    method.disabled = !editable || !targets.length;
+    const status = settings?.status ?? 'off';
+    const warning = ['failed', 'paused', 'rollback', 'noCandidate', 'localError'].includes(status);
+    const details = [t('fo_' + status)];
+    if (settings?.failures) details.push([settings.failure, settings.failures + '/' + settings.threshold].filter(Boolean).join(' '));
+    if (settings?.retryAt > Date.now()) details.push(t('cooling'));
+    if (settings?.checkedAt) details.push(timeText(settings.checkedAt));
+    setBadge('failover-status', details.join(' · '), warning ? 'warning' : enabled ? 'success' : 'neutral');
+    const sub = state?.nodes.find((node) => node.id === (state.activeNodeId || state.selectedNodeId))?.subscriptionId;
+    const noBackup = enabled && sub && state.nodes.filter((node) => node.subscriptionId === sub).length < 2;
+    $('failover-hint').textContent = demo ? t('testDemo') : [t('failoverHelp'), t(settings?.target ? 'failoverHttps' : 'failoverTcp'), noBackup ? t('noBackup') : ''].filter(Boolean).join(' ');
+    const change = settings?.lastSwitch;
+    const notice = [];
+    if (stateVerified && state?.usingBackup) notice.push(t('backupActive'), ...(change ? [nodeLabel(change.from) + ' → ' + nodeLabel(change.to), timeText(change.at)] : []));
+    if (enabled && (warning || ['searching', 'switching'].includes(status))) notice.push(t('failoverTitle') + ' · ' + details.join(' · '));
+    setNotice('failover-runtime', notice.join(' · '), warning ? 'warning' : 'success');
+  }
+  function groupStatus(node) {
+    const { status } = node.health;
+    if (status === 'reachable' || status === 'checking') return status;
+    return status === 'unknown' || status === 'stale' ? 'unknown' : 'failed';
+  }
+  function renderRuntimeHealth() {
+    const current = stateVerified && state.phase === 'running' && !state.configurationPending ? state.activeNodeId : null;
+    const selected = stateVerified && state.selectedNodeId !== current ? state.selectedNodeId : null;
+    for (const [field, id] of [
+      ['active-node-health', current],
+      ['selected-node-health', selected],
+    ]) {
+      const output = $(field);
+      const node = id && state.nodes.find((item) => item.id === id);
+      output.hidden = !node || node.health.status === 'unknown';
+      if (output.hidden) continue;
+      const { status, latencyMs, checkedAt } = node.health;
+      output.dataset.status = groupStatus(node);
+      output.textContent = t(healthLabels[status]) + (status === 'reachable' && latencyMs !== null ? ' · ' + latencyMs + ' ms' : '');
+      output.title = [t('tcpLatency'), checkedAt && dateText(checkedAt)].filter(Boolean).join(' · ');
+    }
+  }
+  function visibleNodes() {
+    const query = $('node-search').value.trim().toLocaleLowerCase();
+    const status = $('node-status').value;
+    if (!stateVerified) return [];
+    const nodes = state.nodes.filter(
+      (n) => (!filter || (filter === 'other' ? !n.subscriptionId : n.subscriptionId === filter)) && (!query || `${n.name} ${n.type}`.toLocaleLowerCase().includes(query)) && (!status || groupStatus(n) === status),
+    );
+    const order = $('node-order').value;
+    const latency = (node) => (node.health.status === 'reachable' ? (node.health.latencyMs ?? Infinity) : Infinity);
+    if (order === 'fastest') nodes.sort((a, b) => latency(a) - latency(b));
+    if (order === 'failed') nodes.sort((a, b) => Number(groupStatus(b) === 'failed') - Number(groupStatus(a) === 'failed'));
+    return nodes;
+  }
+  function renderInspection(matches) {
+    const counts = { reachable: 0, failed: 0, unknown: 0, checking: 0 };
+    for (const node of state?.nodes ?? []) counts[groupStatus(node)]++;
+    const summary = $('health-summary');
+    summary.replaceChildren();
+    for (const [key, label] of [
+      ['reachable', 'reachable'],
+      ['failed', 'unavailable'],
+      ['unknown', 'unchecked'],
+      ['checking', 'checking'],
+    ]) {
+      if (!stateVerified || (!counts[key] && key === 'checking')) continue;
+      const item = element('span', t(label) + ' ' + counts[key], 'health-state');
+      item.dataset.status = key;
+      summary.append(item);
+    }
+    const progress = stateVerified && state?.probes;
+    $('probe-progress').hidden = !progress;
+    $('probe-progress').textContent = progress ? `${t('checking')} ${progress.completed} / ${progress.total}` : '';
+    $('probe-nodes').hidden = Boolean(progress);
+    $('probe-nodes').disabled = demo || !unlocked() || !matches.length;
+    $('probe-nodes').textContent = !stateVerified || matches.length === state.nodes.length ? t('probeAll') : t('probeFiltered') + ' · ' + matches.length;
+    $('cancel-probes').hidden = !progress;
+    $('cancel-probes').disabled = !unlocked();
+  }
+  // 轮询期间保留未变化的节点行和焦点。分组、筛选或排序变化时再重建列表结构。
+  const nodeRows = new Map();
+  let displayedNodes = '';
   function renderNodes() {
+    if (tab !== 'nodes') return;
     const filterField = $('subscription-filter');
     const options = [['', t('allSubscriptions')], ...(state?.subscriptions ?? []).map((sub) => [sub.id, sub.label])];
     if ((state?.nodes ?? []).some((n) => !n.subscriptionId)) options.push(['other', t('otherNodes')]);
     if (!options.some(([id]) => id === filter)) filter = '';
-    filterField.replaceChildren(
-      ...options.map(([id, label]) => {
-        const option = element('option', label);
-        option.value = id;
-        return option;
-      }),
-    );
-    filterField.value = filter;
+    setOptions(filterField, options, filter);
     const list = $('node-list');
-    list.replaceChildren();
-    const query = $('node-search').value.trim().toLocaleLowerCase();
-    const matches = (state?.nodes ?? []).filter((n) => (!filter || (filter === 'other' ? !n.subscriptionId : n.subscriptionId === filter)) && (!query || `${n.name} ${n.type}`.toLocaleLowerCase().includes(query)));
+    const matches = visibleNodes();
+    renderInspection(matches);
     $('node-match-count').textContent = stateVerified ? `${t('matchingNodes')} ${matches.length} / ${state.nodes.length}` : '';
     if (!matches.length) {
-      list.append(element('p', t(state?.nodes.length ? 'noMatchingNodes' : 'noNodes'), 'hint'));
+      displayedNodes = '';
+      nodeRows.clear();
+      list.replaceChildren(element('p', t(!stateVerified && ready ? 'stateUnverified' : state?.nodes.length ? 'noMatchingNodes' : 'noNodes'), 'hint'));
       return;
     }
+    const focused = list.contains(document.activeElement) ? document.activeElement?.dataset.nodeAction : null;
+    const layout = JSON.stringify([language, options, matches.map((node) => node.id)]);
+    const rebuild = layout !== displayedNodes;
+    if (rebuild) nodeRows.clear();
+    const fragment = document.createDocumentFragment();
     const groups = new Map();
     for (const node of matches) {
       const group = node.subscriptionId ?? 'other';
@@ -671,31 +921,68 @@
     }
     for (const [id, nodes] of groups) {
       const section = element('section', undefined, 'node-group');
-      section.append(element('h4', `${state?.subscriptions.find((sub) => sub.id === id)?.label || t('otherNodes')} · ${nodes.length}`));
+      const headings = element('header', undefined, 'node-columns node-head');
+      headings.append(element('h4', `${state?.subscriptions.find((sub) => sub.id === id)?.label || t('otherNodes')} · ${nodes.length}`));
+      for (const key of ['nodeStatus', 'tcpLatency', 'lastChecked', 'actions']) headings.append(element('span', t(key)));
+      section.append(headings);
       for (const node of nodes) {
         const selected = node.id === state.selectedNodeId;
         const active = stateVerified && state.phase === 'running' && node.id === state.activeNodeId;
-        const row = element('article', undefined, 'record-row node-row');
+        const reading = node.health;
+        const disableProbe = demo || !unlocked() || Boolean(state.probes) || reading.status === 'checking';
+        const disableSelect = !unlocked() || selected;
+        const previous = nodeRows.get(node.id);
+        const signature = JSON.stringify([node.name, node.type, selected, active, reading]);
+        if (previous?.signature === signature) {
+          previous.probe.disabled = disableProbe;
+          previous.choose.disabled = disableSelect;
+          continue;
+        }
+        const row = element('article', undefined, 'node-columns node-row');
         row.dataset.selected = String(selected);
         const description = element('div', undefined, 'record-copy');
-        description.append(element('strong', node.name || t('unknownNode')), element('small', node.type));
+        const identity = element('div', undefined, 'node-identity');
+        identity.append(element('strong', node.name || t('unknownNode')));
+        description.append(identity, element('small', node.type.toUpperCase()));
         const badges = element('div', undefined, 'row-actions');
         if (active) {
           const badge = element('span', t('active'), 'badge');
           badge.dataset.tone = 'success';
-          badges.append(badge);
+          identity.append(badge);
         }
         if (selected) {
           const badge = element('span', t('selected'), 'badge');
           badge.dataset.tone = 'active';
-          badges.append(badge);
+          identity.append(badge);
         }
-        badges.append(button(t('select'), () => void run('selectNode', { id: node.id }, 'nodeChanged'), !unlocked() || selected));
-        row.append(description, badges);
-        section.append(row);
+        const status = element('span', t(healthLabels[reading.status]), 'health-state');
+        status.dataset.status = groupStatus(node);
+        const measured = reading.status === 'reachable' && reading.latencyMs !== null;
+        const latency = element('span', measured ? reading.latencyMs + ' ms' : '—', 'node-latency');
+        latency.setAttribute('aria-label', t('tcpLatency') + ' ' + latency.textContent);
+        const time = element('span', timeText(reading.checkedAt), 'node-time');
+        if (reading.checkedAt) time.title = dateText(reading.checkedAt);
+        const probe = button(t('probeOne'), () => void run('probeNodes', { ids: [node.id] }), disableProbe);
+        const choose = button(t('select'), () => void run('selectNode', { id: node.id }, 'nodeChanged'), disableSelect);
+        probe.dataset.nodeAction = 'check-' + node.id;
+        choose.dataset.nodeAction = 'select-' + node.id;
+        for (const action of [probe, choose]) action.setAttribute('aria-label', action.textContent + ' ' + node.name);
+        badges.append(probe, choose);
+        row.append(description, status, latency, time, badges);
+        nodeRows.set(node.id, { signature, row, probe, choose });
+        if (previous) previous.row.replaceWith(row);
+        else section.append(row);
       }
-      list.append(section);
+      if (rebuild) fragment.append(section);
     }
+    if (rebuild) {
+      list.replaceChildren(fragment);
+      displayedNodes = layout;
+    }
+    if (focused && !list.contains(document.activeElement))
+      Array.from(list.querySelectorAll('button'))
+        .find((b) => b.dataset.nodeAction === focused)
+        ?.focus({ preventScroll: true });
   }
   function rulesInput() {
     return Object.fromEntries(
@@ -800,8 +1087,11 @@
   let testTarget = '';
   function allowedTestDomains() {
     if (demo || !stateVerified || state?.phase !== 'running' || !state.activeNodeId || !state.activeNode || !state.activeRules || state.port === null) return [];
-    const enterprise = splitRules(state.activeRules.enterpriseDomains);
-    return [...new Set(splitRules(state.activeRules.publicDomains).map((value) => value.replace(/^\*?\./u, '').toLowerCase()))].filter((host) => {
+    return publicHosts(state.activeRules);
+  }
+  function publicHosts(rules) {
+    const enterprise = splitRules(rules.enterpriseDomains);
+    return [...new Set(splitRules(rules.publicDomains).map((value) => value.replace(/^\*?\./u, '').toLowerCase()))].filter((host) => {
       if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(host)) return false;
       return !enterprise.some((rule) => (rule.startsWith('.') ? host === rule.slice(1) || host.endsWith(rule) : host === rule));
     });
@@ -839,11 +1129,13 @@
       editable = unlocked(),
       v2 = v2Editable();
     for (const id of ['subscription', 'subscription-label', 'import', 'example', 'fill-demo-subscription']) $(id).disabled = !editable;
-    $('start').disabled = !editable || !['ready', 'error'].includes(phase) || !state?.selectedNodeId || (demo && state.selectedNodeId !== 'demo-loopback');
-    $('stop').disabled = !ready || busy || !['running', 'starting', 'error'].includes(phase);
-    $('apply').disabled = !v2 || phase !== 'running' || !state.configurationPending || state.listenPort !== state.port || !state.selectedNodeId || (demo && state.selectedNodeId !== 'demo-loopback');
-    $('diagnose').disabled = !ready || busy;
-    $('refresh').disabled = busy;
+    const missingRules = state?.scope !== 'manual' && !state?.rules.publicDomains;
+    $('start').disabled = !editable || missingRules || !['ready', 'error'].includes(phase) || !state?.selectedNodeId || (demo && state.selectedNodeId !== 'demo-loopback');
+    $('stop').disabled = !ready || (busy ? !canInterrupt() : !['running', 'starting', 'error'].includes(phase));
+    $('apply').textContent = t(state?.usingBackup && !state.configurationPending ? 'returnPreferred' : 'apply');
+    $('apply').disabled = !v2 || missingRules || phase !== 'running' || (!state.configurationPending && !state.usingBackup) || state.listenPort !== state.port || !state.selectedNodeId || (demo && state.selectedNodeId !== 'demo-loopback');
+    $('diagnose').disabled = !ready || Boolean(busy);
+    $('refresh').disabled = Boolean(busy);
     $('listen-port').disabled = !v2;
     $('save-port').disabled = !v2 || !portDirty;
     $('save-rules').disabled = !v2 || !rulesDirty;
@@ -851,7 +1143,7 @@
     $('explain').disabled = !v2 || !$('explain-target').value.trim();
     $('explain-target').disabled = !v2;
     $('confirm-subscription-edit').disabled = !v2;
-    $('cancel-subscription-edit').disabled = busy;
+    $('cancel-subscription-edit').disabled = Boolean(busy);
     $('rename-subscription').disabled = !v2;
     for (const e of $('rule-list').querySelectorAll('input,button')) e.disabled = !v2;
     $('test-target').disabled = !editable || !allowedTestDomains().length;
@@ -875,7 +1167,7 @@
     $('configured-port-label').textContent = stateVerified && state?.listenPort ? String(state.listenPort) : '—';
     $('subscription-count').textContent = stateVerified ? String(state.subscriptions.length) : '—';
     $('node-count').textContent = stateVerified ? String(state.nodes.length) : '—';
-    const showPort = stateVerified && phase === 'running' && state.port !== null;
+    const showPort = stateVerified && phase === 'running' && state.port !== null && state.activeScope !== 'astra';
     $('port-details').hidden = !showPort;
     $('http-address').textContent = showPort ? `http://127.0.0.1:${state.port}` : '';
     $('socks-address').textContent = showPort ? `socks5://127.0.0.1:${state.port}` : '';
@@ -891,6 +1183,9 @@
     setNotice('runtime-error', stateVerified ? state?.error : '', 'error');
     if (!portDirty) $('listen-port').value = stateVerified && state?.listenPort ? String(state.listenPort) : '';
     renderSubscriptions();
+    renderScope();
+    renderRuntimeHealth();
+    renderFailover();
     renderNodes();
     renderConnectionTest();
     if (!rulesDirty && state) renderRuleRows();
@@ -904,18 +1199,36 @@
       else b.removeAttribute('aria-current');
     });
     for (const id of ['subscriptions', 'nodes', 'rules', 'settings']) $(`${id}-panel`).hidden = id !== tab;
+    if (tab === 'nodes') renderNodes();
   }
   function scheduleTransition() {
     window.clearTimeout(transitionTimer);
-    if (state && ['starting', 'stopping'].includes(state.phase) && !busy) transitionTimer = window.setTimeout(() => void refreshState(false), 1100);
+    if (busy || !state || document.hidden) return;
+    const checking = state.probes || ['checking', 'searching', 'switching'].includes(state.failover?.status);
+    const interval = !stateVerified ? 5000 : checking ? 750 : ['starting', 'stopping'].includes(state.phase) ? 1100 : state.phase === 'running' ? 4000 : 0;
+    const expiry = Math.min(...state.nodes.filter((n) => n.health.checkedAt && n.health.status !== 'stale').map((n) => n.health.checkedAt + 300001));
+    if (interval || Number.isFinite(expiry)) transitionTimer = window.setTimeout(() => void refreshState(false), interval || Math.max(1000, expiry - Date.now()));
   }
   async function refreshState(showError = true) {
     const revision = ++stateReadVersion;
     try {
       const current = parseState(await request('getState'));
       if (revision !== stateReadVersion) return;
+      // 后台巡检只更新读数，不重建用户正在编辑的规则、端口和订阅表单。
+      const stable = (snapshot) => JSON.stringify({ ...snapshot, nodes: null, probes: null, failover: null });
+      if (!showError && !busy && stateVerified && state && stable(current) === stable(state)) {
+        const updateList = tab === 'nodes' && (Boolean(state.probes || current.probes) || JSON.stringify(current.nodes) !== JSON.stringify(state.nodes));
+        state = current;
+        renderRuntimeHealth();
+        renderFailover();
+        if (updateList) renderNodes();
+        scheduleTransition();
+        return;
+      }
+      const showNodes = !state && current.nodes.length > 0 && tab === 'subscriptions';
       state = current;
       stateVerified = true;
+      if (showNodes) setTab('nodes');
       syncRules(state.rules);
       if (subscriptionEdit && !state.subscriptions.some((sub) => sub.id === subscriptionEdit.id)) closeSubscriptionEdit();
       render();
@@ -935,9 +1248,11 @@
       renderSubscriptions();
     }
   }
+  const canInterrupt = () => ['start', 'apply', 'testConnection'].includes(busy);
   async function run(action, input, successKey) {
-    if (!ready || busy) return false;
-    busy = true;
+    if (!ready || (busy && !(action === 'stop' && canInterrupt()))) return false;
+    const version = ++actionVersion;
+    busy = action;
     stateReadVersion++;
     window.clearTimeout(transitionTimer);
     const previousActive = state?.activeNodeId;
@@ -946,6 +1261,7 @@
       testTarget = '';
     }
     if (action === 'testConnection') setNotice('test-result', t('operationBusy'));
+    setNotice('node-operation', '');
     render();
     if (isSubscriptionRead(action)) {
       setNotice('operation', '');
@@ -953,6 +1269,7 @@
     } else setNotice('operation', t('operationBusy'));
     try {
       const value = await request(action, input);
+      if (version !== actionVersion) return false;
       if (action === 'setRules') rulesDirty = false;
       if (action === 'setPort') portDirty = false;
       if (action === 'testConnection') {
@@ -981,15 +1298,20 @@
       if (isSubscriptionRead(action)) subscriptionNotice(action, input, stateVerified ? t(successKey) : t('subscriptionUnknown'), stateVerified ? 'success' : 'warning');
       return true;
     } catch (error) {
+      if (version !== actionVersion) return false;
       await refreshState(false);
+      if (version !== actionVersion) return false;
       if (action === 'testConnection' && allowedTestDomains().includes(input.target)) setNotice('test-result', `${t('testFailed')} · ${error.message}`, 'error');
       if (isSubscriptionRead(action)) subscriptionNotice(action, input, error.message, 'error');
       else setNotice('operation', `${error.message}${action === 'apply' && previousActive && stateVerified && state.phase === 'running' && state.activeNodeId === previousActive ? ` · ${t('activeUnchanged')}` : ''}`, 'error');
+      if (['probeNodes', 'cancelProbes', 'setFailover', 'selectNode'].includes(action)) setNotice('node-operation', error.message, 'error');
       return false;
     } finally {
-      busy = false;
-      render();
-      scheduleTransition();
+      if (version === actionVersion) {
+        busy = false;
+        render();
+        scheduleTransition();
+      }
     }
   }
   window.addEventListener('message', (event) => {
@@ -1025,6 +1347,15 @@
     void refreshState();
   });
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  document.querySelectorAll('[data-scope]').forEach((b) =>
+    b.addEventListener('click', () => {
+      if (unlocked() && !demo && b.dataset.scope !== state.scope) void run('setScope', { scope: b.dataset.scope }, 'scopeSaved');
+    }),
+  );
+  $('scope-rules').addEventListener('click', () => {
+    setTab('rules');
+    $('rules-tab').focus();
+  });
   $('test-rules-link').addEventListener('click', () => {
     setTab('rules');
     $('rules-tab').focus();
@@ -1084,6 +1415,19 @@
     renderNodes();
   });
   $('node-search').addEventListener('input', renderNodes);
+  $('node-status').addEventListener('change', renderNodes);
+  $('node-order').addEventListener('change', renderNodes);
+  $('probe-nodes').addEventListener('click', () => {
+    const ids = visibleNodes().map((node) => node.id);
+    if (ids.length) void run('probeNodes', { ids });
+  });
+  $('cancel-probes').addEventListener('click', () => void run('cancelProbes'));
+  $('failover-switch').addEventListener('click', () => {
+    if (state?.failover) void run('setFailover', { enabled: !state.failover.enabled, target: state.failover.target });
+  });
+  $('failover-target').addEventListener('change', (event) => {
+    if (state?.failover) void run('setFailover', { enabled: state.failover.enabled, target: event.currentTarget.value });
+  });
   $('listen-port').addEventListener('input', () => {
     portDirty = Number($('listen-port').value) !== state?.listenPort;
     updateControls();
@@ -1133,8 +1477,12 @@
   });
   for (const action of ['start', 'stop', 'apply', 'diagnose'])
     $(action).addEventListener('click', () => {
-      if (!$(action).disabled) void run(action, undefined, action === 'diagnose' ? '' : `${action}Sent`);
+      if (!$(action).disabled) void run(action, ['start', 'apply'].includes(action) ? { scope: state.scope } : undefined, action === 'diagnose' ? '' : `${action}Sent`);
     });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) window.clearTimeout(transitionTimer);
+    else if (ready && !busy) void refreshState(false);
+  });
   window.addEventListener('pagehide', () => {
     window.clearTimeout(transitionTimer);
     window.clearTimeout(helloTimer);

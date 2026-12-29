@@ -2,13 +2,15 @@ import { utilityProcess } from 'electron';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { launchNetworkCoreGuardian, type NetworkCoreGuardian } from './networkCoreGuardian.js';
+import { createNetworkRouteManager, NetworkScopeError, type NetworkRouteOptions } from './networkSystemProxy.js';
 
-type Pending = { done(value: unknown): void; fail(error: Error): void; timeout: ReturnType<typeof setTimeout> };
+type Pending = { done(value: unknown): void; fail(error: Error): void; timeout: ReturnType<typeof setTimeout>; approved: boolean };
 
 export async function launchNetworkExtensionWorker(options: {
   workerFile: string;
   coreFile: string;
   coreHelper: string;
+  routes: NetworkRouteOptions | null;
   verifyInstalledCore(): Promise<void>;
   root: string;
   demo: boolean;
@@ -36,8 +38,33 @@ export async function launchNetworkExtensionWorker(options: {
   let uncertain = false;
   let closing: Promise<void> | undefined;
   const pending = new Map<number, Pending>();
-  type Core = { id: number; cancel(): void; opening: Promise<NetworkCoreGuardian> };
+  type Core = { id: number; controller: AbortController; activated: boolean; opening: Promise<NetworkCoreGuardian> };
   let core: Core | undefined;
+  const routes =
+    options.routes &&
+    createNetworkRouteManager(options.routes, (unsafe) => {
+      if (unsafe) markUnsafe();
+      void releaseRoute().catch(markUnsafe);
+      void stopCore().catch(markUnsafe);
+    });
+  async function releaseRoute() {
+    await routes?.release();
+  }
+  async function activateRoute(lease: unknown, scope: unknown, requestId: unknown) {
+    const current = core;
+    if (!current || current.id !== lease || current.activated || closing || uncertain || exited) throw new NetworkScopeError('failed');
+    if (options.demo && scope === 'manual') return;
+    if (!routes || options.demo) throw new NetworkScopeError('failed');
+    const guardian = await current.opening;
+    await guardian.ready;
+    if (core !== current || current.controller.signal.aborted) throw new NetworkScopeError('failed');
+    // 共享确认只属于发起本次切换的同一条用户命令，后台巡检只能复用现有共享。
+    const request = typeof requestId === 'number' ? pending.get(requestId) : undefined;
+    const approved = scope === 'system' && request?.approved === true;
+    if (approved) request.approved = false;
+    current.activated = true;
+    await routes.activate(scope, guardian.route, approved, current.controller.signal);
+  }
 
   function reply(value: Record<string, unknown>) {
     if (exited) return;
@@ -54,6 +81,9 @@ export async function launchNetworkExtensionWorker(options: {
   }
   function finishCore(record: Core, confirmed: boolean) {
     if (core !== record) return;
+    // 同端口切换期间保留路由。核心自行退出时，即使设置页已关闭也必须撤销。
+    if (record.activated && !record.controller.signal.aborted) void releaseRoute().catch(markUnsafe);
+    record.controller.abort();
     if (confirmed) {
       confirmedLease = record.id;
       core = undefined;
@@ -62,12 +92,11 @@ export async function launchNetworkExtensionWorker(options: {
   }
   async function startCore(id: number, name: unknown, config: unknown) {
     if (exited || closing || core || uncertain) return reply({ type: 'core-result', id, ok: false });
-    let cancelled = false;
+    const controller = new AbortController();
     const record: Core = {
       id,
-      cancel() {
-        cancelled = true;
-      },
+      controller,
+      activated: false,
       opening: Promise.resolve().then(async () => {
         await options.verifyInstalledCore();
         return launchNetworkCoreGuardian({
@@ -76,7 +105,7 @@ export async function launchNetworkExtensionWorker(options: {
           root: directory,
           directory: name,
           config,
-          allowed: () => !exited && !cancelled && core === record,
+          allowed: () => !exited && !controller.signal.aborted && core === record,
         });
       }),
     };
@@ -85,7 +114,7 @@ export async function launchNetworkExtensionWorker(options: {
       const lease = await record.opening;
       void lease.exited.then(({ confirmed }) => finishCore(record, confirmed));
       const pid = await lease.ready;
-      reply({ type: 'core-result', id, pid, ok: !cancelled && !uncertain });
+      reply({ type: 'core-result', id, pid, ok: !controller.signal.aborted && !uncertain });
     } catch {
       // 仅当助手尚未创建，或已直接确认回收时，允许此 worker 开启下一代。
       const lease = await record.opening.catch(() => undefined);
@@ -96,7 +125,7 @@ export async function launchNetworkExtensionWorker(options: {
   }
   async function stopCore(record: Core | undefined = core) {
     if (!record) return;
-    record.cancel();
+    record.controller.abort();
     const lease = await record.opening.catch(() => undefined);
     if (lease) await lease.close();
     finishCore(record, true);
@@ -111,10 +140,8 @@ export async function launchNetworkExtensionWorker(options: {
       pending.clear();
       void (async () => {
         // utility 被 SIGKILL 也会走这里。主进程自身退出则由内核关闭匿名管道。
-        const confirmed = await stopCore().then(
-          () => !uncertain,
-          () => false,
-        );
+        const cleanup = await Promise.allSettled([releaseRoute(), stopCore()]);
+        const confirmed = !uncertain && cleanup.every((result) => result.status === 'fulfilled');
         await saving;
         if (confirmed) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
         options.onExit(confirmed);
@@ -130,7 +157,16 @@ export async function launchNetworkExtensionWorker(options: {
       if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= lastCoreId || exited) return;
       lastCoreId = id;
       if (data.action === 'start') void startCore(id, data.directory, data.config);
-      else if (data.action === 'stop') {
+      else if (data.action === 'activate' || data.action === 'release') {
+        const operation = data.action === 'activate' ? activateRoute(data.lease, data.scope, data.requestId) : releaseRoute();
+        void operation.then(
+          () => reply({ type: 'core-result', id, ok: true }),
+          (error: unknown) => {
+            if (error instanceof NetworkScopeError && error.reason === 'restore') markUnsafe();
+            reply({ type: 'core-result', id, ok: false, reason: error instanceof NetworkScopeError ? error.reason : 'failed' });
+          },
+        );
+      } else if (data.action === 'stop') {
         const active = core;
         const promise =
           active && data.lease === active.id
@@ -165,7 +201,7 @@ export async function launchNetworkExtensionWorker(options: {
     if (ok) request.done(result);
     else request.fail(new Error(typeof error === 'string' && error.length <= 240 && !/https?:\/\/|password|token|secret/iu.test(error) ? error : '网络插件操作失败。'));
   });
-  function send(action: string, input?: unknown, timeoutMs = 22_000): Promise<unknown> {
+  function send(action: string, input?: unknown, timeoutMs = 22_000, approved = false): Promise<unknown> {
     if (exited || pending.size >= 16) return Promise.reject(new Error('网络插件进程不可用或操作过多。'));
     const id = ++lastId;
     return new Promise((done, fail) => {
@@ -174,7 +210,7 @@ export async function launchNetworkExtensionWorker(options: {
         fail(new Error('操作未收到回执，请重新查看连接状态。'));
       }, timeoutMs);
       timeout.unref();
-      pending.set(id, { done, fail, timeout });
+      pending.set(id, { done, fail, timeout, approved });
       try {
         child.postMessage({ id, action, input });
       } catch {
@@ -192,9 +228,9 @@ export async function launchNetworkExtensionWorker(options: {
     throw error;
   }
   return {
-    request(action: string, input?: unknown) {
-      const timeout = ['start', 'apply'].includes(action) ? 55_000 : 32_000;
-      return closing ? Promise.reject(new Error('网络插件正在停止。')) : send(action, input, timeout);
+    request(action: string, input?: unknown, approved = false) {
+      const timeout = ['start', 'apply'].includes(action) ? (approved ? 150_000 : 65_000) : 32_000;
+      return closing ? Promise.reject(new Error('网络插件正在停止。')) : send(action, input, timeout, approved);
     },
     close(): Promise<void> {
       closing ??= (async () => {
@@ -204,7 +240,7 @@ export async function launchNetworkExtensionWorker(options: {
           } catch {
             // Worker 不响应时仍由独立租约主动停止，确认回收后才可以结束 worker。
           }
-          await stopCore();
+          await Promise.all([releaseRoute(), stopCore()]);
           if (!uncertain && !exited) child.kill();
           else if (uncertain) throw new Error('未能确认网络核心停止，无法安全更新插件。');
         }

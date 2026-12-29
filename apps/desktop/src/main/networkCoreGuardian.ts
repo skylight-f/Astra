@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { networkRouteFromConfig } from './networkSystemProxy.js';
 
 const coreDirectoryPattern = /^core-[A-Za-z0-9]+$/u;
 const configLimit = 128 * 1024;
@@ -10,20 +11,23 @@ const shutdownTimeoutMs = 5000;
 
 type NetworkCoreGuardianExit = { confirmed: boolean };
 export type NetworkCoreGuardian = {
+  route: ReturnType<typeof networkRouteFromConfig>;
   ready: Promise<number>;
   exited: Promise<NetworkCoreGuardianExit>;
   close(): Promise<void>;
 };
 
 /** 核心配置仅来自已验签 worker。主进程复核固定的安全开关，并持有租约唯一可写端。 */
-function encodeConfig(value: unknown): Buffer {
+function encodeConfig(value: unknown) {
   if (typeof value !== 'string' || !value.length || Buffer.byteLength(value, 'utf8') > configLimit) throw new Error('网络核心配置无效。');
   const config = JSON.parse(value) as Record<string, unknown>;
   const nested = (field: string) => {
     const entry = config[field];
     return entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : undefined;
   };
-  const keys = ['mixed-port', 'allow-lan', 'bind-address', 'ipv6', 'mode', 'log-level', 'external-controller', 'secret', 'geo-auto-update', 'find-process-mode', 'tun', 'dns', 'sniffer', 'profile', 'proxies', 'proxy-groups', 'rules'];
+  const listener = config?.authentication === undefined ? 'mixed-port' : 'port';
+  const keys = [listener, 'allow-lan', 'bind-address', 'ipv6', 'mode', 'log-level', 'external-controller', 'secret', 'geo-auto-update', 'find-process-mode', 'tun', 'dns', 'sniffer', 'profile', 'proxies', 'proxy-groups', 'rules'];
+  if (config?.authentication !== undefined) keys.push('authentication');
   const validPort = (port: unknown) => typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65_535;
   const controller = typeof config?.['external-controller'] === 'string' && /^127\.0\.0\.1:(\d{4,5})$/u.exec(config['external-controller']);
   if (
@@ -37,10 +41,10 @@ function encodeConfig(value: unknown): Buffer {
     config.ipv6 !== false ||
     config.mode !== 'rule' ||
     config['log-level'] !== 'silent' ||
-    !validPort(config['mixed-port']) ||
+    !validPort(config[listener]) ||
     !controller ||
     !validPort(Number(controller[1])) ||
-    Number(controller[1]) === config['mixed-port'] ||
+    Number(controller[1]) === config[listener] ||
     typeof config.secret !== 'string' ||
     !/^[a-f0-9]{64}$/u.test(config.secret) ||
     config['geo-auto-update'] !== false ||
@@ -61,7 +65,7 @@ function encodeConfig(value: unknown): Buffer {
   const payload = Buffer.allocUnsafe(4 + Buffer.byteLength(value, 'utf8'));
   payload.writeUInt32BE(payload.length - 4, 0);
   payload.write(value, 4, 'utf8');
-  return payload;
+  return { payload, route: networkRouteFromConfig(config) };
 }
 
 export async function launchNetworkCoreGuardian(options: { helper: string; coreFile: string; root: string; directory: unknown; config: unknown; allowed(): boolean }): Promise<NetworkCoreGuardian> {
@@ -71,7 +75,7 @@ export async function launchNetworkCoreGuardian(options: { helper: string; coreF
   const info = await lstat(directory);
   if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || (await realpath(directory)) !== directory) throw new Error('网络核心工作目录无效。');
   const executable = await realpath(options.coreFile);
-  const payload = encodeConfig(options.config);
+  const { payload, route } = encodeConfig(options.config);
   if (!options.allowed()) throw new Error('网络插件进程已退出。');
   // 真正的执行文件和 helper 仅由宿主发行路径确定，Renderer 或 worker 均不能指定。
   const child = spawn(options.helper, [executable, directory], {
@@ -131,6 +135,7 @@ export async function launchNetworkCoreGuardian(options: { helper: string; coreF
   child.stdin.write(payload, () => payload.fill(0));
 
   return {
+    route,
     ready,
     exited,
     close() {

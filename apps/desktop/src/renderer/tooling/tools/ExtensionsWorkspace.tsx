@@ -227,7 +227,7 @@ export function ExtensionsWorkspace(props: {
     settingsItems.push({
       id: 'official:network',
       label: zh ? 'Astra 网络管理' : 'Astra Network Management',
-      description: zh ? '本机 HTTP/SOCKS 代理、订阅和分流规则（预览版），其他应用须手动配置代理。' : 'Preview local HTTP/SOCKS proxy, subscriptions and routing. Other apps require manual proxy configuration.',
+      description: zh ? '管理本机代理、订阅节点与分流规则。新版支持节点检测、故障转移和系统共享。' : 'Manage a local proxy, nodes and routing. New versions support health checks, failover and system sharing.',
       metadata: [netState.version, zh ? '预览版' : 'Preview'].filter(Boolean).join(' · '),
       status: netState.broken ? invalid : officialNetworkEntry(netState) ? enabled : disabled,
       tone: netState.broken ? 'warning' : officialNetworkEntry(netState) ? 'enabled' : 'disabled',

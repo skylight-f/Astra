@@ -26,7 +26,7 @@ type Artifact = { url: string; sha256: string; bytes: number };
 export type OfficialNetworkRelease = {
   id: typeof networkExtensionId;
   version: string;
-  apiVersion: 3;
+  apiVersion: 3 | 4;
   channel: 'experimental';
   minHostVersion: string;
   platform: 'darwin';
@@ -91,7 +91,7 @@ export function verifyNetworkRelease(index: Uint8Array, key: string, options: { 
   const pluginVersion = string(value.version);
   const minHostVersion = string(value.minHostVersion);
   const apiVersion = value.apiVersion;
-  check(value.id === networkExtensionId && apiVersion === 3 && value.channel === 'experimental' && value.platform === 'darwin' && value.arch === options.architecture);
+  check(value.id === networkExtensionId && (apiVersion === 3 || apiVersion === 4) && value.channel === 'experimental' && value.platform === 'darwin' && value.arch === options.architecture);
   check(version.test(pluginVersion) && version.test(minHostVersion) && compatible(options.hostVersion, minHostVersion));
   check(typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence) && value.sequence > 0);
   const expiresAt = string(value.expiresAt);
@@ -150,7 +150,8 @@ export function openNetworkBundle(bytes: Uint8Array, release: OfficialNetworkRel
   const manifest = object(bundle.manifest);
   check(manifest.id === release.id && manifest.version === release.version && manifest.apiVersion === release.apiVersion && manifest.minHostVersion === release.minHostVersion);
   check(manifest.platform === release.platform && manifest.arch === release.arch && manifest.entry === 'index.html' && manifest.worker === 'worker.cjs');
-  check(manifest.channel === release.channel && JSON.stringify(manifest.capabilities) === '["proxy.local"]');
+  const capabilities = release.apiVersion === 4 ? ['proxy.local', 'proxy.astra', 'proxy.system'] : ['proxy.local'];
+  check(manifest.channel === release.channel && JSON.stringify(manifest.capabilities) === JSON.stringify(capabilities));
   const files = object(bundle.files);
   check(Object.keys(files).length === names.length && names.every((name) => typeof files[name] === 'string' && files[name].length > 0));
   return Object.fromEntries(names.map((name) => [name, files[name]])) as NetworkAssets;

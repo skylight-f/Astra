@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const loopback = '127.0.0.1';
 
 export class NetworkRuntimeError extends Error {}
+export type ProxyScope = 'manual' | 'astra' | 'system';
 
 export interface NetworkCoreOptions {
   runDir: string;
@@ -37,6 +38,7 @@ export interface NetworkCoreLease {
   readonly ready: Promise<number>;
   /** true 表示守护助手已确认回收，而非仅仅关闭了 IPC。 */
   readonly exited: Promise<boolean>;
+  activate(scope: ProxyScope, requestId?: number): Promise<void>;
   stop(): Promise<void>;
 }
 export type NetworkCoreLauncher = (directory: string, config: string) => NetworkCoreLease;
@@ -67,14 +69,17 @@ export async function stopPendingNetworkCores(): Promise<void> {
 export interface RunningNetworkCore {
   readonly port: number;
   readonly stopped: boolean;
+  readonly authorization?: string;
+  activate(requestId?: number): Promise<void>;
   health(signal?: AbortSignal): Promise<boolean>;
   stop(): Promise<void>;
 }
 
 /** 不接受任意 Mihomo 配置：只有一个经过 policy 校验的节点和固定规则。 */
-function configuration(port: number, controller: number, secret: string, proxy: Record<string, unknown>, rules: readonly string[]) {
+function configuration(port: number, controller: number, secret: string, proxy: Record<string, unknown>, rules: readonly string[], credential?: string) {
   return {
-    'mixed-port': port,
+    // Astra 的出口只用 HTTP CONNECT。内部模式不开 SOCKS 或 UDP 入口。
+    ...(credential ? { port, authentication: [credential] } : { 'mixed-port': port }),
     'allow-lan': false,
     'bind-address': loopback,
     ipv6: false,
@@ -109,7 +114,7 @@ async function ownsListeners(pid: number, ports: readonly number[], signal?: Abo
 }
 
 /** 认证控制面的本机 GET 不访问外部地址，也不把控制面或密钥返回给宿主。 */
-async function controllerHealthy(port: number, secret: string, mixedPort: number, signal?: AbortSignal): Promise<boolean> {
+async function controllerHealthy(port: number, secret: string, proxyPort: number, internal: boolean, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     let ended = false;
     const finish = (ok: boolean) => {
@@ -134,7 +139,8 @@ async function controllerHealthy(port: number, secret: string, mixedPort: number
           const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
           const tun = data.tun as { enable?: unknown } | undefined;
           const dns = data.dns as { enable?: unknown } | undefined;
-          finish(res.statusCode === 200 && data['mixed-port'] === mixedPort && data['allow-lan'] !== true && tun?.enable !== true && dns?.enable !== true && (data.mode === undefined || data.mode === 'rule'));
+          const listening = internal ? data.port === proxyPort && !data['mixed-port'] && !data['socks-port'] : data['mixed-port'] === proxyPort;
+          finish(res.statusCode === 200 && listening && data['allow-lan'] !== true && tun?.enable !== true && dns?.enable !== true && (data.mode === undefined || data.mode === 'rule'));
         } catch {
           finish(false);
         }
@@ -150,7 +156,7 @@ async function controllerHealthy(port: number, secret: string, mixedPort: number
 }
 
 /** HTTP 使用不可路由的回环目标；SOCKS 只发协议问候，不发 CONNECT。 */
-async function localProtocol(port: number, protocol: 'http' | 'socks', signal?: AbortSignal): Promise<boolean> {
+async function localProtocol(port: number, protocol: 'http' | 'socks' | 'challenge', signal?: AbortSignal, authorization?: string): Promise<boolean> {
   if (signal?.aborted) return false;
   return new Promise<boolean>((resolve) => {
     const socket = connect({ host: loopback, port });
@@ -170,11 +176,16 @@ async function localProtocol(port: number, protocol: 'http' | 'socks', signal?: 
     signal?.addEventListener('abort', abort, { once: true });
     socket.once('error', abort);
     socket.once('close', abort);
-    socket.once('connect', () => socket.write(protocol === 'socks' ? Buffer.from([5, 1, 0]) : 'GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n'));
+    const authHeader = authorization ? `Proxy-Authorization: ${authorization}\r\n` : '';
+    // 认证握手也使用 CONNECT，只有正确凭据的 200 和无凭据的 407 同时成立才允许内部路由。
+    const method = authorization || protocol === 'challenge' ? 'CONNECT 127.0.0.1:1' : 'GET http://127.0.0.1:1/';
+    socket.once('connect', () => socket.write(protocol === 'socks' ? Buffer.from([5, 1, 0]) : `${method} HTTP/1.1\r\nHost: 127.0.0.1:1\r\n${authHeader}Connection: close\r\n\r\n`));
     socket.on('data', (chunk: Buffer) => {
       bytes = Buffer.concat([bytes, chunk]);
       if (protocol === 'socks' && bytes.length >= 2) finish(bytes[0] === 5 && bytes[1] === 0);
-      else if (protocol === 'http' && bytes.includes(10)) finish(/^HTTP\/1\.[01] [1-5]\d{2}(?: |\r)/u.test(bytes.toString('ascii')));
+      else if (protocol === 'challenge' && bytes.includes(10)) finish(/^HTTP\/1\.[01] 407(?: |\r)/u.test(bytes.toString('ascii')));
+      else if (authorization && bytes.includes(10)) finish(/^HTTP\/1\.[01] 200(?: |\r)/u.test(bytes.toString('ascii')));
+      else if (protocol === 'http' && bytes.includes(10)) finish(/^HTTP\/1\.[01] (?!407)[1-5]\d{2}(?: |\r)/u.test(bytes.toString('ascii')));
       else if (bytes.length > 4096) finish(false);
     });
   });
@@ -186,6 +197,7 @@ export async function startNetworkCore(
   proxy: Record<string, unknown>,
   rules: readonly string[],
   requestedPort: number,
+  scope: ProxyScope,
   signal: AbortSignal,
   onUnexpectedExit: () => void,
 ): Promise<RunningNetworkCore> {
@@ -230,7 +242,9 @@ export async function startNetworkCore(
     const secret = randomBytes(32).toString('hex');
     signal.throwIfAborted();
     pendingStops.add(close);
-    lease = launch(basename(dir), JSON.stringify(configuration(port, controller, secret, proxy, rules)));
+    const credential = scope === 'astra' ? `astra:${randomBytes(32).toString('hex')}` : undefined;
+    const authorization = credential ? 'Basic ' + Buffer.from(credential).toString('base64') : undefined;
+    lease = launch(basename(dir), JSON.stringify(configuration(port, controller, secret, proxy, rules, credential)));
     void lease.exited.then((confirmed) => {
       if (confirmed) exited = true;
       else lost = true;
@@ -240,7 +254,11 @@ export async function startNetworkCore(
     pid = await lease.ready;
     const health = async (checkSignal?: AbortSignal) => {
       if (exited || lost || !pid || stopping || checkSignal?.aborted || !(await ownsListeners(pid, [port, controller], checkSignal))) return false;
-      const verified = await Promise.all([controllerHealthy(controller, secret, port, checkSignal), localProtocol(port, 'http', checkSignal), localProtocol(port, 'socks', checkSignal)]);
+      const verified = await Promise.all([
+        controllerHealthy(controller, secret, port, Boolean(authorization), checkSignal),
+        localProtocol(port, 'http', checkSignal, authorization),
+        localProtocol(port, authorization ? 'challenge' : 'socks', checkSignal),
+      ]);
       return !exited && !lost && !stopping && !checkSignal?.aborted && verified.every(Boolean);
     };
     const deadline = Date.now() + 10_000;
@@ -250,6 +268,8 @@ export async function startNetworkCore(
         ready = true;
         return {
           port,
+          authorization,
+          activate: (requestId) => lease!.activate(scope, requestId),
           get stopped() {
             return exited;
           },
@@ -259,7 +279,7 @@ export async function startNetworkCore(
       }
       await delay(150, undefined, { signal });
     }
-    throw new NetworkRuntimeError(exited ? '网络核心已退出，未建立本机代理。' : '无法确认本机 HTTP/SOCKS 代理及监听所有权。');
+    throw new NetworkRuntimeError(exited ? '网络核心已退出，未建立本机代理。' : '无法确认本机代理协议及监听所有权。');
   } catch (error) {
     await close();
     throw error;

@@ -15,7 +15,52 @@ let networkProxyBridge: Awaited<ReturnType<typeof startSystemProxyBridge>> | und
 /** 并发读取运行地址时只创建一个监听端口。 */
 let startingNetworkProxyBridge: ReturnType<typeof startSystemProxyBridge> | undefined;
 /** 必须固定公网 IP 的请求仅允许已解析为唯一直连的出口；配置切换立即取消这类独立连接。 */
-const directRequests = new Set<AbortController>();
+const directRequests = new Map<AbortController, string>();
+
+/** 仅当前桌面租约可装载。口令只在主进程与执行宿主之间传递，不进入通用设置和子进程环境。 */
+export interface NetworkExtensionRoute {
+  port: number;
+  password: string | null;
+  publicDomains: string[];
+  excludedDomains: string[];
+}
+let extensionRoute: NetworkExtensionRoute | null = null;
+
+export function parseNetworkExtensionRoute(value: unknown): NetworkExtensionRoute {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('网络插件路由无效。');
+  const { port, password, publicDomains, excludedDomains } = value as Record<string, unknown>;
+  const valid = (domains: unknown): domains is string[] =>
+    Array.isArray(domains) && domains.length <= 540 && domains.every((item) => typeof item === 'string' && item.length <= 254 && /^\.?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(item));
+  if (
+    typeof port !== 'number' ||
+    !Number.isInteger(port) ||
+    port < 1024 ||
+    port > 65535 ||
+    !(password === null || (typeof password === 'string' && /^[0-9a-f]{64}$/u.test(password))) ||
+    !valid(publicDomains) ||
+    !valid(excludedDomains) ||
+    publicDomains.some((rule) => !rule.replace(/^\./u, '').includes('.'))
+  )
+    throw new Error('网络插件路由无效。');
+  return { port, password, publicDomains: [...publicDomains], excludedDomains: [...excludedDomains] };
+}
+
+function usesExtension(route: NetworkExtensionRoute | null, hostname: string): boolean {
+  if (!route) return false;
+  const host = hostname.toLowerCase().replace(/\.$/u, '');
+  const matches = (rule: string) => (rule.startsWith('.') ? host === rule.slice(1) || host.endsWith(rule) : host === rule);
+  return !isIP(host) && route.publicDomains.some(matches) && !route.excludedDomains.some(matches);
+}
+
+export function setNetworkExtensionRoute(value: unknown): void {
+  const next = value === null ? null : parseNetworkExtensionRoute(value);
+  const previous = extensionRoute;
+  if (JSON.stringify(next) === JSON.stringify(previous)) return;
+  extensionRoute = next;
+  const affected = (host: string) => usesExtension(previous, host) || usesExtension(next, host);
+  for (const [request, host] of directRequests) if (affected(host)) request.abort();
+  networkProxyBridge?.resetConnections(affected);
+}
 
 /** 控制新出口是否同时进入后续子进程的环境。 */
 interface NetworkProxyEnvironmentOptions {
@@ -58,7 +103,16 @@ function bypassesProxy(target: URL, bypass: string): boolean {
 }
 
 /** 每次建连读取当前出口；配置失败不会静默回退为直连。 */
-async function resolveNetworkProxyRoutes(target: URL): Promise<SystemProxyRoute[]> {
+async function resolveNetworkProxyRoutes(target: URL, includeExtension = true): Promise<SystemProxyRoute[]> {
+  const route = includeExtension ? extensionRoute : null;
+  if (route && usesExtension(route, target.hostname)) {
+    const url = new URL(`http://127.0.0.1:${route.port}`);
+    if (route.password) {
+      url.username = 'astra';
+      url.password = route.password;
+    }
+    return [{ kind: 'http', url }];
+  }
   /** 同一次解析固定一个配置快照，切换时旧客户端连接会被关闭。 */
   const settings = activeNetworkProxy;
   if (settings.mode === 'direct' || (settings.mode === 'manual' && bypassesProxy(target, settings.bypass))) return [{ kind: 'direct' }];
@@ -82,7 +136,7 @@ export async function withVerifiedDirectNetworkRoute<T>(target: URL, signal: Abo
   const settings = activeNetworkProxy;
   const controller = new AbortController();
   const combined = AbortSignal.any([signal, controller.signal]);
-  directRequests.add(controller);
+  directRequests.set(controller, target.hostname);
   const verify = async () => {
     if (combined.aborted || activeNetworkProxy !== settings) return false;
     try {
@@ -108,7 +162,7 @@ export function updateNetworkProxySettings(value: NetworkProxySettings | undefin
   const next = normalizeNetworkProxySettings(value);
   if (next.mode === activeNetworkProxy.mode && next.url === activeNetworkProxy.url && next.bypass === activeNetworkProxy.bypass) return;
   activeNetworkProxy = next;
-  for (const request of directRequests) request.abort();
+  for (const request of directRequests.keys()) request.abort();
   networkProxyBridge?.resetConnections();
 }
 
@@ -121,7 +175,7 @@ export function readActiveNetworkProxySettings(): NetworkProxySettings {
 export async function persistentNetworkProxyEnvironment(target: URL): Promise<NodeJS.ProcessEnv> {
   const settings = activeNetworkProxy;
   if (settings.mode !== 'default') return { ...process.env, ...networkProxyEnvironment(settings) };
-  const [route] = await resolveNetworkProxyRoutes(target);
+  const [route] = await resolveNetworkProxyRoutes(target, false);
   if (settings !== activeNetworkProxy) return persistentNetworkProxyEnvironment(target);
   if (!route || route.kind === 'socks4') throw new Error('当前系统代理无法用于钉钉长连接。');
   const environment = networkProxyEnvironment(route.kind === 'direct' ? { mode: 'direct', url: '', bypass: '' } : { mode: 'manual', url: route.url.href, bypass: '' });
@@ -160,7 +214,8 @@ export function applyNetworkProxyEnvironment(environment: Record<string, string>
 
 /** 宿主关闭时回收转发连接，保留其他进程独立持有的资源。 */
 export async function closeNetworkProxyRuntime(): Promise<void> {
-  for (const request of directRequests) request.abort();
+  extensionRoute = null;
+  for (const request of directRequests.keys()) request.abort();
   restoreGlobalProxy?.();
   restoreGlobalProxy = undefined;
   /** 先移除引用，迟到的关闭不会覆盖下一次初始化。 */

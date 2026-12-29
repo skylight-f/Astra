@@ -15,6 +15,7 @@
             <div class="runtime-heading">
               <h1 data-i18n="proxyTitle">外网本机代理</h1>
               <span id="proxy-status" class="badge" role="status">待查询</span>
+              <span id="active-scope" class="badge" hidden></span>
               <span class="experimental-badge" data-i18n="experimental">预览版</span>
             </div>
           </header>
@@ -23,17 +24,29 @@
           <dl class="runtime-summary">
             <div>
               <dt data-i18n="activeNode">实际在用</dt>
-              <dd id="active-node-label">—</dd>
+              <dd class="node-identity"><span id="active-node-label">—</span><span class="health-state" id="active-node-health" hidden></span></dd>
             </div>
             <div>
               <dt data-i18n="selectedNode">所选节点</dt>
-              <dd id="selected-node-label">—</dd>
+              <dd class="node-identity"><span id="selected-node-label">—</span><span class="health-state" id="selected-node-health" hidden></span></dd>
             </div>
             <div>
               <dt data-i18n="listenPort">计划监听端口</dt>
               <dd id="configured-port-label">—</dd>
             </div>
           </dl>
+          <section class="scope-choice" aria-labelledby="scope-heading">
+            <div class="control-row">
+              <span class="field-label" id="scope-heading" data-i18n="scopeTitle"></span>
+              <div class="scope-options" role="group" aria-labelledby="scope-heading">
+                <button type="button" data-scope="astra" data-i18n="scopeAstra" disabled></button>
+                <button type="button" data-scope="system" data-i18n="scopeSystem" disabled></button>
+                <button type="button" data-scope="manual" data-i18n="scopeManual" disabled></button>
+              </div>
+            </div>
+            <p id="scope-hint" class="hint"></p>
+            <button id="scope-rules" type="button" class="text-action" data-i18n="configureRules" hidden></button>
+          </section>
           <div class="control-row service-actions">
             <button id="start" type="button" class="primary" data-i18n="start" disabled>启动代理</button>
             <button id="stop" type="button" data-i18n="stop" disabled>停止</button>
@@ -42,6 +55,7 @@
             <button id="refresh" type="button" data-i18n="refresh">刷新状态</button>
           </div>
           <p id="pending-state" class="notice" role="status" hidden></p>
+          <p id="failover-runtime" class="notice" role="status" hidden></p>
           <p id="runtime-error" class="notice" role="status" hidden></p>
           <div id="port-details" class="port-details" hidden>
             <span class="field-label" data-i18n="localEndpoint"></span>
@@ -72,7 +86,7 @@
             <p class="hint" data-i18n="testHelp"></p>
             <button id="test-rules-link" type="button" class="text-action" data-i18n="configureRules" hidden></button>
           </section>
-          <footer class="scope-note"><strong data-i18n="scopeTitle"></strong><span data-i18n="scopeText"></span></footer>
+          <footer class="scope-note"><strong data-i18n="routingTitle"></strong><span data-i18n="scopeText"></span></footer>
         </aside>
       </section>
       <section class="management" aria-label="Network configuration">
@@ -115,16 +129,51 @@
         </section>
         <section id="nodes-panel" class="tab-panel" aria-labelledby="nodes-tab" hidden>
           <section class="node-search-module">
-            <h2 data-i18n="nodesTitle"></h2>
-            <p class="hint" data-i18n="nodesHelp"></p>
+            <div class="node-inspection">
+              <div class="control-row">
+                <h2 data-i18n="nodeHealth"></h2>
+                <span id="health-summary" class="control-row"></span>
+              </div>
+              <div class="control-row">
+                <span id="probe-progress" class="hint" role="status" hidden></span>
+                <button id="probe-nodes" type="button" class="primary" data-i18n="probeAll" disabled></button>
+                <button id="cancel-probes" type="button" data-i18n="cancelProbes" hidden></button>
+              </div>
+            </div>
+            <section class="failover-settings" aria-labelledby="failover-title">
+              <div class="control-row">
+                <button id="failover-switch" type="button" role="switch" aria-checked="false" aria-labelledby="failover-title" disabled></button>
+                <strong id="failover-title" data-i18n="failoverTitle"></strong>
+                <span id="failover-status" class="badge" role="status"></span>
+                <select id="failover-target" aria-label="Health check" disabled></select>
+              </div>
+              <p class="hint" id="failover-hint"></p>
+            </section>
+            <p id="node-operation" class="notice" role="status" hidden></p>
             <div class="node-filters">
               <label
                 ><span data-i18n="filterSubscription"></span
                 ><select id="subscription-filter"></select
               ></label>
               <label><span data-i18n="searchNodes"></span><input id="node-search" type="search" autocomplete="off" /></label>
+              <label
+                ><span data-i18n="nodeStatus"></span
+                ><select id="node-status">
+                  <option value="" data-i18n="allStatus"></option>
+                  <option value="reachable" data-i18n="reachable"></option>
+                  <option value="failed" data-i18n="unavailable"></option>
+                  <option value="unknown" data-i18n="unchecked"></option></select
+              ></label>
+              <label
+                ><span data-i18n="nodeOrder"></span
+                ><select id="node-order">
+                  <option value="default" data-i18n="originalOrder"></option>
+                  <option value="fastest" data-i18n="fastestFirst"></option>
+                  <option value="failed" data-i18n="failedFirst"></option></select
+              ></label>
               <span id="node-match-count" class="hint" role="status"></span>
             </div>
+            <p class="hint" data-i18n="nodesHelp"></p>
           </section>
           <div id="node-list" class="node-groups"></div>
         </section>

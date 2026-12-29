@@ -14,6 +14,7 @@ import { constants as fsConstants, existsSync, lstatSync, mkdirSync, realpathSyn
 import { link, mkdir, open, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { NetworkExtensionRoute } from '@astra/local-server/network-proxy-runtime';
 import { createLegacyFlatAstraDataLayout, createAstraDataLayout, type AstraDataLayout, type AstraDataLayoutKind } from '@astra/local-server/astra-data-layout';
 import { readOnlyValidationIdentity, type ExecutionHostStopActiveCommandRequest, type ExecutionHostStopActiveCommandResponse, type ReadOnlyValidationDescriptor, type ReadOnlyValidationIdentity } from '@astra/shared';
 import { isAstraDataRootHostIdentity, sameAstraDataRootHostIdentity, verifyAstraDataRootHostIdentity, type AstraDataRootHostIdentity } from './dataRootIdentity.js';
@@ -235,6 +236,7 @@ export interface ExecutionHostControlClient {
   health(): Promise<ExecutionHostControlStatus>;
   registerBrowserBridge(input: ExecutionHostBrowserBridgeRegistration): Promise<ExecutionHostLeaseStatus>;
   heartbeat(leaseId: string): Promise<ExecutionHostLeaseStatus>;
+  setNetworkRoute(leaseId: string, route: NetworkExtensionRoute | null): Promise<{ accepted: true }>;
   detach(leaseId: string): Promise<ExecutionHostControlStatus>;
   stopActiveWork(input: ExecutionHostStopActiveCommandRequest): Promise<ExecutionHostStopActiveCommandResponse>;
   shutdown(): Promise<{ accepted: true }>;
@@ -799,6 +801,12 @@ export function createExecutionHostControlClient(rendezvous: ExecutionHostRendez
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ leaseId }),
+      }),
+    setNetworkRoute: (leaseId, route) =>
+      request<{ accepted: true }>('/ui/network-route', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ leaseId, route }),
       }),
     detach: (leaseId) =>
       request<ExecutionHostControlStatus>('/ui/detach', {

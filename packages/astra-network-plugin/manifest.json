@@ -1,11 +1,11 @@
 {
   "id": "astra-network",
-  "version": "0.1.4",
-  "apiVersion": 3,
-  "minHostVersion": "0.1.146",
+  "version": "0.1.5",
+  "apiVersion": 4,
+  "minHostVersion": "0.1.162",
   "platform": "darwin",
   "entry": "index.html",
   "worker": "worker.cjs",
-  "capabilities": ["proxy.local"],
+  "capabilities": ["proxy.local", "proxy.astra", "proxy.system"],
   "channel": "experimental"
 }

@@ -2,17 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fetchNetworkSubscription, parseNetworkSubscriptionWithStats, prepareNetworkRules, resolveNetworkNode, validateNetworkNodes, explainNetworkRule, sameNetworkNodeConfiguration, type NetworkNode } from './policy.js';
 import { probeNetworkConnection } from './probe.js';
+import { NodeHealth, type Selection } from './nodeHealth.js';
+import { NetworkFailover, validHealthTarget, type FailoverSettings } from './failover.js';
 import { createNetworkCoreLeaseChannel } from './coreLease.js';
 import { NetworkSubscriptionError, subscriptionWireMessage } from './subscriptionErrors.js';
-import { NetworkRuntimeError, readNetworkCoreOptions, startNetworkCore, stopPendingNetworkCores, type NetworkCoreOptions, type RunningNetworkCore } from './supervisor.js';
+import { NetworkRuntimeError, readNetworkCoreOptions, startNetworkCore, stopPendingNetworkCores, type NetworkCoreOptions, type RunningNetworkCore, type ProxyScope } from './supervisor.js';
 
 type Phase = 'idle' | 'ready' | 'starting' | 'running' | 'stopping' | 'error';
 type Rules = { publicDomains: string; enterpriseDomains: string; enterpriseCidrs: string };
 type Request = { id: number; action: string; input?: unknown };
 type Subscription = { id: string; label: string; url: string | null; nodes: NetworkNode[]; imported: number; skipped: number; duplicates: number; lastRefreshedAt: string | null };
-type Profile = { version: 1; subscriptions: Subscription[]; selectedNodeId: string | null; rules: Rules; listenPort: number };
-type Selection = { id: string; subscriptionId: string; node: NetworkNode };
-type ActiveConfiguration = { selection: Selection; rules: Rules; port: number; proxy: Record<string, unknown>; compiled: string[] };
+type Profile = { version: 1; subscriptions: Subscription[]; selectedNodeId: string | null; rules: Rules; listenPort: number; scope: ProxyScope; failover: FailoverSettings };
+type ActiveConfiguration = { selection: Selection; preferred: Selection; rules: Rules; port: number; scope: ProxyScope; proxy: Record<string, unknown>; compiled: string[] };
 interface PrivateParent {
   on(type: 'message', listener: (event: { data: unknown }) => void): void;
   postMessage(value: unknown): void;
@@ -33,6 +34,10 @@ const methods = new Set([
   'setRules',
   'setPort',
   'selectNode',
+  'probeNodes',
+  'cancelProbes',
+  'setFailover',
+  'setScope',
   'apply',
   'explainRule',
   'testConnection',
@@ -48,7 +53,8 @@ const subscriptionDemoYaml = `proxies:
   - { name: "演示节点 B（仅导入）", type: socks5, server: proxy-b.example.com, port: 1080 }
   - { name: "应被排除的本地节点", type: http, server: 127.0.0.1, port: 8080 }`;
 const emptyRules = (): Rules => ({ publicDomains: '', enterpriseDomains: '', enterpriseCidrs: '' });
-const emptyProfile = (): Profile => ({ version: 1, subscriptions: [], selectedNodeId: null, rules: emptyRules(), listenPort: 17890 });
+const disabledFailover = (): FailoverSettings => ({ enabled: false, target: '' });
+const emptyProfile = (): Profile => ({ version: 1, subscriptions: [], selectedNodeId: null, rules: emptyRules(), listenPort: 17890, scope: options?.demo ? 'manual' : 'astra', failover: disabledFailover() });
 const demoNode = (): NetworkNode => ({ id: 'demo-loopback', name: '本机合成示例（非真实代理）', type: 'http', config: { name: 'ASTRA_DEMO', type: 'http', server: '127.0.0.1', port: 9 } });
 let options: NetworkCoreOptions | undefined;
 let startupError: string | undefined;
@@ -71,6 +77,10 @@ const pendingIds = new Set<number>();
 const subscriptionErrors = new Map<string, string>();
 let saveSequence = 0;
 const pendingSaves = new Map<number, (ok: boolean) => void>();
+const health = new NodeHealth();
+const failover = new NetworkFailover(health);
+let monitorTimer: ReturnType<typeof setTimeout> | undefined;
+let monitoring: AbortController | undefined;
 
 function fields(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
   if (!required.length && !optional.length && value === undefined) return {};
@@ -97,6 +107,17 @@ function url(value: unknown): string {
 function port(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1024 || value > 65535) throw new NetworkRuntimeError('本机监听端口必须为 1024–65535 的整数。');
   return value;
+}
+function scope(value: unknown): ProxyScope {
+  if (value !== 'manual' && value !== 'astra' && value !== 'system') throw new NetworkRuntimeError('请选择有效的使用范围。');
+  if (options?.demo && value !== 'manual') throw new NetworkRuntimeError('隔离演示不更改网络出口。');
+  return value;
+}
+function failoverOptions(value: unknown, rules: Rules): FailoverSettings {
+  const { enabled, target } = fields(value, ['enabled', 'target']);
+  if (typeof enabled !== 'boolean' || typeof target !== 'string' || !validHealthTarget(target, rules)) throw new NetworkRuntimeError('请选择已明确放行的公网检查域名。');
+  if (options?.demo && enabled) throw new NetworkRuntimeError('隔离演示不支持故障转移。');
+  return { enabled, target };
 }
 function normalizeRules(value: unknown): Rules {
   const input = fields(value, ['publicDomains', 'enterpriseDomains', 'enterpriseCidrs']);
@@ -125,7 +146,7 @@ function validTimestamp(value: unknown): string | null {
 }
 function validateProfile(value: unknown): Profile {
   if (value === undefined || value === null) return emptyProfile();
-  const input = fields(value, ['version', 'subscriptions', 'selectedNodeId', 'rules', 'listenPort']);
+  const input = fields(value, ['version', 'subscriptions', 'selectedNodeId', 'rules', 'listenPort'], ['scope', 'failover']);
   if (input.version !== 1 || !Array.isArray(input.subscriptions) || input.subscriptions.length > 20) throw new NetworkRuntimeError('网络插件配置版本或订阅数量无效。');
   const ids = new Set<string>();
   const urls = new Set<string>();
@@ -150,7 +171,17 @@ function validateProfile(value: unknown): Profile {
     return { id, label: label(entry.label), url: privateUrl, nodes, imported, skipped: count(entry.skipped), duplicates: count(entry.duplicates), lastRefreshedAt: validTimestamp(entry.lastRefreshedAt) };
   });
   if (subscriptions.reduce((sum, s) => sum + s.nodes.length, 0) > 2048) throw new NetworkRuntimeError('订阅节点总数超过上限。');
-  const next: Profile = { version: 1, subscriptions, selectedNodeId: typeof input.selectedNodeId === 'string' ? input.selectedNodeId : null, rules: normalizeRules(input.rules), listenPort: port(input.listenPort) };
+  const rules = normalizeRules(input.rules);
+  // 升级不主动接管既有用户的网络出口。
+  const next: Profile = {
+    version: 1,
+    subscriptions,
+    selectedNodeId: typeof input.selectedNodeId === 'string' ? input.selectedNodeId : null,
+    rules,
+    listenPort: port(input.listenPort),
+    scope: input.scope === undefined ? 'manual' : scope(input.scope),
+    failover: input.failover === undefined ? disabledFailover() : failoverOptions(input.failover, rules),
+  };
   if (input.selectedNodeId !== null && (!next.selectedNodeId || !selected(next))) throw new NetworkRuntimeError('保存的节点选择无效。');
   if (JSON.stringify(next).length > 4_000_000) throw new NetworkRuntimeError('订阅配置大小超过上限。');
   return next;
@@ -167,17 +198,25 @@ function pendingConfiguration() {
     isRunning() &&
     (!desired ||
       !applied ||
-      desired.id !== applied.selection.id ||
-      !sameNetworkNodeConfiguration(desired.node, applied.selection.node) ||
+      desired.id !== applied.preferred.id ||
+      !sameNetworkNodeConfiguration(desired.node, applied.preferred.node) ||
+      !selections().some((item) => item.id === applied!.selection.id && sameNetworkNodeConfiguration(item.node, applied!.selection.node)) ||
+      profile.scope !== applied.scope ||
       JSON.stringify(profile.rules) !== JSON.stringify(applied.rules) ||
       profile.listenPort !== applied.port),
   );
 }
 function snapshot() {
   const running = isRunning();
+  const pending = pendingConfiguration();
   return {
     phase,
-    nodes: selections().map(publicNode),
+    nodes: selections().map((item) => ({ ...publicNode(item), health: health.publicReading(item.id) })),
+    probes: health.progress,
+    failover: failover.snapshot(profile.failover, running, pending || saveUncertain),
+    scope: profile.scope,
+    activeScope: running ? applied!.scope : null,
+    usingBackup: running && applied!.preferred.id !== applied!.selection.id,
     selectedNodeId: profile.selectedNodeId,
     rules: { ...profile.rules },
     port: running ? active!.port : null,
@@ -194,7 +233,7 @@ function snapshot() {
     activeNodeId: running ? applied!.selection.id : null,
     activeNode: running ? publicNode(applied!.selection) : null,
     activeRules: running ? { ...applied!.rules } : null,
-    configurationPending: pendingConfiguration(),
+    configurationPending: pending,
     ...(errorMessage ? { error: errorMessage } : {}),
   };
 }
@@ -242,6 +281,18 @@ async function persist(next: Profile): Promise<void> {
       channel.postMessage({ type: 'profile-save', id, value: safe });
     });
     if (!ok) throw new NetworkRuntimeError('无法安全保存网络配置，原配置未变更。');
+    const routesChanged =
+      JSON.stringify(profile.rules) !== JSON.stringify(safe.rules) || next.subscriptions.length !== profile.subscriptions.length || next.subscriptions.some((sub, index) => sub.nodes !== profile.subscriptions[index]?.nodes);
+    if (routesChanged) health.clear();
+    if (
+      routesChanged ||
+      safe.selectedNodeId !== profile.selectedNodeId ||
+      safe.scope !== profile.scope ||
+      safe.listenPort !== profile.listenPort ||
+      safe.failover.enabled !== profile.failover.enabled ||
+      safe.failover.target !== profile.failover.target
+    )
+      failover.reset();
     profile = safe;
     settleProfile();
   } finally {
@@ -263,11 +314,17 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   }
 }
 async function stop() {
+  health.cancel();
+  failover.reset();
   phase = 'stopping';
   errorMessage = undefined;
   try {
-    await active?.stop();
-    await stopPendingNetworkCores();
+    try {
+      await coreLeases.release();
+    } finally {
+      await active?.stop();
+      await stopPendingNetworkCores();
+    }
     active = undefined;
     applied = undefined;
     settleStopped();
@@ -282,13 +339,11 @@ async function diagnose() {
   try {
     if (!(await current.health(AbortSignal.timeout(4500)))) throw new NetworkRuntimeError('本机代理健康检查失败。');
     if (active !== current || !isRunning()) return { ok: false, message: '网络代理状态已变化，请重新诊断。' };
-    return { ok: true, message: '已确认本进程仅在本机回环监听，HTTP、SOCKS5 协议和私有控制面正常；未请求远端目标。' };
+    return { ok: true, message: current.authorization ? '本机代理端口与认证正常，未携带凭据的请求已被拒绝。' : '已确认本进程仅在本机回环监听，HTTP、SOCKS5 协议和私有控制面正常。' };
   } catch {
     if (active === current) {
       try {
-        await current.stop();
-        active = undefined;
-        applied = undefined;
+        await stop();
         markError('本机代理健康检查未完成，已停止代理。');
       } catch {
         markError('本机代理健康检查未完成，且无法确认停止结果。');
@@ -308,32 +363,37 @@ async function preparedDesired(signal: AbortSignal): Promise<ActiveConfiguration
   const selection = selected();
   if (!selection) throw new NetworkRuntimeError('请先读取订阅并选择有效节点。');
   if (options?.demo && selection.subscriptionId !== 'demo') throw new NetworkRuntimeError('订阅演示节点只用于导入；本机演示请先选择合成示例。');
-  const proxy = options?.demo ? selection.node.config : await abortable(resolveNetworkNode(selection.node, profile.rules), signal);
+  if (profile.scope !== 'manual' && !profile.rules.publicDomains) throw new NetworkRuntimeError('请先保存允许代理的公网域名。');
+  const proxy = options?.demo ? selection.node.config : await resolveNetworkNode(selection.node, profile.rules, signal);
   signal.throwIfAborted();
-  return { selection, rules: { ...profile.rules }, port: profile.listenPort, proxy, compiled: prepareNetworkRules(profile.rules).rules };
+  return { selection, preferred: selection, rules: { ...profile.rules }, port: profile.listenPort, scope: profile.scope, proxy, compiled: prepareNetworkRules(profile.rules).rules };
 }
 let coreEpoch = 0;
-async function launch(config: ActiveConfiguration, signal: AbortSignal) {
+type SwitchOptions = { verifyTarget?: string; requestId?: number };
+async function launch(config: ActiveConfiguration, signal: AbortSignal, { verifyTarget, requestId }: SwitchOptions = {}) {
   const generation = ++coreEpoch;
-  const core = await startNetworkCore(options!, coreLeases.launch, config.proxy, config.compiled, config.port, signal, () => {
+  const core = await startNetworkCore(options!, coreLeases.launch, config.proxy, config.compiled, config.port, config.scope, signal, () => {
     if (coreEpoch === generation && phase === 'running') {
       markError('网络核心已退出，代理不可用。');
+      monitoring?.abort();
+      health.cancel();
       applied = undefined;
     }
   });
-  if (core.stopped || signal.aborted) {
-    await core.stop();
-    throw new NetworkRuntimeError('网络代理尚未启动或已取消。');
-  }
+  if (core.stopped || signal.aborted) throw new NetworkRuntimeError('网络代理尚未启动或已取消。');
+  if (verifyTarget) await probeNetworkConnection(core.port, verifyTarget, signal, core.authorization);
+  signal.throwIfAborted();
+  await abortable(core.activate(requestId), signal);
+  if (core.stopped || signal.aborted) throw new NetworkRuntimeError('网络代理尚未启动或已取消。');
   active = core;
   applied = config;
   phase = 'running';
 }
-async function apply(signal: AbortSignal) {
+async function apply(signal: AbortSignal, requestId: number) {
   if (saveUncertain) throw new NetworkRuntimeError('配置保存结果不确定，请重新打开网络插件后核对。');
   if (active && !active.stopped && !isRunning()) throw new NetworkRuntimeError('旧代理停止状态未确认，请先尝试停止。');
   const wasRunning = isRunning();
-  if (wasRunning && !pendingConfiguration()) return snapshot();
+  if (wasRunning && !pendingConfiguration() && applied!.preferred.id === applied!.selection.id) return snapshot();
   if (wasRunning && profile.listenPort !== active!.port) throw new NetworkRuntimeError('监听端口已变更，请停止代理后重新启动。');
   // 先完成规则与节点 DNS 校验；失败时仍保持原核心运行。
   const previous = wasRunning ? applied : undefined;
@@ -346,18 +406,25 @@ async function apply(signal: AbortSignal) {
     }
     throw new NetworkRuntimeError(errorMessage ?? report(error, '节点校验失败，无法启动代理。'));
   }
+  await replaceCore(desired, previous, signal, { requestId });
+  failover.reset();
+  return snapshot();
+}
+async function replaceCore(desired: ActiveConfiguration, previous: ActiveConfiguration | undefined, signal: AbortSignal, options: SwitchOptions) {
+  health.cancel();
   phase = 'starting';
   errorMessage = undefined;
   try {
+    // 不让旧使用范围中的请求在同一端口上带着旧凭据进入另一种监听方式。
     if (active) {
+      if (previous && previous.scope !== desired.scope) await coreLeases.release();
       await active.stop();
       active = undefined;
     }
     applied = undefined;
     await stopPendingNetworkCores();
     signal.throwIfAborted();
-    await launch(desired, signal);
-    return snapshot();
+    await launch(desired, signal, options);
   } catch (error) {
     // 先确认失败的新核心已停止，才允许尝试同端口恢复旧配置。
     try {
@@ -365,10 +432,12 @@ async function apply(signal: AbortSignal) {
       active = undefined;
       applied = undefined;
     } catch {
+      await coreLeases.release().catch(() => undefined);
       markError('无法确认代理核心已停止，请重试停止。');
       throw new NetworkRuntimeError(errorMessage!);
     }
     if (signal.aborted) {
+      await coreLeases.release();
       settleStopped();
       throw new NetworkRuntimeError('网络代理启动或切换已取消。');
     }
@@ -376,12 +445,15 @@ async function apply(signal: AbortSignal) {
       try {
         await launch(previous, signal);
       } catch {
+        await stopPendingNetworkCores().catch(() => undefined);
+        await coreLeases.release().catch(() => undefined);
         markError('无法恢复旧代理，请停止后重新启动。');
         throw new NetworkRuntimeError(errorMessage!);
       }
-      errorMessage = '新配置切换失败，已恢复旧代理；新配置尚未应用。';
+      errorMessage = options.verifyTarget !== undefined ? '备用节点校验失败，已恢复原代理。' : report(error, '新配置切换失败。') + '已恢复原代理。';
       throw new NetworkRuntimeError(errorMessage);
     }
+    await coreLeases.release().catch(() => undefined);
     markError(report(error, '网络核心启动失败，已尝试清理临时配置。'));
     throw new NetworkRuntimeError(errorMessage!);
   }
@@ -390,6 +462,35 @@ function getSubscription(id: unknown): Subscription {
   const sub = profile.subscriptions.find((item) => item.id === id);
   if (!sub) throw new NetworkRuntimeError('请选择有效的订阅记录。');
   return sub;
+}
+/** 与用户命令共用串行队列。巡检阶段让出给用户，已进入同端口切换后只允许停止打断。 */
+function scheduleMonitor() {
+  clearTimeout(monitorTimer);
+  if (closing || saveUncertain || options?.demo || !profile.failover.enabled || !isRunning() || pendingConfiguration() || pendingIds.size || monitoring) return;
+  monitorTimer = setTimeout(() => {
+    if (pendingIds.size || closing || !isRunning()) return;
+    const controller = new AbortController();
+    monitoring = controller;
+    tail = tail.then(async () => {
+      currentOperation = controller;
+      const prior = applied;
+      const core = active;
+      try {
+        if (!prior || !core || controller.signal.aborted || !isRunning() || pendingConfiguration()) return;
+        await failover.check(core, prior, selections(), profile.failover.target, controller.signal, async ({ selection, proxy }) => {
+          if (controller.signal.aborted || pendingIds.size || !isRunning() || active !== core || applied !== prior || pendingConfiguration()) throw new NetworkRuntimeError('故障转移已取消。');
+          await replaceCore({ ...prior, selection, proxy }, prior, controller.signal, { verifyTarget: profile.failover.target });
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) errorMessage = report(error, '节点巡检未完成，稍后重试。');
+      } finally {
+        currentOperation = undefined;
+        monitoring = undefined;
+        scheduleMonitor();
+      }
+    });
+  }, failover.nextDelay);
+  monitorTimer.unref();
 }
 async function invoke(request: Request, signal: AbortSignal, epoch: number): Promise<unknown> {
   if (request.action === 'getState') return snapshot();
@@ -473,8 +574,38 @@ async function invoke(request: Request, signal: AbortSignal, epoch: number): Pro
       await persist({ ...profile, subscriptions: [...profile.subscriptions.filter((s) => s.id !== 'demo'), sub], selectedNodeId: 'demo-loopback' });
       return snapshot();
     }
-    case 'setRules':
-      await persist({ ...profile, rules: normalizeRules(request.input) });
+    case 'setRules': {
+      const rules = normalizeRules(request.input);
+      await persist({ ...profile, rules, failover: validHealthTarget(profile.failover.target, rules) ? profile.failover : disabledFailover() });
+      return snapshot();
+    }
+    case 'setScope':
+      await persist({ ...profile, scope: scope(fields(request.input, ['scope']).scope) });
+      return snapshot();
+    case 'setFailover':
+      await persist({ ...profile, failover: failoverOptions(request.input, profile.rules) });
+      return snapshot();
+    case 'probeNodes': {
+      if (options.demo) throw new NetworkRuntimeError('隔离演示不访问外部节点。');
+      const { ids } = fields(request.input, ['ids']);
+      if (!Array.isArray(ids) || !ids.length || ids.length > 2048 || new Set(ids).size !== ids.length) throw new NetworkRuntimeError('请选择有效的检测节点。');
+      if (health.progress) throw new NetworkRuntimeError('已有检测正在进行。');
+      const current = new Map(selections().map((item) => [item.id, item]));
+      const items = ids.map((id) => {
+        const item = typeof id === 'string' && current.get(id);
+        if (!item) throw new NetworkRuntimeError('请选择当前订阅中的有效节点。');
+        return item;
+      });
+      const pinned =
+        isRunning() && applied && JSON.stringify(applied.rules) === JSON.stringify(profile.rules) && items.some((item) => item.id === applied!.selection.id && sameNetworkNodeConfiguration(item.node, applied!.selection.node))
+          ? applied
+          : undefined;
+      health.start(items, profile.rules, pinned);
+      return snapshot();
+    }
+    case 'cancelProbes':
+      fields(request.input, []);
+      health.cancel();
       return snapshot();
     case 'setPort':
       await persist({ ...profile, listenPort: port(fields(request.input, ['port']).port) });
@@ -512,14 +643,16 @@ async function invoke(request: Request, signal: AbortSignal, epoch: number): Pro
       // 检查实际核心拥有监听端口，不向抢占端口的其他本机程序发外部连接请求。
       if (!(await core.health(AbortSignal.any([signal, AbortSignal.timeout(4500)])))) throw new NetworkRuntimeError('无法确认本机代理健康状态，请重新诊断。');
       if (active !== core || applied !== config || !isRunning() || signal.aborted) throw new NetworkRuntimeError('代理状态已变化，连接检查已取消。');
-      const result = await probeNetworkConnection(core.port, hostname, signal);
+      const result = await probeNetworkConnection(core.port, hostname, signal, core.authorization);
       if (active !== core || applied !== config || !isRunning() || signal.aborted) throw new NetworkRuntimeError('代理状态已变化，连接检查已取消。');
       return result;
     }
     case 'start':
-    case 'apply':
-      fields(request.input, []);
-      return apply(signal);
+    case 'apply': {
+      const input = fields(request.input, ['scope']);
+      if (scope(input.scope) !== profile.scope) throw new NetworkRuntimeError('使用范围已变更，请刷新状态。');
+      return apply(signal, request.id);
+    }
     default:
       throw new NetworkRuntimeError('不支持的网络插件操作。');
   }
@@ -554,12 +687,16 @@ channel.on('message', ({ data }) => {
       return;
     }
     stopEpoch++;
+    clearTimeout(monitorTimer);
+    health.cancel();
     if (request.action === 'shutdown') closing = true;
     currentOperation?.abort();
   } else if (closing) {
     send(request, false, '网络插件正在关闭。');
     return;
   }
+  if (phase !== 'starting') monitoring?.abort();
+  clearTimeout(monitorTimer);
   const epoch = stopEpoch;
   pendingIds.add(request.id);
   tail = tail.then(async () => {
@@ -574,6 +711,7 @@ channel.on('message', ({ data }) => {
     } finally {
       currentOperation = undefined;
       pendingIds.delete(request.id);
+      scheduleMonitor();
     }
   });
 });
@@ -581,6 +719,8 @@ channel.on('message', ({ data }) => {
 function terminate() {
   if (closing) return;
   closing = true;
+  clearTimeout(monitorTimer);
+  health.cancel();
   stopEpoch++;
   currentOperation?.abort();
   tail = tail

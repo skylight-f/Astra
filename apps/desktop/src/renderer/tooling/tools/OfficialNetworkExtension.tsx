@@ -26,6 +26,10 @@ const workerMethods = new Set([
   'setRules',
   'setPort',
   'selectNode',
+  'probeNodes',
+  'cancelProbes',
+  'setFailover',
+  'setScope',
   'start',
   'apply',
   'stop',
@@ -297,7 +301,9 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
       </header>
       {state.demo ? <p className="skills-inline-note">{zh ? '当前是隔离演示版，不读取真实订阅或外网。' : 'Isolated demo; no real subscriptions or internet access.'}</p> : null}
       <p className="skills-inline-note">
-        {zh ? '其他应用须手动配置本机代理。不会自动启动或接管系统代理、TUN、企业 VPN。' : 'Other apps must configure the local proxy manually. No automatic startup or system proxy, TUN, or enterprise VPN takeover.'}
+        {zh
+          ? '代理需手动启动。支持系统共享的版本会在更改自动代理设置前请求确认，不接管 TUN 或企业 VPN。'
+          : 'Start the proxy manually. Versions with system sharing ask before changing automatic proxy settings. TUN and enterprise VPNs are not managed.'}
       </p>
       {state.broken || (state.enabled && !officialNetworkEntry(state)) ? (
         <p role="alert" className="skills-inline-error">
@@ -343,15 +349,15 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
           description={
             action === 'install'
               ? zh
-                ? '这是官方可选预览版。安装包单独下载并校验签名，只提供本机 HTTP/SOCKS 代理，其他应用须手动配置。不会自动启动，不接管系统代理、TUN 或企业 VPN。 本插件不是企业网络隔离方案，仅放行明确公开且获准的目标。'
-                : 'This optional official preview downloads and verifies a signed package. It provides only a local HTTP/SOCKS proxy which other apps must configure manually. It never starts automatically or takes over the system proxy, TUN, or enterprise VPN. It is not an enterprise network isolation solution. Allow only explicitly public and authorized destinations.'
+                ? '这是单独下载并验签的官方预览插件。代理需手动启动。新版支持仅 Astra 使用，也可确认后临时共享给系统。仅放行明确公开且获准的目标。'
+                : 'This optional preview is downloaded and verified separately. Start it manually. New versions can route Astra traffic or temporarily share with macOS after confirmation. Allow only authorized public targets.'
               : action === 'enable'
                 ? zh
                   ? '启用只开放插件设置，不会自动启动代理。'
                   : 'Enabling opens plugin settings without automatically starting the proxy.'
                 : zh
-                  ? '停用或卸载会停止本机代理，不修改系统或企业网络。'
-                  : 'Disabling or uninstalling stops the local proxy without modifying system or enterprise networking.'
+                  ? '停用或卸载会停止本机代理并撤销本次共享。'
+                  : 'Disabling or uninstalling stops the local proxy and ends any current sharing.'
           }
           onClose={() => setAction(undefined)}
           onSubmit={confirm}

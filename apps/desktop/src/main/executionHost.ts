@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { waitForCodexDaemonCommands } from '@astra/ai-runtime';
+import { parseNetworkExtensionRoute } from '@astra/local-server/network-proxy-runtime';
 import { readOnlyValidationIdentity, type ExecutionHostStopActiveCommandRequest } from '@astra/shared';
 import { createReconnectableBrowserAutomationProxy } from './browserAutomationBridge.js';
 import {
@@ -272,6 +273,7 @@ async function runExecutionHost(): Promise<void> {
           throw Object.assign(new Error('Astra Browser bridge 的数据根 profile/identity 与 Execution Host 不一致。'), { statusCode: 409 });
         }
         assertLoopbackUrl(registration.baseUrl);
+        if (uiLease && uiLease.leaseId !== registration.leaseId && !bootstrap.readOnlyValidation) await runtime?.setNetworkRoute(null);
         currentUiAppVersion = registration.appVersion;
         uiLease = { leaseId: registration.leaseId, lastHeartbeatAt: new Date().toISOString(), appVersion: registration.appVersion };
         detachedIdleSince = null;
@@ -284,9 +286,14 @@ async function runExecutionHost(): Promise<void> {
         uiLease = { ...uiLease, lastHeartbeatAt: new Date().toISOString() };
         return leaseStatus();
       },
+      setNetworkRoute: async (leaseId, route) => {
+        if (!runtime || closing || bootstrap.readOnlyValidation || !uiLease || uiLease.leaseId !== leaseId) throw Object.assign(new Error('网络管理租约无效。'), { statusCode: 409 });
+        await runtime.setNetworkRoute(route === null ? null : parseNetworkExtensionRoute(route));
+      },
       detach: async (leaseId) => {
         if (uiLease?.leaseId === leaseId) {
           uiLease = null;
+          if (!bootstrap.readOnlyValidation) await runtime?.setNetworkRoute(null);
           detachedIdleSince = Date.now();
           browserAutomation.register(null);
           await record('execution_host.ui_detached', { leaseId });
@@ -368,10 +375,12 @@ async function runExecutionHost(): Promise<void> {
     void (async () => {
       if (closing) return;
       if (uiLease && Date.now() - Date.parse(uiLease.lastHeartbeatAt) > uiLeaseTimeoutMs) {
-        await record('execution_host.ui_lease_expired', { leaseId: uiLease.leaseId });
+        const expired = uiLease;
         uiLease = null;
+        if (!bootstrap.readOnlyValidation) await runtime?.setNetworkRoute(null);
         detachedIdleSince = null;
         browserAutomation.register(null);
+        await record('execution_host.ui_lease_expired', { leaseId: expired.leaseId });
       }
       if (uiLease) return;
       const work = await readWorkStatus();
@@ -416,6 +425,7 @@ interface ControlRequestServices {
   status(): Promise<ExecutionHostControlStatus>;
   registerBrowserBridge(input: ExecutionHostBrowserBridgeRegistration): Promise<ExecutionHostLeaseStatus>;
   heartbeat(leaseId: string): Promise<ExecutionHostLeaseStatus>;
+  setNetworkRoute(leaseId: string, route: unknown): Promise<void>;
   detach(leaseId: string): Promise<ExecutionHostControlStatus>;
   stopActiveWork(input: ExecutionHostStopActiveCommandRequest): Promise<unknown>;
   shutdown(): Promise<void>;
@@ -442,6 +452,13 @@ async function handleControlRequest(request: IncomingMessage, response: ServerRe
       const body = await readJsonBody(request);
       if (!isRecord(body) || typeof body.leaseId !== 'string') throw Object.assign(new Error('界面租约心跳格式无效。'), { statusCode: 400 });
       sendJson(response, 200, await services.heartbeat(body.leaseId));
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/ui/network-route') {
+      const body = await readJsonBody(request, 160 * 1024);
+      if (!isRecord(body) || typeof body.leaseId !== 'string') throw Object.assign(new Error('网络管理租约无效。'), { statusCode: 400 });
+      await services.setNetworkRoute(body.leaseId, body.route);
+      sendJson(response, 200, { accepted: true });
       return;
     }
     if (request.method === 'POST' && request.url === '/ui/detach') {
@@ -503,13 +520,13 @@ function assertLoopbackUrl(value: string): void {
   }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, limit = maximumControlBodyBytes): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > maximumControlBodyBytes) throw Object.assign(new Error('执行宿主控制请求超过允许大小。'), { statusCode: 413 });
+    if (size > limit) throw Object.assign(new Error('执行宿主控制请求超过允许大小。'), { statusCode: 413 });
     chunks.push(buffer);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;

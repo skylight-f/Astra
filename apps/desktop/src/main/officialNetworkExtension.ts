@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
@@ -19,6 +19,7 @@ import {
 } from './officialNetworkArtifact.js';
 import { launchNetworkExtensionWorker } from './networkExtensionWorker.js';
 import { createNetworkExtensionProfile } from './networkExtensionProfile.js';
+import type { NetworkRouteOptions } from './networkSystemProxy.js';
 import type { SecretStore } from '@astra/local-server/security-core';
 import workbenchTrust from './workbenchRelease.json' with { type: 'json' };
 
@@ -32,6 +33,10 @@ const actionNames = new Set([
   'loadExample',
   'setRules',
   'selectNode',
+  'probeNodes',
+  'cancelProbes',
+  'setFailover',
+  'setScope',
   'start',
   'stop',
   'diagnose',
@@ -64,7 +69,19 @@ async function demoConfig() {
   return { fixtures, key: process.env.ASTRA_NETWORK_DEMO_KEY };
 }
 
-function inputFor(action: string, input: unknown): unknown {
+function inputFor(action: string, input: unknown, scoped: boolean): unknown {
+  if (['setScope', 'probeNodes', 'setFailover', 'cancelProbes'].includes(action) && !scoped) throw new Error('请更新网络插件。');
+  if (scoped && ['start', 'apply', 'setScope', 'probeNodes', 'setFailover'].includes(action)) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('网络插件请求无效。');
+    const { scope, ids, enabled, target } = input as Record<string, unknown>;
+    const size = Object.keys(input).length;
+    if (action === 'probeNodes') {
+      if (size === 1 && Array.isArray(ids) && ids.length > 0 && ids.length <= 2048 && ids.every((id) => typeof id === 'string' && /^[a-f0-9]{24}:[a-f0-9]{24}(?:-\d{1,3})?$/u.test(id))) return { ids };
+    } else if (action === 'setFailover') {
+      if (size === 2 && typeof enabled === 'boolean' && typeof target === 'string' && target.length <= 253 && /^[a-z0-9.-]*$/u.test(target)) return { enabled, target };
+    } else if (size === 1 && (scope === 'manual' || scope === 'astra' || scope === 'system')) return { scope };
+    throw new Error('网络插件请求无效。');
+  }
   const expected =
     action === 'loadSubscription'
       ? ['url', 'label']
@@ -129,7 +146,7 @@ async function hasUnconfirmedCore(root: string): Promise<boolean> {
 }
 
 /** 只有已信任的顶层窗口可以调用权限边界；沙盒插件只用带来源检查的渲染器消息桥。 */
-export function registerOfficialNetworkExtension(options: { isTrusted(window: BrowserWindow): boolean; readOnly(): boolean; keychain(): SecretStore; coreHelper: string }) {
+export function registerOfficialNetworkExtension(options: { isTrusted(window: BrowserWindow): boolean; readOnly(): boolean; keychain(): SecretStore; coreHelper: string; routes: NetworkRouteOptions; zh(): boolean }) {
   const arch: NetworkArchitecture | null = process.platform === 'darwin' && (process.arch === 'arm64' || process.arch === 'x64') ? process.arch : null;
   const root = join(app.getPath('userData'), 'official-network-extension');
   const pointer = join(root, 'installation.json');
@@ -147,6 +164,8 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
   let processEpoch = 0;
   let busy = false;
   let quitting = false;
+  let confirming = false;
+  let stopEpoch = 0;
 
   // 隔离演示的信任根必须已经由 demoConfig 校验，正式版不存在环境变量绕过。
   const releaseAvailable = () => helperAvailable && (arch === experimentalArch || Boolean(test));
@@ -332,6 +351,7 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
         workerFile,
         coreFile,
         coreHelper: options.coreHelper,
+        routes: record.release.apiVersion === 4 && !test ? options.routes : null,
         verifyInstalledCore,
         root,
         demo: Boolean(test),
@@ -374,8 +394,33 @@ export function registerOfficialNetworkExtension(options: { isTrusted(window: Br
       if (!input || typeof input !== 'object') throw new Error('网络插件请求无效。');
       const { entry, method, value } = input as Record<string, unknown>;
       if (!endpoint || entry !== endpoint || typeof method !== 'string' || !actionNames.has(method) || (method === 'loadExample' && !test)) throw new Error('此网络操作不受支持。');
-      const safeInput = inputFor(method, value);
-      return (await worker()).request(method, safeInput);
+      const safeInput = inputFor(method, value, installation?.release.apiVersion === 4);
+      const system = ['start', 'apply'].includes(method) && (safeInput as { scope?: string } | undefined)?.scope === 'system';
+      if (method === 'stop') stopEpoch++;
+      const epoch = stopEpoch;
+      if (system) {
+        if (test || confirming) throw new Error('当前不能启用系统共享。');
+        confirming = true;
+        try {
+          const zh = options.zh();
+          const { response } = await dialog.showMessageBox(window, {
+            type: 'warning',
+            message: zh ? '将本机代理共享给系统？' : 'Share the local proxy with macOS?',
+            detail: zh
+              ? 'Astra 将为当前无线或有线网络临时设置自动代理。遵循系统设置的应用会通过 Astra 访问放行域名，其他目标沿用原路径。本机其他程序也可以使用该端口。停止后恢复原设置。已有自动配置或远端代理时不会启用共享。'
+              : 'Astra will temporarily set automatic proxy configuration on the current Wi-Fi or Ethernet service. Apps using system settings will proxy allowed domains through Astra and keep their usual route elsewhere. Other local apps can also use this port. Stopping restores previous settings. Existing PAC files or remote proxies prevent sharing.',
+            buttons: zh ? ['取消', '共享给系统'] : ['Cancel', 'Share with macOS'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (response !== 1 || window.isDestroyed() || !options.isTrusted(window) || endpoint !== entry || busy || quitting || epoch !== stopEpoch || options.readOnly()) throw new Error('已取消系统共享。');
+        } finally {
+          confirming = false;
+        }
+      }
+      const runtime = await worker();
+      if (['start', 'apply'].includes(method) && (epoch !== stopEpoch || endpoint !== entry || busy || quitting || options.readOnly())) throw new Error('已取消代理启动。');
+      return runtime.request(method, safeInput, system);
     }
     busy = true;
     try {

@@ -105,6 +105,22 @@ async function buildMacHelpers() {
     await buildMacHelper(source, name, ['swiftc', '-parse-as-library', '-O', ...frameworks.flatMap((framework) => ['-framework', framework]), '-target', `${architecture}-apple-macos13.0`]);
   }
   await buildMacHelper('NetworkCoreGuardian.m', 'AstraNetworkCoreGuardian', ['clang', '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-arch', architecture, '-mmacosx-version-min=13.0', '-framework', 'Foundation']);
+  await buildMacHelper('NetworkSystemProxy.m', 'AstraNetworkSystemProxy', [
+    'clang',
+    '-fobjc-arc',
+    '-O2',
+    '-Wall',
+    '-Wextra',
+    '-arch',
+    architecture,
+    '-mmacosx-version-min=13.0',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'Security',
+    '-framework',
+    'SystemConfiguration',
+  ]);
   async function buildMacHelper(sourceName, name, args, headerHash) {
     const source = resolve(desktopRoot, 'native', sourceName);
     const output = resolve(outputDirectory, name);

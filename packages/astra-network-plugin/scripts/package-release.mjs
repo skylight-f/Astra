@@ -55,19 +55,21 @@ function describe(data, url) {
   return { url, sha256: createHash('sha256').update(data).digest('hex'), bytes: data.byteLength };
 }
 
-async function assembleArtifact(arch) {
+/** 供宿主离线核对插件资源。组装在内存中完成，不依赖发布密钥和核心二进制。 */
+export async function assembleArtifact(arch) {
+  if (arch !== 'arm64') fail('当前插件仅支持 Apple Silicon。');
   if (esbuildVersion !== '0.28.1') fail('插件构建须使用锁定的 esbuild 0.28.1。');
   const base = JSON.parse(await readFile(join(packageRoot, 'manifest.json'), 'utf8'));
   if (
     base.id !== 'astra-network' ||
-    base.version !== '0.1.4' ||
-    base.apiVersion !== 3 ||
-    base.minHostVersion !== '0.1.146' ||
+    base.version !== '0.1.5' ||
+    base.apiVersion !== 4 ||
+    base.minHostVersion !== '0.1.162' ||
     base.platform !== 'darwin' ||
     base.channel !== 'experimental' ||
     base.entry !== 'index.html' ||
     base.worker !== 'worker.cjs' ||
-    JSON.stringify(base.capabilities) !== JSON.stringify(['proxy.local'])
+    JSON.stringify(base.capabilities) !== JSON.stringify(['proxy.local', 'proxy.astra', 'proxy.system'])
   )
     fail('manifest 与官方插件宿主协议不一致。');
   // 将 YAML 依赖的 ISC 许可原文随单文件 worker 保留，而不是额外加入插件入口。
@@ -203,9 +205,11 @@ async function main() {
   process.stdout.write((values.demo ? '离线演示产物（不得发布）：' : '未签名待审核产物（禁止发布）：') + outputPath + '\n');
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : '插件打包失败。');
-  process.exitCode = 1;
+if (import.meta.main ?? (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : '插件打包失败。');
+    process.exitCode = 1;
+  }
 }

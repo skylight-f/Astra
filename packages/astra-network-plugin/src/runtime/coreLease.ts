@@ -7,20 +7,30 @@ interface PrivateChannel {
 const operationTimeout = 12_000;
 
 /** 受验签 worker 只可提交固定配置和本代租约号，不能取得控制任意进程或文件的能力。 */
-export function createNetworkCoreLeaseChannel(channel: PrivateChannel): { launch: NetworkCoreLauncher; receive(value: Record<string, unknown>): boolean } {
+export function createNetworkCoreLeaseChannel(channel: PrivateChannel): { launch: NetworkCoreLauncher; release(): Promise<void>; receive(value: Record<string, unknown>): boolean } {
   let serial = 0;
   const requests = new Map<number, (value: Record<string, unknown> | undefined) => void>();
   const leases = new Map<number, (confirmed: boolean) => void>();
 
-  function send(action: 'start' | 'stop', id: number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  function send(action: 'start' | 'stop' | 'activate' | 'release', id: number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       const finish = (value: Record<string, unknown> | undefined) => {
         requests.delete(id);
         clearTimeout(timer);
         if (value?.ok === true) resolve(value);
-        else reject(new NetworkRuntimeError(action === 'start' ? '未能确认核心启动。' : '未能确认核心停止。'));
+        else if (action === 'activate') {
+          const message =
+            value?.reason === 'restore'
+              ? '未能确认代理设置已恢复，请检查系统网络设置。'
+              : value?.reason === 'conflict'
+                ? '已有自动配置、远端代理或不兼容的网络设置，无法共享。'
+                : value?.reason === 'permission'
+                  ? '未获得系统共享授权，未启用共享。'
+                  : '无法应用代理使用范围，请检查宿主和网络设置。';
+          reject(new NetworkRuntimeError(message));
+        } else reject(new NetworkRuntimeError(action === 'start' ? '未能确认核心启动。' : action === 'release' ? '未能确认代理设置已恢复，请检查系统网络设置。' : '未能确认核心停止。'));
       };
-      const timer = setTimeout(finish, operationTimeout);
+      const timer = setTimeout(finish, action === 'activate' && payload.scope === 'system' ? 90_000 : operationTimeout);
       requests.set(id, finish);
       try {
         channel.postMessage({ type: 'core-control', action, id, ...payload });
@@ -31,6 +41,9 @@ export function createNetworkCoreLeaseChannel(channel: PrivateChannel): { launch
   }
 
   return {
+    async release() {
+      await send('release', ++serial, {});
+    },
     launch(directory, config): NetworkCoreLease {
       const lease = ++serial;
       let settled = false;
@@ -53,6 +66,10 @@ export function createNetworkCoreLeaseChannel(channel: PrivateChannel): { launch
       return {
         ready,
         exited,
+        async activate(scope, requestId) {
+          if (settled) throw new NetworkRuntimeError('网络核心已退出。');
+          await send('activate', ++serial, { lease, scope, requestId });
+        },
         stop() {
           if (!stopping) {
             stopping = send('stop', ++serial, { lease })

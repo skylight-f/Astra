@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* global console, process */
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -38,23 +39,45 @@ function verifyPackagedAppIdentity(appPath, variant) {
   return actual;
 }
 
-function readAsarArchive(asarPath) {
+/** 一次同步检查只打开一次物理文件、解析一次目录，不缓存跨打包任务的文件句柄或内容。 */
+function withAsarArchive(asarPath, inspect) {
   const previousNoAsar = process.noAsar;
   process.noAsar = true;
-  let archive;
+  let fd;
   try {
-    archive = readFileSync(asarPath);
+    fd = openSync(asarPath, 'r');
   } finally {
     process.noAsar = previousNoAsar;
   }
-  const headerSize = archive.readUInt32LE(12);
-  const headerStart = 16;
-  const header = JSON.parse(archive.subarray(headerStart, headerStart + headerSize).toString('utf8'));
-  return {
-    archive,
-    header,
-    contentStart: alignAsarContentOffset(headerStart, headerSize),
-  };
+  try {
+    const archiveSize = fstatSync(fd).size;
+    const readRange = (start, size) => {
+      if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(size) || size < 0 || size > archiveSize - start) {
+        throw new Error('ASAR 文件范围超出安装包。');
+      }
+      const bytes = Buffer.allocUnsafe(size);
+      for (let offset = 0; offset < size;) {
+        const count = readSync(fd, bytes, offset, size - offset, start + offset);
+        if (!count) throw new Error('ASAR 读取不完整。');
+        offset += count;
+      }
+      return bytes;
+    };
+    const headerStart = 16;
+    const headerSize = readRange(0, headerStart).readUInt32LE(12);
+    const contentStart = alignAsarContentOffset(headerStart, headerSize);
+    const header = JSON.parse(readRange(headerStart, headerSize).toString('utf8'));
+    const readFile = (innerPath) => {
+      const node = resolveAsarNode(header, innerPath);
+      if (typeof node.offset !== 'string' || !/^\d+$/u.test(node.offset) || typeof node.size !== 'number') {
+        throw new Error(`asar path is not a file: ${innerPath}`);
+      }
+      return readRange(contentStart + Number(node.offset), node.size);
+    };
+    return inspect({ readFile, readText: (path) => readFile(path).toString('utf8'), listFiles: (directory) => listFiles(header, directory) });
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function resolveAsarNode(header, innerPath) {
@@ -73,27 +96,20 @@ function resolveAsarNode(header, innerPath) {
  * 只实现发布门禁需要的只读路径校验，不引入额外 asar 依赖，避免本地核心验收再增加安装变量。
  */
 export function readAsarTextFile(asarPath, innerPath) {
-  return readAsarFiles(asarPath, [innerPath]).get(innerPath).toString('utf8');
+  return withAsarArchive(asarPath, (archive) => archive.readText(innerPath));
 }
 
-/** 批量读取同一 ASAR 的文件字节，归档脚本与源码时只加载一次安装包。 */
+/** 批量读取所需脚本和源码，不把整个 ASAR 留在内存中。 */
 export function readAsarFiles(asarPath, innerPaths) {
-  const { archive, header, contentStart } = readAsarArchive(asarPath);
-  return new Map(
-    innerPaths.map((innerPath) => {
-      const node = resolveAsarNode(header, innerPath);
-      if (typeof node.size !== 'number' || typeof node.offset !== 'string') {
-        throw new Error(`asar path is not a file: ${innerPath}`);
-      }
-      const start = contentStart + Number(node.offset);
-      return [innerPath, archive.subarray(start, start + node.size)];
-    }),
-  );
+  return withAsarArchive(asarPath, (archive) => new Map(innerPaths.map((path) => [path, archive.readFile(path)])));
 }
 
 /** 列出 asar 内指定目录的所有文件，确保 Vite 动态 chunk 也进入发布文案门禁。 */
 export function listAsarFilePaths(asarPath, innerDirectory) {
-  const { header } = readAsarArchive(asarPath);
+  return withAsarArchive(asarPath, (archive) => archive.listFiles(innerDirectory));
+}
+
+function listFiles(header, innerDirectory) {
   const directory = resolveAsarNode(header, innerDirectory);
   if (!directory.files) throw new Error(`asar path is not a directory: ${innerDirectory}`);
   const paths = [];
@@ -116,8 +132,12 @@ export function alignAsarContentOffset(headerStart, headerSize) {
 
 /** 校验打包后的首页不会因为 file:// 下的根路径资源引用而白屏。 */
 export function assertPackagedRendererEntrypoint(asarPath) {
+  return withAsarArchive(asarPath, verifyRenderer);
+}
+
+function verifyRenderer(archive) {
   const htmlPath = 'dist/renderer/index.html';
-  const html = readAsarTextFile(asarPath, htmlPath);
+  const html = archive.readText(htmlPath);
   const rootRelativeAssets = [...html.matchAll(/(?:src|href)="\/assets\//g)];
   if (rootRelativeAssets.length > 0) {
     throw new Error('packaged renderer contains root-relative asset URL; file:// app will open a blank window');
@@ -134,22 +154,22 @@ export function assertPackagedRendererEntrypoint(asarPath) {
 
   for (const ref of assetRefs) {
     const assetPath = posix.normalize(posix.join(posix.dirname(htmlPath), ref));
-    readAsarTextFile(asarPath, assetPath);
+    archive.readFile(assetPath);
   }
 
   /** 启动错误捕获必须先于所有业务模块；禁止分块优化重新引入同步依赖。 */
   const startupRef = assetRefs.find((ref) => /(?:^|\/)startup-runtime-[^/]+\.js$/u.test(ref));
   if (!startupRef) throw new Error('packaged renderer is missing its independent startup entry');
   /** 此入口只有动态 import 和原生恢复通知，不依赖 React、Markdown 或应用样式。 */
-  const startupScript = readAsarTextFile(asarPath, posix.normalize(posix.join(posix.dirname(htmlPath), startupRef)));
+  const startupScript = archive.readText(posix.normalize(posix.join(posix.dirname(htmlPath), startupRef)));
   // ponytail: 只检查无业务代码的生成入口；入口包含任意用户脚本时改用打包器依赖图。
   if (/\bimport\s*["'{*]|\bexport\s*(?:\*|\{[^}]*\})\s*from/u.test(startupScript) || !startupScript.includes('reportRendererFatalFailure')) {
     throw new Error('packaged renderer startup entry cannot report business module loading failures independently');
   }
 
-  const rendererTextPaths = listAsarFilePaths(asarPath, 'dist/renderer').filter((path) => /\.(?:html|js|mjs|css|svg|json)$/u.test(path));
+  const rendererTextPaths = archive.listFiles('dist/renderer').filter((path) => /\.(?:html|js|mjs|css|svg|json)$/u.test(path));
   for (const path of rendererTextPaths) {
-    const content = readAsarTextFile(asarPath, path);
+    const content = archive.readText(path);
     for (const forbidden of forbiddenStartupCopy) {
       if (content.includes(forbidden)) {
         throw new Error(`packaged renderer exposes forbidden startup infrastructure copy: ${forbidden} (${path})`);
@@ -162,14 +182,32 @@ export function assertPackagedRendererEntrypoint(asarPath) {
 
 /** sandbox: true 的 preload 不能在运行时加载项目内相对 CommonJS 模块，发布包必须是单文件 bundle。 */
 export function assertPackagedPreloadEntrypoint(asarPath) {
+  return withAsarArchive(asarPath, verifyPreload);
+}
+
+function verifyPreload(archive) {
   const preloadPaths = ['dist/preload/index.cjs', 'dist/preload/browser-page.cjs'];
   for (const preloadPath of preloadPaths) {
-    const preload = readAsarTextFile(asarPath, preloadPath);
+    const preload = archive.readText(preloadPath);
     if (/\brequire\(\s*['"]\.{1,2}\//u.test(preload)) {
       throw new Error(`sandboxed preload contains relative CommonJS require; bundle the preload into one file (${preloadPath})`);
     }
   }
   return { preloadPath: preloadPaths[0], browserPagePreloadPath: preloadPaths[1] };
+}
+
+/** 两个平台共用同一份目录检查渲染资源、沙箱预载脚本和实际主入口。 */
+export function verifyPackagedEntrypoints(asarPath, expectedVersion) {
+  return withAsarArchive(asarPath, (archive) => {
+    const renderer = verifyRenderer(archive);
+    const preload = verifyPreload(archive);
+    const mainPackage = JSON.parse(archive.readText('package.json'));
+    if (mainPackage?.name !== '@astra/desktop' || mainPackage?.main !== 'dist/main/main.js' || mainPackage?.version !== expectedVersion) {
+      throw new Error(`Astra 包内代码与应用身份不一致：${JSON.stringify({ name: mainPackage?.name, main: mainPackage?.main, codeVersion: mainPackage?.version, appVersion: expectedVersion })}`);
+    }
+    archive.readFile(mainPackage.main);
+    return { renderer, preload, main: mainPackage.main };
+  });
 }
 
 /** Astra 只依赖用户本机安装的 Codex，正式包不得重新夹带二进制或供应链元数据。 */
@@ -246,13 +284,7 @@ export function verifyPackagedApp(appPath, { expectedElectronVersion, expectedAp
   }).trim();
   if (expectedElectronVersion && electronVersion !== expectedElectronVersion) throw new Error(`Astra 打包 Electron 版本不符：expected=${expectedElectronVersion} actual=${electronVersion}`);
   const asarPath = join(appRoot, 'Contents/Resources/app.asar');
-  const renderer = assertPackagedRendererEntrypoint(asarPath);
-  const preload = assertPackagedPreloadEntrypoint(asarPath);
-  const mainPackage = JSON.parse(readAsarTextFile(asarPath, 'package.json'));
-  if (mainPackage?.name !== '@astra/desktop' || mainPackage?.main !== 'dist/main/main.js' || mainPackage?.version !== identity.version) {
-    throw new Error(`Astra 包内代码与应用身份不一致：${JSON.stringify({ name: mainPackage?.name, main: mainPackage?.main, codeVersion: mainPackage?.version, appVersion: identity.version })}`);
-  }
-  readAsarTextFile(asarPath, mainPackage.main);
+  const { renderer, preload, main } = verifyPackagedEntrypoints(asarPath, identity.version);
   const codex = assertNoPackagedCodexRuntime(appRoot);
   const updateProgress = assertPackagedUpdateProgressHelper(appRoot);
   const computerUse = assertPackagedComputerSdk(appRoot);
@@ -261,7 +293,7 @@ export function verifyPackagedApp(appPath, { expectedElectronVersion, expectedAp
     version: identity.version,
     electronVersion,
     assetCount: renderer.assetCount,
-    main: mainPackage.main,
+    main,
     preload: preload.preloadPath,
     browserPagePreload: preload.browserPagePreloadPath,
     codex,

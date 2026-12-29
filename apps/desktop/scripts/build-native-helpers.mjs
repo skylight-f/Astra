@@ -25,12 +25,15 @@ if (!['darwin', 'win32'].includes(process.platform)) throw new Error('Astra 原�
 await rm(outputDirectory, { recursive: true, force: true });
 await mkdir(outputDirectory, { recursive: true });
 
+/** 各助手有独立的编译和输出路径，等所有编译退出再组装，避免失败后仍有进程写入。 */
+const helpers = process.platform === 'darwin' ? [buildMacHelpers(), buildRustHelpers()] : [buildWindowsSecurityHelper(), buildWindowsRuntime(), buildRustHelpers()];
+const results = await Promise.allSettled(helpers);
+const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+if (failures.length) throw new AggregateError(failures, '原生辅助程序构建失败。');
+
 if (process.platform === 'darwin') {
-  await buildMacHelpers();
   /** 原生更新窗口与助手一起打包当前发行图标，避免读取 ASAR 内资源。 */
   await copyFile(resolve(desktopRoot, 'assets/icon.png'), resolve(outputDirectory, 'AstraUpdateIcon.png'));
-} else {
-  await buildWindowsHelpers();
 }
 
 /** CUA 私有 worker 提供原生光标浮层；同进程 TypeScript SDK 不具备此能力。 */
@@ -102,8 +105,6 @@ async function buildMacHelpers() {
     await buildMacHelper(source, name, ['swiftc', '-parse-as-library', '-O', ...frameworks.flatMap((framework) => ['-framework', framework]), '-target', `${architecture}-apple-macos13.0`]);
   }
   await buildMacHelper('NetworkCoreGuardian.m', 'AstraNetworkCoreGuardian', ['clang', '-fobjc-arc', '-O2', '-Wall', '-Wextra', '-arch', architecture, '-mmacosx-version-min=13.0', '-framework', 'Foundation']);
-  await buildRustHelpers();
-
   async function buildMacHelper(sourceName, name, args, headerHash) {
     const source = resolve(desktopRoot, 'native', sourceName);
     const output = resolve(outputDirectory, name);
@@ -171,15 +172,6 @@ async function buildRustHelpers() {
     await copyFile(resolve(releaseDirectory, `${binaryName}${extension}`), outputPath);
     if (process.platform !== 'win32') await chmod(outputPath, 0o755);
   }
-}
-
-/** Windows 安全与运行时助手均按当前目标架构编译，不复用其他平台二进制。 */
-async function buildWindowsHelpers() {
-  /** 三个原生助手使用独立目录并行编译；全部退出后再组装，任一失败都阻止打包。 */
-  const results = await Promise.allSettled([buildWindowsSecurityHelper(), buildWindowsRuntime(), buildRustHelpers()]);
-  /** 保留全部编译错误，不因首个失败留下仍在后台写文件的构建。 */
-  const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-  if (failures.length) throw new AggregateError(failures, 'Windows 原生辅助程序构建失败。');
 }
 
 /** .NET 安全助手按架构发布，原生桥与 Git askpass 已迁到独立 Rust 助手。 */

@@ -28,10 +28,20 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/cache-checks
       - name: 计算 CUA 原生构建缓存身份
         id: cua_inputs
         # 与本地构建共用专属模块，外层 Swift 与组装改动不使 Rust 成品失效。
         run: node apps/desktop/scripts/build-computer-native.mjs --cache-info >> "$GITHUB_OUTPUT"
+      - name: 复用 macOS 助手编译缓存
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          # 与发布作业共用工具链身份。Swift 和 Clang 逐项验摘要，Rust 仍执行 cargo build --locked。
+          path: |
+            .tmp/macos-native-helpers
+            .tmp/native-helpers-target
+          key: mac-helpers-${{ steps.cua_inputs.outputs.cargo_restore_key }}${{ hashFiles('apps/desktop/native/helpers/Cargo.*', 'apps/desktop/native/*.swift', 'apps/desktop/native/*.m', 'apps/desktop/native/*.mm', 'apps/desktop/scripts/build-native-helpers.mjs') }}
       - name: 恢复 CUA 编译成品
         id: cua_cache
         uses: actions/cache/restore@v4
@@ -102,6 +112,15 @@ jobs:
       - name: 计算 Windows CUA 构建缓存身份
         id: cua_inputs
         run: node apps/desktop/scripts/build-computer-native.mjs --cache-info | ForEach-Object { $_.Replace('\', '/') } >> $env:GITHUB_OUTPUT
+      - name: 恢复 Windows 助手 Cargo 编译缓存
+        id: helper_cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            .tmp/native-helpers-target
+            .tmp/windows-runtime-target
+          key: windows-ci-helpers-${{ steps.cua_inputs.outputs.cargo_restore_key }}${{ hashFiles('apps/desktop/native/helpers/Cargo.*', 'apps/desktop/native/windows-runtime/Cargo.*', 'apps/desktop/scripts/build-native-helpers.mjs') }}
       - name: 恢复 Windows CUA 编译成品
         id: cua_cache
         uses: actions/cache/restore@v4
@@ -132,6 +151,15 @@ jobs:
       - name: 编译 Windows 与核对原生产物
         id: windows_build
         run: pnpm build:windows
+      - name: 保存 Windows 助手 Cargo 编译缓存
+        if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && steps.helper_cache.outputs.cache-hit != 'true' && steps.helper_cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            .tmp/native-helpers-target
+            .tmp/windows-runtime-target
+          key: ${{ steps.helper_cache.outputs.cache-primary-key }}
       - name: 保存已验证的 Windows CUA 编译成品
         if: >-
           ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') &&

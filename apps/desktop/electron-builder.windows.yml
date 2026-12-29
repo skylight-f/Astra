@@ -7,6 +7,8 @@ afterPack: ../../scripts/sign-windows-native.mjs
 # Windows 只保留 resources/native 一份运行时，避免 ASAR 解包区重复携带 .NET。
 files:
   - '!dist/native/**'
+  # 只交付终端运行文件，首次编译的 MSBuild 日志、工程与链接中间文件不进安装器。
+  - '!node_modules/node-pty/build/**/*.{tlog,xml,vcxproj,filters,iobj,ipdb,lastbuildstate,recipe,exp,lib,pdb}'
 # Windows 原生服务从真实 resources/native 路径加载。
 extraResources:
   - from: dist/native

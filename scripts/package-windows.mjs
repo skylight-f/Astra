@@ -3,12 +3,13 @@
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, open, readFile, stat } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { copyFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
+import { dirname, resolve, join } from 'node:path';
 import { assertDistributionVersions, distributionArtifactPrefix } from './desktop-distribution.mjs';
 import { generateReleaseManifest } from './generate-release-manifest.mjs';
-import { assertPackagedPreloadEntrypoint, assertPackagedRendererEntrypoint } from './verify-packaged-app-health.mjs';
+import { verifyPackagedEntrypoints } from './verify-packaged-app-health.mjs';
 import { archivePackageSymbols } from './archive-package-symbols.mjs';
+import { sha256File } from './release-script-utils.mjs';
 
 /** 所有路径固定到当前工作树，不依赖调用终端的目录。 */
 const root = resolve(import.meta.dirname, '..');
@@ -37,6 +38,13 @@ if (compileOnly) {
 }
 /** 使用已安装的 electron-builder，禁止在打包时联网拉取另一个版本。 */
 const require = createRequire(import.meta.url);
+/** 只缓存 Electron 原生重建的运行文件，保留 rebuild 自己的架构与 ABI 判断。 */
+const ptyBinaries = ['conpty.node', 'conpty_console_list.node', 'pty.node', 'winpty-agent.exe', 'winpty.dll'];
+const ptyFiles = [...ptyBinaries, '.forge-meta'];
+const ptyRelease = join(dirname(require.resolve('node-pty/package.json', { paths: [join(root, 'packages/ai-runtime')] })), 'build/Release');
+const ptyCache = join(root, '.tmp/windows-pty-cache');
+const ptyKey = process.env.ASTRA_WINDOWS_PTY_CACHE_KEY;
+if (ptyKey && process.env.ASTRA_WINDOWS_PTY_CACHE_HIT === 'true') await restorePtyCache();
 await run(
   process.execPath,
   [
@@ -61,9 +69,9 @@ if ((await stat(join(output, installerName))).size === 0) throw new Error('Windo
 const unpacked = join(output, arch === 'x64' ? 'win-unpacked' : `win-${arch}-unpacked`);
 /** Windows 与 macOS 共用页面和沙箱 preload 检查，不能只检查原生二进制。 */
 const asarPath = join(unpacked, 'resources/app.asar');
-assertPackagedRendererEntrypoint(asarPath);
-assertPackagedPreloadEntrypoint(asarPath);
+verifyPackagedEntrypoints(asarPath, version);
 await assertNativeArchitecture(join(unpacked, 'resources/native'));
+for (const name of ptyBinaries) await assertPeArchitecture(join(unpacked, 'resources/app.asar.unpacked/node_modules/node-pty/build/Release', name), arch);
 await assertPeArchitecture(join(unpacked, 'Astra.exe'), arch);
 /** 产品身份始终为 Astra；使用当前 PowerShell 自带模块，避免继承其他版本的模块路径。 */
 await run(
@@ -81,8 +89,41 @@ await run(
 await generateReleaseManifest({ version, platform: 'win32', distDir: output, outputPath: join(output, `astra-release-manifest-win32-${arch}.json`), signed: requireSignature });
 /** 在最终安装器签名和校验完成后保存对应定位文件。 */
 const symbols = await archivePackageSymbols({ asarPath, outputRoot: output, platform: 'win32', arch, variant: 'release', expectedAppVersion: version, installerPaths: [join(output, installerName)] });
+if (ptyKey && process.env.ASTRA_WINDOWS_PTY_CACHE_HIT !== 'true') await savePtyCache();
 console.log(`Astra 定位文件已归档：${symbols}`);
 console.log(`Windows Astra ${requireSignature ? '已签名' : '未签名'}正式安装包已生成：${join(output, installerName)}`);
+
+/** 全部摘要和 PE 架构通过后才还原，最后复制原始 ABI 标记；异常时交给 electron-builder 正常重建。 */
+async function restorePtyCache() {
+  try {
+    const record = JSON.parse(await readFile(join(ptyCache, 'manifest.json'), 'utf8'));
+    if (record.key !== ptyKey) throw new Error('缓存身份不符');
+    for (const name of ptyFiles) {
+      if (record.files[name] !== (await sha256File(join(ptyCache, name)))) throw new Error(`${name} 摘要不符`);
+    }
+    for (const name of ptyBinaries) await assertPeArchitecture(join(ptyCache, name), arch);
+    await mkdir(ptyRelease, { recursive: true });
+    for (const name of ptyFiles) await copyFile(join(ptyCache, name), join(ptyRelease, name));
+    console.log('已还原 Windows 终端模块，继续由 Electron 核对 ABI。');
+  } catch (error) {
+    console.warn(`Windows 终端模块缓存不可用：${error.message}`);
+  }
+}
+
+/** 只从原生构建目录取未签名的依赖，不能回收安装包中经过签名的副本。 */
+async function savePtyCache() {
+  try {
+    await mkdir(ptyCache, { recursive: true });
+    const files = {};
+    for (const name of ptyFiles) {
+      await copyFile(join(ptyRelease, name), join(ptyCache, name));
+      files[name] = await sha256File(join(ptyCache, name));
+    }
+    await writeFile(join(ptyCache, 'manifest.json'), JSON.stringify({ key: ptyKey, files }));
+  } catch (error) {
+    console.warn(`无法保存 Windows 终端模块缓存：${error.message}`);
+  }
+}
 
 /** 构建命令直接传参，输出由调用方保存到构建日志。 */
 async function run(command, args, cwd = root, extraEnvironment = {}) {

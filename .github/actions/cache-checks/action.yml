@@ -1,0 +1,45 @@
+name: 复用发布前静态检查结果
+description: 只缓存 ESLint 的文件检查记录和桌面端 TypeScript 增量信息，工作区包始终从源码构建
+runs:
+  using: composite
+  steps:
+    - name: 计算静态检查的依赖身份
+      id: keys
+      shell: bash
+      env:
+        LINT_INPUTS: ${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'eslint.config.js') }}
+        TYPE_INPUTS: ${{ hashFiles('tsconfig*.json', 'apps/desktop/tsconfig*.json', 'packages/*/tsconfig*.json', 'packages/*/package.json', 'packages/*/src/**', '!packages/distribution/src/config.json') }}
+      run: |
+        node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+        import { createHash } from 'node:crypto';
+        import { readFileSync } from 'node:fs';
+        // 自动发版只递增版本号。清单其余字段、共享包源码或编译配置变化时重新检查整个桌面项目。
+        const hash = createHash('sha256').update(process.env.TYPE_INPUTS);
+        for (const path of ['package.json', 'apps/desktop/package.json', 'packages/distribution/src/config.json']) {
+          const manifest = JSON.parse(readFileSync(path, 'utf8'));
+          delete manifest.version;
+          hash.update(JSON.stringify(manifest));
+        }
+        const prefix = [process.platform, process.arch, process.version, process.env.LINT_INPUTS].join('-');
+        console.log('lint=lint-v1-' + prefix + '-');
+        console.log('desktop=desktop-ts-v1-' + prefix + '-' + hash.digest('hex') + '-');
+        NODE
+    - name: 复用按文件内容校验的 ESLint 结果
+      uses: actions/cache@v4
+      continue-on-error: true
+      with:
+        path: .tmp/eslintcache
+        key: ${{ steps.keys.outputs.lint }}${{ github.sha }}
+        restore-keys: ${{ steps.keys.outputs.lint }}
+    - name: 复用桌面端类型检查信息
+      uses: actions/cache@v4
+      continue-on-error: true
+      with:
+        path: apps/desktop/tsconfig.tsbuildinfo
+        key: ${{ steps.keys.outputs.desktop }}${{ github.sha }}
+        restore-keys: ${{ steps.keys.outputs.desktop }}
+    - name: 让 TypeScript 按内容复核本次检出的输入
+      shell: bash
+      run: |
+        # 不依赖不同 runner 的文件时间先后，避免较新的缓存掩盖变更。
+        if [ -f apps/desktop/tsconfig.tsbuildinfo ]; then touch -t 200001010000 apps/desktop/tsconfig.tsbuildinfo; fi

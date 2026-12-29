@@ -53,13 +53,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/cache-checks
       - name: 检查触发发布的源码
         env:
           ASTRA_VERIFY_BASE: ${{ github.event.before }}
           ASTRA_VERIFY_HEAD: ${{ github.sha }}
         run: pnpm verify:publish --checks-only
 
-  candidate:
+  preflight:
+    # 准备脚本将 HEAD 留在固定候选上；同一作业复核提交和来源，免去再次排队、检出和安装 Node。
     needs: source-verify
     if: >-
       always() && !cancelled() &&
@@ -73,6 +75,11 @@ jobs:
       base_sha: ${{ steps.candidate.outputs.base_sha }}
       tag: ${{ steps.candidate.outputs.tag }}
       require_apple_distribution: ${{ steps.candidate.outputs.require_apple_distribution }}
+      release_branch: ${{ steps.distribution.outputs.release_branch }}
+      app_name: ${{ steps.distribution.outputs.app_name }}
+      homebrew_enabled: ${{ steps.distribution.outputs.homebrew_enabled }}
+      homebrew_repository: ${{ steps.distribution.outputs.homebrew_repository }}
+      homebrew_cask: ${{ steps.distribution.outputs.homebrew_cask }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,56 +96,25 @@ jobs:
           ASTRA_AUTO_RELEASE: ${{ vars.ASTRA_AUTO_RELEASE || 'true' }}
           REQUIRE_APPLE_DISTRIBUTION: ${{ github.event_name == 'push' && vars.REQUIRE_APPLE_DISTRIBUTION == 'true' || inputs.require_apple_distribution == true }}
         run: node scripts/prepare-automatic-release.mjs
-
-  backup-main:
-    # 打包失败时仅备份源码，成功时包含已写回的版本提交。
-    needs: publish
-    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.prepare_version) && github.repository == 'skylight-f/Astra' && !github.event.deleted }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: develop
-          fetch-depth: 0
-      - name: 将 develop 备份到 main
-        run: git push origin HEAD:refs/heads/main
-
-  preflight:
-    needs: candidate
-    # 手动发布会跳过源码自动检查；显式检查直接依赖，避免跳过状态沿整条依赖链传播。
-    if: ${{ !cancelled() && needs.candidate.result == 'success' && needs.candidate.outputs.ready == 'true' }}
-    runs-on: ubuntu-latest
-    outputs:
-      publish: ${{ needs.candidate.outputs.publish }}
-      commit_sha: ${{ needs.candidate.outputs.commit_sha }}
-      base_sha: ${{ needs.candidate.outputs.base_sha }}
-      tag: ${{ needs.candidate.outputs.tag }}
-      require_apple_distribution: ${{ needs.candidate.outputs.require_apple_distribution }}
-      release_branch: ${{ steps.distribution.outputs.release_branch }}
-      app_name: ${{ steps.distribution.outputs.app_name }}
-      homebrew_enabled: ${{ steps.distribution.outputs.homebrew_enabled }}
-      homebrew_repository: ${{ steps.distribution.outputs.homebrew_repository }}
-      homebrew_cask: ${{ steps.distribution.outputs.homebrew_cask }}
-    steps:
-      - name: 检出固定发布候选
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.candidate.outputs.commit_sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: 校验发行归属
+      - name: 核对固定候选并校验发行归属
+        if: ${{ steps.candidate.outputs.ready == 'true' }}
         id: distribution
-        run: node scripts/distribution-config.mjs --github-output
+        env:
+          RELEASE_COMMIT: ${{ steps.candidate.outputs.commit_sha }}
+        run: |
+          if [[ ! "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$RELEASE_COMMIT" ]; then
+            echo "检出提交与固定候选不一致：expected=$RELEASE_COMMIT actual=$(git rev-parse HEAD)" >&2
+            exit 1
+          fi
+          node scripts/distribution-config.mjs --github-output
       - name: 校验公开发布输入、目标占用与必要凭据
-        if: ${{ needs.candidate.outputs.publish == 'true' }}
+        if: ${{ steps.candidate.outputs.ready == 'true' && steps.candidate.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit_sha }}
-          RELEASE_BASE: ${{ needs.candidate.outputs.base_sha }}
-          RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
-          REQUIRE_APPLE_DISTRIBUTION: ${{ needs.candidate.outputs.require_apple_distribution }}
+          RELEASE_COMMIT: ${{ steps.candidate.outputs.commit_sha }}
+          RELEASE_BASE: ${{ steps.candidate.outputs.base_sha }}
+          RELEASE_TAG: ${{ steps.candidate.outputs.tag }}
+          REQUIRE_APPLE_DISTRIBUTION: ${{ steps.candidate.outputs.require_apple_distribution }}
           CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -149,14 +125,6 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if ! printf '%s' "$RELEASE_COMMIT" | grep -Eq '^[a-f0-9]{40}$'; then
-            echo "公开发布要求固定的 40 位候选提交：${RELEASE_COMMIT:-empty}" >&2
-            exit 1
-          fi
-          if [ "$(git rev-parse HEAD)" != "$RELEASE_COMMIT" ]; then
-            echo "检出提交与候选提交不一致：expected=$RELEASE_COMMIT actual=$(git rev-parse HEAD)" >&2
-            exit 1
-          fi
           if [ -n "$RELEASE_BASE" ] && [ "$(git show -s --format=%P HEAD)" != "$RELEASE_BASE" ]; then
             echo '自动候选必须是源码提交的直接后继。' >&2
             exit 1
@@ -197,13 +165,14 @@ jobs:
 
   verify:
     needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.ready == 'true' }}
     # 静态检查不占用 macOS；完整源码构建由打包作业执行，两者通过后才公开发布。
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          # 变更检查需要候选及父提交，发行历史只由准备和发布作业读取。
+          fetch-depth: 2
           ref: ${{ needs.preflight.outputs.commit_sha }}
       - uses: pnpm/action-setup@v4
         with:
@@ -213,12 +182,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # 自动候选可继承同次源码检查的信息，手动指定旧提交仍可独立执行。
+      - uses: ./.github/actions/cache-checks
+        if: ${{ github.event_name == 'push' }}
       - name: 执行发布前静态检查
         run: pnpm verify:publish --checks-only
 
   package-windows:
     needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.ready == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/build-windows-release.yml
@@ -231,7 +203,7 @@ jobs:
 
   package-mac:
     needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.ready == 'true' }}
     # 候选预检成功才打包，失败或取消时不继续。
     runs-on: macos-latest
     env:
@@ -248,7 +220,6 @@ jobs:
       - name: 检出固定发布候选
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           ref: ${{ needs.preflight.outputs.commit_sha }}
       - uses: pnpm/action-setup@v4
         with:
@@ -267,6 +238,15 @@ jobs:
         id: cua_inputs
         # 与本地构建共用专属模块，外层 Swift 与组装改动不使 Rust 成品失效。
         run: node apps/desktop/scripts/build-computer-native.mjs --cache-info >> "$GITHUB_OUTPUT"
+      - name: 恢复 macOS 助手编译缓存
+        id: helper_cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            .tmp/macos-native-helpers
+            .tmp/native-helpers-target
+          key: mac-helpers-${{ steps.cua_inputs.outputs.cargo_restore_key }}${{ hashFiles('apps/desktop/native/helpers/Cargo.*', 'apps/desktop/native/*.swift', 'apps/desktop/native/*.m', 'apps/desktop/native/*.mm', 'apps/desktop/scripts/build-native-helpers.mjs') }}
       - name: 恢复 CUA 编译成品
         id: cua_cache
         uses: actions/cache/restore@v4
@@ -314,6 +294,15 @@ jobs:
           RELEASE_COMMIT: ${{ needs.preflight.outputs.commit_sha }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: node scripts/distribution-config.mjs --manifest dist/astra-release-manifest.json
+      - name: 保存 macOS 助手编译缓存
+        if: ${{ needs.preflight.outputs.publish == 'true' && github.ref == 'refs/heads/develop' && steps.helper_cache.outputs.cache-hit != 'true' && steps.helper_cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            .tmp/macos-native-helpers
+            .tmp/native-helpers-target
+          key: ${{ steps.helper_cache.outputs.cache-primary-key }}
       - name: 保存已验证的 CUA 编译成品
         # 只有通过来源预检的发行分支正式发布保存缓存；已有精确命中不重复上传。
         if: ${{ needs.preflight.outputs.publish == 'true' && github.ref == 'refs/heads/develop' && steps.cua_cache.outputs.cache-hit != 'true' && steps.cua_cache.outputs.cache-primary-key != '' }}
@@ -343,6 +332,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ needs.preflight.outputs.app_name }}-macos-${{ needs.preflight.outputs.commit_sha }}
+          # DMG 已压缩，直接传输并保留清单和 Cask。
+          compression-level: 0
           if-no-files-found: error
           path: |
             dist/*.dmg
@@ -353,6 +344,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ needs.preflight.outputs.app_name }}-macos-${{ needs.preflight.outputs.commit_sha }}
+          compression-level: 0
           if-no-files-found: error
           path: |
             dist/*.dmg
@@ -385,15 +377,10 @@ jobs:
           repository: ${{ needs.preflight.outputs.homebrew_repository }}
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: .tmp/homebrew-tap
-      - name: 下载已校验正式产物
+      - name: 并行下载同一候选的 macOS 和 Windows 双架构产物
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.preflight.outputs.app_name }}-macos-${{ needs.preflight.outputs.commit_sha }}
-          path: dist
-      - name: 下载同一候选的 Windows 双架构产物
-        uses: actions/download-artifact@v4
-        with:
-          pattern: astra-windows-${{ needs.preflight.outputs.commit_sha }}-*
+          pattern: '{${{ needs.preflight.outputs.app_name }}-macos-${{ needs.preflight.outputs.commit_sha }},astra-windows-${{ needs.preflight.outputs.commit_sha }}-{x64,arm64}}'
           merge-multiple: true
           path: dist
       - uses: actions/setup-node@v4
@@ -474,15 +461,28 @@ jobs:
           git commit -m "更新 $APP_NAME $(ruby -ne 'puts $1 if $_ =~ /version \"([^\"]+)\"/' "Casks/$HOMEBREW_CASK.rb") Cask"
           git push origin HEAD:main
 
+  backup-main:
+    # 打包失败时仅备份源码，成功时包含已写回的版本提交。
+    needs: publish
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.prepare_version) && github.repository == 'skylight-f/Astra' && !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+      - name: 将 develop 备份到 main
+        run: git push origin HEAD:refs/heads/main
+
   cleanup-candidate:
-    needs: [candidate, preflight, verify, package-mac, package-windows, publish]
-    if: ${{ always() && needs.candidate.outputs.base_sha != '' }}
+    needs: [preflight, verify, package-mac, package-windows, publish]
+    if: ${{ always() && needs.preflight.outputs.base_sha != '' }}
     runs-on: ubuntu-latest
     steps:
       - name: 仅清理本次自动生成的候选分支
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ needs.candidate.outputs.commit_sha }}
+          COMMIT: ${{ needs.preflight.outputs.commit_sha }}
         run: |
           [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
           ref="heads/astra-candidates/$COMMIT"

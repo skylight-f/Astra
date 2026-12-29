@@ -2,7 +2,7 @@
 /* global process, console */
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -126,6 +126,36 @@ function runStep(label, command, args) {
   execute(command, args);
 }
 
+/** Actions 里只有类型检查写入 dist。等所有检查退出后才允许构建清理输出目录。 */
+async function runStaticChecks() {
+  const checks = [
+    ['ESLint', 'lint'],
+    ['架构边界检查', 'verify:architecture'],
+    ['TypeScript 类型检查', 'typecheck'],
+  ];
+  if (process.env.GITHUB_ACTIONS !== 'true') {
+    for (const [label, script] of checks) runStep(label, 'pnpm', [script]);
+    return;
+  }
+  const results = await Promise.allSettled(
+    checks.map(
+      ([label, script]) =>
+        new Promise((resolveCheck, rejectCheck) => {
+          console.log(`\n==> ${label}`);
+          const args = script === 'lint' ? ['lint', '--cache', '--cache-strategy', 'content', '--cache-location', '.tmp/eslintcache'] : [script];
+          const child = spawn(...resolveCommand('pnpm', args), { stdio: 'inherit' });
+          child.once('error', rejectCheck);
+          child.once('close', (code, signal) => {
+            if (code === 0) resolveCheck();
+            else rejectCheck(new Error(`${label}失败：${signal ?? code}`));
+          });
+        }),
+    ),
+  );
+  const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+  if (failures.length) throw new AggregateError(failures, '发布前静态检查失败。');
+}
+
 function conflictMarkerLines(path) {
   try {
     return readFileSync(resolve(repositoryRoot, path), 'utf8')
@@ -190,9 +220,7 @@ if (formattedPaths.length > 0) {
   console.log('\n==> 本次没有需要 Prettier 检查的代码或配置文件');
 }
 
-runStep('ESLint', 'pnpm', ['lint']);
-runStep('架构边界检查', 'pnpm', ['verify:architecture']);
-runStep('TypeScript 类型检查', 'pnpm', ['typecheck']);
+await runStaticChecks();
 if (!releaseCheckOptions['checks-only']) runStep('生产构建', 'pnpm', ['build']);
 
 console.log(releaseCheckOptions['checks-only'] ? '\nAstra 发布前静态检查通过；完整生产构建仍须由 macOS 与 Windows 双架构打包作业通过。' : '\nAstra 发布前门禁通过。');

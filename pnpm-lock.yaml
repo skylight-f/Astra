@@ -133,48 +133,18 @@ importers:
       '@astragit/workbench-host':
         specifier: https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz
         version: https://github.com/skylight-f/AstraGit/releases/download/v0.1.59/workbench-host-0.1.59-host.1.tgz
-      '@skylight-f/tl-design':
-        specifier: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz
-        version: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@trycua/cua-driver':
         specifier: 0.30.4
         version: 0.30.4
-      '@xterm/addon-search':
-        specifier: ^0.16.0
-        version: 0.16.0
-      '@xyflow/react':
-        specifier: ^12.12.0
-        version: 12.12.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      ag-grid-community:
-        specifier: 36.1.0
-        version: 36.1.0
-      ag-grid-react:
-        specifier: 36.1.0
-        version: 36.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       ali-oss:
         specifier: 6.23.0
         version: 6.23.0
-      dayjs:
-        specifier: 1.11.23
-        version: 1.11.23
       diff:
         specifier: 8.0.4
         version: 8.0.4
-      katex:
-        specifier: 0.19.1
-        version: 0.19.1
-      markstream-react:
-        specifier: 2.0.6
-        version: 2.0.6(patch_hash=d6cab364f2b93a1e9f22f785630e31886d4fd0ebef2b2d3e8876121bc76f7ef9)(katex@0.19.1)(mermaid@11.17.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      mermaid:
-        specifier: 11.17.2
-        version: 11.17.2
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
-      qrcode:
-        specifier: 1.5.4
-        version: 1.5.4
       saxes:
         specifier: 6.0.0
         version: 6.0.0
@@ -266,6 +236,9 @@ importers:
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@skylight-f/tl-design':
+        specifier: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz
+        version: https://github.com/skylight-f/TL-design/releases/download/v0.0.1/skylight-f-tl-design-0.0.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/ali-oss':
         specifier: 6.23.5
         version: 6.23.5
@@ -275,12 +248,39 @@ importers:
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
+      '@xterm/addon-search':
+        specifier: ^0.16.0
+        version: 0.16.0
       '@xterm/xterm':
         specifier: ^6.0.0
         version: 6.0.0
+      '@xyflow/react':
+        specifier: ^12.12.0
+        version: 12.12.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      ag-grid-community:
+        specifier: 36.1.0
+        version: 36.1.0
+      ag-grid-react:
+        specifier: 36.1.0
+        version: 36.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       codemirror:
         specifier: ^6.0.2
         version: 6.0.2
+      dayjs:
+        specifier: 1.11.23
+        version: 1.11.23
+      katex:
+        specifier: 0.19.1
+        version: 0.19.1
+      markstream-react:
+        specifier: 2.0.6
+        version: 2.0.6(patch_hash=d6cab364f2b93a1e9f22f785630e31886d4fd0ebef2b2d3e8876121bc76f7ef9)(katex@0.19.1)(mermaid@11.17.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      mermaid:
+        specifier: 11.17.2
+        version: 11.17.2
+      qrcode:
+        specifier: 1.5.4
+        version: 1.5.4
       react:
         specifier: ^19.3.1
         version: 19.3.1

@@ -9,6 +9,8 @@ const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 for (const entry of ['index', 'browser-page', 'about-dialog']) {
   await build({
     configFile: false,
+    // 文件图标只由渲染页面加载，三个 preload 入口都不需要再复制 public 目录。
+    publicDir: false,
     logLevel: 'warn',
     build: {
       lib: {

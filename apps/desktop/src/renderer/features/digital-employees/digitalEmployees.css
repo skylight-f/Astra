@@ -1577,7 +1577,6 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 14px 18px;
   border-block-end: 0;
 }
 
@@ -1594,6 +1593,7 @@
 
 .macos-ai-app .task-work-run-dialog > footer {
   align-items: center;
+  padding: 14px 18px;
   border-block: 1px solid var(--astra-control-border) 0;
 }
 
@@ -1696,8 +1696,12 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 18px 20px;
   border-block-end: 0;
+}
+
+.macos-ai-app .task-work-assignment-drawer > header,
+.macos-ai-app :where(.task-work-assignment-drawer, .task-work-decision-dialog) > footer {
+  padding: 18px 20px;
 }
 
 .macos-ai-app :where(.task-work-assignment-drawer, .task-work-decision-dialog) > footer {
@@ -2419,7 +2423,6 @@
   align-items: center;
   flex-shrink: 0;
   gap: 16px;
-  padding: 16px 22px;
   border-block-end: 0;
 }
 .macos-ai-app .task-deliverable-reader > header > span {
@@ -2434,6 +2437,7 @@
   overflow-wrap: anywhere;
 }
 .macos-ai-app .task-deliverable-reader > footer {
+  padding: 16px 22px;
   justify-content: flex-end;
   border-block-start: 0;
   border-block-end: 0;

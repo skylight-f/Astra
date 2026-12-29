@@ -2,18 +2,19 @@ import { codexCredentialSlot, codexProfileForSlot, type CodexAccountProfileRegis
 import { accountChangedError, codexHandoffSource, handoffRequiredError, type CodexSubmissionAccount } from './codexAccountHandoff.js';
 import { isAcpAgentKind } from '@astra/ai-runtime';
 import { createHash } from 'node:crypto';
-import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableConversationContext } from '@astra/shared';
+import { sharedCodexHistoryText, userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableConversationContext } from '@astra/shared';
 import type { CommandDeliveryRepository, ConversationExecutionRepository, ConversationRuntimeKind, ConversationSubmissionRepository, AstraConversationSubmissionRecord, AstraDatabase } from '@astra/storage';
 import {
   applyPortableContextCompaction,
   planPortableContextCompaction,
   portableContextBudget,
-  sharedCodexHistoryText,
   type PortableContextCompactionPlan,
   type PortableContextTargetCapabilities,
   PortableConversationContextBuilder,
 } from './conversationPortableContext.js';
 import type { ManagedPortableContextStore } from './managedPortableContextStore.js';
+import type { CodexCompactionCheckpoints, CodexPortableContextCompactionResult } from './codexPortableContextCompaction.js';
+import { conversationSubmissionDispatchEnvelope } from './codexNativeConversationPolicy.js';
 
 export interface ConversationExecutionRoute {
   /** 随提交冻结的身份不写入模型可见的工作区信息。 */
@@ -37,15 +38,38 @@ export interface ConversationExecutionRoute {
   providerBinaryVersion: string | null;
 }
 
+type ResumePoint = NonNullable<ReturnType<ConversationExecutionRepository['resumePoint']>>;
+
+interface LifecycleInput {
+  conversationId: string;
+  route: ConversationExecutionRoute;
+  queuedCodexProfileId?: string;
+  targetCapabilities: PortableContextTargetCapabilities;
+  userHistoryContent: unknown;
+}
+
+/** 交接与复用都按本轮冻结的容量计算，目录里的最大窗口只作为上限。 */
+function handoffWindow(input: LifecycleInput): number | null {
+  const capacity = input.route.contextCapacity as { contextCapacityTokens?: number | null; defaultContextWindow?: number | null } | undefined;
+  const selected = capacity?.contextCapacityTokens ?? capacity?.defaultContextWindow;
+  const available = input.targetCapabilities.contextWindow;
+  if (!selected || !Number.isSafeInteger(selected) || selected < 1) return available;
+  return available ? Math.min(available, selected) : selected;
+}
+
 export interface ConversationSegmentLifecycle {
   readonly requiresNewSegment: boolean;
+  readonly resume?: ResumePoint;
   readonly codexProfileId?: string;
   readonly codexAccount?: CodexSubmissionAccount;
   readonly codexHandoffBudgetTokens?: number;
   readonly newSegmentReason: 'initial' | 'route_changed' | null;
+  /** 托管运行时的本地预检先于真实响应。仅在首次模型响应后发布切换提示。 */
+  readonly onFirstModelResponse?: () => void;
   readonly portableContext: PortableConversationContext | null;
   readonly codexBootstrapAdditionalContext: CodexBootstrapAdditionalContext | null;
   readonly contextCompactionPlan: PortableContextCompactionPlan | null;
+  readonly codexCompactionCheckpoints?: CodexCompactionCheckpoints;
   prepare(submission: AstraConversationSubmissionRecord): Promise<void>;
   beginDispatch(): Promise<void>;
   nativeSessionReady(input: {
@@ -91,6 +115,7 @@ interface CoordinatorOptions {
   codexProfiles?: () => CodexAccountProfileRegistry | undefined;
   /** 派发换链前停止旧目标控制器，失败时不得创建新执行分段。 */
   beforeRouteSwitch?(input: { conversationId: string; nativeSessionId: string | null; runtimeKind: ConversationRuntimeKind }): Promise<void>;
+  afterSwitchAccepted?(operationId: string, turnId: string): void;
   /** 同步校验整棵子会话树的执行上限，使用现有派发占用防止并发穿透。 */
   assertDispatchAllowed?(conversationId: string, leasedConversationIds: readonly string[]): void;
 }
@@ -135,7 +160,55 @@ export class ConversationExecutionCoordinator {
     return Boolean(current && !routeChanged);
   }
 
-  createLifecycle(input: { conversationId: string; route: ConversationExecutionRoute; queuedCodexProfileId?: string; targetCapabilities: PortableContextTargetCapabilities; userHistoryContent: unknown }): ConversationSegmentLifecycle {
+  /** 正常退出与崩溃恢复共用正式消息的投递证据。创建候选线程和压缩历史都不表示用户消息已发送。 */
+  recoverInterruptedSwitch(submissionId: string, occurredAt: string): boolean {
+    const { submissions, execution, commandDeliveries, db } = this.options;
+    const submission = submissions.getById(submissionId);
+    if (!commandDeliveries || !submission || submission.status !== 'dispatching' || submission.kind !== 'message' || submission.providerTurnId || submission.targetProviderTurnId || submission.acceptedAt) return false;
+    const operation = execution.getSwitchBySubmission(submission.id);
+    if (operation?.state !== 'provisional' || !operation.sourceSegmentId || operation.targetSegmentId !== submission.segmentId) return false;
+    const delivery = commandDeliveries.get(conversationSubmissionDispatchEnvelope(submission).commandId);
+    const attempt = delivery?.attempts.at(-1);
+    if (delivery?.inbox.commandType !== 'conversation.submission.dispatch' || attempt?.destinationKind !== 'provider_turn' || attempt.resourceId !== submission.id) return false;
+    if (attempt.state === 'provider_write_started' || attempt.outcome === 'outcome_unknown_after_write') {
+      // 仍在返回途中的回执可以继续完成接纳。重启只查原线程，不重发。
+      db.durableTransactionSync(() => execution.markOutcomeUnknown(operation.id, { code: 'ASTRA_SWITCH_DELIVERY_UNCONFIRMED' }, occurredAt));
+      return true;
+    }
+    if (submission.submissionOutcome === 'outcome_unknown' || attempt.state !== 'prepared' || attempt.providerWriteStartedAt) return false;
+    if (delivery.attempts.slice(0, -1).some((entry) => entry.outcome !== 'failed_before_write' && entry.outcome !== 'explicitly_rejected')) return false;
+    const failure = { code: 'ASTRA_SWITCH_INTERRUPTED_BEFORE_WRITE', message: '退出时模型切换尚未完成，原消息未发送。可重试原消息或改用当前模型。' };
+    db.durableTransactionSync(() => {
+      // 与正式写出争用同一条 Outbox。收口后迟到的写出将被 markProviderWriteStarted 拒绝。
+      commandDeliveries.recordOutcomeInCurrentTransaction({ outboxId: attempt.id, outcome: 'failed_before_write', evidence: failure, occurredAt });
+      execution.failBeforeProviderWrite(operation.id, failure, occurredAt);
+    });
+    return true;
+  }
+
+  /** 仅在真实排到队首时尝试续接。不能验证身份的托管运行时继续使用独立新会话。 */
+  async createDispatchLifecycle(input: LifecycleInput, idleCodex: (point: ResumePoint) => Promise<boolean>): Promise<ConversationSegmentLifecycle> {
+    const { conversationId, route, targetCapabilities } = input;
+    const { current, routeChanged, desiredFingerprint, accountChanged } = this.resolveRoute(conversationId, route, input.queuedCodexProfileId);
+    if (!routeChanged || accountChanged || (route.runtimeKind !== 'pi' && route.runtimeKind !== 'codex')) return this.createLifecycle(input);
+    const point = this.options.execution.resumePoint(conversationId, desiredFingerprint, route.workspaceIdentity);
+    const window = handoffWindow(input);
+    if (!point || !window) return this.createLifecycle(input);
+    const snapshot = this.options.execution.getExecutionSnapshot(point.executionSnapshotId);
+    if (!snapshot || snapshot.permissionMode !== route.permissionMode || snapshot.collaborationMode !== route.collaborationMode) return this.createLifecycle(input);
+    if (!point.tokens || point.tokens + Math.ceil(targetCapabilities.currentInputUtf8Bytes / 4) > window * 0.7) return this.createLifecycle(input);
+    if (route.runtimeKind === 'codex') {
+      const owner = this.options.codexProfiles?.()?.lookupThreadOwner(point.nativeSessionId);
+      if (!owner || !route.codexAccount || owner.profileId !== route.codexAccount.profileId || owner.accountScopeId !== route.codexAccount.accountScopeId || !(await idleCodex(point))) return this.createLifecycle(input);
+    } else {
+      const revision = (route.contextCapacity as { sourceRevision?: string } | undefined)?.sourceRevision;
+      if (!revision || JSON.parse(snapshot.contextCapacityJson)?.sourceRevision !== revision) return this.createLifecycle(input);
+    }
+    if (this.options.execution.currentSegment(conversationId)?.id !== current?.id) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '核对期间会话已变化，请重新发送。');
+    return this.createLifecycle(input, point);
+  }
+
+  createLifecycle(input: LifecycleInput, resume?: ResumePoint): ConversationSegmentLifecycle {
     const { current, desiredFingerprint, routeChanged, codexProfileId, accountChanged, source } = this.resolveRoute(input.conversationId, input.route, input.queuedCodexProfileId);
     // 同一 Provider 会话的上下文生命周期由 Provider 自己管理；Astra 只在首次创建或真实换路由时建立新分段。
     const requiresNewSegment = !current || routeChanged;
@@ -151,25 +224,87 @@ export class ConversationExecutionCoordinator {
           if (!owner || !codexProfileId) return profiles.hasAdditionalProfiles();
           return owner.profileId !== codexProfileId || (input.route.codexAccount && owner.accountScopeId !== input.route.codexAccount.accountScopeId);
         }));
-    const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, sharedHistory ? { ...input.targetCapabilities, sharedAccountTextOnly: true } : input.targetCapabilities) : null;
+    if (resume && (!routeChanged || accountChanged)) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '核对期间会话已变化，请重新发送。');
+    const transferTarget = { ...input.targetCapabilities, contextWindow: handoffWindow(input), ...(sharedHistory ? { sharedAccountTextOnly: true } : {}) };
+    if (resume?.tokens && transferTarget.contextWindow) transferTarget.contextWindow -= resume.tokens;
+    const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, transferTarget, input.route.runtimeKind === 'codex', resume?.throughSequence) : null;
     if (accountChanged && !portableContext?.entries.some((entry) => entry.sourceSegmentId === source)) {
       throw executionError('ASTRA_CODEX_HISTORY_UNAVAILABLE', '没有可安全交接的已确认历史，请先切回原账号同步会话。');
     }
     const codexTransfer = input.route.runtimeKind === 'codex' && Boolean(portableContext?.entries.length);
-    const codexHandoffBudgetTokens = codexTransfer && input.targetCapabilities.contextWindow ? portableContextBudget(input.targetCapabilities.contextWindow) : undefined;
-    const contextCompactionPlan = portableContext ? planPortableContextCompaction(portableContext, input.targetCapabilities, codexTransfer) : null;
+    const codexHandoffBudgetTokens = codexTransfer && transferTarget.contextWindow ? portableContextBudget(transferTarget.contextWindow) : undefined;
+    const contextCompactionPlan = portableContext ? planPortableContextCompaction(portableContext, transferTarget, codexTransfer) : null;
+    // 导入压缩会修改原生历史。只有新建的候选线程可以承接这种写入。
+    if (resume && contextCompactionPlan) return this.createLifecycle(input);
     let executionSnapshotId: string | null = null;
     let switchOperationId: string | null = null;
     let segmentId: string | null = current?.id ?? null;
     let submissionId: string | null = null;
     let providerWriteStarted = false;
     let acceptedByRuntime = false;
+    let onFirstModelResponse: (() => void) | undefined;
     let nativeSessionId: string | null = current?.nativeSessionId ?? null;
     let commandDelivery: { outboxId: string; providerId: string; providerGenerationId: string | null } | null = null;
     let commandDeliverySettled = false;
     let portableContextId: string | null = null;
     let compactionStartedAt: string | null = null;
     let compactionCompleted = false;
+    let lastBatchRequestId: string | null = null;
+    const recordCompactionUsage = (segmentId: string, turnId: string, usage: CodexPortableContextCompactionResult['usage'], startedAt: string | null, completedAt: string, observationIdentity?: string) =>
+      this.options.execution.observeModelRequest({
+        conversationId: input.conversationId,
+        turnId,
+        segmentId,
+        requestKind: 'context_compaction',
+        modelId: input.route.modelId,
+        contextWindow: input.targetCapabilities.contextWindow,
+        ...usage,
+        estimatedUsd: null,
+        usageComplete: Object.values(usage).every((value) => value !== null),
+        providerRequestId: null,
+        firstVisibleOutputAt: null,
+        firstTextOutputAt: null,
+        startedAt,
+        completedAt,
+        durationMs: startedAt ? Math.max(0, Date.parse(completedAt) - Date.parse(startedAt)) : null,
+        measurementComplete: false,
+        occurredAt: completedAt,
+        ...(observationIdentity ? { observationIdentity } : {}),
+      }).id;
+    // 批次与整轮摘要分开保存，后续失败只影响本轮状态，不能冲掉已完成的前缀。
+    const batchKey = (prefix: string) =>
+      createHash('sha256')
+        .update(JSON.stringify([desiredFingerprint, input.route.workspaceIdentity, codexProfileId, input.route.codexAccount?.accountScopeId, Boolean(sharedHistory), prefix]))
+        .digest('hex');
+    const checkpoints: CodexCompactionCheckpoints = {
+      read: (prefix, through) => {
+        if (!switchOperationId || this.options.execution.getSwitch(switchOperationId)?.state !== 'provisional') throw executionError('ASTRA_CONVERSATION_SWITCH_CANCELLED', '交接已停止。');
+        if (!input.route.codexAccount?.accountScopeId) return null;
+        return this.options.execution.completedCompactionBatch(input.conversationId, batchKey(prefix), through);
+      },
+      save: (prefix, through, batch, startedAt, result) => {
+        const segment = segmentId;
+        const contextId = portableContextId;
+        if (!segment || !contextId || !submissionId) throw executionError('ASTRA_CONVERSATION_SEGMENT_NOT_PREPARED', '交接尚未完成准备。');
+        const turnId = stableCompactionTurnId(input.conversationId, segment, submissionId);
+        const completedAt = this.options.now();
+        const summary = sharedHistory ? sharedCodexHistoryText(result.summary) : result.summary;
+        this.options.db.durableTransactionSync(() => {
+          lastBatchRequestId = recordCompactionUsage(segment, turnId, result.usage, startedAt, completedAt, `codex-compaction:${turnId}:${batch}`);
+          if (!summary || !input.route.codexAccount?.accountScopeId) return;
+          this.options.execution.recordContextCheckpoint({
+            conversationId: input.conversationId,
+            portableContextId: contextId,
+            routeFingerprint: batchKey(prefix),
+            throughModelHistorySequence: through,
+            requestUsageId: lastBatchRequestId,
+            summary: { kind: 'codex_batch_v1', summary, batch },
+            status: 'completed',
+            occurredAt: completedAt,
+          });
+        });
+      },
+    };
 
     const codexAdditionalContext = (): CodexBootstrapAdditionalContext | null => {
       if (!portableContext) return null;
@@ -178,6 +313,8 @@ export class ConversationExecutionCoordinator {
 
     return {
       requiresNewSegment,
+      ...(contextCompactionPlan && codexTransfer ? { codexCompactionCheckpoints: checkpoints } : {}),
+      ...(resume ? { resume } : {}),
       ...(codexProfileId ? { codexProfileId } : {}),
       ...(input.route.codexAccount ? { codexAccount: input.route.codexAccount } : {}),
       ...(codexHandoffBudgetTokens ? { codexHandoffBudgetTokens } : {}),
@@ -190,6 +327,9 @@ export class ConversationExecutionCoordinator {
       },
       get contextCompactionPlan() {
         return compactionCompleted ? null : contextCompactionPlan;
+      },
+      get onFirstModelResponse() {
+        return onFirstModelResponse;
       },
       prepare: async (submission) => {
         if (!this.options.execution.isDispatchEnabled()) throw executionError('ASTRA_CONVERSATION_DISPATCH_DISABLED', '统一会话存储仍在启动检查中，暂不允许派发。');
@@ -259,7 +399,7 @@ export class ConversationExecutionCoordinator {
           this.options.assertDispatchAllowed?.(input.conversationId, [...this.leases.keys()]);
           if (codexTransfer && sharedHistory && !codexHandoffBudgetTokens) throw executionError('ASTRA_CONTEXT_MODEL_WINDOW_UNAVAILABLE', '无法确认交接所需的上下文容量。');
           if (codexHandoffBudgetTokens && input.targetCapabilities.currentInputUtf8Bytes >= codexHandoffBudgetTokens * 4) throw executionError('ASTRA_CODEX_HANDOFF_TOO_LARGE', '本次输入超过交接预算。');
-          if (codexProfileId && this.options.execution.currentSegment(input.conversationId)?.id !== current?.id) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '会话执行分段已变化，请确认最新历史后再发送。');
+          if (this.options.execution.currentSegment(input.conversationId)?.id !== current?.id) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '会话执行分段已变化，请确认最新历史后再发送。');
           // 同一路由续发也必须先收口已终态 submission 遗留的开放切换，不能只在创建新分段时自愈。
           this.options.execution.ensureSwitchSlotAvailable({ conversationId: input.conversationId, submissionId, occurredAt: this.options.now() });
           // 只有真实队首开始派发时才固定模型历史水位；入队阶段只冻结路由与权限配置。
@@ -277,8 +417,11 @@ export class ConversationExecutionCoordinator {
           }
           if (requiresNewSegment) {
             if (current) await this.options.beforeRouteSwitch?.({ conversationId: input.conversationId, nativeSessionId: current.nativeSessionId, runtimeKind: current.runtimeKind });
+            if (this.options.execution.currentSegment(input.conversationId)?.id !== current?.id) throw executionError('ASTRA_CONVERSATION_ROUTE_CHANGED', '交接期间会话执行分段已变化，请确认最新历史后再发送。');
             const operation = this.options.execution.beginSwitch({
               conversationId: input.conversationId,
+              sourceHistorySequence: portableContext?.throughModelHistorySequence,
+              ...(resume ? { resumeSegmentId: resume.segmentId } : {}),
               submissionId,
               executionSnapshotId,
               runtimeKind: input.route.runtimeKind,
@@ -347,37 +490,15 @@ export class ConversationExecutionCoordinator {
         if (!summary) throw executionError('ASTRA_CODEX_HISTORY_UNAVAILABLE', '历史压缩没有返回可交接的正文。');
         applyPortableContextCompaction(portableContext, contextCompactionPlan, summary, input.route.runtimeKind);
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
-        const request = this.options.execution.observeModelRequest({
-          conversationId: input.conversationId,
-          turnId,
-          segmentId,
-          requestKind: 'context_compaction',
-          modelId: input.route.modelId,
-          contextWindow: input.targetCapabilities.contextWindow,
-          inputTokens: completed.usage.inputTokens,
-          cachedInputTokens: completed.usage.cachedInputTokens,
-          cacheWriteInputTokens: completed.usage.cacheWriteInputTokens,
-          outputTokens: completed.usage.outputTokens,
-          reasoningOutputTokens: completed.usage.reasoningOutputTokens,
-          totalTokens: completed.usage.totalTokens,
-          estimatedUsd: null,
-          usageComplete: Object.values(completed.usage).every((value) => value !== null),
-          providerRequestId: null,
-          firstVisibleOutputAt: null,
-          firstTextOutputAt: null,
-          completedAt: completed.completedAt,
-          startedAt: compactionStartedAt ?? null,
-          durationMs: compactionStartedAt ? Math.max(0, Math.round(Date.parse(completed.completedAt) - Date.parse(compactionStartedAt))) : null,
-          measurementComplete: false,
-          occurredAt: completed.completedAt,
-        });
+        // Codex 已逐批入账，完全命中缓存时不虚构模型请求。
+        const requestId = codexTransfer ? lastBatchRequestId : recordCompactionUsage(segmentId, turnId, completed.usage, compactionStartedAt, completed.completedAt);
         this.options.portableContexts.update({ id: portableContextId, status: 'compacted', content: portableContext, updatedAt: completed.completedAt });
         this.options.execution.recordContextCheckpoint({
           conversationId: input.conversationId,
           portableContextId,
           routeFingerprint: desiredFingerprint,
           throughModelHistorySequence: portableContext.throughModelHistorySequence,
-          requestUsageId: request.id,
+          requestUsageId: requestId,
           summary: { summary, evidence: completed.evidence },
           status: 'completed',
           occurredAt: completed.completedAt,
@@ -553,6 +674,11 @@ export class ConversationExecutionCoordinator {
         }
         acceptedByRuntime = true;
         commandDeliverySettled = commandDelivery !== null;
+        if (switchOperationId && current && !providerMismatch) {
+          const operationId = switchOperationId;
+          if (input.route.runtimeKind === 'codex') this.options.afterSwitchAccepted?.(operationId, turnId);
+          else onFirstModelResponse = () => this.options.afterSwitchAccepted?.(operationId, turnId);
+        }
         if (providerMismatch) {
           try {
             this.options.execution.pauseQueuedAfterConfigurationMismatch(input.conversationId, submissionId, { expected: routeConfiguration(input.route), providerEcho: accepted.providerEcho }, accepted.acceptedAt);
@@ -575,6 +701,11 @@ export class ConversationExecutionCoordinator {
       },
       fail: async (error, occurredAt) => {
         if (acceptedByRuntime) return;
+        // 退出流程可能在等待摘要时已经原子收口。迟到的准备错误不得覆盖未发送证据。
+        if (!providerWriteStarted && switchOperationId && this.options.execution.getSwitch(switchOperationId)?.state === 'failed') {
+          if (submissionId) this.releaseLease(input.conversationId, submissionId);
+          return;
+        }
         const failure = serializeError(error);
         const mutateBusinessState = () => {
           // 未写出用户消息时，取消、删除和替换的终态优先于迟到的准备失败。

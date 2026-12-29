@@ -45,6 +45,7 @@ import { type BeforeQuitCleanupFailureAction, createBeforeQuitCleanupHandler, ty
 import { desktopExecutionHostCloseTimeoutMs, withCloseTimeout } from './executionHostClosePlan.js';
 import type { DesktopLocalServerRuntime, ExecutionHostMaintenanceStatus } from './localServerRuntime.js';
 import { createStartupCoordinator } from './startupCoordinator.js';
+import { openEvolutionTask } from './evolutionTaskNavigation.js';
 import { createRendererBootstrapMonitor } from './rendererBootstrapMonitor.js';
 import { ensureWindowsCodexRemoteControl, stopAstraCodexAppServer } from './codexRemoteControlBootstrap.js';
 import { exportPatchToFile } from './patchExport.js';
@@ -219,6 +220,7 @@ let releaseUpdateService: ReleaseUpdateService | undefined;
 let homebrewUpdateController: HomebrewUpdateController | undefined;
 let automaticUpdateScheduler: AutomaticUpdateScheduler | undefined;
 let automaticUpdateIndicatorState: HomebrewUpdateIndicatorState | undefined;
+let startupUpdateWindowId: number | undefined;
 let browserHost: BrowserHost | undefined;
 let computerHost: ComputerHost | undefined;
 let externalBrowserHost: ExternalBrowserHost | undefined;
@@ -508,7 +510,7 @@ type MenuBarUsageWindowPlacement = {
 };
 const taskGitDeliveryMinimumSize = { width: 560, height: 420 } as const;
 const automaticUpdateIntervalMs = 60 * 60_000;
-const automaticUpdateInitialDelayMs = 15_000;
+const automaticUpdateInitialDelayMs = 1_000;
 
 interface TaskGitDeliveryCurrentContext {
   taskId: string | null;
@@ -547,13 +549,24 @@ function desktopDisplayName(): string {
   return isTestDistribution() ? testDistributionName : app.isPackaged ? distributionAppName : developmentDistributionName;
 }
 
+/** 所有窗口共享更新进度，只有启动时的主窗口收到弹窗提示。 */
+function automaticUpdateIndicatorFor(window: BrowserWindow) {
+  if (automaticUpdateIndicatorState && window.id === startupUpdateWindowId) return { ...automaticUpdateIndicatorState, promptOnStartup: true };
+  return automaticUpdateIndicatorState;
+}
+
 /** 退出清理时撤下侧栏入口，并忽略在途检查的后续更新。 */
-function broadcastAutomaticUpdateIndicator(state: HomebrewUpdateIndicatorState | null): void {
+function broadcastAutomaticUpdateIndicator(state: HomebrewUpdateIndicatorState | null, startup = false): void {
   if (state && desktopShutdown.signal.aborted) return;
   automaticUpdateIndicatorState = state ? { ...state } : undefined;
+  if (startup && state?.latestVersion && state.latestVersion !== state.currentVersion && state.phase !== 'idle' && state.phase !== 'failed' && state.phase !== 'installing') {
+    startupUpdateWindowId ??= mainWindow?.id;
+  } else {
+    startupUpdateWindowId = undefined;
+  }
   for (const window of windows) {
     if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
-    window.webContents.send('astra:automatic-update-indicator:changed', automaticUpdateIndicatorState ?? null);
+    window.webContents.send('astra:automatic-update-indicator:changed', automaticUpdateIndicatorFor(window) ?? null);
   }
 }
 
@@ -2615,6 +2628,17 @@ function setupIpc(): void {
     await openSettingsWindow('general');
     return { opened: !fatalStartup };
   });
+  ipcMain.handle('astra:evolution-task:open', async (event, input: unknown) => {
+    const settings = settingsWindow;
+    if (!settings || settings.isDestroyed() || event.sender !== settings.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('只有设置窗口可以请求打开自进化任务。');
+    }
+    await requestMainWindow();
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow === settings || settings.isDestroyed() || fatalStartup) {
+      throw new Error(nativeText('主窗口不可用，请重试。', 'The main window is unavailable. Try again.'));
+    }
+    return openEvolutionTask(settings, mainWindow, input);
+  });
   /** 工作树清单来自实际 Git 登记；只允许主窗口使用项目源码入口。 */
   ipcMain.handle('astra:project-source:list-worktrees', async (event, projectId: unknown) => {
     requireProjectSourceWorkspace(event);
@@ -3079,7 +3103,7 @@ function setupIpc(): void {
     if (!requestingWindow || requestingWindow.isDestroyed() || !windows.has(requestingWindow)) throw new Error('Automatic update status request came from an untrusted window.');
     if (!desktopShutdown.signal.aborted) await auxiliaryServicesReady;
     if (desktopShutdown.signal.aborted) return null;
-    return automaticUpdateIndicatorState ?? homebrewUpdateController?.getIndicatorState() ?? null;
+    return automaticUpdateIndicatorFor(requestingWindow) ?? homebrewUpdateController?.getIndicatorState() ?? null;
   });
   ipcMain.handle('astra:automatic-update-indicator:open', async (event, request: MainCommandRequest) => {
     const requestingWindow = BrowserWindow.fromWebContents(event.sender);

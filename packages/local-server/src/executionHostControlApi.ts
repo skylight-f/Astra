@@ -68,6 +68,7 @@ interface ExecutionHostControlApiOptions {
   conversations: ConversationRepository;
   turns: ConversationTurnRepository;
   submissions: ConversationSubmissionRepository;
+  recoverInterruptedSwitch?: (submissionId: string, occurredAt: string) => boolean;
   requests: ConversationServerRequestRepository;
   commandCenter: Pick<CommandCenterController, 'stopActiveRuns'>;
   runtimeManager: Pick<AiRuntimeSessionManager, 'listSessions' | 'stopSession' | 'killSession'>;
@@ -341,7 +342,14 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     recordQuitResumeEntry(interrupt.conversationId, { interruptedTurnProviderTurnId: interrupt.providerTurnId });
   }
   let closedSubmissionCount = 0;
-  for (const submission of plan.recoverableSubmissions) {
+  for (const planned of plan.recoverableSubmissions) {
+    // 等待其他轮次停止期间，准备中的交接可能已经结束。不能用退出前的快照覆盖新回执。
+    const submission = options.submissions.getById(planned.id);
+    if (!submission || !['queued', 'paused', 'dispatching', 'active'].includes(submission.status)) continue;
+    if (submission.status === 'dispatching' && options.recoverInterruptedSwitch?.(submission.id, requestedAt)) {
+      interruptedConversationIds.add(submission.conversationId);
+      continue;
+    }
     // 尚未交给 Provider 的排队或暂停消息不是活动工作：退出与重启时保留为暂停队列，避免被当作已取消而丢失。
     if (!submission.providerTurnId && (submission.status === 'queued' || submission.status === 'paused')) {
       if (submission.status === 'queued') {

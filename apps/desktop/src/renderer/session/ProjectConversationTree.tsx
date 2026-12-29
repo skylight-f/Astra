@@ -24,7 +24,16 @@ import { hasUnfinishedConversationTurn } from './conversationQueuePresentation.j
 import { selectConversationQueueIssue } from './sessionSelectors.js';
 import { parseModelRef } from '@astra/shared';
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import { buildWorkItemContext, buildWorkItemConversationLayout, conversationNavigationId, flattenProjectConversations, type FlattenedConversation, type WorkItemContext } from './conversationTreeProjection.js';
+import {
+  buildWorkItemContext,
+  buildWorkItemConversationLayout,
+  changeConversationSelection,
+  conversationNavigationId,
+  flattenProjectConversations,
+  type ConversationSelection,
+  type FlattenedConversation,
+  type WorkItemContext,
+} from './conversationTreeProjection.js';
 import { hasPendingAsyncQuestion } from './asyncQuestionState.js';
 import { useListReorderMotion } from '../ui/useListReorderMotion.js';
 import { useNewItemMotionIds } from '../ui/useNewItemMotion.js';
@@ -208,8 +217,25 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
       }),
     [flattenedAllGroups, normalizedQuery, props.visibleConversationCount, statesForLimit],
   );
-  /** 焦点和上下键导航沿用实际展示的顺序。 */
-  const visibleConversations = useMemo(() => flattenedGroups.flatMap((group) => group.visibleConversations), [flattenedGroups]);
+  const workItemGroups = props.workItemGroups?.length ? props.workItemGroups : props.groups;
+  const workItemContext = useMemo(() => props.workItemContext ?? buildWorkItemContext(workItemGroups), [props.workItemContext, workItemGroups]);
+  const workItemLayouts = useMemo(
+    () => (props.compactProjectLabel && !normalizedQuery ? new Map(flattenedGroups.map((group) => [group.project.projectId, buildWorkItemConversationLayout(group.visibleConversations, workItemContext.workItems)])) : null),
+    [flattenedGroups, workItemContext, props.compactProjectLabel, normalizedQuery],
+  );
+  /** 工作项会把时间不连续的会话排在一起，范围选择和焦点都按展开后的行序计算。 */
+  const visibleConversations = useMemo(
+    () =>
+      flattenedGroups.flatMap(({ project, visibleConversations }) => {
+        const layout = workItemLayouts?.get(project.projectId);
+        if (!layout) return visibleConversations;
+        return layout.flatMap((item) => {
+          if (item.kind === 'conversation') return [item.entry];
+          return collapsedRequirements.has(item.group.id) ? [] : item.group.conversations;
+        });
+      }),
+    [flattenedGroups, workItemLayouts, collapsedRequirements],
+  );
   const conversationIds = useMemo(() => visibleConversations.map((entry) => conversationNavigationId(entry.conversation)), [visibleConversations]);
   /** 仅在可见成员或顺序变化时平移原有行，状态图标刷新不重启动效。 */
   const conversationListRef = useListReorderMotion<HTMLElement>(JSON.stringify(conversationIds));
@@ -218,11 +244,12 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   const fallbackTabStopId = props.selectedConversationId && conversationIds.includes(props.selectedConversationId) ? null : (conversationIds[0] ?? null);
 
   const zh = props.language === 'zh-CN';
-  const [selection, setSelection] = useState<Set<string> | null>(null);
+  const [selection, setSelection] = useState<ConversationSelection | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
-  const selectable = selection ? visibleConversations.map(({ conversation }) => conversation).filter((item) => !item.taskPushCreating && !item.archived) : [];
-  const selected = selectable.filter((item) => selection?.has(conversationNavigationId(item)));
+  const selectable = useMemo(() => visibleConversations.map(({ conversation }) => conversation).filter((item) => !item.taskPushCreating && !item.archived), [visibleConversations]);
+  const selectableIds = useMemo(() => new Set(selectable.map(conversationNavigationId)), [selectable]);
+  const selected = useMemo(() => (selection ? selectable.filter((item) => selection.ids.has(conversationNavigationId(item))) : []), [selection, selectable]);
   const allSelected = selected.length > 0 && selected.length === selectable.length;
   const canArchive = selected.length > 0 && selected.every((item) => resolveConversationTreeRuntimeState(item, props.conversationStates) !== 'legacy_readonly');
   const deleteTitle = zh ? `删除选中的 ${selected.length} 个会话？` : `Delete ${selected.length} selected conversations?`;
@@ -230,14 +257,21 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   // 筛选或实时更新移除的行不保留勾选，防止重新出现后被误删。
   useEffect(() => {
     if (!selection || batchBusy) return;
-    if (!selectable.length || (selection.size && !selected.length)) setSelection(null);
-    else if (selected.length !== selection.size) setSelection(new Set(selected.map(conversationNavigationId)));
-    else return;
+    if (!selectable.length || (selection.ids.size && !selected.length)) setSelection(null);
+    else if (selected.length !== selection.ids.size || (selection.anchorId && !selectableIds.has(selection.anchorId))) {
+      const ids = new Set(selected.map(conversationNavigationId));
+      setSelection({ ids, anchorId: selection.anchorId && ids.has(selection.anchorId) ? selection.anchorId : undefined });
+    } else return;
     setConfirmDelete(false);
-  }, [selection, batchBusy, selectable.length, selected]);
+  }, [selection, batchBusy, selectable.length, selectableIds, selected]);
 
   function toggleAll() {
-    setSelection(new Set(allSelected ? [] : selectable.map(conversationNavigationId)));
+    setSelection({ ids: allSelected ? new Set() : selectableIds });
+  }
+
+  function selectRow(id: string, extend: boolean, fromId = props.selectedConversationId) {
+    if (!props.onBatchConversations || rowActionRequestRef.current || confirmDelete) return;
+    setSelection((current) => changeConversationSelection(current, selectableIds, id, extend, fromId));
   }
 
   function handleListKeyDown(event: KeyboardEvent<HTMLElement>) {
@@ -255,7 +289,9 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
         return;
       }
     }
-    handleTreeKeyDown(event);
+    const extend = event.shiftKey && !event.altKey && props.onBatchConversations && !batchBusy && !confirmDelete;
+    const move = handleTreeKeyDown(event, extend ? selectableIds : undefined);
+    if (extend && move) selectRow(move.to, true, move.from);
   }
 
   async function submitBatch(action: 'archive' | 'delete') {
@@ -336,6 +372,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
       const dateGroupHeader = dateGroup && dateGroup !== lastDateGroup ? dateGroup : null;
       lastDateGroup = dateGroup ?? lastDateGroup;
       const current = navigationId === props.selectedConversationId;
+      const canSelect = selectableIds.has(navigationId);
       /** 历史缓存缺少展示身份时，仍可使用已有的持久型号。 */
       const model = conversation.displayModel ?? conversation.model;
       const legacyRef = !conversation.displayModel && !model?.sourceId ? parseModelRef(model?.id ?? conversation.providerModel ?? '') : null;
@@ -366,23 +403,21 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
               type="button"
               className={`session-conversation-tree-row${current ? ' is-current' : ''}`}
               aria-current={current ? 'page' : undefined}
-              aria-pressed={selection?.has(navigationId)}
+              aria-pressed={selection?.ids.has(navigationId)}
               aria-haspopup={selection || conversation.taskPushCreating ? undefined : 'menu'}
               aria-expanded={contextMenuState?.conversation.id === conversation.id}
               aria-busy={Boolean(pendingLabel)}
-              disabled={Boolean(pendingLabel || batchBusy || (selection && (conversation.taskPushCreating || conversation.archived)))}
+              disabled={Boolean(pendingLabel || batchBusy || (selection && !canSelect))}
               tabIndex={current || navigationId === fallbackTabStopId ? 0 : -1}
-              data-conversation-tree-item="true"
+              data-conversation-tree-item={navigationId}
               data-conversation-runtime-state={runtimeState}
               data-icon-tooltip={modelTooltip ? `${displayTitle} · ${modelTooltip}` : displayTitle}
               data-icon-tooltip-provider={Boolean(modelTooltip) || undefined}
               onPointerEnter={prepareConversation}
               onFocus={prepareConversation}
-              onClick={() => {
-                if (selection) {
-                  const next = new Set(selection);
-                  if (!next.delete(navigationId)) next.add(navigationId);
-                  setSelection(next);
+              onClick={(event) => {
+                if (selection || (props.onBatchConversations && (event.shiftKey || event.metaKey || event.ctrlKey))) {
+                  selectRow(navigationId, event.shiftKey);
                   return;
                 }
                 if (!current && conversation.transportKind === 'codex_native' && !conversation.taskPushCreating) {
@@ -403,7 +438,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
               }}
             >
               {selection ? (
-                selection.has(navigationId) ? (
+                selection.ids.has(navigationId) ? (
                   <CheckSquare size={16} weight="fill" aria-hidden="true" />
                 ) : (
                   <Square size={16} aria-hidden="true" />
@@ -453,12 +488,6 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
     });
   }
 
-  const workItemGroups = props.workItemGroups?.length ? props.workItemGroups : props.groups;
-  const workItemContext = useMemo(() => props.workItemContext ?? buildWorkItemContext(workItemGroups), [props.workItemContext, workItemGroups]);
-  const workItemLayouts = useMemo(
-    () => (props.compactProjectLabel && !normalizedQuery ? new Map(flattenedGroups.map((group) => [group.project.projectId, buildWorkItemConversationLayout(group.visibleConversations, workItemContext.workItems)])) : null),
-    [flattenedGroups, workItemContext, props.compactProjectLabel, normalizedQuery],
-  );
   const contextMenuWorkItemId = contextMenuState ? contextMenuState.conversation.workItemId : null;
 
   return (
@@ -591,7 +620,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
         position={contextMenuState?.position ?? { x: 0, y: 0 }}
         onClose={handleCloseContextMenu}
         language={props.language as ConversationContextMenuLanguage}
-        onBatch={props.onBatchConversations && contextMenuState && !pendingRowAction && !contextMenuState.conversation.archived ? () => setSelection(new Set([conversationNavigationId(contextMenuState.conversation)])) : undefined}
+        onBatch={props.onBatchConversations && contextMenuState && !pendingRowAction && !contextMenuState.conversation.archived ? () => selectRow(conversationNavigationId(contextMenuState.conversation), false) : undefined}
         onArchive={props.onArchiveConversation && contextMenuState && resolveConversationTreeRuntimeState(contextMenuState.conversation, props.conversationStates) !== 'legacy_readonly' ? archiveConversation : undefined}
         onRename={props.onRenameConversation}
         onDelete={props.onDeleteConversation ? deleteConversation : undefined}
@@ -864,12 +893,12 @@ export function conversationTreeRuntimeStateFromConversation(
   return 'ready';
 }
 
-function handleTreeKeyDown(event: KeyboardEvent<HTMLElement>): void {
+function handleTreeKeyDown(event: KeyboardEvent<HTMLElement>, selectableIds?: ReadonlySet<string>) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-conversation-tree-item="true"]:not(:disabled)'));
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-conversation-tree-item]:not(:disabled)')).filter((item) => !selectableIds || selectableIds.has(item.dataset.conversationTreeItem!));
   if (items.length === 0) return;
   /** 主按钮与快捷按钮共享同一行的导航位置。 */
-  const focusedRow = (event.target as HTMLElement).closest('.session-conversation-tree-item')?.querySelector<HTMLButtonElement>('[data-conversation-tree-item="true"]');
+  const focusedRow = (event.target as HTMLElement).closest('.session-conversation-tree-item')?.querySelector<HTMLButtonElement>('[data-conversation-tree-item]');
   const currentIndex = focusedRow ? items.indexOf(focusedRow) : -1;
   const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : event.key === 'ArrowDown' ? Math.min(items.length - 1, Math.max(0, currentIndex + 1)) : Math.max(0, currentIndex < 0 ? 0 : currentIndex - 1);
   event.preventDefault();
@@ -880,4 +909,5 @@ function handleTreeKeyDown(event: KeyboardEvent<HTMLElement>): void {
     item.tabIndex = item === next ? 0 : -1;
   });
   next.focus();
+  if (focusedRow) return { from: focusedRow.dataset.conversationTreeItem!, to: next.dataset.conversationTreeItem! };
 }

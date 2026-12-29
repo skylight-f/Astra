@@ -4,6 +4,11 @@
 
 .astra-modal-backdrop [data-window-panel] {
   anchor-name: --astra-dialog;
+  --window-action-size: 28px;
+  --window-action-gap: 4px;
+  --window-top: 9px;
+  --window-end: 14px;
+  --window-start: 18px;
 }
 
 .astra-modal-backdrop [data-window-panel][data-positioned],
@@ -34,42 +39,84 @@
   cursor: grabbing;
 }
 
-.astra-modal-backdrop [data-window-title]:has(> .astra-window-tools-end) {
+/* 整体留白的确认框把内边距留给正文，标题栏始终贴着面板内缘。 */
+.macos-ai-app .astra-modal-backdrop [data-window-panel]:has(> [data-window-title]) {
+  padding-block-start: 0;
+}
+
+:where(.astra-modal-backdrop [data-window-title]) {
   position: relative;
-  padding-inline-end: calc(var(--window-end) + 36px) !important;
 }
 
-.astra-modal-backdrop .astra-window-tools {
-  display: inline-flex;
-  flex: none;
-  margin-inline-start: auto;
+/* 所有标题栏共用一套边距。多行说明只向下展开，不移动右上角的窗口控件。 */
+.macos-ai-app .astra-modal-backdrop [data-window-panel] [data-window-title] {
+  --window-expand-end: var(--window-end);
+  --window-title-end: calc(var(--window-expand-end) + var(--window-action-size) + 8px);
+  box-sizing: content-box;
+  block-size: fit-content;
+  min-block-size: var(--window-action-size);
+  flex-shrink: 0;
+  align-content: center;
+  overflow-wrap: anywhere;
+  margin-block: 0;
+  margin-inline: calc(0px - var(--astra-modal-body-inset, 0px));
+  padding-block: var(--window-top);
+  padding-inline: var(--window-start) var(--window-title-end);
 }
 
-.astra-modal-backdrop .astra-window-tools-end {
+.macos-ai-app .astra-modal-backdrop [data-window-panel] [data-window-title]:has([data-window-close]) {
+  --window-expand-end: calc(var(--window-end) + var(--window-action-size) + var(--window-action-gap));
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-panel] [data-window-title][data-window-centered] {
+  padding-inline: var(--window-title-end);
+}
+
+.astra-modal-backdrop strong[data-window-title] {
+  display: block;
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-title] button:is(.astra-window-expand, [data-window-close]) {
+  box-sizing: border-box;
   position: absolute;
-  right: var(--window-end);
-  top: 50%;
-  translate: 0 -50%;
-}
-
-.macos-ai-app .astra-window-tools button.astra-window-expand,
-.macos-ai-app .astra-modal-backdrop button.astra-form-dialog-close {
+  inset-block-start: var(--window-top);
+  inset-inline-end: var(--window-end);
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  min-height: 0;
+  inline-size: var(--window-action-size);
+  block-size: var(--window-action-size);
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
   padding: 0;
+  font-size: var(--astra-text-title-2);
+  line-height: 1;
   color: var(--astra-product-muted);
   background: transparent;
   box-shadow: none;
   border: none;
   border-radius: 6px;
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-title] button.astra-window-expand {
+  inset-inline-end: var(--window-expand-end);
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-title] button:is(.astra-window-expand, [data-window-close]):enabled {
   cursor: pointer;
 }
 
-.macos-ai-app .astra-window-tools button.astra-window-expand:hover,
-.macos-ai-app .astra-modal-backdrop button.astra-form-dialog-close:hover {
+.macos-ai-app .astra-modal-backdrop [data-window-title] button:is(.astra-window-expand, [data-window-close]) > svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-title] button:is(.astra-window-expand, [data-window-close]):focus-visible {
+  outline: 2px solid var(--astra-product-accent);
+  outline-offset: -2px;
+}
+
+.macos-ai-app .astra-modal-backdrop [data-window-title] button:is(.astra-window-expand, [data-window-close]):hover:not(:disabled) {
   color: var(--astra-product-text);
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
@@ -80,7 +127,6 @@
 
 .macos-ai-app .astra-modal-backdrop .astra-form-dialog > header,
 .macos-ai-app .astra-modal-backdrop .project-command-dialog .command-center-header {
-  padding: 9px 14px 9px 18px;
   border-bottom: 1px solid var(--astra-product-line);
   gap: 4px;
 }

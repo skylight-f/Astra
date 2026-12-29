@@ -1,4 +1,4 @@
-import { isCodeBuddyFreeQuotaError, redactUserFacingErrorDetails } from '@astra/shared';
+import { canRecoverQueueSubmission, isCodeBuddyFreeQuotaError, redactUserFacingErrorDetails } from '@astra/shared';
 import { markConversationNavigationRenderReady } from '../performanceTraceContext.js';
 import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationTranscriptEnvelope } from '@astra/shared';
 import { systemMessageScope, useConversationSystemMessages, recordSystemMessage, recoverSystemMessage, setSystemMessageAnchor } from './conversationSystemMessages.js';
@@ -75,7 +75,7 @@ import { Button } from '../ui/Button.js';
 /** 原执行路由已失效时的暂停原因，需要改用当前输入框模型重建替换。 */
 const rerouteRequiredPausedReasons = new Set(['semantic_route_changed', 'upgrade_interrupted', 'configuration_mismatch']);
 /** 允许重建替换的暂停原因，与原队列头恢复语义保持一致。 */
-const rerouteEligiblePausedReasons = new Set([...rerouteRequiredPausedReasons, 'preflight_failed', 'runtime_rejected', 'recovery_required']);
+const rerouteEligiblePausedReasons = new Set([...rerouteRequiredPausedReasons, 'route_switch_failed', 'preflight_failed', 'runtime_rejected', 'recovery_required']);
 
 export interface ConversationTranscriptProps {
   /** 创建前使用原草稿身份读取系统消息，不借用尚未生成的会话或任务身份。 */
@@ -99,6 +99,7 @@ export interface ConversationTranscriptProps {
   /** 从历史入口打开后持续补齐已持久化计划；首次续聊不能让旧计划从时间线消失。 */
   projectPersistedPlans?: boolean;
   onEditUserItem?: (item: NativeSessionItemBuffer, content: string, attachments: NativeConversationAttachment[]) => void | Promise<void>;
+  onRestoreInterruptedText?: (text: string) => void;
   openPlanItem?: NativeSessionItemBuffer | null;
   /** 选中计划以打开预览，传空值时收起并归还入口焦点。 */
   onSelectPlan?: (item: NativeSessionItemBuffer | null, trigger: HTMLButtonElement | null) => void;
@@ -890,6 +891,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const renderProps: ConversationTranscriptProps = {
     ...props,
     onEditUserItem: useStableOptionalCallback(props.onEditUserItem),
+    onRestoreInterruptedText: useStableOptionalCallback(props.onRestoreInterruptedText),
     onSelectPlan: useStableOptionalCallback(props.onSelectPlan),
     onOpenResource: useStableOptionalCallback(props.onOpenResource),
     onLoadResourcePreview: useStableOptionalCallback(props.onLoadResourcePreview),
@@ -2121,11 +2123,18 @@ export function SystemMessageNotice(props: { message: ConversationSystemMessageI
     }
   }
   if (props.message.operation === 'model_switch') {
+    // 旧版在选择时就写入提示，只有绑定正式轮次的消息才有接收证据。
+    const zh = props.language === 'zh-CN';
+    const accepted = Boolean(props.message.targetTurnId);
+    const title = accepted ? (zh ? '新模型已接收本轮消息。' : 'The new model accepted this message.') : zh ? '旧版记录的模型选择，未核实是否送达。' : 'Legacy selection. Delivery was not verified.';
+    const summary = accepted
+      ? `${zh ? '已切换模型' : 'Model changed'} · ${props.message.summary}`
+      : props.message.summary.replace(/^模型已从 (.+) 更改为 (.+)$/u, '已选择模型 · $1 → $2').replace(/^Model changed from (.+) to (.+)$/u, 'Model selected · $1 → $2');
     return (
       <div className="session-model-switch" role="status">
         <span>
-          {props.message.summary}{' '}
-          <span title={props.message.detail} role="img" aria-label={props.message.detail}>
+          {summary}{' '}
+          <span title={title} role="img" aria-label={title}>
             <InfoIcon size={14} aria-hidden="true" />
           </span>
         </span>
@@ -2769,6 +2778,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
         isLatestUser={row.item.key === options.lastUserKey}
         motionActive={row.item.key === options.motionFocus?.itemKey}
         onEdit={options.props.onEditUserItem}
+        onRestoreInterruptedText={options.props.onRestoreInterruptedText}
         onOpenResource={options.props.onOpenResource}
         onLoadResourcePreview={options.props.onLoadResourcePreview}
         onLoadResources={options.props.onLoadTurnArtifacts}
@@ -3101,7 +3111,7 @@ export function MessageDeliveryOutcomeFeedback(props: {
   const showReroute = canReroute && !unknownOutcome && rerouteEligiblePausedReasons.has(pausedReason ?? '');
   const canCancelLocalSend = failed && !unknownOutcome && !props.submissionId && Boolean(props.clientUserMessageId && props.onCancelPendingSend);
   const canCancelQueuedSubmission = !unknownOutcome && Boolean(props.submissionId && props.onCancelQueuedSubmission) && queuedCancelable;
-  const retryLabel = exhaustedLocalSend ? (zh ? '重试原消息' : 'Retry original message') : zh ? '重试' : 'Retry';
+  const retryLabel = exhaustedLocalSend || pausedReason === 'route_switch_failed' ? (zh ? '重试原消息' : 'Retry original message') : zh ? '重试' : 'Retry';
 
   /** 一次点击只执行用户选择的动作，核对中收到新状态也不升级成写入。 */
   async function recoverDelivery(intent: 'check' | 'continue'): Promise<void> {
@@ -3977,9 +3987,7 @@ function queuedSubmissionEligibility(queue: NativeQueueSnapshot | null, submissi
   const queueEntries = (queue?.submissions ?? [])
     .filter((entry) => ['queued', 'paused', 'failed'].includes(entry.status))
     .toSorted((left, right) => left.position - right.position || (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id));
-  const head = queueEntries.find((entry) => entry.pausedReason !== 'route_switch_failed');
-  const statusAllowsRecovery = submission.status === 'paused' || submission.status === 'failed';
-  const recoverable = statusAllowsRecovery && (head?.id === submission.id || submission.pausedReason === 'recovered_unsent' || (submission.pausedReason === 'route_switch_failed' && (!head || head.status === 'queued')));
+  const recoverable = canRecoverQueueSubmission(submission, queueEntries) || (submission.status === 'paused' && submission.pausedReason === 'recovered_unsent');
   const cancelable = ['queued', 'paused', 'failed'].includes(submission.status);
   return { recoverable, cancelable };
 }

@@ -5,7 +5,7 @@ import { pathIsInside } from '@astra/storage/platform-security';
 import { StringDecoder } from 'node:string_decoder';
 import { randomId } from './randomId.js';
 import type { CodexAccountProfileRegistry } from './codexAccountProfiles.js';
-import { redactConversationPreviewText, redactRuntimeCredentialText, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@astra/shared';
+import { conversationHandoffExcerpt, sharedCodexHistoryText, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@astra/shared';
 import type { CodexDynamicToolSpec } from '@astra/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@astra/storage';
 
@@ -21,26 +21,6 @@ const maximumReadProjectionLines = 300;
 const maximumPageCharacters = 16_384;
 const maximumManagedImageBytes = 20 * 1024 * 1024;
 const maximumHotImageProjectionBytes = 768 * 1024;
-
-/** 交接只取可见正文。结构化工具参数、附件路径、浏览器批注和可回读原件的句柄均不跟随。 */
-export function sharedCodexHistoryText(content: unknown): string {
-  const message = content && typeof content === 'object' ? (content as Record<string, unknown>) : {};
-  if (message.type === 'tool_call' || message.type === 'tool_result' || message.type === 'reasoning') return '';
-  const text = typeof content === 'string' ? content : typeof message.displayText === 'string' ? message.displayText : message.text;
-  if (typeof text !== 'string') return '';
-  // 整行移除认证头和带引号的赋值，以免只处理第一个值或留下 Cookie 的后半段。
-  const filtered = redactConversationPreviewText(text)
-    .text.replace(
-      /\b(?:authorization|proxy-authorization|(?:set-)?cookie|(?:[\w-]{1,80}[_-])?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|token|password|passwd|(?:client[_-]?)?secret|private[_-]?key))["']?[ \t]*[:=][^\r\n]*/giu,
-      '[REDACTED]',
-    )
-    .replace(/--(?:api-key|token|secret|password|client-secret)\b[ \t]+[^\r\n]*/giu, '[REDACTED]')
-    .replace(/\b(?:basic|bearer)\s+[a-z0-9._~+/-]+=*/giu, '[REDACTED]')
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/giu, '$1[REDACTED]@')
-    .replace(/\bconversation_tool_(?:result|image)_[\w-]+/gu, '[已省略工具原件]')
-    .replace(/\bdata:[^\s,]*,[^\s]+/giu, '[已省略媒体]');
-  return redactRuntimeCredentialText(filtered).text.trim();
-}
 
 export interface PortableContextTargetCapabilities {
   sharedAccountTextOnly?: boolean;
@@ -70,9 +50,10 @@ export interface PortableContextCompactionPlan {
 export class PortableConversationContextBuilder {
   constructor(private readonly execution: ConversationExecutionRepository) {}
 
-  build(conversationId: string, target: PortableContextTargetCapabilities): PortableConversationContext {
+  build(conversationId: string, target: PortableContextTargetCapabilities, codex = false, afterSequence = 0): PortableConversationContext {
     const segments = new Map(this.execution.listSegments(conversationId).map((segment) => [segment.id, segment]));
-    const history = this.execution.confirmedModelHistory(conversationId);
+    // 限制本次真正还原的工具原文。更早的轮次只取入库时已经整理的可见摘录。
+    const { history, older, through, longTurn } = this.execution.handoffHistoryTail(conversationId, afterSequence, 128);
     /** 补全的旧消息保留原发生时间；递增序号仍用于分页水位，不代表补全消息刚刚发出。 */
     const confirmedAtBySequence = new Map(history.map((item) => [item.sequence, item.confirmedAt]));
     const capabilityLosses: PortableConversationContext['capabilityLosses'] = [];
@@ -132,6 +113,12 @@ export class PortableConversationContextBuilder {
       if (count > 1) continue;
       const call = entries.find((entry) => entry.toolPairId === toolPairId);
       if (!call) continue;
+      if (call.role === 'tool') {
+        // 近期窗口的开头可能正好是前一条调用的结果，不向接收方传递孤立结果。
+        entries.splice(entries.indexOf(call), 1);
+        capabilityLosses.push({ sequence: call.sequence, kind: 'history_excerpted', detail: '已省略缺少配对调用的工具结果。' });
+        continue;
+      }
       const syntheticSequence = call.sequence;
       entries.push({
         sequence: syntheticSequence,
@@ -145,17 +132,100 @@ export class PortableConversationContextBuilder {
     }
 
     entries.sort((left, right) => confirmedAtBySequence.get(left.sequence)!.localeCompare(confirmedAtBySequence.get(right.sequence)!) || left.sequence - right.sequence || (left.role === 'tool' ? 1 : -1));
-    return {
-      conversationId,
-      throughModelHistorySequence: history.at(-1)?.sequence ?? 0,
-      entries,
-      capabilityLosses,
-    };
+    const context = { conversationId, throughModelHistorySequence: through, entries, capabilityLosses };
+    if (!history.length) return context;
+    // 这是交接材料的上限，不改变模型窗口配置。未知窗口也要留出本轮工作空间。
+    const remainingBytes = target.contextWindow ? portableContextBudget(target.contextWindow) * 4 - target.currentInputUtf8Bytes : 256 * 1024;
+    const budget = Math.max(0, Math.min(192 * 1024, Math.floor(remainingBytes / 2)));
+    const measure = (group: PortableHistoryEntry[]) => (codex ? codexHistoryWireBytes(group) : Buffer.byteLength(JSON.stringify(group)));
+    if (!older && measure(entries) <= budget) return context;
+
+    // 优先完整保留最近的用户轮次。不要拆开工具调用和结果，也不把长任务的最后几条工具结果当成新需求。
+    const recent: PortableHistoryEntry[] = [];
+    let end = entries.length;
+    let remaining = Math.floor(budget * 0.75);
+    while (!longTurn && end > 0) {
+      let start = end - 1;
+      while (start > 0 && entries[start]!.role !== 'user') start--;
+      const group = entries.slice(start, end);
+      if (group[0]!.role !== 'user') break;
+      const bytes = measure(group);
+      if (bytes > remaining) break;
+      recent.unshift(...group);
+      remaining -= bytes;
+      end = start;
+    }
+    if (!recent.length) {
+      // 单轮工具活动超过交接限额时，仍把最后一条用户原文和最后的可见回复优先交给接收方。
+      const lastInput = entries.findLastIndex((entry) => entry.role === 'user');
+      const lastReply = entries.findLastIndex((entry) => entry.role === 'assistant' && !entry.convertedReasoning && !entry.toolPairId && !!sharedCodexHistoryText(entry.content));
+      for (const index of [lastInput, lastReply]) {
+        if (index < 0 || index < lastInput) continue;
+        const entry = entries[index]!;
+        if (measure([entry]) <= remaining) recent.push(entry);
+        else {
+          const text = sharedCodexHistoryText(entry.content);
+          const plain = { ...entry, content: { text } };
+          if (text && measure([plain]) <= remaining) recent.push(plain);
+          else if (text) recent.push({ ...entry, content: { text: conversationHandoffExcerpt(entry.role, text), excerpt: true } });
+        }
+        remaining = Math.max(0, Math.floor(budget * 0.75) - measure(recent));
+      }
+    }
+    const before = recent.length ? history.find((item) => item.sequence === recent[0]!.sequence)! : history.at(-1)!;
+    const excerpts = this.execution.handoffExcerptsBefore(conversationId, afterSequence, before);
+    const retained = new Set(recent.map((entry) => entry.sequence));
+    context.capabilityLosses = capabilityLosses.filter((loss) => retained.has(loss.sequence));
+    const digest = localHistoryDigest(excerpts, segments, Math.max(0, budget - measure(recent)), measure);
+    context.entries = digest ? [digest, ...recent] : recent;
+    if (context.entries.length) context.capabilityLosses.push({ sequence: context.entries[0]!.sequence, kind: 'history_excerpted', detail: '长会话仅带入近期内容与较早的可见文字摘录，完整历史保留在 Astra。' });
+    if (entries.length && !context.entries.length) {
+      // 没有可见摘录时，仍保留原有的真实压缩路径，不能假装已交接。
+      if (!target.contextWindow) throw new Error('没有可安全交接的可见会话正文。');
+      return { conversationId, throughModelHistorySequence: through, entries, capabilityLosses };
+    }
+    return context;
   }
 
   toCodexAdditionalContext(context: PortableConversationContext, workspaceIdentity?: unknown): CodexBootstrapAdditionalContext | null {
     return encodeCodexPortableAdditionalContext(context, workspaceIdentity);
   }
+}
+
+/** 按轮次保留用户要求和最后的回复，省略进度刷屏。明确标示摘录有缺口，不伪装成模型结论。 */
+function localHistoryDigest(
+  excerpts: ReturnType<ConversationExecutionRepository['handoffExcerptsBefore']>,
+  segments: Map<string, { runtimeKind: PortableHistoryEntry['sourceRuntime'] }>,
+  budget: number,
+  measure: (entries: PortableHistoryEntry[]) => number,
+): PortableHistoryEntry | null {
+  const latest = excerpts[0];
+  if (!latest) return null;
+  const segment = segments.get(latest.segmentId);
+  if (!segment) throw new Error('历史摘录缺少来源分段，已停止交接。');
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const item of excerpts) {
+    if (item.role === 'assistant' && seen.has(item.turnId)) continue;
+    if (item.role === 'assistant') seen.add(item.turnId);
+    const line = `[${item.role === 'user' ? '用户' : '助手'} #${item.sequence}] ${item.text}`;
+    bytes += Buffer.byteLength(line) + 1;
+    if (bytes > Math.min(budget, 32 * 1024)) break;
+    lines.unshift(line);
+  }
+  while (lines.length) {
+    const entry: PortableHistoryEntry = {
+      sequence: latest.sequence,
+      role: 'assistant',
+      sourceSegmentId: latest.segmentId,
+      sourceRuntime: segment.runtimeKind,
+      content: { type: 'context_compaction_summary', source: 'astra_local', summary: '此前已确认消息的部分原文摘录（省略了工具过程和较早内容）。仅供参考，请以当前用户请求为准。\n' + lines.join('\n') },
+    };
+    if (measure([entry]) <= budget) return entry;
+    lines.shift();
+  }
+  return null;
 }
 
 /** Codex 将每个不可信字段当作单独的工具结果，部分运行配置在约 4 KB 处截断，预留边界余量。 */

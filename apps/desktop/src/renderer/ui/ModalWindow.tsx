@@ -11,7 +11,7 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 /** 复用业务标题栏，保持表单、滚动区域和焦点所在的 DOM 结构。 */
 export function ModalWindow() {
   const frame = useRef<HTMLDivElement>(null);
-  const [controls, setControls] = useState<HTMLElement | null>(null);
+  const [title, setTitle] = useState<HTMLElement | null>(null);
   const [expanded, setExpanded] = useState(false);
 
   useLayoutEffect(() => {
@@ -19,25 +19,16 @@ export function ModalWindow() {
     const panel = backdrop?.querySelector<HTMLElement>(':scope > .settings-reference-shell > [data-modal-surface], :scope > :first-child:not(.settings-reference-shell)');
     const view = panel?.ownerDocument.defaultView;
     if (!backdrop || !panel || !view) return;
-    const header = panel.querySelector<HTMLElement>(
-      ':scope > header, .command-center-header, .file-preview-dialog-header, :scope > form > header, :scope > strong:first-child, :scope > span:first-child:has(> strong), :scope > main > .project-git-stash-introduction',
-    );
+    const header = panel.querySelector<HTMLElement>(':scope > header, .command-center-header, .file-preview-dialog-header, :scope > form > header, :scope > strong:first-child, :scope > span:first-child:has(> strong)');
     panel.dataset.windowPanel = '';
     const toggle = () => setExpanded((value) => !value);
-    const slot = panel.ownerDocument.createElement('span');
-    slot.className = 'astra-window-tools';
+    // 只将图标关闭键纳入窗口控件，文字操作保留自身宽度和布局。
+    const close = header?.querySelector<HTMLButtonElement>('button[class*="close"], button[aria-label^="关闭"], button[aria-label^="Close"]');
     if (header) {
       header.dataset.windowTitle = '';
-      const close = header.querySelector('button[class*="close"], button[aria-label^="关闭"], button[aria-label^="Close"]');
-      const parent = close?.parentElement;
-      if (parent && view.getComputedStyle(parent).display.includes('flex') && view.getComputedStyle(parent).flexDirection === 'row') {
-        parent.insertBefore(slot, close);
-      } else {
-        slot.classList.add('astra-window-tools-end');
-        header.style.setProperty('--window-end', view.getComputedStyle(header).paddingInlineEnd);
-        header.append(slot);
-      }
-      setControls(slot);
+      const label = close?.textContent?.trim();
+      if (close && (label === '×' || (!label && close.querySelector('svg')))) close.dataset.windowClose = '';
+      setTitle(header);
     }
 
     const bounds = () => ({ width: backdrop.clientWidth - 16, height: backdrop.clientHeight - 16 });
@@ -107,8 +98,7 @@ export function ModalWindow() {
     view.addEventListener('resize', fit, options);
     return () => {
       abort.abort();
-      slot.remove();
-      header?.style.removeProperty('--window-end');
+      close?.removeAttribute('data-window-close');
       header?.removeAttribute('data-window-title');
       panel.removeAttribute('data-window-panel');
     };
@@ -118,16 +108,16 @@ export function ModalWindow() {
     frame.current?.parentElement?.toggleAttribute('data-expanded', expanded);
   }, [expanded]);
 
-  const zh = !controls?.ownerDocument.documentElement.lang.startsWith('en');
+  const zh = !title?.ownerDocument.documentElement.lang.startsWith('en');
   const label = expanded ? (zh ? '还原' : 'Restore') : zh ? '最大化' : 'Maximize';
   return (
     <>
-      {controls &&
+      {title &&
         createPortal(
           <button type="button" className="astra-window-expand" title={label} aria-label={label} onClick={() => setExpanded(!expanded)}>
             {expanded ? <CornersInIcon size={16} /> : <CornersOutIcon size={16} />}
           </button>,
-          controls,
+          title,
         )}
       <div ref={frame} hidden={expanded} aria-hidden="true" className="astra-window-edges">
         {edges.map((edge) => (

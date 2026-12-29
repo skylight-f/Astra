@@ -966,6 +966,8 @@ export interface SessionWorkspaceProps {
   onGenerateInputSuggestion?: ConversationComposerProps['onGenerateInputSuggestion'];
   gitContext?: { client: DashboardClient; project: ProjectRecord };
   newConversationDrafts?: NewConversationDraftStore;
+  /** 仅用于初次打开任务草稿，恢复中的输入和失败草稿优先。 */
+  newConversationInitialContent?: string;
   language: SessionUiLanguage;
   /** 新建项目会话工作树时使用的全局分支前缀。 */
   taskBranchPrefix?: string;
@@ -2594,6 +2596,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onOpenSubagent={actions.onLoadSubagents && actions.onLoadSubagentThread ? openSubagentWorkspace : undefined}
                     onLatestContentVisibilityChange={reportLatestContentVisibility}
                     creationStatus={props.creationStatus}
+                    onRestoreInterruptedText={
+                      transcriptInteractionsEnabled && !composerReadOnly && actions.onDraftChange
+                        ? (text) => {
+                            // 旧记录缺少送达证据，只恢复可见文字，保留正在编辑的草稿。
+                            const draft = props.stateController?.getState().draft ?? props.state?.draft ?? '';
+                            if (!draft || (draft !== text && !draft.endsWith(`\n${text}`))) actions.onDraftChange?.(draft ? `${draft}\n${text}` : text);
+                            composerRef.current?.focus();
+                          }
+                        : undefined
+                    }
                     onEditUserItem={
                       transcriptInteractionsEnabled && actions.onEditUserItem
                         ? (item, content, attachments) => {
@@ -2620,6 +2632,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             }
                             return actions.onRerouteQueuedSubmission?.(submissionId, {
                               model: settings.model,
+                              contextCapacityTokens: settings.contextCapacityTokens ?? null,
                               ...(settings.effort ? { effort: settings.effort } : {}),
                               serviceTier: settings.serviceTier ?? null,
                               permissionMode: settings.permissionMode,
@@ -2906,6 +2919,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           inputSuggestionSettings={props.inputSuggestionSettings}
           onGenerateInputSuggestion={props.onGenerateInputSuggestion}
           drafts={props.newConversationDrafts}
+          initialContent={owner?.kind === 'task' ? props.newConversationInitialContent : undefined}
           language={props.language}
           taskBranchPrefix={props.taskBranchPrefix}
           owner={owner}
@@ -3200,17 +3214,17 @@ export function NewConversationComposer(props: {
       ? (restoredDraft.runtimeProjectId ?? null)
       : null,
   );
+  const [content, setContent] = useState(() => {
+    const existing = restoredDraft?.content ?? props.initialContent ?? '';
+    return restored.reference ? appendKnowledgeReferenceText(existing, restored.reference.text) : existing;
+  });
   const structuredSelectionRef = useRef<StructuredComposerSelection>({
-    displayText: props.initialContent ?? '',
-    promptText: props.initialContent ?? '',
+    displayText: content,
+    promptText: content,
     expertMentions: [],
     skillReferences: [],
     pluginReferences: [],
     computerUseRequested: false,
-  });
-  const [content, setContent] = useState(() => {
-    const existing = restoredDraft?.content ?? props.initialContent ?? '';
-    return restored.reference ? appendKnowledgeReferenceText(existing, restored.reference.text) : existing;
   });
   const [attachments, setAttachments] = useState<NativeConversationAttachment[]>(() => [...(restoredDraft?.attachments ?? props.initialAttachments ?? [])]);
   const [permissionMode, setPermissionMode] = useState<NativePermissionMode>(() => restoredDraft?.permissionMode ?? 'auto');
@@ -4139,7 +4153,16 @@ export function NewConversationComposer(props: {
     >
       <header className="session-thread-header" data-context-toolbar={browserPresent || undefined}>
         <div className="session-thread-title-copy" inert={browserCoversConversation}>
-          <strong className={showWelcome ? 'session-sr-only' : undefined}>{props.language === 'zh-CN' ? '新对话' : 'New conversation'}</strong>
+          {props.owner?.kind === 'task' ? (
+            <>
+              <div className="session-thread-title-row">
+                <strong title={props.owner.workItemTitle}>{props.owner.workItemTitle}</strong>
+              </div>
+              <small>{[props.owner.projectName, props.task?.taskCode].filter(Boolean).join(' · ')}</small>
+            </>
+          ) : (
+            <strong className={showWelcome ? 'session-sr-only' : undefined}>{props.language === 'zh-CN' ? '新对话' : 'New conversation'}</strong>
+          )}
         </div>
         <div className="session-context-header-tools">
           <div className="session-thread-header-actions">

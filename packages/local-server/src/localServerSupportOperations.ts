@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, parse } from 'node:path';
 import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApplication.js';
+import { taskPromptContent } from './taskPromptContent.js';
 import type { ProjectDatabaseSecretSnapshot, ReleaseStatusSnapshot } from './index.js';
 import { projectConfigSettingsPrefix } from './localServerSettingsNormalization.js';
 import { type WritableNonCodexLegacyConversationContext } from './nonCodexLegacyRuntime.js';
@@ -464,14 +465,7 @@ export function createLocalServerSupportOperations(dependencies: LocalServerSupp
 
   function createTaskRuntimePrompt(task: AstraTaskRecord, descriptionSupplement?: string): string {
     return buildAiRuntimePrompt({
-      taskTitle: task.title,
-      taskType: task.taskType,
-      taskDescription: task.description,
-      defectCurrentState: task.defectCurrentState,
-      defectExpectedOutcome: task.defectExpectedOutcome,
-      defectReproductionSteps: task.defectReproductionSteps,
-      optimizationCurrentState: task.optimizationCurrentState,
-      optimizationExpectedOutcome: task.optimizationExpectedOutcome,
+      ...taskPromptContent(task),
       supplementalInfo: descriptionSupplement,
     });
   }

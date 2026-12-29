@@ -359,8 +359,12 @@ export type AstraBrowserCommand =
 /** 网页权限按本次请求允许或拒绝，不再管理 AI 站点放行。 */
 export type AstraBrowserApprovalDecision = 'allow_once' | 'deny';
 
+/** 网页右键操作只把当前窗口需要展示的内容传给界面，正文一律按纯文本处理。 */
+export type AstraBrowserPagePanel = { kind: 'qr'; url: string } | { kind: 'reader' | 'descriptions'; title: string; text: string };
+
 export type AstraBrowserEvent =
   | { type: 'snapshot'; snapshot: AstraBrowserConversationSnapshot }
+  | { type: 'page_panel'; conversationId: string; tabId: string; panel: AstraBrowserPagePanel }
   /** 已确认的网页评论进入当前会话草稿，不触发消息发送。 */
   | { type: 'comments_saved'; conversationId: string; prepared: AstraBrowserPreparedSubmission }
   /** 网页删除评论时同步移除输入框中的对应引用。 */

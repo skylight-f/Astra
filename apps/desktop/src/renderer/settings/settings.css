@@ -1321,7 +1321,8 @@
     inline-size: min(760px, calc(100vw - 64px));
     max-block-size: min(640px, calc(100vh - 96px));
     overflow: auto;
-    padding: 20px;
+    --astra-modal-body-inset: 20px;
+    padding: var(--astra-modal-body-inset);
   }
   .model-reasoning-dialog header p {
     margin: 6px 0 12px;
@@ -2621,7 +2622,8 @@
   max-height: calc(100dvh - 80px);
   overflow-y: auto;
   margin: 0;
-  padding: 26px;
+  --astra-modal-body-inset: 26px;
+  padding: var(--astra-modal-body-inset);
 }
 .macos-ai-app.astra-shell.settings-editor-portal .memory-editor {
   margin-top: 20px;
@@ -3011,7 +3013,8 @@
   inline-size: min(460px, 100%);
   display: grid;
   gap: 16px;
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   border: 1px solid var(--astra-product-line);
   border-radius: 16px;
   background: var(--astra-solid-surface-bg);
@@ -3400,7 +3403,8 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   border: 1px solid var(--astra-product-line);
   border-radius: 16px;
   background: var(--astra-solid-surface-bg);

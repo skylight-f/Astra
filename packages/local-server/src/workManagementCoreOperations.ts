@@ -95,7 +95,7 @@ export class WorkManagementCoreOperations {
       defectReproductionSteps: input.defectReproductionSteps,
       optimizationCurrentState: input.optimizationCurrentState,
       optimizationExpectedOutcome: input.optimizationExpectedOutcome,
-      createdFrom: 'user',
+      createdFrom: context.taskOrigin === 'evolution' ? 'evolution' : 'user',
       sourceContext,
       tags: input.tags,
       priority: input.priority,
@@ -111,7 +111,7 @@ export class WorkManagementCoreOperations {
       payload: { status: task.status, managementStatus: task.managementStatus, taskType: task.taskType, priority: task.priority, source: internalSource ?? task.createdFrom, ...(internalSource ? { suppressAutomation: true } : {}) },
     });
     this.audit(context.actor, 'task.created', 'task', task.id, { taskId: task.id, projectId: task.projectId, title: task.title, taskType: task.taskType, status: task.status, priority: task.priority });
-    this.afterTaskCreated(task, 'user');
+    this.afterTaskCreated(task, task.createdFrom);
     return task;
   }
 

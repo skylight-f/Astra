@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { ConversationSystemMessage } from '@astra/shared';
 import { setImmediate as yieldToRequests, setTimeout as delay } from 'node:timers/promises';
 import {
   canonicalJson,
@@ -130,6 +131,18 @@ export class ConversationSyncProtocol {
       if (shouldStop()) return;
       this.options.repository.expireCurrentStream(stream.conversationId, stream.generationId, stream.latestSequence);
     }
+  }
+
+  /** 用户操作与内核确认的系统消息共用位置、修订和去重身份。 */
+  appendSystemMessage(projectId: string, message: ConversationSystemMessage): void {
+    const revision = `${message.transcript.sources[0]!.revision}:${message.transcript.placement.placementRevision}:${message.transcript.placement.orderEpoch}`;
+    this.append({
+      conversationId: message.conversationId,
+      type: 'conversation.system_message.updated',
+      eventId: `system-message:${message.conversationId}:${message.id}:${revision}`,
+      occurredAt: message.recoveredAt ?? message.occurredAt,
+      payload: { projectId, message, entityRevision: revision },
+    });
   }
 
   append(input: AppendDurableConversationEventInput): DurableConversationRealtimeEvent {

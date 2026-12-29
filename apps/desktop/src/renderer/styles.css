@@ -2081,12 +2081,10 @@ a {
   align-items: center;
   display: flex;
   gap: 8px;
-  padding: 20px;
 }
 
 .macos-ai-app .astra-form-dialog > header {
   justify-content: space-between;
-  padding-block-end: 12px;
 }
 
 .macos-ai-app .astra-form-dialog h2 {
@@ -2095,12 +2093,6 @@ a {
   line-height: 1.4;
   margin: 0;
   overflow-wrap: anywhere;
-}
-
-.macos-ai-app .astra-form-dialog-close {
-  flex: 0 0 auto;
-  inline-size: 32px;
-  padding: 0;
 }
 
 .macos-ai-app .astra-form-dialog svg,
@@ -2119,7 +2111,7 @@ a {
 
 .macos-ai-app .astra-form-dialog > footer {
   justify-content: flex-end;
-  padding-block-start: 16px;
+  padding: 16px 20px 20px;
 }
 
 .macos-ai-app .astra-form-fields {
@@ -2751,7 +2743,7 @@ a {
 }
 
 /* 任务编码顶栏只承担身份与关闭操作，不再占用标题级高度。 */
-.macos-ai-app :where(.task-detail-center-dialog, .task-detail-full-page) > .task-detail-presentation-header {
+.macos-ai-app .task-detail-full-page > .task-detail-presentation-header {
   min-block-size: 40px;
   padding: 6px 14px;
 }
@@ -2765,11 +2757,9 @@ a {
 .macos-ai-app .task-board-settings-dialog > footer,
 .macos-ai-app .task-detail-presentation-header {
   display: flex;
-  min-height: 52px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
   border-block-end: 0;
 }
 
@@ -2783,17 +2773,9 @@ a {
   color: var(--astra-control-muted-text);
 }
 
-.macos-ai-app .task-board-settings-dialog > header > button {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  color: inherit;
-  background: transparent;
-}
-
 .macos-ai-app .task-board-settings-dialog > footer {
+  min-height: 52px;
+  padding: 10px 14px;
   justify-content: flex-end;
   border-block-start: 0;
   border-block-end: 0;
@@ -2993,6 +2975,7 @@ a {
   background: var(--astra-product-panel);
   border-bottom: 1px solid var(--astra-product-border);
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   font-size: var(--astra-text-small);
   gap: 4px;
@@ -3024,6 +3007,7 @@ a {
 }
 .project-sidebar-conversations .session-project-conversation-tree {
   padding: 0;
+  user-select: none;
 }
 .project-sidebar-conversations .session-conversation-project-group {
   gap: 0;
@@ -3053,13 +3037,18 @@ a {
   padding: 28px var(--astra-space-8);
   text-align: center;
 }
-/* 扁平会话侧栏没有会话时，空态在列表剩余区域内水平、垂直居中。 */
+/* 平铺侧栏只有会话行滚动，批量栏留在滚动区域外，换行时也不会遮住键盘焦点。 */
 .project-sidebar-conversations-flat .session-project-conversation-tree {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-block-size: 0;
 }
+.project-sidebar-conversations-flat .session-conversation-project-group {
+  min-block-size: 0;
+  overflow: hidden auto;
+}
+/* 空态在列表剩余区域内水平、垂直居中。 */
 .project-sidebar-conversations-flat .session-conversation-project-group:has(> .session-conversation-project-empty) {
   align-content: center;
   flex: 1 1 auto;
@@ -3487,8 +3476,8 @@ a {
 .project-git-reference-dialog > header {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 3px;
-  padding: 18px 20px 10px;
 }
 .project-git-update-dialog header small,
 .project-git-reference-dialog header small {
@@ -3582,7 +3571,7 @@ a {
 .project-git-stash-dialog main {
   gap: 18px;
   max-height: none;
-  padding: 22px 28px 12px;
+  padding: 9px 28px 12px;
 }
 .project-git-stash-introduction {
   line-height: 1.55;
@@ -3725,11 +3714,10 @@ a {
   border-bottom: 1px solid var(--astra-product-line-soft);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  min-height: 88px;
-  padding: 10px 14px 0 24px;
 }
 .project-git-remote-checkout-dialog > header > strong {
-  align-self: center;
+  align-self: start;
+  line-height: var(--window-action-size);
   font-size: var(--astra-text-title-3);
 }
 .project-git-remote-checkout-modes {
@@ -3806,7 +3794,6 @@ a {
 @media (max-width: 620px) {
   .project-git-remote-checkout-dialog > header {
     grid-template-columns: minmax(0, 1fr);
-    padding: 16px 16px 0;
   }
   .project-git-remote-checkout-dialog > header > strong {
     padding-bottom: 12px;
@@ -3927,7 +3914,6 @@ a {
 .project-git-branch-delete-dialog > header {
   display: grid;
   gap: 5px;
-  padding: 18px 20px 12px;
 }
 .project-git-branch-delete-dialog > header small {
   color: var(--astra-product-muted);
@@ -4722,7 +4708,8 @@ body[data-surface='project-git-diff'] .macos-ai-app.astra-shell.project-git-diff
   display: grid;
   gap: 18px;
   inline-size: min(460px, calc(100vw - 32px));
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
 }
 
 .macos-ai-app .model-connection-http-risk-dialog header {
@@ -8877,14 +8864,7 @@ html[data-astra-theme='dark'] .startup-failure-shell {
   }
 }
 
-/* 更新弹窗沿用 AstraGit 的底部左侧定位，贴近侧栏更新入口并保留主界面可读性。 */
-.astra-modal-portal-root.macos-ai-app.astra-update-dialog-portal[data-astra-primitive='modal'] .astra-update-dialog-backdrop {
-  background: color-mix(in srgb, var(--astra-product-text) 4%, transparent);
-  backdrop-filter: none;
-  padding: 16px 16px 56px 48px;
-  place-items: end start;
-}
-
+/* 更新提示随公共遮罩在应用窗口居中，长日志只滚动正文。 */
 .astra-update-dialog {
   background: var(--astra-product-panel);
   border: 1px solid var(--astra-product-line);
@@ -8895,14 +8875,13 @@ html[data-astra-theme='dark'] .startup-failure-shell {
   display: flex;
   flex-direction: column;
   inline-size: min(100%, 448px);
-  max-block-size: min(560px, calc(100dvh - 72px));
+  max-block-size: min(560px, calc(100dvh - 40px));
   overflow: hidden;
 }
 
 .astra-update-dialog-heading {
   background: radial-gradient(ellipse 165px 108px at 50% 28px, var(--astra-product-accent-soft), transparent);
   flex: none;
-  padding: 24px 24px 16px;
   text-align: center;
 }
 
@@ -11865,7 +11844,8 @@ html[data-astra-theme='dark'] .startup-failure-shell {
   width: min(560px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 32px));
   overflow: auto;
-  padding: 22px;
+  --astra-modal-body-inset: 22px;
+  padding: var(--astra-modal-body-inset);
 }
 
 .macos-ai-app .task-delete-dialog header p {
@@ -13654,16 +13634,15 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-inline: var(--astra-solid-surface-edge);
   background: var(--astra-solid-surface-bg);
 }
 
 .macos-ai-app .task-model-push-header {
   border-block-end: 0;
-  padding-block: 18px 8px;
 }
 .macos-ai-app .task-model-push-footer {
   border-block-start: 0;
+  padding-inline: var(--astra-solid-surface-edge);
   padding-block: 8px 18px;
 }
 .macos-ai-app .task-model-push-header > span {
@@ -13673,10 +13652,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 .macos-ai-app .task-model-push-header small,
 .macos-ai-app .task-model-push-footer small {
   color: var(--astra-product-muted);
-}
-.macos-ai-app .task-model-push-header button {
-  inline-size: 30px;
-  padding: 0;
 }
 
 /* 正文只负责分栏，两栏分别滚动，右栏包含分隔线和内边距共占 420px。 */
@@ -14151,8 +14126,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   font-size: var(--astra-text-small);
 }
 
-.macos-ai-app .task-model-push-supplement textarea,
-.macos-ai-app .task-model-push-header button {
+.macos-ai-app .task-model-push-supplement textarea {
   box-sizing: border-box;
   min-block-size: 34px;
   border: 1px solid var(--astra-control-border);
@@ -14571,7 +14545,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
   background: var(--astra-solid-surface-bg);
 }
 
@@ -14588,15 +14561,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 .macos-ai-app .task-git-review-header small,
 .macos-ai-app .task-git-review-options small,
 .macos-ai-app .task-git-review-pane-title small {
-  color: var(--astra-product-muted);
-}
-
-.macos-ai-app .task-git-review-header > button {
-  inline-size: 30px;
-  block-size: 30px;
-  border: 1px solid var(--astra-control-border);
-  border-radius: 8px;
-  background: var(--astra-control-bg);
   color: var(--astra-product-muted);
 }
 
@@ -14944,6 +14908,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
 }
 
 .macos-ai-app .task-git-review-footer {
+  padding: 12px 16px;
   border-block-start: 0;
 }
 
@@ -15042,6 +15007,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header {
   box-sizing: border-box;
   min-block-size: calc(var(--astra-system-titlebar-height) + 16px);
   justify-content: center;
+  padding-block: 12px;
   padding-inline: var(--astra-system-titlebar-edge);
   text-align: center;
   -webkit-app-region: drag;
@@ -16037,7 +16003,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
   background: var(--astra-solid-surface-bg);
 }
 
@@ -16053,15 +16018,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 .macos-ai-app .task-git-merge-header small,
 .macos-ai-app .task-git-merge-flow small,
 .macos-ai-app .task-git-conflict-toolbar small {
-  color: var(--astra-product-muted);
-}
-
-.macos-ai-app .task-git-merge-header > button {
-  inline-size: 30px;
-  block-size: 30px;
-  border: 1px solid var(--astra-control-border);
-  border-radius: 8px;
-  background: var(--astra-control-bg);
   color: var(--astra-product-muted);
 }
 
@@ -16163,6 +16119,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 
 .macos-ai-app .task-git-merge-footer {
   grid-row: 4;
+  padding: 12px 16px;
   border-block-start: 0;
 }
 
@@ -16449,7 +16406,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   inline-size: min(420px, 100%);
   display: grid;
   gap: 12px;
-  padding: 18px;
+  --astra-modal-body-inset: 18px;
+  padding: var(--astra-modal-body-inset);
   border: 1px solid var(--astra-product-line);
   border-radius: 14px;
   background: var(--astra-solid-surface-bg);
@@ -16691,13 +16649,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-inline: var(--astra-solid-surface-edge);
   background: var(--astra-solid-surface-bg);
   border-block-end: 0;
-}
-
-.macos-ai-app .task-create-modal-header {
-  padding-block: 18px 8px;
 }
 
 /* 紧凑导入入口与关闭按钮并排，保留标题的可用宽度。 */
@@ -16711,6 +16664,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 .macos-ai-app .task-create-modal-footer {
   border-block-start: 0;
   border-block-end: 0;
+  padding-inline: var(--astra-solid-surface-edge);
   padding-block: 8px 18px;
   /* 四个动作在窄窗口换行，保留按钮文字和键盘操作空间。 */
   flex-wrap: wrap;
@@ -16739,24 +16693,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   line-height: 16px;
 }
 
-.macos-ai-app .task-create-modal-header-actions .task-create-modal-close {
-  display: inline-grid;
-  place-items: center;
-  inline-size: var(--astra-form-action-height);
-  block-size: var(--astra-form-action-height);
-  min-block-size: var(--astra-form-action-height);
-  padding: 0;
-  border: 0;
-  border-radius: var(--astra-radius-control);
-  background: transparent;
-  color: var(--astra-product-muted);
-}
-
-.macos-ai-app .task-create-modal-close:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--astra-control-bg-hover);
-}
-
-.macos-ai-app .task-create-modal-close:focus-visible,
 .macos-ai-app .task-create-attachment-picker:focus-visible,
 .macos-ai-app .task-create-attachment-row button:focus-visible,
 .macos-ai-app .task-create-third-party-open-button:focus-visible {
@@ -18142,11 +18078,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   box-shadow: 0 24px 58px oklch(28% 0.008 255 / 0.18);
 }
 
-.macos-ai-app .task-create-modal-header,
-.macos-ai-app .task-create-modal-footer {
-  padding-inline: var(--astra-solid-surface-edge);
-}
-
 .macos-ai-app .task-create-modal-body {
   gap: var(--astra-solid-surface-section-gap);
   padding: 12px var(--astra-solid-surface-edge);
@@ -18189,7 +18120,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   display: grid;
   gap: 18px;
   inline-size: min(460px, calc(100vw - 32px));
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   pointer-events: auto;
 }
 
@@ -18231,7 +18163,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   display: grid;
   gap: 14px;
   inline-size: min(500px, calc(100vw - 32px));
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   pointer-events: auto;
 }
 
@@ -18242,7 +18175,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   grid-template-columns: 28px minmax(0, 1fr);
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog header > span:last-child {
+.macos-ai-app .task-terminal-cleanup-dialog header > span:last-of-type {
   display: grid;
   gap: 6px;
 }
@@ -18536,7 +18469,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   display: grid;
   gap: 16px;
   inline-size: min(430px, calc(100vw - 32px));
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
 }
 
 .macos-ai-app .task-status-delete-dialog header {
@@ -19230,12 +19164,10 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   display: flex;
   gap: 12px;
   justify-content: space-between;
-  padding-inline: var(--astra-solid-surface-edge);
 }
 
 .macos-ai-app .project-rename-dialog-header {
   border-block-end: 0;
-  padding-block: 20px 9px;
 }
 
 .macos-ai-app .project-rename-dialog-header > span {
@@ -19293,41 +19225,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 .macos-ai-app .project-rename-dialog-footer {
   border-block-start: 0;
   justify-content: flex-end;
+  padding-inline: var(--astra-solid-surface-edge);
   padding-block: 9px 20px;
-}
-
-.macos-ai-app .project-rename-dialog-close {
-  align-items: center;
-  background: var(--astra-control-bg);
-  border: 1px solid var(--astra-control-border);
-  border-radius: 8px;
-  color: var(--astra-product-text);
-  display: inline-flex;
-  font: inherit;
-  font-size: var(--astra-text-small);
-  font-weight: 650;
-  justify-content: center;
-  min-block-size: 30px;
-  padding: 0 12px;
-}
-
-.macos-ai-app .project-rename-dialog-close {
-  inline-size: 30px;
-  padding: 0;
-}
-
-.macos-ai-app .project-rename-dialog-close svg {
-  block-size: 16px;
-  inline-size: 16px;
-}
-
-.macos-ai-app .project-rename-dialog-close:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--astra-control-bg-hover);
-}
-
-.macos-ai-app .project-rename-dialog-close:focus-visible {
-  box-shadow: var(--astra-control-focus);
-  outline: 0;
 }
 
 /* 2026-07-27 深色表面系统最终覆盖：根工作区与 body portal 共用同一主题源，避免抽屉、弹窗和下拉框退回浅色默认值。 */
@@ -19978,11 +19877,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   display: flex;
   gap: 12px;
   justify-content: space-between;
-  padding-inline: 24px;
-}
-
-.macos-ai-app .project-create-dialog-header {
-  padding-block: 20px 0;
 }
 
 .macos-ai-app .project-create-dialog-header strong {
@@ -19990,36 +19884,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 24px;
-}
-
-.macos-ai-app .project-create-dialog-close {
-  align-items: center;
-  appearance: none;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: var(--astra-product-muted);
-  cursor: pointer;
-  display: inline-flex;
-  inline-size: 30px;
-  justify-content: center;
-  min-block-size: 30px;
-  padding: 0;
-}
-
-.macos-ai-app .project-create-dialog-close svg {
-  block-size: 18px;
-  inline-size: 18px;
-}
-
-.macos-ai-app .project-create-dialog-close:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--astra-control-bg-hover);
-  color: var(--astra-product-text);
-}
-
-.macos-ai-app .project-create-dialog-close:focus-visible {
-  box-shadow: var(--astra-control-focus);
-  outline: 0;
 }
 
 .macos-ai-app .project-create-dialog-body {
@@ -20165,7 +20029,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 
 .macos-ai-app .project-create-dialog-footer {
   justify-content: flex-end;
-  padding-block: 0 20px;
+  padding: 0 24px 20px;
 }
 
 /* 原生菜单触发的更新结果使用统一 ModalPortal；状态、版本和用户决策保持在一个紧凑焦点面中。 */
@@ -21272,8 +21136,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 }
 
 .macos-ai-app .task-board-settings-dialog > header {
-  min-block-size: 60px;
-  padding: 12px 16px 8px;
   border-block-end: 0;
   background: var(--astra-solid-surface-bg, var(--astra-product-panel));
 }
@@ -21519,7 +21381,8 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   flex-direction: column;
   width: min(720px, calc(100vw - 40px));
   max-height: calc(100dvh - 64px);
-  padding: 24px;
+  --astra-modal-body-inset: 24px;
+  padding: var(--astra-modal-body-inset);
   gap: 24px;
   border: 1px solid var(--astra-product-line-soft);
   border-radius: 14px;
@@ -21558,13 +21421,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 .macos-ai-app .model-setup-heading p {
   margin: 6px 0 0;
   font-size: var(--astra-text-body);
-}
-.macos-ai-app .model-setup-dialog .model-setup-heading .astra-button.model-setup-close {
-  flex: 0 0 32px;
-  inline-size: 32px;
-  block-size: 32px;
-  min-block-size: 32px;
-  padding: 0;
 }
 .macos-ai-app .model-setup-heading p,
 .macos-ai-app .model-setup-account p,
@@ -21747,7 +21603,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 }
 @media (max-width: 600px) {
   .macos-ai-app .model-setup-dialog {
-    padding: 18px;
+    --astra-modal-body-inset: 18px;
     width: calc(100vw - 24px);
     max-height: calc(100dvh - 32px);
   }
@@ -22147,7 +22003,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   display: flex;
   gap: 16px;
   justify-content: space-between;
-  padding: 18px 22px;
 }
 
 .macos-ai-app .zentao-sync-modal-header {
@@ -22166,13 +22021,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
   font-size: var(--astra-text-small);
   line-height: 1.55;
   margin: 6px 0 0;
-}
-
-.macos-ai-app .zentao-sync-modal-close {
-  flex: 0 0 30px;
-  font-size: var(--astra-text-title-3);
-  min-block-size: 30px;
-  padding: 0;
 }
 
 .macos-ai-app .zentao-sync-modal-body {
@@ -22441,6 +22289,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
 
 .macos-ai-app .zentao-sync-modal-footer {
   flex-wrap: wrap;
+  padding: 18px 22px;
 }
 
 /* 禅道同步弹窗的原生 select 只保留一个下拉提示；避免禁用加载态叠加重复背景箭头。 */
@@ -22641,7 +22490,6 @@ html[data-astra-theme='dark'] body > .macos-ai-app .native-switch-input {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .macos-ai-app .zentao-sync-modal-header,
   .macos-ai-app .zentao-sync-modal-footer {
     padding-inline: 16px;
   }
@@ -25310,10 +25158,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
       .astra-button[data-astra-primitive='button'],
       .project-source-toolbar-actions > button,
       .project-git-toolbar-actions > button,
-      .browser-toolbar button,
-      .task-create-modal-close,
-      .project-create-dialog-close,
-      .project-rename-dialog-close
+      .browser-toolbar button
     ) {
     border-radius: var(--agentdesk-radius-control);
   }
@@ -25541,11 +25386,13 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
 
   /* 侧边栏空闲时只隐藏滑块，不改变滚动区域宽度；按住拖动时仍保持可见。 */
-  .macos-ai-app.astra-shell .project-sidebar-list:not([data-scrolling='true']):not(:active) {
+  .macos-ai-app.astra-shell .project-sidebar-list:not([data-scrolling='true']):not(:active),
+  .macos-ai-app.astra-shell .project-sidebar-conversations-flat:not([data-scrolling='true']):not(:active) .session-conversation-project-group {
     scrollbar-color: transparent transparent;
   }
 
-  .macos-ai-app.astra-shell .project-sidebar-list:not([data-scrolling='true']):not(:active)::-webkit-scrollbar-thumb {
+  .macos-ai-app.astra-shell .project-sidebar-list:not([data-scrolling='true']):not(:active)::-webkit-scrollbar-thumb,
+  .macos-ai-app.astra-shell .project-sidebar-conversations-flat:not([data-scrolling='true']):not(:active) .session-conversation-project-group::-webkit-scrollbar-thumb {
     background: transparent;
   }
 
@@ -26380,7 +26227,8 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   }
   .project-git-menu-action-dialog {
     width: min(480px, calc(100vw - 40px));
-    padding: 20px;
+    --astra-modal-body-inset: 20px;
+    padding: var(--astra-modal-body-inset);
     border-radius: 10px;
     background: var(--astra-product-panel, white);
     display: grid;

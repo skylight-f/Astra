@@ -17,8 +17,6 @@
 .project-command-dialog .command-center-header {
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 20px 20px 12px;
 }
 
 .project-command-dialog .command-center-live:not(:empty) {
@@ -1013,10 +1011,6 @@
   block-size: auto;
   inline-size: min(720px, calc(100vw - 48px));
   max-block-size: var(--astra-dialog-block-size);
-}
-
-.macos-ai-app .astra-form-dialog.command-editor-dialog > header {
-  padding-block-end: 8px;
 }
 
 .macos-ai-app .astra-form-dialog.command-editor-dialog > footer {

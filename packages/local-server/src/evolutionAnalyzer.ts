@@ -1,11 +1,13 @@
 import type { EvolutionAnalysisRunRecord, EvolutionEventRecord, EvolutionEventSeverity, EvolutionProposalCategory, EvolutionProposalRecord, EvolutionRepository } from '@astra/storage';
 import type { EvolutionSettings } from './evolutionSettings.js';
+import { evolutionErrorSignal, formatEvolutionTimes } from './evolutionTask.js';
 
 export interface EvolutionAnalysisOutcome {
   run: EvolutionAnalysisRunRecord;
   eventsExamined: number;
   clustersUpdated: number;
   proposalsCreated: number;
+  proposalsUpdated: number;
   newProposalIds: string[];
   verificationsEvaluated: number;
   proposalsVerified: number;
@@ -574,7 +576,12 @@ export function analyzeEvolution(options: { repository: EvolutionRepository; set
     for (const group of errorGroups) {
       const affectedSessions = group.sessions.size;
       const sampleMessage = topMessage(group.messages);
-      const summary = `${group.count} 次，影响 ${affectedSessions} 个会话${sampleMessage ? `；主要提示：${sampleMessage.slice(0, 160)}` : ''}`;
+      const signal = evolutionErrorSignal(sampleMessage);
+      const sampleCount = group.messages.get(sampleMessage) ?? 0;
+      // 同一指纹可能合并多个 HTTP 状态码，不能把代表样本当成全部事件。
+      const mixed = Boolean(signal && sampleCount < group.count);
+      const scope = affectedSessions ? `涉及 ${affectedSessions} 个已记录会话` : '未记录关联会话';
+      const summary = `${group.count} 次，${scope}${signal ? `，主要表现为 ${signal.label}` : ''}`;
       const cluster = options.repository.upsertCluster({
         fingerprint: group.fingerprint,
         kind: 'error',
@@ -589,16 +596,24 @@ export function analyzeEvolution(options: { repository: EvolutionRepository; set
         analyzedAt: nowIso,
       });
       if (cluster.status === 'active' && (group.count >= options.settings.minErrorCount || group.severity === 'critical')) {
+        const missingUiContext = group.name === 'ui.error' && !signal;
+        const title = signal ? (mixed ? `排查 ${signal.operation} 的高频异常` : `修复 ${signal.label}`) : missingUiContext ? '补充界面异常的操作入口与错误码' : `排查 ${group.category} 异常 · ${group.name}`;
         candidates.push({
           dedupeKey: `error:${group.fingerprint}`,
           category: 'error_fix',
-          title: `修复高频错误：${group.name}`,
-          summary: `近 ${options.settings.retentionDays} 天出现 ${group.count} 次，影响 ${affectedSessions} 个会话；最近出现于 ${group.lastSeenAt}。`,
-          rationale: `${group.category} 类错误在多个运行中重复出现，已聚合为稳定指纹 ${group.fingerprint.slice(0, 12)}。相同指纹说明可能共享同一根因，适合作为一次集中修复。`,
-          recommendation: categoryRecommendation(group.category),
+          title,
+          summary: formatEvolutionTimes(`近 ${options.settings.retentionDays} 天出现 ${group.count} 次，${scope}。${mixed ? `其中 ${sampleCount} 次为 ${signal?.label}。` : ''}首次 ${group.firstSeenAt}，最近 ${group.lastSeenAt}。`),
+          rationale: `${group.category} · ${group.name}，错误指纹 ${group.fingerprint.slice(0, 12)}。${missingUiContext ? '事件缺少可定位的操作和错误码，尚不能判断这些异常是否同源。' : '相同指纹用于聚合，具体根因仍需结合调用路径核实。'}`,
+          recommendation: signal?.http
+            ? `检查 ${signal.operation} 的路由处理、调用方和依赖异常，区分业务拒绝与服务端故障，核对状态码和客户端恢复行为。`
+            : missingUiContext
+              ? '检查界面异常上报入口，补充脱敏的操作标识和稳定错误码，再按操作分组定位。'
+              : categoryRecommendation(group.category),
           evidence: [
             {
               type: 'error_cluster',
+              name: group.name,
+              category: group.category,
               clusterId: cluster.id,
               fingerprint: group.fingerprint,
               count: group.count,
@@ -609,7 +624,7 @@ export function analyzeEvolution(options: { repository: EvolutionRepository; set
             },
           ],
           impactScore: Math.min(100, round(group.count * 6 + affectedSessions * 8 + severityRank[group.severity] * 5, 1)),
-          confidence: Math.min(0.95, round(0.45 + group.count / 25 + affectedSessions / 30, 2)),
+          confidence: missingUiContext ? 0 : Math.min(0.95, round(0.45 + group.count / 25 + affectedSessions / 30, 2)),
           clusterId: cluster.id,
         });
       }
@@ -646,6 +661,7 @@ export function analyzeEvolution(options: { repository: EvolutionRepository; set
       clustersUpdated: errorGroups.length,
       proposalsCreated: newProposalIds.length,
       newProposalIds,
+      proposalsUpdated: updatedProposals,
       verificationsEvaluated: verification.evaluated,
       proposalsVerified: verification.verified,
       proposalsIneffective: verification.ineffective,

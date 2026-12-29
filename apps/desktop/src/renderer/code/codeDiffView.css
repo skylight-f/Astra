@@ -146,7 +146,8 @@
 }
 .code-diff-revert-dialog {
   width: min(420px, calc(100vw - 32px));
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   border: 1px solid var(--astra-control-border);
   border-radius: 10px;
   background: var(--astra-product-panel);

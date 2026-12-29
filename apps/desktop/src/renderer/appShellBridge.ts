@@ -48,6 +48,8 @@ export interface AutomaticUpdateReleaseNotes {
 
 export interface AutomaticUpdateIndicatorState {
   phase: AutomaticUpdateIndicatorPhase;
+  /** 仅启动时恢复或检测到的新版可在主窗口主动提示。 */
+  promptOnStartup?: boolean;
   currentVersion: string;
   latestVersion: string | null;
   detail: string;

@@ -32,6 +32,7 @@ import { ConfirmPopconfirm } from '../ui/ConfirmPopconfirm.js';
 import { MenuSurface } from '../ui/MenuSurface.js';
 import { ModelProviderBadge, modelProviderMenuIcons, useModelProviderAppearanceQuery } from '../modelProviderAppearance.js';
 import { BrowserDownloadsPanel } from './BrowserDownloadsPanel.js';
+import { BrowserPageDialog } from './BrowserPageDialog.js';
 
 /** 浏览器正文保持原生视图，标签栏可挂到会话顶栏。 */
 interface BrowserWorkspaceProps {
@@ -204,6 +205,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   const [error, setError] = useState<unknown>(null);
   /** 原生网页为浮层让位时，保留当前标签的无交互画面。 */
   const [viewportPreview, setViewportPreview] = useState<{ tabId: string; imageUrl: string } | null>(null);
+  const [pagePanel, setPagePanel] = useState<Extract<AstraBrowserEvent, { type: 'page_panel' }> | null>(null);
   const activeTab = snapshot?.tabs.find((tab) => tab.id === snapshot.activeTabId) ?? null;
   const historyScopeIdentity = JSON.stringify([props.conversationId, activeTab?.id]);
   const historyResults = historyResponse?.scope === historyScopeIdentity && historyResponse.query === historyQuery ? historyResponse.items : [];
@@ -248,6 +250,8 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
           return;
         }
         setSnapshot(event.snapshot);
+      } else if (event.type === 'page_panel' && event.conversationId === props.conversationId) {
+        setPagePanel(event);
       } else if (event.type === 'error' && event.conversationId === props.conversationId) {
         setError(event.message);
       }
@@ -272,6 +276,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   useEffect(() => {
     if (!activeTab) return;
     setAddress(activeTab.url === 'about:blank' ? '' : activeTab.url);
+    setPagePanel(null);
     setHistoryOpen(false);
     setHistoryQuery('');
     setHistoryIndex(-1);
@@ -713,6 +718,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   return (
     <section className="browser-workspace" aria-label={labels.title}>
       {props.toolbarHost ? createPortal(tabStrip, props.toolbarHost) : tabStrip}
+      {pagePanel?.tabId === activeTab.id && pagePanel.conversationId === props.conversationId ? <BrowserPageDialog panel={pagePanel.panel} zh={chinese} onClose={() => setPagePanel(null)} /> : null}
       {error ? (
         <p role="alert">
           <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />

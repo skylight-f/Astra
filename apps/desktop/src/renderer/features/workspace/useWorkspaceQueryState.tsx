@@ -13,7 +13,6 @@ import {
   type TaskDeadlineFilter,
   automationWorkspaceId,
   isManagedWorkspaceId,
-  temporaryWorkspaceId,
 } from '@astra/shared';
 import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
@@ -497,8 +496,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     });
     /** 无项目工作的技术归属可能不进入公开目录，保留已经明确加载的身份。 */
     const nextProject = projectDetail && isManagedWorkspaceId(projectDetail.id) ? (incoming.projects.find((item) => item.id === projectDetail.id) ?? projectDetail) : syncRecordFromSnapshot(projectDetail, incoming.projects);
-    /** 正在查看的临时工作成果不能被下一次目录水合替换为其他任务。 */
-    const nextTask = taskDetail?.projectId === temporaryWorkspaceId && taskDetail.id === taskDetailPaneTaskId ? (incoming.tasks.find((item) => item.id === taskDetail.id) ?? taskDetail) : syncRecordFromSnapshot(taskDetail, incoming.tasks);
+    /** 分页摘要可能还没有刚生成的任务。草稿和详情必须保留原身份，项目空草稿也不能被首项占用。 */
+    const nextTask = conversationDraftOpen || taskDetailPaneTaskId ? (incoming.tasks.find((item) => item.id === taskDetail?.id) ?? taskDetail) : syncRecordFromSnapshot(taskDetail, incoming.tasks);
     setProjectDetail(nextProject);
     setTaskDetail((current) => (current?.id === nextTask?.id && nextTask ? mergeTaskProjection(current, nextTask) : nextTask));
     setProjectEditForm({

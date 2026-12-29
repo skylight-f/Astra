@@ -12,7 +12,7 @@ import { LazyConnectedSessionWorkspace, LazySessionWorkspace } from '../../sessi
 import type { NewConversationDraftStore } from '../../session/SessionWorkspace.js';
 import { ConversationWorkspaceCache } from '../../session/ConversationWorkspaceCache.js';
 import { taskModelPushHasRealChoice } from '../../task/TaskModelPushPendingWorkspace.js';
-import { normalizeTaskTableColumnPreferences, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
+import { evolutionDevelopmentDraft, normalizeTaskTableColumnPreferences, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
 import { createSessionOperationId } from '../../sessionOperationIdentity.js';
 import {
   type AiRuntimeSession,
@@ -1871,6 +1871,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           inputSuggestionSettings={appShellSettings.inputSuggestions}
           onGenerateInputSuggestion={props.nativeConversationClient?.generateInputSuggestion}
           newConversationDrafts={newConversationDrafts}
+          newConversationInitialContent={conversationDraftOpen && state.taskDetail && state.taskDetail.id === nativeSessionTask?.id ? evolutionDevelopmentDraft(state.taskDetail, appShellSettings.appLanguage) : undefined}
           key={selectedNativeConversation ? `${selectedNativeConversation.projectId}:${selectedNativeConversation.navigationId ?? selectedNativeConversation.id}` : `new-conversation-${newConversationFocusRequest}`}
           language={appShellSettings.appLanguage}
           taskBranchPrefix={appShellSettings.taskBranchPrefix}
@@ -1972,6 +1973,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           terminalReadOnly={taskDetailPaneTask.lifecycle?.state !== 'open'}
           showLifecycleControls={showLifecycleControls}
           onPushNewConversation={(taskId) => domainActions.startWorkItemConversation(taskId)}
+          onDevelop={(task, signal) => domainActions.openTaskDestination(task, 'development', signal)}
           conversations={state.nativeConversationChoicesByTask[taskDetailPaneTask.id]?.choices ?? []}
           conversationsLoading={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.status === 'loading'}
           conversationsError={state.nativeConversationChoiceTaskStates[taskDetailPaneTask.id]?.error}

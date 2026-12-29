@@ -54,8 +54,7 @@
 }
 
 .project-source-toolbar-actions > button:not(.astra-button),
-.project-source-tree-toggle,
-.project-source-operation-modal header button {
+.project-source-tree-toggle {
   display: inline-flex;
   min-width: 26px;
   min-height: 26px;
@@ -68,8 +67,7 @@
   background: transparent;
 }
 
-.project-source-tree-toggle:hover:not(:disabled):not([aria-disabled='true']),
-.project-source-operation-modal header button:hover:not(:disabled):not([aria-disabled='true']) {
+.project-source-tree-toggle:hover:not(:disabled):not([aria-disabled='true']) {
   color: var(--astra-control-text);
   background: var(--astra-interaction-hover);
 }
@@ -112,8 +110,8 @@
 }
 .project-source-comparison > header {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  padding: 12px;
 }
 .project-source-conflict-columns {
   display: grid;
@@ -432,7 +430,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px;
 }
 .project-source-operation-modal > header {
   border-bottom: 0;
@@ -442,6 +439,7 @@
 }
 .project-source-operation-modal > footer {
   justify-content: flex-end;
+  padding: 12px 14px;
   border-top: 0;
 }
 .project-source-operation-modal > div {

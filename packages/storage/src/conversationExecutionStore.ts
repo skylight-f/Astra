@@ -1,4 +1,4 @@
-import { tokenUsageFields } from '@astra/shared';
+import { conversationHandoffExcerpt, tokenUsageFields } from '@astra/shared';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { randomId } from './randomId.js';
@@ -361,6 +361,9 @@ interface BeginSwitchInput {
   conversationId: string;
   submissionId: string;
   executionSnapshotId: string;
+  resumeSegmentId?: string;
+  /** 交接时看到的历史边界。回显可能比本轮接纳回执更早落库。 */
+  sourceHistorySequence?: number;
   runtimeKind: ConversationRuntimeKind;
   providerId?: string | null;
   nativeSessionId?: string | null;
@@ -440,15 +443,29 @@ export function migrateUnifiedConversationStoreSchema(db: AstraDatabasePort): vo
   db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_provisional_segment ON conversation_runtime_segments(conversation_id) WHERE state = 'provisional'`);
   db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_segment_native_identity ON conversation_runtime_segments(runtime_kind, native_session_id) WHERE native_session_id IS NOT NULL`);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_conversation_segments ON conversation_runtime_segments(conversation_id, created_at, id)`);
-  db.execute(`
+  addColumn(db, 'conversation_runtime_segments', 'sealed_history_sequence', 'INTEGER');
+  const createSwitchTable = `
     CREATE TABLE IF NOT EXISTS conversation_switch_operations (
       id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, submission_id TEXT NOT NULL UNIQUE,
-      source_segment_id TEXT, target_segment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+      source_segment_id TEXT, target_segment_id TEXT NOT NULL, state TEXT NOT NULL,
       acceptance_evidence_json TEXT, failure_json TEXT, created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL, resolved_at TEXT
     )
-  `);
-  db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_open_switch ON conversation_switch_operations(conversation_id) WHERE state IN ('preflight', 'provisional', 'outcome_unknown')`);
+  `;
+  // 切换按提交去重。允许 A → B → A 再次进入同一分段，原生身份仍由分段表唯一约束。
+  const previousSwitchSchema = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversation_switch_operations'");
+  db.transaction(() => {
+    if (previousSwitchSchema && /target_segment_id\s+TEXT\s+NOT\s+NULL\s+UNIQUE/iu.test(previousSwitchSchema.sql)) {
+      // SQLite 无法单独删除内联 UNIQUE。整表原样转存，字段不匹配时让事务完整回滚。
+      db.execute('ALTER TABLE conversation_switch_operations RENAME TO conversation_switch_operations_single_use');
+      db.execute(createSwitchTable);
+      db.execute('INSERT INTO conversation_switch_operations SELECT * FROM conversation_switch_operations_single_use');
+      db.execute('DROP TABLE conversation_switch_operations_single_use');
+    } else db.execute(createSwitchTable);
+    addColumn(db, 'conversation_switch_operations', 'source_history_sequence', 'INTEGER');
+    db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_open_switch ON conversation_switch_operations(conversation_id) WHERE state IN ('preflight', 'provisional', 'outcome_unknown')`);
+    db.execute('CREATE INDEX IF NOT EXISTS idx_conversation_switch_target ON conversation_switch_operations(target_segment_id, resolved_at)');
+  });
   db.execute(`
     CREATE TABLE IF NOT EXISTS conversation_timeline_events (
       id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -467,6 +484,9 @@ export function migrateUnifiedConversationStoreSchema(db: AstraDatabasePort): vo
     )
   `);
   db.execute(`CREATE INDEX IF NOT EXISTS idx_conversation_model_history_turn ON conversation_model_history(conversation_id, turn_id, sequence)`);
+  // 不回写存量会话。旧记录只在被选为交接材料时按相同规则提取。
+  addColumn(db, 'conversation_model_history', 'handoff_excerpt', 'TEXT');
+  db.execute(`CREATE INDEX IF NOT EXISTS idx_conversation_handoff_time ON conversation_model_history(conversation_id, confirmed_at, sequence)`);
   db.execute(`
     CREATE TABLE IF NOT EXISTS conversation_process_items (
       id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, turn_id TEXT NOT NULL,
@@ -762,41 +782,66 @@ export class ConversationExecutionRepository {
     const existing = this.getSwitchBySubmission(input.submissionId);
     if (existing) return existing;
     if (!this.getExecutionSnapshot(input.executionSnapshotId)) throw new Error(`执行快照不存在：${input.executionSnapshotId}`);
-    const segmentId = `conversation_segment_${randomId(12)}`;
+    const segmentId = input.resumeSegmentId ?? `conversation_segment_${randomId(12)}`;
     const operationId = `conversation_switch_${randomId(12)}`;
     this.db.transaction(() => {
       this.reconcileSwitchSlot(input.conversationId, input.createdAt);
       const source = this.currentSegment(input.conversationId);
-      this.db.execute(
-        `INSERT INTO conversation_runtime_segments
+      if (source && input.sourceHistorySequence !== undefined && input.sourceHistorySequence !== this.confirmedHistorySequence(input.conversationId)) {
+        throw new Error('准备交接期间已有新消息，请核对最新历史后再发送。');
+      }
+      if (input.resumeSegmentId) {
+        const saved = this.segmentById(segmentId);
+        const prior = saved?.executionSnapshotId ? this.getExecutionSnapshot(saved.executionSnapshotId) : null;
+        const next = this.getExecutionSnapshot(input.executionSnapshotId)!;
+        if (
+          !source ||
+          saved?.conversationId !== input.conversationId ||
+          saved.state !== 'sealed' ||
+          saved.sealReason !== 'route_switched' ||
+          !saved.acceptedAt ||
+          !saved.nativeSessionId ||
+          saved.runtimeKind !== input.runtimeKind ||
+          !prior ||
+          next.conversationId !== input.conversationId ||
+          prior.routeFingerprint !== next.routeFingerprint ||
+          prior.workspaceIdentityJson !== next.workspaceIdentityJson
+        ) {
+          throw new Error('原生会话的归属或执行配置已变化，已停止恢复。');
+        }
+        // 保留原接纳与封存证据。只有新消息正式接纳后才替换执行快照。
+        this.db.execute("UPDATE conversation_runtime_segments SET state = 'provisional', provisional_for_submission_id = ?, updated_at = ? WHERE id = ? AND state = 'sealed'", [input.submissionId, input.createdAt, segmentId]);
+      } else
+        this.db.execute(
+          `INSERT INTO conversation_runtime_segments
          (id, conversation_id, runtime_kind, state, execution_snapshot_id, provider_id,
           native_session_id, native_session_path, provider_model, provider_protocol_version,
           provider_binary_version, provisional_for_submission_id, opened_at, accepted_at,
           sealed_at, seal_reason, created_at, updated_at)
          VALUES (?, ?, ?, 'provisional', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-        [
-          segmentId,
-          input.conversationId,
-          input.runtimeKind,
-          input.executionSnapshotId,
-          input.providerId ?? null,
-          input.nativeSessionId ?? null,
-          input.nativeSessionPath ?? null,
-          input.providerModel ?? null,
-          input.providerProtocolVersion ?? null,
-          input.providerBinaryVersion ?? null,
-          input.submissionId,
-          input.createdAt,
-          input.createdAt,
-          input.createdAt,
-        ],
-      );
+          [
+            segmentId,
+            input.conversationId,
+            input.runtimeKind,
+            input.executionSnapshotId,
+            input.providerId ?? null,
+            input.nativeSessionId ?? null,
+            input.nativeSessionPath ?? null,
+            input.providerModel ?? null,
+            input.providerProtocolVersion ?? null,
+            input.providerBinaryVersion ?? null,
+            input.submissionId,
+            input.createdAt,
+            input.createdAt,
+            input.createdAt,
+          ],
+        );
       this.db.execute(
         `INSERT INTO conversation_switch_operations
          (id, conversation_id, submission_id, source_segment_id, target_segment_id, state,
-          acceptance_evidence_json, failure_json, created_at, updated_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, 'provisional', NULL, NULL, ?, ?, NULL)`,
-        [operationId, input.conversationId, input.submissionId, source?.id ?? null, segmentId, input.createdAt, input.createdAt],
+          acceptance_evidence_json, failure_json, created_at, updated_at, resolved_at, source_history_sequence)
+         VALUES (?, ?, ?, ?, ?, 'provisional', NULL, NULL, ?, ?, NULL, ?)`,
+        [operationId, input.conversationId, input.submissionId, source?.id ?? null, segmentId, input.createdAt, input.createdAt, input.sourceHistorySequence ?? null],
       );
       this.db.execute(
         `UPDATE conversation_submissions
@@ -826,6 +871,12 @@ export class ConversationExecutionRepository {
     input: { nativeSessionId: string; nativeSessionPath?: string | null; providerId?: string | null; providerModel?: string | null; providerProtocolVersion?: string | null; providerBinaryVersion?: string | null; updatedAt: string },
   ): ConversationRuntimeSegmentRecord {
     const operation = this.requireOpenSwitch(operationId);
+    const previous = this.segmentById(operation.targetSegmentId);
+    if (previous?.acceptedAt) {
+      if (previous.nativeSessionId !== input.nativeSessionId || (input.nativeSessionPath && previous.nativeSessionPath !== input.nativeSessionPath)) throw new Error('恢复的原生会话身份不一致，已停止发送。');
+      // 核对旧线程时不能用候选回执覆盖原始路径。失败回滚后仍须能定位原会话。
+      return previous;
+    }
     this.db.execute(
       `UPDATE conversation_runtime_segments
           SET native_session_id = ?, native_session_path = ?, provider_id = COALESCE(?, provider_id),
@@ -852,16 +903,18 @@ export class ConversationExecutionRepository {
       if (operation.sourceSegmentId) {
         this.db.execute(
           `UPDATE conversation_runtime_segments
-              SET state = 'sealed', sealed_at = ?, seal_reason = ?, updated_at = ?
+              SET state = 'sealed', sealed_at = ?, seal_reason = ?, updated_at = ?,
+                  sealed_history_sequence = (SELECT source_history_sequence FROM conversation_switch_operations WHERE id = ?)
             WHERE id = ? AND state = 'current'`,
-          [input.acceptedAt, input.sourceSealReason ?? 'route_switched', input.acceptedAt, operation.sourceSegmentId],
+          [input.acceptedAt, input.sourceSealReason ?? 'route_switched', input.acceptedAt, operation.id, operation.sourceSegmentId],
         );
       }
       this.db.execute(
         `UPDATE conversation_runtime_segments
-            SET state = 'current', accepted_at = ?, updated_at = ?
+          SET state = 'current', accepted_at = ?, updated_at = ?, sealed_at = NULL, seal_reason = NULL, sealed_history_sequence = NULL,
+              execution_snapshot_id = COALESCE((SELECT execution_snapshot_id FROM conversation_submissions WHERE id = ?), execution_snapshot_id)
           WHERE id = ? AND state = 'provisional'`,
-        [input.acceptedAt, input.acceptedAt, target.id],
+        [input.acceptedAt, input.acceptedAt, operation.submissionId, target.id],
       );
       const timelineSequence = this.nextSequence(operation.conversationId, 'timeline_sequence');
       // 接纳与消息回显可能先后到达；同一提交共用一条用户历史。
@@ -916,7 +969,7 @@ export class ConversationExecutionRepository {
         ],
       );
       this.resumeQueueBlockedByHead(operation.conversationId, input.acceptedAt);
-      this.projectCurrentSegmentToLegacyConversation(target, input.acceptedAt);
+      this.projectCurrentSegmentToLegacyConversation(this.segmentById(target.id)!, input.acceptedAt);
       // Provider 接纳回执必须与业务接纳事实共用这次 COMMIT，避免再次产生双写窗口。
       settleExternalReceipt?.();
       return this.getSwitch(operation.id)!;
@@ -1008,12 +1061,7 @@ export class ConversationExecutionRepository {
     /** 已有分段可以继续处理后续消息，失败输入保留在会话记录供用户重试。 */
     const canContinue = operation.sourceSegmentId !== null;
     this.db.transaction(() => {
-      this.db.execute(
-        `UPDATE conversation_runtime_segments
-            SET state = 'abandoned', sealed_at = ?, seal_reason = ?, updated_at = ?
-          WHERE id = ? AND state = 'provisional'`,
-        [updatedAt, reason, updatedAt, operation.targetSegmentId],
-      );
+      this.releaseProvisionalSegment(operation.targetSegmentId, reason, updatedAt);
       this.db.execute(
         `UPDATE conversation_switch_operations
             SET state = 'failed', failure_json = ?, updated_at = ?, resolved_at = ?
@@ -1095,6 +1143,38 @@ export class ConversationExecutionRepository {
 
   listSegments(conversationId: string): ConversationRuntimeSegmentRecord[] {
     return this.db.select<RuntimeSegmentRow>(`SELECT * FROM conversation_runtime_segments WHERE conversation_id = ? ORDER BY created_at, id`, [conversationId]).map(mapRuntimeSegment);
+  }
+
+  /** 只从有封存水位、已完成且未再次恢复失败的原生会话续接。旧库没有可靠水位时走普通交接。 */
+  resumePoint(conversationId: string, routeFingerprint: string, workspaceIdentity: unknown) {
+    const saved = this.db.get<{ id: string; native_session_id: string; native_session_path: string; sealed_history_sequence: number; execution_snapshot_id: string; provider_turn_id: string; status: string }>(
+      `SELECT s.id, s.native_session_id, s.native_session_path, s.sealed_history_sequence, s.execution_snapshot_id, t.provider_turn_id, t.status
+         FROM conversation_runtime_segments s
+         JOIN conversation_execution_snapshots x ON x.id = s.execution_snapshot_id AND x.conversation_id = s.conversation_id
+         JOIN conversation_turns t ON t.conversation_id = s.conversation_id AND t.provider_thread_id = s.native_session_id
+        WHERE s.conversation_id = ? AND s.state = 'sealed' AND s.seal_reason = 'route_switched'
+          AND s.sealed_history_sequence IS NOT NULL AND s.native_session_path IS NOT NULL
+          AND x.route_fingerprint = ? AND x.workspace_identity_json = ?
+          AND NOT EXISTS (SELECT 1 FROM conversation_model_history h WHERE h.conversation_id = s.conversation_id AND h.segment_id = s.id AND h.sequence > s.sealed_history_sequence)
+          AND NOT EXISTS (SELECT 1 FROM conversation_switch_operations o WHERE o.target_segment_id = s.id AND o.state <> 'accepted' AND o.created_at >= s.sealed_at)
+        ORDER BY s.sealed_at DESC, t.created_at DESC, t.id DESC LIMIT 1`,
+      [conversationId, routeFingerprint, JSON.stringify(workspaceIdentity)],
+    );
+    if (!saved?.provider_turn_id || saved.status !== 'completed' || !existsSync(saved.native_session_path)) return null;
+    const tokens =
+      this.db.get<{ total_tokens: number | null }>("SELECT total_tokens FROM conversation_model_requests WHERE conversation_id = ? AND segment_id = ? AND request_kind <> 'context_compaction' ORDER BY request_sequence DESC LIMIT 1", [
+        conversationId,
+        saved.id,
+      ])?.total_tokens ?? null;
+    return {
+      tokens,
+      segmentId: saved.id,
+      nativeSessionId: saved.native_session_id,
+      nativeSessionPath: saved.native_session_path,
+      throughSequence: saved.sealed_history_sequence,
+      executionSnapshotId: saved.execution_snapshot_id,
+      lastTurnId: saved.provider_turn_id,
+    };
   }
 
   listOpenSwitchOperations(): ConversationSwitchOperationRecord[] {
@@ -1242,8 +1322,8 @@ export class ConversationExecutionRepository {
       this.db.execute(
         `INSERT INTO conversation_model_history
        (id, conversation_id, sequence, turn_id, submission_id, segment_id, role, content_json,
-        reasoning_source_json, tool_pair_id, capability_loss_json, confirmed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        reasoning_source_json, tool_pair_id, capability_loss_json, confirmed_at, handoff_excerpt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           input.conversationId,
@@ -1257,6 +1337,7 @@ export class ConversationExecutionRepository {
           input.toolPairId ?? null,
           input.capabilityLoss === undefined ? null : JSON.stringify(input.capabilityLoss),
           input.confirmedAt,
+          conversationHandoffExcerpt(input.role, input.content, input.reasoningSource, input.toolPairId),
         ],
       );
       const record = this.modelHistoryById(id)!;
@@ -1269,6 +1350,66 @@ export class ConversationExecutionRepository {
     const clause = throughSequence === undefined ? '' : ' AND sequence <= ?';
     const params = throughSequence === undefined ? [conversationId] : [conversationId, throughSequence];
     return this.db.select<ModelHistoryRow>(`SELECT ${modelHistoryReadColumns} FROM conversation_model_history WHERE conversation_id = ?${clause} ORDER BY sequence`, params).map(mapModelHistory);
+  }
+
+  private confirmedHistorySequence(conversationId: string): number {
+    return this.db.get<{ n: number | null }>('SELECT MAX(sequence) AS n FROM conversation_model_history WHERE conversation_id = ?', [conversationId])?.n ?? 0;
+  }
+
+  /** 交接按发生时间只展开近期原文，水位仍取最新确认序号，避免补录旧消息时倒退。 */
+  handoffHistoryTail(conversationId: string, afterSequence: number, limit: number) {
+    const through = this.confirmedHistorySequence(conversationId);
+    const rows = this.db.select<ModelHistoryRow>(
+      `SELECT ${modelHistoryReadColumns} FROM conversation_model_history
+        WHERE conversation_id = ? AND sequence > ? ORDER BY confirmed_at DESC, sequence DESC LIMIT ?`,
+      [conversationId, afterSequence, limit + 1],
+    );
+    const older = rows.length > limit ? rows.pop() : undefined;
+    // 单轮可能产生数百条工具事件。补取这一轮的原始用户指令，不必展开中间所有工具输出。
+    const longTurn = Boolean(older && !rows.some((row) => row.role === 'user'));
+    if (longTurn) {
+      const user = this.db.get<ModelHistoryRow>(
+        `SELECT ${modelHistoryReadColumns} FROM conversation_model_history
+          WHERE conversation_id = ? AND sequence > ? AND role = 'user'
+          ORDER BY confirmed_at DESC, sequence DESC LIMIT 1`,
+        [conversationId, afterSequence],
+      );
+      if (user) rows.push(user);
+    }
+    return { through, older: Boolean(older), longTurn, history: rows.reverse().map(mapModelHistory) };
+  }
+
+  /** 早期大工具输出不参与读取。分别给用户指令、回复预留名额，避免连续进度消息挤掉需求。 */
+  handoffExcerptsBefore(conversationId: string, afterSequence: number, before: Pick<ConversationModelHistoryRecord, 'confirmedAt' | 'sequence'>) {
+    const excerpts = (role: 'user' | 'assistant') =>
+      this.db
+        .select<{
+          sequence: number;
+          confirmed_at: string;
+          segment_id: string;
+          turn_id: string;
+          handoff_excerpt: string | null;
+          original: string | null;
+        }>(
+          `SELECT sequence, confirmed_at, segment_id, turn_id, handoff_excerpt,
+              CASE WHEN handoff_excerpt IS NULL THEN content_json END AS original
+         FROM conversation_model_history
+        WHERE conversation_id = ? AND sequence > ? AND (confirmed_at, sequence) < (?, ?)
+          AND role = ? AND tool_pair_id IS NULL AND (handoff_excerpt IS NULL OR handoff_excerpt <> '')
+          AND COALESCE(CASE WHEN json_valid(reasoning_source_json) THEN json_extract(reasoning_source_json, '$.readableSummary') END, 0) = 0
+        ORDER BY confirmed_at DESC, sequence DESC LIMIT ?`,
+          [conversationId, afterSequence, before.confirmedAt, before.sequence, role, role === 'user' ? 32 : 64],
+        )
+        .map((row) => ({
+          sequence: row.sequence,
+          confirmedAt: row.confirmed_at,
+          segmentId: row.segment_id,
+          turnId: row.turn_id,
+          role,
+          text: row.handoff_excerpt ?? conversationHandoffExcerpt(role, JSON.parse(row.original!)),
+        }))
+        .filter((entry) => entry.text);
+    return [...excerpts('user'), ...excerpts('assistant')].sort((a, b) => b.confirmedAt.localeCompare(a.confirmedAt) || b.sequence - a.sequence);
   }
 
   modelHistoryByProviderItem(conversationId: string, providerItemId: string, itemType: string): ConversationModelHistoryRecord | undefined {
@@ -1339,6 +1480,17 @@ export class ConversationExecutionRepository {
       input.updatedAt,
       input.id,
     ]);
+  }
+
+  completedCompactionBatch(conversationId: string, fingerprint: string, throughSequence: number): string | null {
+    const row = this.db.get<{ summary_json: string }>(
+      `SELECT summary_json FROM conversation_context_checkpoints
+        WHERE conversation_id = ? AND route_fingerprint = ? AND through_model_history_sequence = ?
+          AND status = 'completed' AND request_usage_id IS NOT NULL`,
+      [conversationId, fingerprint, throughSequence],
+    );
+    const payload = parseJsonRecord(row?.summary_json);
+    return payload.kind === 'codex_batch_v1' && typeof payload.summary === 'string' && payload.summary.trim() ? payload.summary : null;
   }
 
   recordContextCheckpoint(input: {
@@ -1805,11 +1957,19 @@ export class ConversationExecutionRepository {
       ? this.db.get<{ status: string }>(`SELECT status FROM conversation_submissions WHERE id = ? AND conversation_id = ?`, [staleProvisional.provisionalForSubmissionId, conversationId])
       : undefined;
     if (!owner || (owner.status !== 'cancelled' && owner.status !== 'deleted')) throw conversationSwitchBusyError(conversationId);
+    this.releaseProvisionalSegment(staleProvisional.id, 'terminal_submission_recovery', occurredAt);
+  }
+
+  /** 首次创建失败的候选可丢弃。恢复旧分段失败时退回原封存状态，保留历史归属。 */
+  private releaseProvisionalSegment(segmentId: string, reason: string, occurredAt: string): void {
     this.db.execute(
       `UPDATE conversation_runtime_segments
-          SET state = 'abandoned', sealed_at = ?, seal_reason = 'terminal_submission_recovery', updated_at = ?
+          SET state = CASE WHEN accepted_at IS NULL THEN 'abandoned' ELSE 'sealed' END,
+              sealed_at = COALESCE(sealed_at, ?), seal_reason = COALESCE(seal_reason, ?), updated_at = ?,
+              provisional_for_submission_id = CASE WHEN accepted_at IS NULL THEN provisional_for_submission_id ELSE
+                (SELECT submission_id FROM conversation_switch_operations WHERE target_segment_id = ? AND state = 'accepted' ORDER BY resolved_at DESC, id DESC LIMIT 1) END
         WHERE id = ? AND state = 'provisional'`,
-      [occurredAt, occurredAt, staleProvisional.id],
+      [occurredAt, reason, occurredAt, segmentId, segmentId],
     );
   }
 
@@ -1818,14 +1978,7 @@ export class ConversationExecutionRepository {
     if (!target || target.conversationId !== operation.conversationId || (target.state !== 'provisional' && target.state !== 'abandoned')) {
       throw Object.assign(new Error('开放切换的候选运行分段状态不一致，不能安全取消。'), { code: 'ASTRA_CONVERSATION_SWITCH_STATE_CONFLICT' as const });
     }
-    if (target.state === 'provisional') {
-      this.db.execute(
-        `UPDATE conversation_runtime_segments
-            SET state = 'abandoned', sealed_at = ?, seal_reason = ?, updated_at = ?
-          WHERE id = ? AND state = 'provisional'`,
-        [occurredAt, reason, occurredAt, target.id],
-      );
-    }
+    if (target.state === 'provisional') this.releaseProvisionalSegment(target.id, reason, occurredAt);
     this.db.execute(
       `UPDATE conversation_switch_operations
           SET state = 'cancelled', failure_json = ?, updated_at = ?, resolved_at = ?

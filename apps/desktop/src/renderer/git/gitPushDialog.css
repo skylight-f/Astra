@@ -17,22 +17,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  position: relative;
-  min-height: 42px;
   border-bottom: 1px solid var(--astra-product-line);
-}
-.git-push-heading > button {
-  position: absolute;
-  right: 10px;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 4px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--astra-product-muted);
 }
 /* 双栏独立滚动，拖动分隔条沿用现有比例存储与键盘操作。 */
 .git-push-layout {
@@ -364,7 +349,6 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
   border-bottom: 1px solid var(--astra-product-line);
 }
 .git-push-targets-editor > main {

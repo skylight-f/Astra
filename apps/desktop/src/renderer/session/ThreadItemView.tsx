@@ -81,6 +81,7 @@ const copy = {
     conflictPreparationFailed: '冲突现场准备失败',
     deliveryPaused: '发送已暂停',
     interruptedInput: '退出时发送中断，未确认送达',
+    restoreInterruptedText: '将原文填回输入框（仅文字，请核对后再发送）',
     preflightFailed: '发送前检查未通过，消息尚未发送',
     waitingConnection: '等待连接恢复',
     providerArchived: '等待恢复原会话',
@@ -127,6 +128,7 @@ const copy = {
     conflictPreparationFailed: 'Conflict workspace preparation failed',
     deliveryPaused: 'Sending paused',
     interruptedInput: 'Sending was interrupted on exit. Delivery was not confirmed.',
+    restoreInterruptedText: 'Restore text to the composer for review before sending',
     preflightFailed: 'Preflight failed; the message was not sent',
     waitingConnection: 'Waiting for connection',
     providerArchived: 'Waiting for conversation restore',
@@ -159,6 +161,7 @@ export interface ThreadItemViewProps {
   showAssistantActions?: boolean;
   isLatestUser?: boolean;
   onEdit?: (item: NativeSessionItemBuffer, content: string, attachments: NativeConversationAttachment[]) => void | Promise<void>;
+  onRestoreInterruptedText?: (text: string) => void;
   onOpenResource?: (resource: ConversationResource, target: ConversationOpenTarget, location?: ConversationFileLocation) => void | Promise<void>;
   onLoadResourcePreview?: (resource: ConversationResource) => Promise<ConversationResourcePreview>;
   onLoadResources?: (turnId: string) => void | Promise<void>;
@@ -899,6 +902,11 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
     <footer className="session-thread-item-actions" data-message-actions={role}>
       {role === 'user' && messageTimestamp && timestampSource ? <MessageTimestamp dateTime={timestampSource} value={messageTimestamp} /> : null}
       {visibleText && subagentInput?.contentState !== 'unavailable' ? <CopyIconButton label={labels.copy} copiedLabel={labels.copied} text={itemText} /> : null}
+      {interruptedInput && visibleText && !props.item.payload.questionAnswer && props.onRestoreInterruptedText ? (
+        <MessageIconButton label={labels.restoreInterruptedText} onClick={() => props.onRestoreInterruptedText?.(itemText)}>
+          <MessageEditIcon />
+        </MessageIconButton>
+      ) : null}
       {role === 'assistant' && messageTimestamp && timestampSource ? <MessageTimestamp dateTime={timestampSource} value={messageTimestamp} /> : null}
       {canEdit ? (
         <MessageIconButton

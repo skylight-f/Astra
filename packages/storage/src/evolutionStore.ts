@@ -132,6 +132,7 @@ export type EvolutionAppliedAction =
   | {
       kind: 'task';
       taskId: string;
+      taskCode?: string;
       projectId: string;
       title: string;
       createdAt: string;

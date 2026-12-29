@@ -23,6 +23,8 @@ import {
   isProviderThreadWriterBusyError,
   parseJsonRecord,
   parseStoredConversationSubmissionDispatchEnvelope,
+  classifySnapshotTurn,
+  snapshotConfirmsIdleProviderThread,
   providerPermissionProfile,
   requestHash,
   requireString,
@@ -325,7 +327,8 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         if ((frozenProfileId && (!owner || owner.profileId !== frozenProfileId)) || (account && owner && (owner.accountScopeId !== account.accountScopeId || owner.profileId !== account.profileId)))
           throw coordinatorError('ASTRA_CODEX_PROFILE_ACCOUNT_CHANGED', '无法确认原线程与发送账号一致，已停止发送。');
       };
-      assertThreadProfile(retryProviderThreadId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId));
+      const resume = segmentLifecycle?.resume;
+      assertThreadProfile(retryProviderThreadId ?? resume?.nativeSessionId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId));
       if (!segmentLifecycle?.requiresNewSegment) await ensureGenerationReconciled([conversation.id]);
       assertSubmissionDispatchable(submission.id);
       conversation = options.conversations.getById(conversation.id) ?? conversation;
@@ -363,7 +366,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       commandTraceIdentity = dispatchEnvelope.traceIdentity ?? null;
       segmentLifecycle?.bindCommandDelivery({ outboxId: preparedDelivery.outbox.id, providerId: 'codex' });
       runStates.set(conversation.id, { type: 'dispatching', submissionId: submission.id });
-      let providerThreadId = retryProviderThreadId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId);
+      let providerThreadId = retryProviderThreadId ?? resume?.nativeSessionId ?? (segmentLifecycle?.requiresNewSegment ? null : conversation.providerThreadId);
       const ensureProfile = options.manager.ensureProfileThreadStartReady?.bind(options.manager);
       if (frozenProfileId && !ensureProfile) throw coordinatorError('ASTRA_CODEX_PROFILE_UNSUPPORTED', '当前 Codex 运行环境不能确认此提交的账号。');
       const officialStartGenerationId = providerThreadId || frozenProfileId ? null : await options.manager.ensureOfficialThreadStartReady?.({ ephemeral: context.ephemeral });
@@ -406,10 +409,20 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       /** 默认轮补充执行清单规则；计划轮必须把协作模板完全交还 app-server。 */
       const turnDeveloperInstructions = context.workMode === 'default' ? [developerInstructions, defaultModeDeveloperInstructions()].filter(Boolean).join('\n') : null;
       const dynamicTools = codexConversationDynamicTools(astraToolBroker, pluginPreparation?.codexDynamicTools);
-      if (retryProviderThreadId) {
+      if (retryProviderThreadId || resume) {
+        const resumeId = retryProviderThreadId ?? resume!.nativeSessionId;
         // 首轮被拒绝后恢复已创建的候选线程，避免重新提交 thread/start 或改写其请求身份。
-        const resumed = await options.manager.resumeThread({ threadId: retryProviderThreadId, cwd: context.projectLocalPath, dynamicTools, contextCapacityTokens: context.contextCapacityTokens });
-        if (resumed.id !== retryProviderThreadId) throw coordinatorError('ASTRA_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread during dispatch retry.');
+        const resumed = await options.manager.resumeThread({ threadId: resumeId, cwd: context.projectLocalPath, dynamicTools, contextCapacityTokens: context.contextCapacityTokens });
+        if (resumed.id !== resumeId) throw coordinatorError('ASTRA_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread during dispatch retry.');
+        if (resume) {
+          if (resumed.path && resumed.path !== resume.nativeSessionPath) throw coordinatorError('ASTRA_CODEX_THREAD_IDENTITY_MISMATCH', '原会话路径发生变化，消息尚未发送。');
+          if (!snapshotConfirmsIdleProviderThread(resumed)) throw coordinatorError('ASTRA_NATIVE_PROVIDER_STATE_UNCONFIRMED', '原线程不再空闲，消息尚未发送。');
+          const latest = (await options.manager.listThreadTurns({ threadId: resumeId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' })).data[0];
+          if (latest?.id !== resume.lastTurnId || classifySnapshotTurn(latest) !== 'completed') {
+            throw coordinatorError('ASTRA_NATIVE_PROVIDER_STATE_UNCONFIRMED', '原线程在恢复期间有新活动，消息尚未发送。');
+          }
+          candidateProviderThreadId = resumeId;
+        }
         providerThreadAuthority.markSubscribed(resumed.id);
       }
       const providerBootstrapUtf8Bytes = Buffer.byteLength(
@@ -507,7 +520,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       } else if (segmentLifecycle && !retryProviderThreadId) {
         segmentLifecycle.nativeSessionReady({
           nativeSessionId: providerThreadId,
-          nativeSessionPath: conversation.providerThreadPath,
+          nativeSessionPath: resume?.nativeSessionPath ?? conversation.providerThreadPath,
           observedAt: now(),
         });
       }

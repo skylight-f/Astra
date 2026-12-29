@@ -161,6 +161,7 @@ import { ConversationCommandApplication } from './conversationCommandApplication
 import { ConversationDispatchCommandApplication } from './conversationDispatchCommandApplication.js';
 import { createConversationExecutionContextOperations } from './conversationExecutionContextOperations.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
+import { classifySnapshotTurn, snapshotConfirmsIdleProviderThread } from './codexNativeConversationPolicy.js';
 import { ManagedConversationToolResultStore } from './conversationPortableContext.js';
 import { clearMcpStartupHistory, compactStoredCommandOutputs } from './conversationStorageCompaction.js';
 import { ConversationNativeTools } from './conversationNativeTools.js';
@@ -792,6 +793,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const portableContexts = new ManagedPortableContextStore(conversationExecution, artifactStore);
   const conversationExecutionCoordinator = new ConversationExecutionCoordinator({
     db,
+    afterSwitchAccepted: publishAcceptedModelSwitch,
     codexProfiles: () => codexAccountProfiles,
     execution: conversationExecution,
     submissions: conversationSubmissions,
@@ -848,6 +850,12 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         restoredAt: new Date().toISOString(),
       });
   const executionHostDispatchMayResume = !readOnlyValidation && executionHostHandoffRecovery.outcome !== 'recovery_required';
+  // 先恢复上次意外退出时的交接，再让各运行时根据当前分段处理普通队列。
+  if (executionHostDispatchMayResume) {
+    for (const operation of conversationExecution.listOpenSwitchOperations()) {
+      if (operation.state === 'provisional' && operation.sourceSegmentId) conversationExecutionCoordinator.recoverInterruptedSwitch(operation.submissionId, now().toISOString());
+    }
+  }
   const server = Fastify({ logger: false });
   /** ACP 原生供应商通过会话专属 MCP 令牌调用已注册的原生工具。 */
   const acpNativeToolGateway = !readOnlyValidation
@@ -874,8 +882,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     if (request.url.startsWith('/api/')) apiPerformance.finish(request, reply);
     /** 只有真正的服务端异常进入自进化错误聚类，普通 4xx 业务拒绝不当成系统故障。 */
     if (reply.statusCode >= 500 && request.url.startsWith('/api/') && !request.url.startsWith('/api/evolution')) {
-      const route = (request as { routeOptions?: { url?: string } }).routeOptions?.url ?? request.url.split('?')[0] ?? '';
-      evolutionRouteControls?.recordServerError({ method: request.method, route, statusCode: reply.statusCode, at: new Date().toISOString() });
+      // 只采集路由模板，未匹配的原始地址可能携带用户输入、项目或凭据。
+      const route = request.routeOptions?.url;
+      if (route?.startsWith('/api/')) evolutionRouteControls?.recordServerError({ method: request.method, route, statusCode: reply.statusCode, at: new Date().toISOString() });
     }
   });
   let closeLocalServerResources: (() => Promise<void>) | null = null;
@@ -920,6 +929,44 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     now,
     flowControl: conversationEventFlow,
   });
+  /** 以正式轮次的持久接纳为准，重连核对与正常派发使用同一提示身份。 */
+  function publishAcceptedModelSwitch(operationId: string, turnId: string): void {
+    try {
+      const operation = conversationExecution.getSwitch(operationId);
+      if (operation?.state !== 'accepted' || !operation.sourceSegmentId || !operation.resolvedAt) return;
+      const source = conversationExecution.segmentById(operation.sourceSegmentId);
+      const target = conversationExecution.segmentById(operation.targetSegmentId);
+      const from = source?.executionSnapshotId && conversationExecution.getExecutionSnapshot(source.executionSnapshotId);
+      const to = target?.executionSnapshotId && conversationExecution.getExecutionSnapshot(target.executionSnapshotId);
+      if (!from || !to || (from.modelId === to.modelId && from.runtimeKind === to.runtimeKind && from.connectionId === to.connectionId)) return;
+      const { conversationId, resolvedAt } = operation;
+      const projectId = conversations.getRecordById(conversationId)?.projectId;
+      if (!projectId) return;
+      const connections = modelConnections.listMetadata();
+      const label = (snapshot: typeof from) => {
+        const connection = connections.find((entry) => entry.id === snapshot.connectionId);
+        const name = connection?.models.find((entry) => entry.id === snapshot.modelId)?.displayName || snapshot.modelId;
+        const source = connection?.name || snapshot.runtimeKind;
+        return (from.modelId === to.modelId ? `${source} / ${name}` : name).replace(/[\r\n]+/gu, ' ').slice(0, 230);
+      };
+      db.transaction(() => {
+        const message = conversationSnapshotV2.systemMessages.save(conversationId, {
+          id: `astra-system-switch-${createHash('sha256').update(operationId).digest('hex')}`,
+          operation: 'model_switch',
+          summary: `${label(from)} → ${label(to)}`,
+          detail: '新模型已接收本轮消息。',
+          occurredAt: resolvedAt,
+          recoveredAt: null,
+          relatedEntryId: null,
+          targetTurnId: turnId,
+        });
+        conversationSyncProtocol.appendSystemMessage(projectId, message);
+      });
+    } catch (error) {
+      // 投递已生效。显示失败不能让调用方误判为未发送并重试。
+      server.log.warn({ err: error, operationId }, '模型切换提示保存失败');
+    }
+  }
   /** 位置重编号与其耐久通知共用事务；同步协议在提交成功后才广播。 */
   conversationTranscripts.onPlacementChanged((conversationId, orderEpoch, revision) => {
     const conversation = conversations.getRecordById(conversationId);
@@ -2586,8 +2633,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       }
       let codexAccount: CodexSubmissionAccount | undefined;
       let codexWindow: number | null = null;
+      const capacity = JSON.parse(frozen.contextCapacityJson);
       if (frozen.runtimeKind === 'codex') {
-        const capacity = JSON.parse(frozen.contextCapacityJson);
         const selected = capacity?.contextCapacityTokens;
         const saved = selected ?? capacity?.defaultContextWindow ?? capacity?.contextWindow;
         if (Number.isSafeInteger(saved) && saved > 0) codexWindow = saved;
@@ -2621,6 +2668,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       }
       const route: ConversationExecutionRoute = {
         ...(codexAccount ? { codexAccount } : {}),
+        contextCapacity: capacity,
         runtimeKind: frozen.runtimeKind,
         connectionId: frozen.connectionId,
         credentialSlotId: frozen.credentialSlotId,
@@ -2637,28 +2685,43 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         providerProtocolVersion: isAcpAgentKind(frozen.runtimeKind) ? 'acp' : frozen.runtimeKind === 'copilot' ? 'copilot-sdk' : frozen.runtimeKind === 'codex' ? 'app-server' : piRuntimeWorkerProtocolVersion,
         providerBinaryVersion: frozen.runtimeKind === 'pi' ? piSdkBinaryVersion : null,
       };
-      const lifecycle = conversationExecutionCoordinator.createLifecycle({
-        conversationId,
-        route,
-        ...(frozen.runtimeKind === 'codex' && typeof persistedContext.codexProfileId === 'string' ? { queuedCodexProfileId: persistedContext.codexProfileId } : {}),
-        targetCapabilities: {
-          readableReasoningSummary: true,
-          // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
-          media: true,
-          contextWindow:
-            frozen.runtimeKind === 'codex'
-              ? codexWindow
-              : (configuredModel?.contextWindow ?? (frozen.runtimeKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null)),
-          currentInputUtf8Bytes: Buffer.byteLength(content, 'utf8') + (frozen.runtimeKind === 'codex' ? Buffer.byteLength(JSON.stringify({ attachments, browserComments, browserCommentContent, conversationContext }), 'utf8') : 0),
+      const lifecycle = await conversationExecutionCoordinator.createDispatchLifecycle(
+        {
+          conversationId,
+          route,
+          ...(frozen.runtimeKind === 'codex' && typeof persistedContext.codexProfileId === 'string' ? { queuedCodexProfileId: persistedContext.codexProfileId } : {}),
+          targetCapabilities: {
+            readableReasoningSummary: true,
+            // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
+            media: true,
+            contextWindow:
+              frozen.runtimeKind === 'codex'
+                ? codexWindow
+                : (configuredModel?.contextWindow ?? (frozen.runtimeKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null)),
+            currentInputUtf8Bytes: Buffer.byteLength(content, 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments, browserCommentContent, conversationContext }), 'utf8'),
+          },
+          userHistoryContent: {
+            text: content,
+            ...(typeof persisted.displayText === 'string' ? { displayText: persisted.displayText } : {}),
+            attachments,
+            browserComments,
+            ...(conversationContext ? { conversationContext } : {}),
+          },
         },
-        userHistoryContent: {
-          text: content,
-          ...(typeof persisted.displayText === 'string' ? { displayText: persisted.displayText } : {}),
-          attachments,
-          browserComments,
-          ...(conversationContext ? { conversationContext } : {}),
+        async (point) => {
+          try {
+            // 官方客户端能在封存后继续这条线程。只有末轮仍一致且空闲，才能安全补交增量。
+            const threadId = point.nativeSessionId;
+            await codexAppServerManager.ensureOfficialThreadReady?.(threadId);
+            const thread = await codexAppServerManager.readThread({ threadId, includeTurns: false });
+            if (thread.id !== threadId || !snapshotConfirmsIdleProviderThread(thread)) return false;
+            const latest = await codexAppServerManager.listThreadTurns({ threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+            return latest.data[0]?.id === point.lastTurnId && classifySnapshotTurn(latest.data[0]) === 'completed';
+          } catch {
+            return false;
+          }
         },
-      });
+      );
       if (isManagedAgentKind(frozen.runtimeKind)) {
         const managedCoordinator = managedCoordinatorFor(frozen.runtimeKind);
         if (lifecycle.requiresNewSegment) {
@@ -2874,6 +2937,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
                 })
             : undefined,
         );
+        publishAcceptedModelSwitch(operation.id, turnId);
         conversationExecution.appendConfigEvidence({
           conversationId: operation.conversationId,
           turnId,
@@ -4224,6 +4288,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     commandRuns,
     conversationChoiceQueries,
     conversationExecution,
+    recoverInterruptedSwitch: (submissionId, occurredAt) => conversationExecutionCoordinator.recoverInterruptedSwitch(submissionId, occurredAt),
     conversationExperts,
     retryExpertExecution: conversationOperations.retryExpertExecution,
     conversationAttachmentRoot,
@@ -4423,6 +4488,10 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     notify: () => publishRealtimeEvent('evolution.updated', {}),
     projectExists: (id) => Boolean(projects.getById(id)),
     createTask: platformRoutes.createEvolutionTask,
+    readTask: (taskId) => {
+      const task = tasks.getById(taskId, { includeArchived: false });
+      return task && { id: task.id, taskCode: task.taskCode, title: task.title, projectId: task.projectId };
+    },
     generateAiAnalysis: platformRoutes.generateEvolutionAnalysis,
     applyMemory: (input) => {
       if (input.scope.kind === 'project' && !projects.getById(input.scope.id)) throw new Error('目标项目不存在。');

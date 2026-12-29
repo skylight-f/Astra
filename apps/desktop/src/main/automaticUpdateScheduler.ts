@@ -27,7 +27,8 @@ interface CreateAutomaticUpdateSchedulerOptions {
   initialDelayMs: number;
   failedCheckRetryMs?: number;
   controller: HomebrewUpdateController;
-  onIndicatorChange: (state: HomebrewUpdateIndicatorState) => void;
+  /** 启动提示只随本次恢复和首次自动检查下发，不写入调度文件。 */
+  onIndicatorChange: (state: HomebrewUpdateIndicatorState, startup: boolean) => void;
   /** 下载完成通知区分手动安装与重启安装；点击保留窗口打开结果。 */
   notifyReady: (latestVersion: string, showProgress: () => Promise<void>, manualInstall: boolean) => boolean;
   /** 与 Astra 检测共用到期触发，受管 Codex 经过持久化门禁后进入既有安全更新链。 */
@@ -59,7 +60,8 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
     indicator: options.controller.getIndicatorState(),
   };
   let stopped = false;
-  let checking = false;
+  let startupPending = true;
+  let checking: { startup: boolean; due: boolean } | null = null;
   let started = false;
   let checkTimer: ReturnType<typeof setTimeout> | null = null;
   let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,27 +86,39 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
 
   function scheduleFromLastCheck(): void {
     const lastCheck = parseTimestamp(persisted.lastCheckCompletedAt);
-    const dueAt = lastCheck === null ? Date.now() + options.initialDelayMs : lastCheck + options.intervalMs;
-    scheduleAt(dueAt);
+    const initialAt = Date.now() + options.initialDelayMs;
+    const dueAt = lastCheck === null ? initialAt : lastCheck + options.intervalMs;
+    scheduleAt(startupPending ? Math.min(initialAt, dueAt) : dueAt);
+  }
+
+  function isDue(): boolean {
+    const lastCheck = parseTimestamp(persisted.lastCheckCompletedAt);
+    return lastCheck === null || Date.now() >= lastCheck + options.intervalMs;
   }
 
   async function runDueCheck(): Promise<void> {
     if (stopped || checking) return;
-    const lastCheck = parseTimestamp(persisted.lastCheckCompletedAt);
-    if (lastCheck !== null && Date.now() < lastCheck + options.intervalMs) {
+    const due = isDue();
+    if (!due && !startupPending) {
       scheduleFromLastCheck();
       return;
     }
-    checking = true;
+    const cycle = { startup: startupPending, due };
+    checking = cycle;
+    startupPending = false;
     try {
-      /** 两类更新从同一个到期点开始，任一失败都不阻断另一类。 */
-      const [astraResult, companionResult] = await Promise.allSettled([options.controller.checkAutomatically({ blockedPrepareVersion: persisted.blockedPrepareVersion }), options.updateCodexAutomatically?.(reserveCodexUpdate)]);
+      // Codex 可能仍在后台更新，期间手动发起的检查不属于启动提示。
+      const astraCheck = options.controller.checkAutomatically({ blockedPrepareVersion: persisted.blockedPrepareVersion }).finally(() => {
+        cycle.startup = false;
+      });
+      // 提前启动时只检查 Astra，Codex 仍按原有周期检测。
+      const [astraResult, companionResult] = await Promise.allSettled([astraCheck, due ? options.updateCodexAutomatically?.(reserveCodexUpdate) : undefined]);
       const loaded = astraResult.status === 'fulfilled' ? astraResult.value : false;
       if (astraResult.status === 'rejected') console.warn('Astra 自动更新检测失败。', astraResult.reason);
       if (companionResult.status === 'rejected') console.warn('Codex 后台更新未完成；已发起的目标不会自动重发，请在设置中检查。', companionResult.reason);
-      if (!loaded && !stopped) scheduleAt(Date.now() + (options.failedCheckRetryMs ?? defaultFailedCheckRetryMs));
+      if (!loaded && due && !stopped) scheduleAt(Date.now() + (options.failedCheckRetryMs ?? defaultFailedCheckRetryMs));
     } finally {
-      checking = false;
+      checking = null;
       // 极慢预取跨过下一到期点时，原定时器可能已在串行任务期间触发；完成后必须重新挂回调度。
       if (!stopped && !checkTimer) scheduleFromLastCheck();
     }
@@ -129,6 +143,9 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
   }
 
   function recordCheckCompleted(checkedAt: string): void {
+    // 手动检查先完成时无需再弹启动提示。提前执行的启动检查不推迟原有周期。
+    startupPending = false;
+    if (checking && !checking.due) return;
     const normalized = normalizeIsoDate(checkedAt) ?? new Date().toISOString();
     persisted = { ...persisted, lastCheckCompletedAt: normalized };
     schedulePersistence();
@@ -152,13 +169,14 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
 
   function broadcastIndicator(state: HomebrewUpdateIndicatorState): void {
     const now = Date.now();
+    const startup = checking?.startup ?? false;
     const phaseChanged = lastBroadcastPhase !== state.phase;
     if (phaseChanged || now - lastBroadcastAt >= indicatorBroadcastIntervalMs) {
       if (broadcastTimer) clearTimeout(broadcastTimer);
       broadcastTimer = null;
       lastBroadcastAt = now;
       lastBroadcastPhase = state.phase;
-      options.onIndicatorChange({ ...state });
+      options.onIndicatorChange({ ...state }, startup);
       return;
     }
     if (broadcastTimer) return;
@@ -167,7 +185,7 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
         broadcastTimer = null;
         lastBroadcastAt = Date.now();
         lastBroadcastPhase = persisted.indicator.phase;
-        options.onIndicatorChange({ ...persisted.indicator });
+        options.onIndicatorChange({ ...persisted.indicator }, startup);
       },
       indicatorBroadcastIntervalMs - (now - lastBroadcastAt),
     );
@@ -219,11 +237,8 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
     removeIndicatorListener = options.controller.onIndicatorState(handleIndicatorChange);
     removeCheckCompletedListener = options.controller.onCheckCompleted(recordCheckCompleted);
     persisted = { ...persisted, indicator: options.controller.getIndicatorState() };
-    options.onIndicatorChange({ ...persisted.indicator });
-    if (persisted.indicator.phase !== 'idle' && persisted.indicator.phase !== 'failed') {
-      // 发现过更新时重新读取发布清单并复验磁盘缓存，恢复当前进程的下载结果。
-      persisted = { ...persisted, lastCheckCompletedAt: null };
-    }
+    options.onIndicatorChange({ ...persisted.indicator }, true);
+    // 每次启动都重新读取发布清单，已有下载仍由控制器复验缓存。
     scheduleFromLastCheck();
   }
 
@@ -231,8 +246,7 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
     start,
     checkIfDue: () => {
       if (!started || stopped) return;
-      const lastCheck = parseTimestamp(persisted.lastCheckCompletedAt);
-      if (lastCheck === null || Date.now() >= lastCheck + options.intervalMs) scheduleAt(Date.now());
+      if (!checking && isDue()) scheduleAt(Date.now());
     },
     getIndicatorState: () => ({ ...persisted.indicator }),
     stop: () => {

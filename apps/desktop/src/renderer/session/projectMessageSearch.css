@@ -18,7 +18,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px 20px 12px;
 }
 .project-message-search-heading strong {
   min-width: 0;
@@ -35,7 +34,6 @@
   color: var(--astra-product-muted);
   font-size: var(--astra-text-small);
 }
-.project-message-search-close,
 .project-message-search-field button {
   display: inline-flex;
   align-items: center;
@@ -49,9 +47,6 @@
   color: inherit;
   background: transparent;
   cursor: pointer;
-}
-.project-message-search-close {
-  margin-inline-start: auto;
 }
 .project-message-search-dialog svg {
   flex-shrink: 0;
@@ -176,7 +171,6 @@
   .project-message-search-dialog {
     height: calc(100dvh - 24px);
   }
-  .project-message-search-heading,
   .project-message-search-status,
   .project-message-search-match,
   .project-message-search-footer {

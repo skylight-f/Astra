@@ -495,7 +495,6 @@
   .macos-ai-app .astra-form-dialog.automation-editor-dialog {
     inline-size: calc(100vw - 24px);
   }
-  .macos-ai-app .astra-form-dialog.automation-editor-dialog > header,
   .macos-ai-app .astra-form-dialog.automation-editor-dialog > footer {
     padding-inline: 12px;
   }

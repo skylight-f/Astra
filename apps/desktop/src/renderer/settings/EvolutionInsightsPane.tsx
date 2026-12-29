@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InputSuggestionModelOption } from '@astra/shared';
 import { Button } from '../ui/Button.js';
+import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { AstraApiError } from '../transport/localApiTransport.js';
 import { AstraSelect } from '../AstraSelect.js';
 import { SettingsModelSelect } from './SettingsModelSelect.js';
 import { EvolutionEventExplorer, type EvolutionEventExplorerSeed } from './EvolutionEventExplorer.js';
 import type { EvolutionApiClient } from '../features/evolution/evolutionApiClient.js';
+import type { WorkspacePageProps } from '../features/workspace/workspaceContracts.js';
 import type { EvolutionCluster, EvolutionClusterStatus, EvolutionOverview, EvolutionProposal, EvolutionProposalStatus, EvolutionSettings } from '../features/evolution/evolutionContracts.js';
 import './evolutionInsightsPane.css';
 
@@ -12,6 +15,9 @@ interface EvolutionInsightsPaneProps {
   language: 'zh-CN' | 'en-US';
   client: EvolutionApiClient | null;
   projects: Array<{ id: string; name: string }>;
+  activeProjectId?: string;
+  subscribe?: WorkspacePageProps['onSubscribeRealtimeEvents'];
+  onOpenTask: (target: { id: string; projectId: string }, destination: 'details' | 'development', signal: AbortSignal) => Promise<boolean>;
 }
 
 const copyByLanguage = {
@@ -21,6 +27,11 @@ const copyByLanguage = {
     refresh: '刷新',
     analyzing: '正在分析…',
     analyze: '立即分析',
+    enriching: '模型正在补充分析…',
+    enrichmentPending: '模型正在补充分析，可先依据本地结果生成任务。',
+    enrichmentFailed: '模型未能完成补充分析，可继续使用本地结果。',
+    analysisUnavailable: '当前环境无法运行分析，可查看已有提案。',
+    saveAndAnalyze: '保存并分析',
     loading: '正在读取进化数据…',
     loadFailed: '读取进化数据失败。',
     retry: '重试',
@@ -48,19 +59,27 @@ const copyByLanguage = {
     saving: '正在保存…',
     settingsSaved: '设置已保存。',
     settingsFailed: '保存设置失败。',
-    analyzeDone: (events: number, clusters: number, created: number) => `分析完成：检查 ${events} 条事件，更新 ${clusters} 个错误聚类，新增 ${created} 条提案。`,
+    analyzeDone: (events: number, clusters: number, created: number, updated: number) => `已分析 ${events} 条事件，识别 ${clusters} 个错误聚类，新增 ${created} 条提案，更新 ${updated} 条。`,
     analyzeFailed: '分析失败，请稍后重试。',
     proposalsTitle: '优化提案',
     previousPage: '上一页',
     nextPage: '下一页',
     proposalPageStatus: (from: number, to: number, total: number) => `${from}–${to} / ${total} · 活动提案优先`,
     emptyProposals: '暂无优化提案。积累更多事件后点击“立即分析”，或降低最小错误次数门槛。',
-    targetProject: '修复任务目标项目',
+    targetProject: '任务所属项目',
+    chooseProject: '选择目标项目',
     noProjects: '暂无可用项目，请先创建项目后再生成任务。',
     createTask: '生成任务',
     creatingTask: '正在创建…',
-    taskCreated: (id: string) => `已生成任务：${id}`,
+    taskCreated: (name: string) => `已生成任务 · ${name}`,
     taskFailed: '生成任务失败。',
+    viewTask: '查看任务',
+    develop: '进入开发',
+    opening: '正在打开…',
+    taskUnavailable: '关联任务或项目已不可用，请刷新后检查任务状态。',
+    taskChanged: '提案已更新，请核对最新内容后重试。',
+    acceptOnly: '仅采纳',
+    evidenceData: '查看技术数据',
     writeMemory: '写入长期记忆',
     writingMemory: '正在写入…',
     memoryCreated: (key: string) => `已写入长期记忆：${key}`,
@@ -82,7 +101,7 @@ const copyByLanguage = {
     rationale: '判断依据',
     recommendation: '建议方案',
     impact: (value: number) => `影响 ${value}`,
-    confidence: (value: number) => `置信度 ${Math.round(value * 100)}%`,
+    confidence: (value: number) => (value > 0 ? `置信度 ${Math.round(value * 100)}%` : '证据不足'),
     accept: '采纳',
     reject: '拒绝',
     dismiss: '忽略',
@@ -105,7 +124,7 @@ const copyByLanguage = {
     reviewFailed: '更新提案失败。',
     clustersTitle: '错误聚类',
     emptyClusters: '暂无错误聚类。',
-    clusterSummary: (count: number, sessions: number) => `${count} 次 · 影响 ${sessions} 个会话`,
+    clusterSummary: (count: number, sessions: number) => `${count} 次 · ${sessions ? `涉及 ${sessions} 个已记录会话` : '未记录关联会话'}`,
     clusterActive: '活跃',
     clusterIgnored: '已忽略',
     clusterResolved: '已解决',
@@ -140,6 +159,11 @@ const copyByLanguage = {
     refresh: 'Refresh',
     analyzing: 'Analyzing…',
     analyze: 'Analyze now',
+    enriching: 'Model analysis in progress…',
+    enrichmentPending: 'Model analysis is in progress. You can create a task from the local findings now.',
+    enrichmentFailed: 'Model analysis failed. The local findings are still available.',
+    analysisUnavailable: 'Analysis is unavailable here. Existing proposals can still be viewed.',
+    saveAndAnalyze: 'Save and analyze',
     loading: 'Loading evolution data…',
     loadFailed: 'Failed to load evolution data.',
     retry: 'Retry',
@@ -167,7 +191,7 @@ const copyByLanguage = {
     saving: 'Saving…',
     settingsSaved: 'Settings saved.',
     settingsFailed: 'Failed to save settings.',
-    analyzeDone: (events: number, clusters: number, created: number) => `Analysis complete: ${events} events examined, ${clusters} error clusters updated, ${created} new proposals.`,
+    analyzeDone: (events: number, clusters: number, created: number, updated: number) => `Examined ${events} events and identified ${clusters} error clusters. Created ${created} proposals and updated ${updated}.`,
     analyzeFailed: 'Analysis failed. Please try again.',
     proposalsTitle: 'Optimization proposals',
     previousPage: 'Previous',
@@ -175,11 +199,19 @@ const copyByLanguage = {
     proposalPageStatus: (from: number, to: number, total: number) => `${from}–${to} / ${total} · Active first`,
     emptyProposals: 'No proposals yet. Accumulate more events and click “Analyze now”, or lower the minimum error count.',
     targetProject: 'Target project for follow-up tasks',
+    chooseProject: 'Select a project',
     noProjects: 'No project is available. Create a project before generating a task.',
     createTask: 'Create task',
     creatingTask: 'Creating…',
-    taskCreated: (id: string) => `Task created: ${id}`,
+    taskCreated: (name: string) => `Task created · ${name}`,
     taskFailed: 'Failed to create task.',
+    viewTask: 'View task',
+    develop: 'Start development',
+    opening: 'Opening…',
+    taskUnavailable: 'The task or project is unavailable. Refresh and check its status.',
+    taskChanged: 'The proposal has changed. Review it before trying again.',
+    acceptOnly: 'Accept only',
+    evidenceData: 'View technical data',
     writeMemory: 'Write to long-term memory',
     writingMemory: 'Writing…',
     memoryCreated: (key: string) => `Written to long-term memory: ${key}`,
@@ -201,7 +233,7 @@ const copyByLanguage = {
     rationale: 'Rationale',
     recommendation: 'Recommendation',
     impact: (value: number) => `Impact ${value}`,
-    confidence: (value: number) => `Confidence ${Math.round(value * 100)}%`,
+    confidence: (value: number) => (value > 0 ? `Confidence ${Math.round(value * 100)}%` : 'Insufficient evidence'),
     accept: 'Accept',
     reject: 'Reject',
     dismiss: 'Dismiss',
@@ -224,7 +256,7 @@ const copyByLanguage = {
     reviewFailed: 'Failed to update proposal.',
     clustersTitle: 'Error clusters',
     emptyClusters: 'No error clusters yet.',
-    clusterSummary: (count: number, sessions: number) => `${count} occurrences · ${sessions} sessions`,
+    clusterSummary: (count: number, sessions: number) => `${count} occurrences · ${sessions ? `${sessions} recorded sessions` : 'No session attribution'}`,
     clusterActive: 'Active',
     clusterIgnored: 'Ignored',
     clusterResolved: 'Resolved',
@@ -262,16 +294,23 @@ function formatTime(value: string | null, language: 'zh-CN' | 'en-US'): string {
   return parsed.toLocaleString(language);
 }
 
-export function EvolutionInsightsPane({ language, client, projects }: EvolutionInsightsPaneProps) {
+export function EvolutionInsightsPane({ language, client, projects, activeProjectId, onOpenTask, subscribe }: EvolutionInsightsPaneProps) {
   const text = copyByLanguage[language];
+  const errorLanguage = language === 'zh-CN' ? 'zh-CN' : 'en';
   const [eventExplorer, setEventExplorer] = useState<EvolutionEventExplorerSeed | null>(null);
   const [overview, setOverview] = useState<EvolutionOverview | null>(null);
+  const enriching = Boolean(overview?.enrichment?.pending.length);
   const [draft, setDraft] = useState<EvolutionSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id ?? '');
+  const [projectSelection, setSelectedProjectId] = useState<string>();
+  const selectedProject = projects.find((item) => item.id === (projectSelection ?? activeProjectId)) ?? (projectSelection === undefined && projects.length === 1 ? projects[0] : undefined);
+  const selectedProjectId = selectedProject?.id ?? '';
+  const [taskError, setTaskError] = useState<{ proposalId: string; message: string } | null>(null);
+  const taskNavigation = useRef<AbortController | null>(null);
+  const settingsChanged = Boolean(draft && overview && JSON.stringify(draft) !== JSON.stringify(overview.settings));
   const [memoryScope, setMemoryScope] = useState('');
   const memoryProject = projects.find((project) => memoryScope === `project:${project.id}`);
   const validMemoryScope = memoryScope === 'global' || !!memoryProject;
@@ -279,10 +318,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsWarning, setModelsWarning] = useState('');
 
-  useEffect(() => {
-    if (projects.length > 0 && !projects.some((project) => project.id === selectedProjectId)) setSelectedProjectId(projects[0]!.id);
-    if (projects.length === 0 && selectedProjectId) setSelectedProjectId('');
-  }, [projects, selectedProjectId]);
+  useEffect(() => () => taskNavigation.current?.abort(), []);
 
   const applyOverview = useCallback((next: EvolutionOverview) => {
     setOverview(next);
@@ -290,7 +326,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     setError(null);
   }, []);
 
-  const applyProposalUpdate = async (updated: EvolutionProposal) => {
+  const applyProposalUpdate = async (updated: EvolutionProposal, keepPosition = false) => {
     setOverview((previous) => {
       if (!previous) return previous;
       const old = previous.proposals.find((item) => item.id === updated.id);
@@ -298,7 +334,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
       return { ...previous, stats: { ...previous.stats, pendingProposals: Math.max(0, previous.stats.pendingProposals + delta) }, proposals: previous.proposals.map((item) => (item.id === updated.id ? updated : item)) };
     });
     // 审核改变排序；重新读取当前页，避免跨页时跳过刚被移入本页的活跃提案。
-    if (client && overview?.proposalPage) {
+    if (!keepPosition && client && overview?.proposalPage) {
       try {
         setOverview(await client.loadOverview(overview.proposalPage.offset));
       } catch {
@@ -312,6 +348,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
       if (!client) return;
       setLoading(true);
       setError(null);
+      setTaskError(null);
       try {
         applyOverview(await client.loadOverview(proposalOffset));
       } catch {
@@ -327,6 +364,37 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     if (!client) return;
     void refresh();
   }, [client, refresh]);
+
+  // 仅在确有模型分析时跟踪完成通知。断线或订阅建立前已结束时，补读当前页，不覆盖编辑中的设置。
+  useEffect(() => {
+    if (!client || !overview || !enriching || loading || busyAction) return;
+    let active = true;
+    let reading = false;
+    const sync = async () => {
+      if (!active || reading) return;
+      reading = true;
+      try {
+        const next = await client.loadOverview(overview.proposalPage?.offset ?? 0);
+        if (active) setOverview(next);
+      } catch {
+        if (active) setError(text.loadFailed);
+      } finally {
+        reading = false;
+      }
+    };
+    const unsubscribe = subscribe?.(
+      (event) => {
+        if (event.type === 'evolution.updated') void sync();
+      },
+      () => {},
+    );
+    const timer = window.setTimeout(() => void sync(), subscribe ? 15_000 : 4_000);
+    return () => {
+      active = false;
+      unsubscribe?.();
+      window.clearTimeout(timer);
+    };
+  }, [client, overview, enriching, loading, busyAction, subscribe, text.loadFailed]);
 
   const loadProposalPage = async (offset: number) => {
     if (!client) return;
@@ -382,12 +450,17 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     setBusyAction('analyze');
     setStatus('');
     setError(null);
+    setTaskError(null);
     try {
+      if (settingsChanged && draft && overview) {
+        const saved = await client.updateSettings(draft);
+        applyOverview({ ...overview, settings: saved });
+      }
       const result = await client.analyze();
       applyOverview(result.overview);
-      setStatus(text.analyzeDone(result.outcome.eventsExamined, result.outcome.clustersUpdated, result.outcome.proposalsCreated));
-    } catch {
-      setError(text.analyzeFailed);
+      setStatus(text.analyzeDone(result.outcome.eventsExamined, result.outcome.clustersUpdated, result.outcome.proposalsCreated, result.outcome.proposalsUpdated));
+    } catch (reason) {
+      setError(`${text.analyzeFailed} ${formatVisibleApplicationError(reason, errorLanguage)}`);
     } finally {
       setBusyAction(null);
     }
@@ -423,17 +496,38 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
     }
   };
 
-  const createProposalTask = async (proposal: EvolutionProposal) => {
-    if (!client || !overview || !selectedProjectId) return;
-    setBusyAction(`task:${proposal.id}`);
+  const openProposalTask = async (proposal: EvolutionProposal, action: 'create' | 'details' | 'development') => {
+    if (!client || !overview || taskNavigation.current || busyAction) return;
+    const linked = proposal.appliedAction?.kind === 'task' ? proposal.appliedAction : null;
+    if (action === 'create' ? !selectedProject || linked : !linked) return;
+    const controller = new AbortController();
+    taskNavigation.current = controller;
+    setBusyAction(`${action}:${proposal.id}`);
     setError(null);
+    setTaskError(null);
+    setStatus('');
+    let task = linked && { id: linked.taskId, projectId: linked.projectId };
     try {
-      const result = await client.applyProposalTask(proposal.id, proposal.revision, selectedProjectId);
-      await applyProposalUpdate(result.proposal);
-      setStatus(text.taskCreated(result.task.id));
-    } catch {
-      setError(text.taskFailed);
+      if (!task) {
+        const result = await client.applyProposalTask(proposal.id, proposal.revision, selectedProjectId);
+        if (controller.signal.aborted) return;
+        task = result.task;
+        // 保留当前卡片，详情加载失败时仍能直接打开已创建的任务。
+        await applyProposalUpdate(result.proposal, true);
+        setStatus(text.taskCreated([selectedProject?.name, result.task.taskCode || result.task.title].filter(Boolean).join(' · ')));
+      }
+      if (!controller.signal.aborted) await onOpenTask(task, action === 'development' ? 'development' : 'details', controller.signal);
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      const status = reason instanceof AstraApiError ? reason.status : null;
+      if (!task && status === 409) {
+        await loadProposalPage(overview.proposalPage?.offset ?? 0);
+        setError(text.taskChanged);
+      }
+      const message = status === 404 ? text.taskUnavailable : !task && status === 409 ? text.taskChanged : formatVisibleApplicationError(reason, errorLanguage);
+      setTaskError({ proposalId: proposal.id, message: task ? message : `${text.taskFailed} ${message}` });
     } finally {
+      taskNavigation.current = null;
       setBusyAction(null);
     }
   };
@@ -509,19 +603,18 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
           <p className="evolution-pane-description">{text.description}</p>
         </div>
         <div className="evolution-pane-actions">
-          <Button unstyled type="button" className="evolution-secondary-button" onClick={() => void refresh(overview?.proposalPage?.offset ?? 0)} disabled={loading || busyAction !== null}>
+          <Button size="compact" onClick={() => void refresh(overview?.proposalPage?.offset ?? 0)} disabled={loading || busyAction !== null}>
             {text.refresh}
           </Button>
           <Button
-            unstyled
-            type="button"
-            className="evolution-primary-button"
+            variant="primary"
+            size="compact"
             onClick={() => void analyze()}
-            disabled={loading || busyAction !== null || overview?.captureEnabled === false}
-            busy={busyAction === 'analyze'}
-            busyLabel={text.analyzing}
+            disabled={loading || busyAction !== null || !overview?.captureEnabled || enriching}
+            busy={busyAction === 'analyze' || enriching}
+            busyLabel={enriching ? text.enriching : text.analyzing}
           >
-            {text.analyze}
+            {settingsChanged ? text.saveAndAnalyze : text.analyze}
           </Button>
         </div>
       </div>
@@ -537,6 +630,7 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
         </p>
       ) : null}
       {loading && !overview ? <p role="status">{text.loading}</p> : null}
+      {overview?.captureEnabled === false ? <p role="status">{text.analysisUnavailable}</p> : null}
 
       {overview && draft ? (
         <>
@@ -571,11 +665,11 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
             </div>
           </div>
 
-          <section className="settings-product-section evolution-section" aria-label={text.settingsTitle}>
-            <div className="evolution-section-heading">
+          <details className="settings-product-section evolution-settings" aria-label={text.settingsTitle}>
+            <summary className="evolution-section-heading">
               <strong>{text.settingsTitle}</strong>
               <small>{overview.settings.lastAnalysisAt ? text.lastAnalysis(formatTime(overview.settings.lastAnalysisAt, language)) : text.neverAnalyzed}</small>
-            </div>
+            </summary>
             <div className="evolution-settings-grid">
               <label className="evolution-toggle">
                 <input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.currentTarget.checked })} />
@@ -625,14 +719,14 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
             </div>
             <p className="evolution-ai-hint">{modelsWarning || text.aiHint}</p>
             <div className="evolution-section-actions">
-              <Button unstyled type="button" className="evolution-primary-button" onClick={() => void saveSettings()} disabled={loading || busyAction !== null} busy={busyAction === 'save'} busyLabel={text.saving}>
+              <Button variant="primary" size="compact" onClick={() => void saveSettings()} disabled={loading || busyAction !== null} busy={busyAction === 'save'} busyLabel={text.saving}>
                 {text.saveSettings}
               </Button>
-              <Button unstyled type="button" className="evolution-secondary-button" onClick={() => void clearRawEvents()} disabled={loading || busyAction !== null}>
+              <Button size="compact" onClick={() => void clearRawEvents()} disabled={loading || busyAction !== null}>
                 {busyAction === 'clear-events' ? text.clearingEvents : text.clearEvents}
               </Button>
             </div>
-          </section>
+          </details>
 
           <section className="settings-product-section evolution-section" aria-label={text.proposalsTitle}>
             <div className="evolution-section-heading">
@@ -645,19 +739,11 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
             </div>
             {overview.proposalPage && overview.proposalPage.total > overview.proposalPage.limit ? (
               <div className="evolution-proposal-toolbar">
-                <Button
-                  unstyled
-                  type="button"
-                  className="evolution-secondary-button"
-                  disabled={loading || busyAction !== null || overview.proposalPage.offset === 0}
-                  onClick={() => void loadProposalPage(Math.max(0, overview.proposalPage!.offset - overview.proposalPage!.limit))}
-                >
+                <Button size="compact" disabled={loading || busyAction !== null || overview.proposalPage.offset === 0} onClick={() => void loadProposalPage(Math.max(0, overview.proposalPage!.offset - overview.proposalPage!.limit))}>
                   {text.previousPage}
                 </Button>
                 <Button
-                  unstyled
-                  type="button"
-                  className="evolution-secondary-button"
+                  size="compact"
                   disabled={loading || busyAction !== null || overview.proposalPage.offset + overview.proposalPage.limit >= overview.proposalPage.total}
                   onClick={() => void loadProposalPage(overview.proposalPage!.offset + overview.proposalPage!.limit)}
                 >
@@ -668,7 +754,13 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
             <div className="evolution-proposal-toolbar">
               <span>{text.targetProject}</span>
               {projects.length > 0 ? (
-                <AstraSelect size="regular" ariaLabel={text.targetProject} value={selectedProjectId} onChange={setSelectedProjectId} options={projects.map((project) => ({ value: project.id, label: project.name }))} />
+                <AstraSelect
+                  size="regular"
+                  ariaLabel={text.targetProject}
+                  value={selectedProjectId}
+                  onChange={setSelectedProjectId}
+                  options={[{ value: '', label: text.chooseProject }, ...projects.map((project) => ({ value: project.id, label: project.name }))]}
+                />
               ) : (
                 <small>{text.noProjects}</small>
               )}
@@ -699,6 +791,16 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                     </div>
                     <strong className="evolution-proposal-title">{proposal.title}</strong>
                     <p className="evolution-proposal-summary">{proposal.summary}</p>
+                    {proposal.status === 'pending' && overview.enrichment?.pending.includes(proposal.id) ? (
+                      <p className="evolution-ai-hint" role="status">
+                        {text.enrichmentPending}
+                      </p>
+                    ) : null}
+                    {proposal.status === 'pending' && overview.enrichment?.failed.includes(proposal.id) ? (
+                      <p className="evolution-ai-hint" role="status">
+                        {text.enrichmentFailed}
+                      </p>
+                    ) : null}
                     {proposal.status === 'accepted' && !proposal.implementedAt && proposal.appliedAction?.kind !== 'memory' ? (
                       <p className="evolution-verification" data-state="waiting">
                         {proposal.canMarkImplemented ? (proposal.appliedAction?.kind === 'task' ? text.taskWaitingImplementation : text.waitingImplementation) : text.manualFollowup}
@@ -736,37 +838,61 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                         <strong>{text.recommendation}：</strong>
                         {proposal.recommendation}
                       </p>
-                      <pre>{JSON.stringify(proposal.evidence, null, 2)}</pre>
+                      <details>
+                        <summary>{text.evidenceData}</summary>
+                        <pre>{JSON.stringify(proposal.evidence, null, 2)}</pre>
+                      </details>
                     </details>
+                    {taskError?.proposalId === proposal.id ? (
+                      <p className="evolution-error" role="alert">
+                        {taskError.message}
+                      </p>
+                    ) : null}
                     <div className="evolution-proposal-actions">
-                      {proposal.appliedAction ? (
-                        <span className="evolution-applied-task">{proposal.appliedAction.kind === 'task' ? text.taskCreated(proposal.appliedAction.taskId) : text.memoryCreated(proposal.appliedAction.memoryKey)}</span>
+                      {proposal.appliedAction?.kind === 'task' ? (
+                        <>
+                          <Button variant="primary" size="compact" disabled={loading || busyAction !== null} onClick={() => void openProposalTask(proposal, 'development')}>
+                            {busyAction === `development:${proposal.id}` ? text.opening : text.develop}
+                          </Button>
+                          <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void openProposalTask(proposal, 'details')}>
+                            {busyAction === `details:${proposal.id}` ? text.opening : text.viewTask}
+                          </Button>
+                          <span className="evolution-applied-task">
+                            {text.taskCreated(
+                              [projects.find((project) => proposal.appliedAction?.kind === 'task' && project.id === proposal.appliedAction.projectId)?.name, proposal.appliedAction.taskCode || proposal.appliedAction.title]
+                                .filter(Boolean)
+                                .join(' · '),
+                            )}
+                          </span>
+                        </>
+                      ) : proposal.appliedAction?.kind === 'memory' ? (
+                        <span className="evolution-applied-task">{text.memoryCreated(proposal.appliedAction.memoryKey)}</span>
                       ) : null}
                       {proposal.category === 'memory' && (proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction ? (
-                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null || !validMemoryScope} onClick={() => void writeProposalMemory(proposal)}>
+                        <Button variant="primary" size="compact" disabled={loading || busyAction !== null || !validMemoryScope} onClick={() => void writeProposalMemory(proposal)}>
                           {busyAction === `memory:${proposal.id}` ? text.writingMemory : text.writeMemory}
                         </Button>
                       ) : null}
                       {(proposal.status === 'pending' || proposal.status === 'accepted') && !proposal.appliedAction && !proposal.implementedAt && !['memory', 'skill'].includes(proposal.category) ? (
-                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null || !selectedProjectId} onClick={() => void createProposalTask(proposal)}>
-                          {busyAction === `task:${proposal.id}` ? text.creatingTask : text.createTask}
+                        <Button variant="primary" size="compact" disabled={loading || busyAction !== null || !selectedProjectId} onClick={() => void openProposalTask(proposal, 'create')}>
+                          {busyAction === `create:${proposal.id}` ? text.creatingTask : selectedProject ? `${text.createTask} · ${selectedProject.name}` : text.createTask}
                         </Button>
                       ) : null}
                       {proposal.status === 'pending' ? (
                         <>
-                          <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'accepted')}>
-                            {busyAction === `proposal:${proposal.id}` ? text.reviewBusy : text.accept}
+                          <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'accepted')}>
+                            {busyAction === `proposal:${proposal.id}` ? text.reviewBusy : proposal.category === 'skill' ? text.accept : text.acceptOnly}
                           </Button>
-                          <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'dismissed')}>
+                          <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'dismissed')}>
                             {text.dismiss}
                           </Button>
-                          <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'rejected')}>
+                          <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void reviewProposal(proposal, 'rejected')}>
                             {text.reject}
                           </Button>
                         </>
                       ) : null}
                       {proposal.canMarkImplemented && proposal.status === 'accepted' && !proposal.implementedAt ? (
-                        <Button unstyled type="button" className="evolution-primary-button" disabled={loading || busyAction !== null} onClick={() => void markImplemented(proposal)}>
+                        <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void markImplemented(proposal)}>
                           {busyAction === `implement:${proposal.id}` ? text.markingImplemented : text.markImplemented}
                         </Button>
                       ) : null}
@@ -798,11 +924,11 @@ export function EvolutionInsightsPane({ language, client, projects }: EvolutionI
                     <div className="evolution-cluster-actions">
                       <span className={`evolution-status-pill is-${cluster.status}`}>{cluster.status === 'active' ? text.clusterActive : cluster.status === 'ignored' ? text.clusterIgnored : text.clusterResolved}</span>
                       {cluster.status === 'active' ? (
-                        <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'ignored')}>
+                        <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'ignored')}>
                           {text.ignore}
                         </Button>
                       ) : (
-                        <Button unstyled type="button" className="evolution-secondary-button" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'active')}>
+                        <Button size="compact" disabled={loading || busyAction !== null} onClick={() => void updateCluster(cluster, 'active')}>
                           {text.restore}
                         </Button>
                       )}

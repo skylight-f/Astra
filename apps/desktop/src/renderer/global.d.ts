@@ -38,6 +38,7 @@ import type {
 import type { GitFileBlame } from '@astra/git-core';
 import type { AutomaticUpdateIndicatorState, AutomaticUpdateReleaseNotes } from './appShellBridge.js';
 import type { ReleaseUpdateStatusSnapshot } from './features/release/releaseContracts.js';
+import type { EvolutionTaskOpenResult, EvolutionTaskTarget } from './features/evolution/evolutionContracts.js';
 import type { DashboardClientOptions, LocalBusinessDataSnapshot, LocalSettingsExportSnapshot } from './apiClient.js';
 
 type ConversationInputResourceBridge = {
@@ -260,6 +261,8 @@ declare global {
       openMenuBarUsageSettings: (category: 'usage' | 'runtime' | 'menu-bar', providerId?: string) => Promise<{ opened: boolean; category: 'usage' | 'runtime' | 'menu-bar' }>;
       /** 打开或唤回独立设置窗口。 */
       openSettings: () => Promise<{ opened: boolean }>;
+      openEvolutionTask: (input: EvolutionTaskTarget) => Promise<EvolutionTaskOpenResult>;
+      onOpenEvolutionTask: (listener: (input: EvolutionTaskTarget) => Promise<EvolutionTaskOpenResult>) => () => void;
       /** 只读取项目已有的 worktree，切换结果复用源码工作区身份。 */
       listProjectSourceWorktrees: (projectId: string) => Promise<import('@astra/shared').ProjectSourceWorktree[]>;
       /** 查询本窗口已有工作树身份中确认消失的根目录。 */

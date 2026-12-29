@@ -16,6 +16,7 @@ import {
 } from '@astra/storage';
 import { analyzeEvolution, captureEvolutionVerificationBaseline, type EvolutionAnalysisOutcome, type EvolutionCaptureContinuity } from './evolutionAnalyzer.js';
 import { evolutionSettingsKey, normalizeEvolutionSettings, type EvolutionSettings } from './evolutionSettings.js';
+import { buildEvolutionTaskInput, type EvolutionTaskInput, type EvolutionTaskReference } from './evolutionTask.js';
 
 export interface RegisterEvolutionRoutesOptions {
   server: FastifyInstance;
@@ -30,11 +31,8 @@ export interface RegisterEvolutionRoutesOptions {
   notify?: () => void;
   now?: () => Date;
   /** 由工作管理域创建真实任务；未提供时只保留建议审核。 */
-  createTask?: (input: { proposalId: string; projectId: string; title: string; description: string; priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4'; taskType?: 'task' | 'requirement' | 'defect' | 'optimization' }) => {
-    id: string;
-    title: string;
-    projectId: string;
-  };
+  createTask?: (input: EvolutionTaskInput) => EvolutionTaskReference;
+  readTask?: (taskId: string) => EvolutionTaskReference | undefined;
   /** 用户明确确认后把已验证经验写入长期记忆；只创建 advisory 记录。 */
   applyMemory?: (input: { proposalId: string; title: string; content: string; reference: string; observedAt: string; scope: { kind: 'global' | 'project'; id: string } }) => {
     id: string;
@@ -215,6 +213,8 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     const current = readCaptureContinuity();
     settings.setJson(captureContinuityKey, { errorSince: error ? at : current.errorSince, behaviorSince: behavior ? at : current.behaviorSince });
   };
+  const enriching = new Set<string>();
+  const enrichmentFailed = new Set<string>();
   const readOverview = (requestedOffset = 0) => {
     const stats = repository.stats();
     const limit = 100;
@@ -228,13 +228,15 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       proposalPage: { offset, limit, total: stats.totalProposals },
       analysisRuns: repository.listAnalysisRuns(10),
       captureEnabled: options.enabled,
+      enrichment: { pending: [...enriching], failed: [...enrichmentFailed] },
     };
   };
   let closed = false;
-  let inFlightAnalysis: Promise<EvolutionAnalysisOutcome> | null = null;
+  let inFlightAnalysis: EvolutionAnalysisOutcome | null = null;
   const mayEnrich = (modelRef: string): boolean => {
+    if (closed || !options.enabled || !options.canWrite()) return false;
     const current = readSettings();
-    return !closed && options.enabled && options.canWrite() && current.enabled && current.aiEnrichmentEnabled && current.aiModelRef === modelRef;
+    return current.enabled && current.aiEnrichmentEnabled && current.aiModelRef === modelRef;
   };
 
   const enrichProposalWithModel = async (proposal: NonNullable<ReturnType<EvolutionRepository['getProposal']>>, modelRef: string): Promise<void> => {
@@ -274,43 +276,51 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
     const actionPlan = sanitizeText(parsed.actionPlan, 1600);
     const verification = sanitizeText(parsed.verification, 600);
     if (!rootCause && !actionPlan) throw new Error('模型返回的分析字段为空。');
+    if (!mayEnrich(modelRef)) return;
     const latest = repository.getProposal(proposal.id);
-    if (!mayEnrich(modelRef) || latest?.status !== 'pending' || latest.revision !== proposal.revision) return;
+    if (latest?.status !== 'pending' || latest.revision !== proposal.revision) return;
     commit(() => repository.upsertProposal({ ...latest, aiEnrichment: { rootCause, actionPlan, verification } }, now().toISOString()));
-    options.notify?.();
   };
 
-  const runAnalysisOnce = async (trigger: 'scheduled' | 'manual'): Promise<EvolutionAnalysisOutcome> => {
+  /** 规则结果已在本机提交，模型补充不占用写请求的回执时间。逐条复核授权和修订，已转任务的提案不再改写。 */
+  const enrichNewProposals = async (modelRef: string): Promise<void> => {
+    for (const id of enriching) {
+      try {
+        if (!mayEnrich(modelRef)) break;
+        const proposal = repository.getProposal(id);
+        if (proposal?.status === 'pending') await enrichProposalWithModel(proposal, modelRef);
+      } catch (error) {
+        enrichmentFailed.add(id);
+        server.log.warn({ err: error, proposalId: id }, '模型根因分析失败，保留规则提案');
+      } finally {
+        enriching.delete(id);
+        if (!closed) options.notify?.();
+      }
+    }
+  };
+
+  const runAnalysis: EvolutionRouteControls['runAnalysis'] = async (trigger) => {
     if (closed || !options.enabled || !options.canWrite()) throw new Error('当前存储不可写，无法执行进化分析。');
+    if (inFlightAnalysis) return inFlightAnalysis;
     const current = readSettings();
     const outcome = commit(() => {
       const outcome = analyzeEvolution({ repository, settings: current, captureContinuity: readCaptureContinuity(), trigger, now: now() });
       settings.setJson(evolutionSettingsKey, { ...current, lastAnalysisAt: outcome.run.completedAt ?? now().toISOString() });
       return outcome;
     });
-    options.notify?.();
-    if (current.aiModelRef && options.generateAiAnalysis) {
-      for (const id of outcome.newProposalIds.slice(0, 2)) {
-        if (!mayEnrich(current.aiModelRef)) break;
-        const proposal = repository.getProposal(id);
-        if (proposal?.status !== 'pending') continue;
-        try {
-          await enrichProposalWithModel(proposal, current.aiModelRef);
-        } catch (error) {
-          server.log.warn({ err: error, proposalId: id }, '模型根因分析失败，保留规则提案');
-        }
-      }
+    enrichmentFailed.clear();
+    if (current.aiModelRef && options.generateAiAnalysis && outcome.newProposalIds.length && mayEnrich(current.aiModelRef)) {
+      inFlightAnalysis = outcome;
+      for (const id of outcome.newProposalIds.slice(0, 2)) enriching.add(id);
+      void enrichNewProposals(current.aiModelRef)
+        .catch((error: unknown) => server.log.warn({ err: error }, '模型补充分析中止'))
+        .finally(() => {
+          enriching.clear();
+          inFlightAnalysis = null;
+        });
     }
+    options.notify?.();
     return outcome;
-  };
-
-  const runAnalysis: EvolutionRouteControls['runAnalysis'] = (trigger) => {
-    if (inFlightAnalysis) return inFlightAnalysis;
-    const pending = runAnalysisOnce(trigger).finally(() => {
-      if (inFlightAnalysis === pending) inFlightAnalysis = null;
-    });
-    inFlightAnalysis = pending;
-    return pending;
   };
 
   const recordServerError: EvolutionRouteControls['recordServerError'] = (input) => {
@@ -438,9 +448,12 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       if (!proposal) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '提案不存在。');
       if (proposal.appliedAction?.kind === 'task') {
         if (proposal.appliedAction.projectId !== projectId) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已在另一个项目创建任务。');
-        return { proposal, task: { id: proposal.appliedAction.taskId, title: proposal.appliedAction.title, projectId: proposal.appliedAction.projectId } };
+        const task = options.readTask?.(proposal.appliedAction.taskId);
+        if (!task) throw new EvolutionStoreError('ASTRA_EVOLUTION_NOT_FOUND', '关联任务已删除或归档。');
+        if (task.projectId !== projectId) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '关联任务已移至另一个项目。');
+        return { proposal, task };
       }
-      if (proposal.appliedAction || !['pending', 'accepted'].includes(proposal.status) || ['memory', 'skill'].includes(proposal.category)) {
+      if (proposal.appliedAction || proposal.implementedAt || !['pending', 'accepted'].includes(proposal.status) || ['memory', 'skill'].includes(proposal.category)) {
         throw new EvolutionStoreError('ASTRA_EVOLUTION_INVALID_ARGUMENT', '当前提案不能创建跟进任务。');
       }
       const createTask = options.createTask;
@@ -449,15 +462,12 @@ export function registerEvolutionRoutes(options: RegisterEvolutionRoutesOptions)
       if (proposal.revision !== body.expectedRevision) {
         throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已被更新，请重新加载后再操作。', { expectedRevision: body.expectedRevision, actualRevision: proposal.revision });
       }
-      const taskType = proposal.category === 'error_fix' ? 'defect' : 'optimization';
-      const priority = proposal.impactScore >= 70 ? 'p1' : proposal.impactScore >= 40 ? 'p2' : 'p3';
-      const description = `${proposal.summary}\n\n判断依据：\n${proposal.rationale}\n\n建议方案：\n${proposal.recommendation}\n\n证据：\n${JSON.stringify(proposal.evidence, null, 2)}`.slice(0, 8000);
       const expectedRevision = body.expectedRevision;
       const result = commit(() => {
-        const task = createTask({ proposalId: proposal.id, projectId, title: `[自进化] ${proposal.title}`.slice(0, 200), description, priority, taskType });
+        const task = createTask(buildEvolutionTaskInput(proposal, projectId));
         if (task.projectId !== projectId) throw new EvolutionStoreError('ASTRA_EVOLUTION_REVISION_CONFLICT', '提案已在另一个项目创建任务。');
         const at = now().toISOString();
-        const updated = repository.recordAppliedAction(proposal.id, expectedRevision, { kind: 'task', taskId: task.id, projectId: task.projectId, title: task.title, createdAt: at }, at);
+        const updated = repository.recordAppliedAction(proposal.id, expectedRevision, { kind: 'task', taskId: task.id, taskCode: task.taskCode, projectId: task.projectId, title: task.title, createdAt: at }, at);
         return { proposal: updated, task };
       });
       options.notify?.();

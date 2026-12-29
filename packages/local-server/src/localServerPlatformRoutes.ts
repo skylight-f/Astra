@@ -248,6 +248,7 @@ import { changeSetErrorStatus, errorCode as turnChangeSetErrorCode } from './tur
 import { WorkManagementCommandApplication, workManagementCommandTypes, workManagementInputSha256 } from './workManagementCommandApplication.js';
 import { registerWorkManagementCoreCommandRoutes } from './workManagementCoreCommandRoutes.js';
 import { WorkManagementCoreOperations } from './workManagementCoreOperations.js';
+import type { EvolutionTaskInput, EvolutionTaskReference } from './evolutionTask.js';
 import { registerWorkManagementProjectCommandRoutes } from './workManagementProjectCommandRoutes.js';
 import { ensureSessionDirectory, WorkManagementProjectOperations } from './workManagementProjectOperations.js';
 import { WorkManagementQueryApplication } from './workManagementQueryApplication.js';
@@ -550,6 +551,7 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   doubaoNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   conversationChoiceQueries: ConversationChoiceQueryApplication;
   conversationExecution: ConversationExecutionRepository;
+  recoverInterruptedSwitch: (submissionId: string, occurredAt: string) => boolean;
   conversationExperts: ConversationExpertRepository;
   conversationDispatchCommands: ConversationDispatchCommandApplication;
   conversationAttachmentRoot?: string;
@@ -629,11 +631,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   projectGitQueries: ProjectGitQueryApplication;
   conversationCapabilityQueries: ConversationCapabilityQueryApplication;
   commandCenter: ReturnType<typeof createCommandCenter>;
-  createEvolutionTask(input: { proposalId: string; projectId: string; title: string; description: string; priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4'; taskType?: 'task' | 'requirement' | 'defect' | 'optimization' }): {
-    id: string;
-    title: string;
-    projectId: string;
-  };
+  createEvolutionTask(input: EvolutionTaskInput): EvolutionTaskReference;
   /** 可选的模型根因分析只使用显式选中的 API 模型连接，不创建会话。 */
   generateEvolutionAnalysis(input: { modelRef: string; system: string; prompt: string }): Promise<string>;
 }> {
@@ -693,6 +691,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     commandRuns,
     conversationChoiceQueries,
     conversationExecution,
+    recoverInterruptedSwitch,
     conversationExperts,
     retryExpertExecution,
     conversationAttachmentRoot,
@@ -2055,6 +2054,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     commandCenter,
     runtimeManager: aiRuntimeManager,
     stopCommands: executionHostStopCommands,
+    recoverInterruptedSwitch,
     settings,
     redactSensitiveText,
     publish: publishNativeConversationEvent,
@@ -2442,16 +2442,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     /** 命令事务提交后才广播，失败回滚不能泄漏成功消息。 */
     saveSystemMessage: (conversationId, input) => {
       /** 原消息与位置登记共用当前命令事务。 */
-      const message = conversationSnapshotV2.systemMessages.save(conversationId, input);
-      /** 内容修订用于重复广播去重，恢复不改变位置修订。 */
-      const revision = `${message.transcript.sources[0]!.revision}:${message.transcript.placement.placementRevision}:${message.transcript.placement.orderEpoch}`;
-      conversationSyncProtocol.append({
-        conversationId,
-        type: 'conversation.system_message.updated',
-        eventId: `system-message:${conversationId}:${message.id}:${revision}`,
-        occurredAt: message.recoveredAt ?? message.occurredAt,
-        payload: { projectId: conversations.getRecordById(conversationId)!.projectId, message, entityRevision: revision },
-      });
+      // 旧客户端仍可能上传本地模型选择。正式切换的轮次绑定只由服务端接纳路径写入。
+      const message = conversationSnapshotV2.systemMessages.save(conversationId, input.operation === 'model_switch' ? { ...input, targetTurnId: null } : input);
+      conversationSyncProtocol.appendSystemMessage(conversations.getRecordById(conversationId)!.projectId, message);
       return message;
     },
     server,
@@ -5976,27 +5969,23 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     conversationCapabilityQueries,
     commandCenter,
     /** 自进化提案采纳后按稳定任务身份生成可执行任务，重试不重复创建。 */
-    createEvolutionTask: (input: { proposalId: string; projectId: string; title: string; description: string; priority?: 'p0' | 'p1' | 'p2' | 'p3' | 'p4'; taskType?: 'task' | 'requirement' | 'defect' | 'optimization' }) => {
+    createEvolutionTask: ({ proposalId, ...input }) => {
       if (readOnlyValidation) throw new Error('当前为只读验证模式，不能创建任务。');
       const project = projects.getById(input.projectId);
       if (!project) throw new Error('目标项目不存在。');
-      const taskId = stableIdentity('evolution_task', input.proposalId);
+      const taskId = stableIdentity('evolution_task', proposalId);
       let task = tasks.getById(taskId);
       if (!task) {
         task = workManagementCoreOperations.createUserTask(
           {
-            projectId: project.id,
-            title: input.title,
-            taskType: input.taskType ?? 'requirement',
-            description: input.description,
-            priority: input.priority ?? 'p2',
-            sourceContext: { type: 'evolution', evolutionProposalId: input.proposalId, suppressAutomation: true },
+            ...input,
+            sourceContext: { type: 'evolution', evolutionProposalId: proposalId, suppressAutomation: true },
           },
           taskId,
-          { commandId: `evolution-task:${input.proposalId}`, operationIdentity: `evolution-task:${input.proposalId}`, actor: { kind: 'system', id: 'evolution-analysis' }, taskOrigin: 'evolution' },
+          { commandId: `evolution-task:${proposalId}`, operationIdentity: `evolution-task:${proposalId}`, actor: { kind: 'system', id: 'evolution-analysis' }, taskOrigin: 'evolution' },
         );
       }
-      return { id: task.id, title: task.title, projectId: task.projectId };
+      return { id: task.id, taskCode: task.taskCode, title: task.title, projectId: task.projectId };
     },
     generateEvolutionAnalysis: async (input) => {
       const selected = await resolveConfiguredDirectTextModel(modelConnections, input.modelRef);

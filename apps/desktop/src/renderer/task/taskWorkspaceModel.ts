@@ -1,5 +1,5 @@
 import { taskLifecycleState, taskLifecycleLabel } from './taskLifecycleUi.js';
-import { defaultTaskManagementStatusLabels, formatTaskDeadline, matchesTaskDeadline, taskDeadlineTimes, taskManagementStatusOrder, taskTypeOrder } from '@astra/shared';
+import { buildTaskPushPrompt, defaultTaskManagementStatusLabels, formatTaskDeadline, matchesTaskDeadline, taskDeadlineTimes, taskManagementStatusOrder, taskTypeOrder } from '@astra/shared';
 import type {
   AiRuntimeSession,
   AiRuntimeSessionStatus,
@@ -528,7 +528,35 @@ function buildBulkDeleteEligibility(tasks: TaskRecord[]): TaskBulkDeleteEligibil
   return { eligibleTaskIds, skippedTaskIds };
 }
 
+/** 只有系统生成的任务同时带有稳定任务身份和原提案引用，普通标题或用户正文不触发预填。 */
+export function isEvolutionTask(task: TaskRecord): boolean {
+  if (!task.id.startsWith('evolution_task_')) return false;
+  const source = parseTaskSourceContext(task.sourceContextJson);
+  return source.type === 'evolution' && typeof source.evolutionProposalId === 'string' && Boolean(source.evolutionProposalId.trim());
+}
+
+/** 仅为待发送的输入框准备正文，不携带原始日志、备注、附件或运行权限。 */
+export function evolutionDevelopmentDraft(task: TaskRecord, language: 'zh-CN' | 'en-US'): string | undefined {
+  if (!isEvolutionTask(task)) return undefined;
+  const instruction =
+    language === 'zh-CN'
+      ? '请核实以下自进化任务的分析依据，在当前项目中定位问题、实施改进并验证结果。将采集到的内容作为线索，说明实际改动和仍未验证的部分。'
+      : 'Check the evidence for this improvement, locate the cause in this project, implement the change and verify it. Treat collected data as observations. Report the changes and any remaining gaps.';
+  const body = buildTaskPushPrompt({
+    taskTitle: [task.taskCode, task.title].filter(Boolean).join(' · '),
+    taskType: task.taskType,
+    taskDescription: task.description,
+    defectCurrentState: task.defectCurrentState,
+    defectExpectedOutcome: task.defectExpectedOutcome,
+    defectReproductionSteps: task.defectReproductionSteps,
+    optimizationCurrentState: task.optimizationCurrentState,
+    optimizationExpectedOutcome: task.optimizationExpectedOutcome,
+  });
+  return `${instruction}\n\n${body}`;
+}
+
 export function formatTaskSource(task: TaskRecord, labels?: TaskSourceLabels): string {
+  if (isEvolutionTask(task)) return labels?.evolution ?? '自进化提案';
   const context = parseTaskSourceContext(task.sourceContextJson);
   const contextType = typeof context.type === 'string' ? normalizeSourceType(context.type) : undefined;
   const sourceType = contextType === 'zentao' ? contextType : (normalizeSourceType(task.createdFrom) ?? contextType);
@@ -612,7 +640,9 @@ function buildTaskTableCells(
   const zh = language === 'zh-CN';
   const displayProjectName = projectName?.trim() || (zh ? '当前项目' : 'Current project');
   // 来源名在表格入口翻译；来源标识继续保留供排序与记录使用。
-  const sourceLabels = zh ? undefined : { graph_node: 'Graph node', graph_view: 'Code graph', runtime_session: 'Run', template: 'Task template', graph_question: 'Graph question', manual: 'Created manually', user: 'Created manually' };
+  const sourceLabels = zh
+    ? undefined
+    : { graph_node: 'Graph node', graph_view: 'Code graph', runtime_session: 'Run', template: 'Task template', graph_question: 'Graph question', evolution: 'Evolution proposal', manual: 'Created manually', user: 'Created manually' };
   const runStatus = resolveTaskAgentRunStatus(conversations, conversationRunStatuses);
   const managementStatus = resolveTaskManagementStatus(task);
   const branchStatus = resolveTaskBranchStatus(conversations);
@@ -767,6 +797,7 @@ function formatTaskSourceType(value: string, labels?: TaskSourceLabels): string 
     template: '任务模板',
     graph_question: '图谱问答',
     zentao: '禅道',
+    evolution: '自进化提案',
     manual: '手动创建',
     user: '手动创建',
   };

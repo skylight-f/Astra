@@ -1926,12 +1926,14 @@ export function StashDialog(props: {
       aria-label={props.zh ? `贮藏 ${props.repository.name} 的变更` : `Stash changes in ${props.repository.name}`}
     >
       <section className="project-git-reference-dialog project-git-stash-dialog" data-modal-surface="dialog">
-        <main>
+        <header>
           <p className="project-git-stash-introduction">
             {props.zh
               ? '将当前工作区的已跟踪修改和未跟踪文件保存到 Stash，然后恢复为干净状态。不会自动切换分支。'
               : 'Save tracked and untracked changes in the working tree to a Stash, then return to a clean state. This will not switch branches automatically.'}
           </p>
+        </header>
+        <main>
           <label className="project-git-stash-message">
             <span>{props.zh ? '信息：' : 'Message:'}</span>
             <input autoFocus value={message} disabled={locked} placeholder={props.zh ? '可选' : 'Optional'} onChange={(event) => setMessage(event.currentTarget.value)} />

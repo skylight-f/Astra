@@ -410,6 +410,16 @@ export function createDesktopApi(transport: DesktopTransport) {
     openMenuBarUsageSettings: (category: 'usage' | 'runtime' | 'menu-bar', providerId?: string) => transport.invoke('astra:menu-bar-usage:open-settings', category, providerId),
     /** 打开或唤回独立设置窗口。 */
     openSettings: () => transport.invoke('astra:app-settings:open'),
+    openEvolutionTask: (input: unknown) => transport.invoke('astra:evolution-task:open', input),
+    onOpenEvolutionTask: (listener: (target: unknown) => Promise<{ opened: boolean; error?: string }>) =>
+      transport.subscribe<{ requestId: string }>('astra:evolution-task:open', ({ requestId, ...target }) => {
+        void Promise.resolve()
+          .then(() => listener(target))
+          .then(
+            (result) => transport.send('astra:evolution-task:result', { requestId, opened: result.opened, error: result.error }),
+            () => transport.send('astra:evolution-task:result', { requestId, opened: false, error: '打开自进化任务失败，请重试。' }),
+          );
+      }),
     /** 查询和选择项目的源码工作树。 */
     listProjectSourceWorktrees: (projectId: string) => transport.invoke('astra:project-source:list-worktrees', projectId),
     /** 返回当前窗口已授权身份中，磁盘上已消失的根目录。 */

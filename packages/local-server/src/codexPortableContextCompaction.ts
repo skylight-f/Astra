@@ -3,6 +3,7 @@ import type { CodexAppServerManager } from '@astra/ai-runtime';
 import type { PortableHistoryEntry } from '@astra/shared';
 import { codexHistoryWireBytes, encodeCodexPortableAdditionalContext, type PortableContextCompactionPlan } from './conversationPortableContext.js';
 import type { CodexProviderCommandApplicationService } from './codexProviderCommandApplication.js';
+import { classifySnapshotTurn } from './codexNativeConversationPolicy.js';
 
 export interface CodexPortableContextCompactionInput {
   manager: CodexAppServerManager;
@@ -19,6 +20,13 @@ export interface CodexPortableContextCompactionInput {
   serviceTier: string | null;
   cwd: string;
   issuedAt: string;
+  checkpoints?: CodexCompactionCheckpoints;
+  beforeProviderWrite?(): void;
+}
+
+export interface CodexCompactionCheckpoints {
+  read(prefixHash: string, through: number): string | null;
+  save(prefixHash: string, through: number, batch: number, startedAt: string, result: CodexPortableContextCompactionResult): void;
 }
 
 export interface CodexPortableContextCompactionResult {
@@ -46,12 +54,26 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
   let summary = '';
   const usage = emptyCompactionUsage();
   let evidence: unknown = null;
+  let reusedBatches = 0;
+  // 以真实分片内容和顺序计算前缀。补录、输入变化、不同拆分边界都不能命中错误的中间摘要。
+  const prefix = createHash('sha256').update('astra-codex-portable-batch-v1');
   for (const [index, entries] of batches.entries()) {
+    const through = entries.at(-1)!.sequence;
+    const hash = prefix.update(JSON.stringify(entries)).copy().digest('hex');
+    const saved = input.checkpoints?.read(hash, through);
+    if (saved) {
+      summary = saved;
+      reusedBatches++;
+      continue;
+    }
+    const startedAt = new Date().toISOString();
+    if (index === reusedBatches) input.beforeProviderWrite?.();
     const compacted = await compactPortableContextBatch(input, entries, index, index === 0 ? null : summary);
+    input.checkpoints?.save(hash, through, index, startedAt, compacted);
     summary = compacted.summary;
     // 所有批次组成一条压缩记录。任一批未返回的字段保持未知，避免把部分用量当成总量。
     for (const key of Object.keys(usage) as Array<keyof typeof usage>) {
-      const accumulated = index === 0 ? 0 : usage[key];
+      const accumulated = index === reusedBatches ? 0 : usage[key];
       const current = compacted.usage[key];
       usage[key] = accumulated !== null && current !== null ? nullableProviderUsage(accumulated + current) : null;
     }
@@ -61,7 +83,7 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
   return {
     summary,
     usage,
-    evidence: { ...(isRecord(evidence) ? evidence : {}), batches: batches.length, summarizedEntries: input.plan.prefixEntries.length },
+    evidence: { ...(isRecord(evidence) ? evidence : {}), batches: batches.length, reusedBatches, summarizedEntries: input.plan.prefixEntries.length },
   };
 }
 
@@ -101,17 +123,22 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
   let providerTurnId: string | null = null;
   const latestUsage: { current: Record<string, unknown> | null } = { current: null };
   let finishCompletion: (error?: Error) => void = () => undefined;
+  let markProgress: () => void = () => undefined;
   try {
     const summaryParts: string[] = [];
     let settled = false;
     let unsubscribe: () => void = () => undefined;
     // 失败通知可能先于 turn/start 回执到达，等回执确认后再抛出。
     const completion = new Promise<Error | undefined>((resolveCompletion) => {
-      const timeout = setTimeout(() => finishCompletion(new Error('Codex 上下文压缩在五分钟内没有返回终态。')), 300_000);
+      // 等待空闲超时而非截断有进展的生成。连续重连仍有总时限。
+      const timeout = setTimeout(() => finishCompletion(compactionError('ASTRA_CONTEXT_COMPACTION_TIMEOUT', '历史交接已五分钟没有进展，原消息未发送。')), 300_000);
+      const deadline = setTimeout(() => finishCompletion(compactionError('ASTRA_CONTEXT_COMPACTION_TIMEOUT', '历史交接超过单批最长等待时间，原消息未发送。')), 900_000);
+      markProgress = () => timeout.refresh();
       finishCompletion = (error?: Error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        clearTimeout(deadline);
         unsubscribe();
         resolveCompletion(error);
       };
@@ -121,6 +148,7 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       if (params.threadId !== thread.id) return;
       const eventTurnId = providerTurnIdFrom(params);
       if (providerTurnId && eventTurnId && eventTurnId !== providerTurnId) return;
+      if (event.method === 'item/completed' || event.method === 'item/agentMessage/delta' || event.method === 'thread/tokenUsage/updated' || (event.method === 'error' && params.willRetry === true)) markProgress();
       if (event.method === 'thread/tokenUsage/updated') latestUsage.current = isRecord(params.tokenUsage) ? params.tokenUsage : params;
       if (event.method === 'item/completed') {
         const item = isRecord(params.item) ? params.item : {};
@@ -129,8 +157,12 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
           if (text) summaryParts.push(text);
         }
       }
-      if (event.method === 'turn/completed') finishCompletion();
-      else if (event.method === 'turn/failed' || event.method === 'turn/cancelled') finishCompletion(providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
+      if (event.method === 'turn/completed') {
+        // 失败或中断也会发出 completed 通知，不能将中途产生的文本当成可复用摘要。
+        const turn = isRecord(params.turn) ? params.turn : params;
+        const complete = classifySnapshotTurn(turn) === 'completed' && !turn.error && !params.error;
+        finishCompletion(complete ? undefined : providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
+      } else if (event.method === 'turn/failed' || event.method === 'turn/cancelled' || (event.method === 'error' && params.willRetry === false)) finishCompletion(providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
     });
     const clientUserMessageId = `astra-compaction-${createHash('sha256').update(operationIdentity).digest('hex').slice(0, 24)}`;
     const turnRequest = {
@@ -224,7 +256,8 @@ function providerTurnIdFrom(params: Record<string, unknown>): string | null {
 }
 
 function providerTurnFailure(params: Record<string, unknown>, providerTurnId: string): Error & { code: string } {
-  const error = isRecord(params.error) ? params.error : {};
+  const turn = isRecord(params.turn) ? params.turn : {};
+  const error = isRecord(params.error) ? params.error : isRecord(turn.error) ? turn.error : {};
   const message = typeof error.message === 'string' ? error.message : typeof params.message === 'string' ? params.message : `Codex turn ${providerTurnId} failed.`;
   return compactionError(typeof error.code === 'string' ? error.code : 'ASTRA_CONTEXT_COMPACTION_PROVIDER_FAILED', message);
 }

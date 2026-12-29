@@ -28,7 +28,7 @@ import { ModalPortal } from '../ui/ModalPortal.js';
 import { useOpenWorkspaceWebLink } from '../features/workspace/WorkspaceBrowser.js';
 import { FormDialog } from '../ui/FormDialog.js';
 import { usePlanConfirm } from './PlanOperationControls.js';
-import { useAsyncAction } from '../ui/useAsyncAction.js';
+import { useTaskDevelopment } from './useTaskDevelopment.js';
 import type { TaskRecord, UpdateTaskRelationshipsRequest, UpdateTaskRequest } from '../features/tasks/taskContracts.js';
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import type { TaskEditResult } from './TaskDetailPaneContent.js';
@@ -59,7 +59,7 @@ import {
   type UnifiedPlanColumn,
 } from './unifiedPlanModel.js';
 import { buildPlanItems, formatPlanRange, planPeriod, todayForPlan, type PlanItem, type PlanKind, type PlanScale } from './taskPlanModel.js';
-import { resolveTaskManagementStatus } from './taskWorkspaceModel.js';
+import { isEvolutionTask, resolveTaskManagementStatus } from './taskWorkspaceModel.js';
 import { taskLifecycleLabel, taskLifecycleIsClosed, taskLifecycleUiConfig } from './taskLifecycleUi.js';
 import { useZentaoPlanFeed, type ZentaoPlanClient } from './useZentaoPlanFeed.js';
 import { usePlanTasks } from './usePlanTasks.js';
@@ -124,6 +124,7 @@ const viewLabels = {
 interface TaskPlanWorkspaceProps {
   projects: readonly PlanProject[];
   activeProjectId?: string;
+  taskDetailOpen: boolean;
   knownTasks: readonly TaskRecord[];
   loadProjectTasks?: (projectId: string) => Promise<TaskRecord[]>;
   statusDefinitions: readonly TaskManagementStatusDefinition[];
@@ -139,7 +140,7 @@ interface TaskPlanWorkspaceProps {
   onImportStory?(projectId: string, tasks: TaskRecord[]): void;
   onOpenSource(url: string): Promise<boolean>;
   onOpen(task: TaskRecord): void;
-  onContinue(task: TaskRecord): Promise<void>;
+  onContinue(task: TaskRecord, signal: AbortSignal): Promise<boolean>;
   /** 操作列的快捷删除；由工作台决定子任务处理策略并弹出确认。 */
   onDeleteTask?(taskId: string): Promise<boolean>;
   onUpdateContent(id: string, input: UpdateTaskRequest): Promise<TaskEditResult>;
@@ -269,6 +270,12 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
   const [ignoreFeedback, setIgnoreFeedback] = useState<string | null>(null);
   const [planningTarget, setPlanningTarget] = useState<{ id: string; fallback: ScheduleItem; localTaskId?: string; remoteKey?: string } | null>(null);
   const [detailOpener, setDetailOpener] = useState<HTMLElement | null>(null);
+  // 设置窗口或通知也可以直接打开任务，避免计划弹窗继续遮挡右侧详情。
+  useEffect(() => {
+    if (!props.taskDetailOpen) return;
+    setSelectedId(null);
+    setDetailOpener(null);
+  }, [props.taskDetailOpen]);
   const [dateDrafts, setDateDrafts] = useState(readPlanDateDrafts);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [period, setPeriod] = useState(() => planPeriod(todayForPlan(), unified.layout.scale));
@@ -510,7 +517,7 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
         sourceUrl: isSourceBound(item) ? item.source?.sourceUrl : undefined,
         planning: isSourceBound(item),
         priority: effective.priority,
-        sourceLabel: item.fromZentao ? (isSourceBound(item) ? (zh ? '禅道 · 已导入' : 'ZenTao · Imported') : zh ? '已导入 · 来源未核验' : 'Imported · Unverified source') : 'Astra',
+        sourceLabel: item.fromZentao ? (isSourceBound(item) ? (zh ? '禅道 · 已导入' : 'ZenTao · Imported') : zh ? '已导入 · 来源未核验' : 'Imported · Unverified source') : isEvolutionTask(task) ? (zh ? '自进化' : 'Evolution') : 'Astra',
         requirementLabel: (item.requirementId && byId.get(item.requirementId)?.task.title) || (snapshotOf(item) && zentaoStoryLabel(snapshotOf(item)!)) || undefined,
         severity: snapshotOf(item)?.bugSeverity ?? item.source?.bugSeverity,
         owner: effective.plan?.owner ?? metadata?.owner ?? teamPlanningMetadata(task.tags).owner,
@@ -1300,64 +1307,69 @@ export function TaskPlanWorkspace(props: TaskPlanWorkspaceProps) {
     else if (entry.id.startsWith(identity.prefix(feed.instanceId))) setPlanningTarget({ id: entry.id, fallback: entry });
   }
 
-  const details = selected ? (
-    <PlanDetails
-      key={selected.task.id}
-      teamFields={
-        !isSourceBound(selected) ? (
-          <TeamFields
-            key={JSON.stringify(selected.task.tags)}
-            zh={zh}
-            item={selected}
-            busy={busyIds.has(selected.task.id)}
-            onSave={(tags) => save(selected, (expectedUpdatedAt) => props.onUpdateContent(selected.task.id, { expectedUpdatedAt, tags }))}
-          />
-        ) : null
-      }
-      onOpenFields={() => setFieldsTarget({ rowId: `local:${selected.task.id}`, title: selected.task.title })}
-      projectFields={
-        <TaskProjectSplitSelect task={selected.task} item={scheduleItemsById.get(localScheduleItemId(selected, identity))} projects={projects} zentaoInstances={props.zentaoInstances} language={lang} className="task-plan-project-select" />
-      }
-      item={selected}
-      draft={dateDrafts[selected.task.id]}
-      onDraftChange={(dates) => setDateDraft(selected, dates)}
-      language={lang}
-      project={projectNames.get(selected.task.projectId)}
-      status={statusLabel(selected)}
-      children={selectedChildren}
-      requirements={sameProjectRequirements}
-      busy={busyIds.has(selected.task.id)}
-      onClose={() => {
-        closeDetails();
-        detailOpener?.focus();
-      }}
-      onSelect={selectItem}
-      onCreate={(kind) => {
-        closeDetails();
-        props.onCreate(kind, selected.task.projectId, selected.task);
-      }}
-      onOpen={() => {
-        closeDetails();
-        props.onOpen(selected.task);
-      }}
-      onDelete={
-        props.onDeleteTask
-          ? async () => {
-              if (await deletePlanTask(selected.task)) closeDetails();
-            }
-          : undefined
-      }
-      onOpenSource={openSource}
-      onContinue={() => props.onContinue(selected.task)}
-      onSave={(dates) => saveSchedule(selected, dates)}
-      onLink={(parentTaskId) => save(selected, (expectedUpdatedAt) => props.onUpdateRelationship(selected.task.id, { expectedUpdatedAt, parentTaskId }))}
-      conversations={props.conversationsByTask?.get(selected.task.id) ?? []}
-      onOpenConversation={(conversation) => {
-        closeDetails();
-        props.onOpenConversation?.(conversation);
-      }}
-    />
-  ) : null;
+  const details =
+    selected && !props.taskDetailOpen ? (
+      <PlanDetails
+        key={selected.task.id}
+        teamFields={
+          !isSourceBound(selected) ? (
+            <TeamFields
+              key={JSON.stringify(selected.task.tags)}
+              zh={zh}
+              item={selected}
+              busy={busyIds.has(selected.task.id)}
+              onSave={(tags) => save(selected, (expectedUpdatedAt) => props.onUpdateContent(selected.task.id, { expectedUpdatedAt, tags }))}
+            />
+          ) : null
+        }
+        onOpenFields={() => setFieldsTarget({ rowId: `local:${selected.task.id}`, title: selected.task.title })}
+        projectFields={
+          <TaskProjectSplitSelect task={selected.task} item={scheduleItemsById.get(localScheduleItemId(selected, identity))} projects={projects} zentaoInstances={props.zentaoInstances} language={lang} className="task-plan-project-select" />
+        }
+        item={selected}
+        draft={dateDrafts[selected.task.id]}
+        onDraftChange={(dates) => setDateDraft(selected, dates)}
+        language={lang}
+        project={projectNames.get(selected.task.projectId)}
+        status={statusLabel(selected)}
+        children={selectedChildren}
+        requirements={sameProjectRequirements}
+        busy={busyIds.has(selected.task.id)}
+        onClose={() => {
+          closeDetails();
+          detailOpener?.focus();
+        }}
+        onSelect={selectItem}
+        onCreate={(kind) => {
+          closeDetails();
+          props.onCreate(kind, selected.task.projectId, selected.task);
+        }}
+        onOpen={() => {
+          closeDetails();
+          props.onOpen(selected.task);
+        }}
+        onDelete={
+          props.onDeleteTask
+            ? async () => {
+                if (await deletePlanTask(selected.task)) closeDetails();
+              }
+            : undefined
+        }
+        onOpenSource={openSource}
+        onContinue={async (signal) => {
+          const opened = await props.onContinue(selected.task, signal);
+          if (opened && !signal.aborted) closeDetails();
+          return opened;
+        }}
+        onSave={(dates) => saveSchedule(selected, dates)}
+        onLink={(parentTaskId) => save(selected, (expectedUpdatedAt) => props.onUpdateRelationship(selected.task.id, { expectedUpdatedAt, parentTaskId }))}
+        conversations={props.conversationsByTask?.get(selected.task.id) ?? []}
+        onOpenConversation={(conversation) => {
+          closeDetails();
+          props.onOpenConversation?.(conversation);
+        }}
+      />
+    ) : null;
   const toolbar = !personal && (!team || teamFilters) && (
     <div className="task-plan-toolbar">
       {!team && (
@@ -2077,7 +2089,7 @@ interface PlanDetailsProps {
   onOpen(): void;
   onDelete?(): Promise<void>;
   onOpenSource(url: string): Promise<void>;
-  onContinue(): Promise<void>;
+  onContinue(signal: AbortSignal): Promise<boolean>;
   onSave(schedule: TaskSchedule | null): Promise<boolean>;
   onLink(id: string | null): Promise<boolean>;
   conversations: readonly NativeConversationChoice[];
@@ -2122,14 +2134,27 @@ function PlanDetails(props: PlanDetailsProps) {
   const endDate = planPickerDate(dates.endDate);
   const validated = normalizeTaskSchedule(dates);
   const staleDraft = Boolean(draft && !samePlanDates(draft.original, item.task.schedule));
-  const description = item.kind === 'defect' ? item.task.defectCurrentState : item.task.description;
+  const evolution = isEvolutionTask(item.task);
+  const description = item.kind === 'defect' ? item.task.defectCurrentState : item.task.taskType === 'optimization' ? item.task.optimizationCurrentState : item.task.description;
   const zentaoStory = item.source?.kind === 'story' ? item.source : null;
   const detailCode = zentaoStory ? (zh ? `禅道需求 #${zentaoStory.objectId}` : `ZenTao requirement #${zentaoStory.objectId}`) : item.task.taskCode;
   const sourceUrl = item.source?.sourceUrl;
   const sourceSafe = sourceUrl && /^https?:\/\//iu.test(sourceUrl);
-  const continueAction = useAsyncAction(props.onContinue);
+  const continueAction = useTaskDevelopment(props.language, props.onContinue);
   const linked = props.requirements.some((entry) => entry.task.id === item.requirementId) ? (item.requirementId ?? '') : '';
   const requirementConversations = props.conversations.filter((conversation) => !conversation.archived);
+  const canResume = requirementConversations.some((conversation) => !conversation.readOnly);
+  const developLabel = canResume ? (zh ? '继续开发' : 'Continue development') : zh ? '进入开发' : 'Start development';
+  const taskActions = (
+    <>
+      <Button type="primary" size="small" loading={continueAction.pending} disabled={busy} onClick={continueAction.execute}>
+        {item.kind === 'requirement' ? (canResume ? (zh ? '继续会话' : 'Continue conversation') : zh ? '开始会话' : 'Start conversation') : developLabel}
+      </Button>
+      <Button size="small" disabled={continueAction.pending} onClick={props.onOpen}>
+        {item.kind === 'requirement' ? (zh ? '需求详情' : 'Requirement details') : zh ? '任务详情' : 'Task details'}
+      </Button>
+    </>
+  );
 
   async function submit() {
     if (!draft || !validated || staleDraft || busy) return;
@@ -2155,11 +2180,14 @@ function PlanDetails(props: PlanDetailsProps) {
           <XIcon size={18} />
         </Button>
       </header>
-      <div className="task-plan-detail-status">
+      <div className="task-plan-detail-status task-plan-detail-actions">
         <Tag variant="outlined" color={planStatusTagColor(item.task.managementStatus)} className="task-plan-status">
           {props.status}
         </Tag>
+        {evolution ? taskActions : null}
       </div>
+      {evolution && continueAction.error ? <Alert type="error" title={continueAction.error} /> : null}
+      {evolution && description?.trim() ? <p className="task-plan-description">{description}</p> : null}
       <div className="task-plan-detail-actions">
         <Button size="small" onClick={props.onOpenFields}>
           {zh ? '自定义字段与关联' : 'Custom fields & links'}
@@ -2279,7 +2307,7 @@ function PlanDetails(props: PlanDetailsProps) {
           ) : null}
         </>
       )}
-      {description?.trim() ? <p className="task-plan-description">{description}</p> : null}
+      {!evolution && description?.trim() ? <p className="task-plan-description">{description}</p> : null}
       {item.kind === 'requirement' ? (
         <section className="task-plan-conversations" aria-label={zh ? '需求会话' : 'Requirement conversations'}>
           <header>
@@ -2301,13 +2329,9 @@ function PlanDetails(props: PlanDetailsProps) {
           )}
         </section>
       ) : null}
+      {!evolution && continueAction.error ? <Alert type="error" title={continueAction.error} /> : null}
       <footer className="task-plan-detail-actions">
-        <Button size="small" loading={continueAction.pending} onClick={continueAction.execute}>
-          {item.kind === 'requirement' ? (requirementConversations.length ? (zh ? '继续会话' : 'Continue conversation') : zh ? '开始会话' : 'Start conversation') : zh ? '继续开发' : 'Continue development'}
-        </Button>
-        <Button size="small" onClick={props.onOpen}>
-          {item.kind === 'requirement' ? (zh ? '需求详情' : 'Requirement details') : zh ? '任务详情' : 'Task details'}
-        </Button>
+        {!evolution ? taskActions : null}
         {sourceSafe ? (
           <Button size="small" onClick={() => void props.onOpenSource(sourceUrl)}>
             {zh ? '禅道原单' : 'Open in ZenTao'}

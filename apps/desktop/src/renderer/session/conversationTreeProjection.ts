@@ -74,6 +74,31 @@ export function conversationNavigationId(conversation: NativeConversationChoice)
   return conversation.navigationId ?? conversation.id;
 }
 
+export interface ConversationSelection {
+  ids: ReadonlySet<string>;
+  anchorId?: string;
+  /** 连续按 Shift 调整范围时，保留此前逐条勾选的会话。 */
+  rangeBase?: ReadonlySet<string>;
+}
+
+/** 只在操作时计算范围，列表实时重排或插入新行时不自动扩大已选集合。 */
+export function changeConversationSelection(selection: ConversationSelection | null, selectableIds: ReadonlySet<string>, id: string, extend: boolean, fromId?: string | null): ConversationSelection | null {
+  if (!selectableIds.has(id)) return selection;
+  const anchorId = selection ? selection.anchorId : fromId;
+  if (extend && anchorId && selectableIds.has(anchorId)) {
+    const order = [...selectableIds];
+    const start = order.indexOf(anchorId);
+    const end = order.indexOf(id);
+    const rangeBase = selection?.rangeBase ?? selection?.ids ?? new Set<string>();
+    const ids = new Set(rangeBase);
+    for (const key of order.slice(Math.min(start, end), Math.max(start, end) + 1)) ids.add(key);
+    return { ids, anchorId, rangeBase };
+  }
+  const ids = new Set(selection?.ids);
+  if (extend || !ids.delete(id)) ids.add(id);
+  return { ids, anchorId: id };
+}
+
 /** 合并项目直属与任务会话，按显示标题搜索，再按最近创建或主动输入时间排序。 */
 export function flattenProjectConversations(project: ProjectConversationGroup, normalizedQuery: string, language: 'zh-CN' | 'en-US'): FlattenedConversation[] {
   /** 同一会话只保留一条；工作项归属的结果覆盖项目直属旧副本，避免归属切换瞬间重复展示。 */

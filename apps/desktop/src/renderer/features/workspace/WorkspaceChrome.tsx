@@ -1592,7 +1592,7 @@ export function SidebarNav(props: {
         ) : null}
       </nav>
       {scopeToCurrentProject ? (
-        <div className="project-sidebar-list project-sidebar-conversations project-sidebar-conversations-flat" onScroll={handleSidebarScroll}>
+        <div className="project-sidebar-list project-sidebar-conversations project-sidebar-conversations-flat" onScrollCapture={handleSidebarScroll}>
           {filteredConversationGroups[0] ? renderConversationGroup(filteredConversationGroups[0]) : null}
         </div>
       ) : (

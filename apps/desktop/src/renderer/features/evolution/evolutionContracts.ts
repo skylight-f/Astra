@@ -3,6 +3,17 @@ export type EvolutionProposalStatus = 'pending' | 'accepted' | 'rejected' | 'dis
 export type EvolutionProposalCategory = 'error_fix' | 'interaction' | 'performance' | 'memory' | 'skill' | 'workflow' | 'config';
 export type EvolutionClusterStatus = 'active' | 'ignored' | 'resolved';
 
+export interface EvolutionTaskTarget {
+  id: string;
+  projectId: string;
+  destination: 'details' | 'development';
+}
+
+export interface EvolutionTaskOpenResult {
+  opened: boolean;
+  error?: string;
+}
+
 export interface EvolutionEventDraft {
   kind: EvolutionEventKind;
   category?: string;
@@ -106,6 +117,7 @@ export type EvolutionAppliedAction =
   | {
       kind: 'task';
       taskId: string;
+      taskCode?: string;
       projectId: string;
       title: string;
       createdAt: string;
@@ -168,4 +180,5 @@ export interface EvolutionOverview {
   proposalPage?: { offset: number; limit: number; total: number };
   analysisRuns: EvolutionAnalysisRun[];
   captureEnabled: boolean;
+  enrichment?: { pending: string[]; failed: string[] };
 }

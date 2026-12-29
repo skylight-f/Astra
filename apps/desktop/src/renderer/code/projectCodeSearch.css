@@ -19,7 +19,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px 12px;
 }
 .project-code-search-heading strong {
   min-width: 0;
@@ -28,7 +27,6 @@
   white-space: nowrap;
   font-size: var(--astra-text-title-3);
 }
-.project-code-search-close,
 .project-code-search-field button {
   display: inline-flex;
   align-items: center;
@@ -262,7 +260,6 @@
   .project-code-search-dialog {
     height: calc(100dvh - 24px);
   }
-  .project-code-search-heading,
   .project-code-search-status,
   .project-code-search-file,
   .project-code-search-match,

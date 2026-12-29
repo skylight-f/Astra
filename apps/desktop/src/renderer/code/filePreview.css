@@ -196,9 +196,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 52px;
-  padding: 8px 12px 8px 18px;
-  flex-shrink: 0;
   border-bottom: 1px solid var(--astra-product-line-soft, var(--astra-product-line));
 }
 .file-preview-dialog-header > strong {
@@ -208,16 +205,6 @@
   white-space: nowrap;
   font-size: var(--astra-text-ui);
   font-weight: 600;
-}
-.file-preview-dialog-header .file-preview-close {
-  display: grid;
-  place-items: center;
-  flex: 0 0 36px;
-  height: 36px;
-  padding: 0;
-  margin-left: auto;
-  border: 0;
-  border-radius: 8px;
 }
 /* 单图使用弹窗剩余空间；仅画布滚动，标题和缩放始终可达。 */
 .file-preview-simple-image,
@@ -231,17 +218,6 @@
   height: auto;
   max-height: 90vh;
   border-radius: 10px;
-}
-
-.file-preview-dialog:has(.file-preview-simple-image) .file-preview-dialog-header {
-  box-sizing: border-box;
-  min-height: 48px;
-  padding: 6px 12px;
-}
-
-.file-preview-dialog:has(.file-preview-simple-image) .file-preview-close {
-  flex-basis: 32px;
-  height: 32px;
 }
 
 .file-preview-image-compact > .file-preview-toolbar {

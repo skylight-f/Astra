@@ -13,7 +13,7 @@ import { localConversationPlaceholderTitle, localConversationTitle } from './nat
 import { routeFingerprint } from './conversationExecutionCoordinator.js';
 import { codexCredentialSlot, type CodexAccountProfileRegistry } from './codexAccountProfiles.js';
 import { confirmCodexSubmissionTarget, readCodexSubmissionTarget } from './codexAccountHandoff.js';
-import { canRecoverQueueSubmission } from './conversationQueueCoreMutationApplication.js';
+import { canRecoverQueueSubmission } from '@astra/shared';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { restrictToolPermission } from './conversationToolPolicy.js';
 import type { ConversationSubagentSummary } from './codexSubagentQueryApplication.js';
@@ -1814,7 +1814,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     operationIdentity?: string;
     codexApproval?: string;
     params: { projectId: string; conversationId: string; submissionId: string };
-    settings: { model?: unknown; effort?: unknown; serviceTier?: unknown; permissionMode?: unknown; collaborationMode?: unknown };
+    settings: { model?: unknown; effort?: unknown; serviceTier?: unknown; permissionMode?: unknown; collaborationMode?: unknown; contextCapacityTokens?: unknown };
   }): Promise<PreparedConversationQueueReroute> {
     const project = projects.getById(input.params.projectId);
     const conversation = requireNativeQueueConversation(input.params);
@@ -1830,10 +1830,11 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const capabilities = await resolveConversationCapabilities(project, requestedModel);
     const selectedModel = resolveModelCapability(capabilities.models, requestedModel);
     if (!selectedModel || selectedModel.available === false) throw nativeApiError('ASTRA_MODEL_NOT_READY', selectedModel?.availabilityReason || '所选模型当前不可运行。');
-    /** 暂停队首改模型时仍保留原提交容量，隔离随后设置的下一轮偏好。 */
+    /** 显式改路由使用输入框所选容量。旧客户端只能沿用目标模型仍支持的原容量。 */
     const frozenSnapshot = original.executionSnapshotId ? conversationExecution.getExecutionSnapshot(original.executionSnapshotId) : undefined;
     const frozenCapacity = frozenSnapshot ? parseJsonObject(frozenSnapshot.contextCapacityJson).contextCapacityTokens : conversation.contextCapacityTokens;
-    const contextCapacityTokens = frozenCapacity ?? null;
+    const contextCapacityTokens =
+      input.settings.contextCapacityTokens === undefined ? (typeof frozenCapacity === 'number' && selectedModel.contextCapacity?.choices.includes(frozenCapacity) ? frozenCapacity : null) : input.settings.contextCapacityTokens;
     assertContextCapacity(contextCapacityTokens);
     if (contextCapacityTokens !== null && !selectedModel.contextCapacity?.choices.includes(contextCapacityTokens)) throw nativeApiError('ASTRA_CONTEXT_CAPACITY_UNSUPPORTED', contextCapacityUnavailableReason(selectedModel.contextCapacity));
     const requestedEffort = requestedEffortForModel(selectedModel, typeof input.settings.effort === 'string' && input.settings.effort.trim() ? input.settings.effort.trim() : null);
@@ -1873,7 +1874,22 @@ export function createConversationApplicationOperations(dependencies: Conversati
       originalInputJson: original.inputJson,
       nextInput: {
         ...previousInput,
-        context: { ...reroutedContext, model: selectedModel.model, modelSourceId, agentKind: selectedModel.agentKind, thinkingLevel: effort, permissionMode, collaborationMode },
+        context: {
+          ...reroutedContext,
+          model: selectedModel.model,
+          modelSourceId,
+          agentKind: selectedModel.agentKind,
+          contextCapacityTokens,
+          thinkingLevel: effort,
+          effort: effort ?? undefined,
+          serviceTier,
+          permissionMode,
+          collaborationMode,
+          workMode: collaborationMode,
+          allowCodeChanges: permissionMode !== 'read-only' && previousContext.allowCodeChanges !== false,
+          allowTests: permissionMode !== 'read-only' && previousContext.allowTests !== false,
+          allowGitCommit: permissionMode !== 'read-only' && previousContext.allowGitCommit === true,
+        },
       },
       route: {
         contextCapacity: {

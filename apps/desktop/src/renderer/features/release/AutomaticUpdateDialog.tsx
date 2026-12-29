@@ -115,17 +115,9 @@ export function AutomaticUpdateDialog(props: { state: AutomaticUpdateIndicatorSt
     ) : null;
 
   return (
-    <ModalPortal
-      role="dialog"
-      aria-labelledby={titleId}
-      aria-describedby={detail ? detailId : undefined}
-      rootClassName="astra-update-dialog-portal"
-      backdropClassName="astra-update-dialog-backdrop"
-      onDismiss={props.onClose}
-      dismissDisabled={busy === 'restart' || busy === 'details' || installing}
-    >
+    <ModalPortal role="dialog" aria-labelledby={titleId} aria-describedby={detail ? detailId : undefined} onDismiss={props.onClose} dismissDisabled={busy === 'restart' || busy === 'details' || installing}>
       <div className="astra-update-dialog" data-modal-surface="dialog">
-        <header className="astra-update-dialog-heading">
+        <header className="astra-update-dialog-heading" data-window-centered>
           <div className="astra-update-dialog-mark" aria-hidden="true">
             <img src={appIcon} alt="" width={60} height={60} />
           </div>

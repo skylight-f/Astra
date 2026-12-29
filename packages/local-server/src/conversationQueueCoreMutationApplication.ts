@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ConversationExecutionRepository, ConversationServerRequestRepository, ConversationSubmissionRepository, isQueueMemberStatus, type CommandDeliveryRepository, type AstraConversationSubmissionRecord } from '@astra/storage';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
+import { canRecoverQueueSubmission, recoveryQueueHead } from '@astra/shared';
 import type { NativeConversationAttachmentInput } from './codexNativeConversationContracts.js';
 
 /**
@@ -10,12 +11,6 @@ import type { NativeConversationAttachmentInput } from './codexNativeConversatio
  */
 export function selectAutomaticQueueDispatchCandidate<T extends Pick<AstraConversationSubmissionRecord, 'status' | 'providerTurnId'>>(submissions: readonly T[]): T | undefined {
   return submissions.find((submission) => submission.status === 'queued' && !submission.providerTurnId);
-}
-
-/** 切换失败的消息可以单独恢复，但仍须等待真正阻塞队列的提交。 */
-export function canRecoverQueueSubmission(submission: AstraConversationSubmissionRecord, queue: readonly AstraConversationSubmissionRecord[]): boolean {
-  const head = queue.find((entry) => entry.pausedReason !== 'route_switch_failed');
-  return head?.id === submission.id || (submission.pausedReason === 'route_switch_failed' && (!head || head.status === 'queued'));
 }
 
 /**
@@ -117,7 +112,7 @@ export class ConversationQueueCoreMutationApplication {
     const deletedAt = this.options.now();
     this.options.execution.cancelOpenSwitchForSubmission({ conversationId: input.conversationId, submissionId: submission.id, reason: 'submission_deleted', occurredAt: deletedAt });
     this.options.submissions.updateStatus(submission.id, 'deleted', { resolvedAt: deletedAt });
-    if (queuedBeforeDelete.find((entry) => entry.pausedReason !== 'route_switch_failed')?.id === submission.id) this.options.execution.resumeQueueBlockedByHead(input.conversationId, deletedAt);
+    if (recoveryQueueHead(queuedBeforeDelete)?.id === submission.id) this.options.execution.resumeQueueBlockedByHead(input.conversationId, deletedAt);
     this.options.submissions.reorderQueued(
       input.conversationId,
       this.queueEntries(input.conversationId).map((entry) => entry.id),

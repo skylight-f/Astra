@@ -272,7 +272,7 @@ export function PushDialog(props: PushDialogProps) {
       aria-label={props.zh ? '推送提交' : 'Push Commits'}
     >
       <section className="git-push-dialog" data-modal-surface="dialog">
-        <header className="git-push-heading">
+        <header className="git-push-heading" data-window-centered>
           <strong>{resultMode ? (props.zh ? '推送结果' : 'Push results') : props.zh ? '推送提交' : 'Push Commits'}</strong>
           <Button unstyled type="button" aria-label={props.zh ? '关闭' : 'Close'} onClick={props.onClose} disabled={locked}>
             <XIcon aria-hidden="true" />

@@ -50,8 +50,8 @@ export async function prepareCodexDispatchContext(input: PrepareCodexContextInpu
     await emitPluginCompactionHook({ plugins: input.plugins, event: 'PreCompact', conversationId: input.conversation.id, cwd: input.context.projectLocalPath, model: input.context.model });
     await lifecycle.beginContextCompaction(input.now());
     try {
-      input.beforePortableProviderWrite();
       const compacted = await runCodexPortableContextCompaction({
+        beforeProviderWrite: input.beforePortableProviderWrite,
         manager: input.manager,
         providerCommands: input.providerCommands,
         providerGenerationId: input.providerGenerationId,
@@ -61,6 +61,7 @@ export async function prepareCodexDispatchContext(input: PrepareCodexContextInpu
         expectedAccountScopeId: lifecycle.codexAccount?.accountScopeId,
         contextCapacityTokens: input.context.contextCapacityTokens ?? null,
         plan: lifecycle.contextCompactionPlan,
+        checkpoints: lifecycle.codexCompactionCheckpoints,
         model: input.context.model,
         effort: input.context.effort,
         serviceTier: input.context.serviceTier ?? null,
@@ -97,7 +98,8 @@ export async function prepareCodexDispatchContext(input: PrepareCodexContextInpu
       operationRisk: input.context.permissionMode === 'read-only' && !input.context.allowCodeChanges ? 'read_only' : 'local_write',
       fixedRequestUtf8Bytes: Buffer.byteLength(JSON.stringify({ input: input.providerInput, ...(fixedAdditionalContext ? { additionalContext: fixedAdditionalContext } : {}) }), 'utf8'),
       providerBootstrapUtf8Bytes: input.providerBootstrapUtf8Bytes,
-      providerHistoryMode: input.threadStartedForSubmission ? 'bootstrap' : 'latest',
+      providerHistoryMode: input.threadStartedForSubmission || lifecycle?.resume ? 'bootstrap' : 'latest',
+      ...(lifecycle?.resume?.tokens ? { providerHistoryOverride: { tokens: lifecycle.resume.tokens, source: 'resumed_segment_last_request' } } : {}),
       providerGenerationId: input.providerGenerationId,
     });
   };

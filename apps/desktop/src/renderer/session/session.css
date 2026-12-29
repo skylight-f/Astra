@@ -626,14 +626,10 @@
   display: flex;
   gap: 12px;
   justify-content: space-between;
-  padding-inline: var(--astra-solid-surface-edge);
-}
-
-.macos-ai-app .session-code-review-modal > header {
-  padding-block: 18px 9px;
 }
 
 .macos-ai-app .session-code-review-modal > footer {
+  padding-inline: var(--astra-solid-surface-edge);
   padding-block: 9px 18px;
 }
 
@@ -647,22 +643,6 @@
 .macos-ai-app .session-code-review-tier-note,
 .macos-ai-app .session-code-review-message {
   color: var(--astra-product-muted);
-}
-
-.macos-ai-app .session-code-review-modal > header > button {
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  color: var(--astra-product-muted);
-  font-size: var(--astra-text-title-2);
-  inline-size: 30px;
-  min-block-size: 30px;
-  padding: 0;
-}
-
-.macos-ai-app .session-code-review-modal > header > button:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--astra-control-bg-hover);
-  color: var(--astra-product-text);
 }
 
 .macos-ai-app .session-code-review-body {
@@ -2032,7 +2012,8 @@
   max-height: min(760px, calc(100vh - 40px));
   overflow: auto;
   border-radius: 14px;
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   box-shadow: 0 24px 80px rgb(8 10 18 / 28%);
 }
 
@@ -2050,7 +2031,7 @@
   gap: 20px;
 }
 .session-goal-panel-header h2 {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: var(--astra-text-title-3);
 }
 .session-goal-status {
@@ -8616,6 +8597,52 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   overflow: hidden;
 }
 
+.macos-ai-app .astra-form-dialog.browser-page-dialog {
+  --astra-dialog-inline-size: min(760px, calc(100vw - 32px));
+  --astra-dialog-block-size: min(880px, calc(100dvh - 48px));
+  block-size: auto;
+}
+
+.macos-ai-app .browser-page-dialog[data-kind='qr'] {
+  --astra-dialog-inline-size: min(408px, calc(100vw - 32px));
+}
+
+.browser-page-dialog[data-kind='qr'] .astra-form-fields {
+  justify-items: center;
+  text-align: center;
+}
+
+.browser-page-dialog img {
+  inline-size: min(100%, 300px);
+  block-size: auto;
+  image-rendering: pixelated;
+  border-radius: 8px;
+}
+
+.browser-page-dialog article,
+.browser-page-dialog small {
+  user-select: text;
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+
+.browser-page-dialog article {
+  line-height: 1.8;
+  white-space: pre-wrap;
+  padding: 0 clamp(0px, 3vw, 36px);
+}
+
+.browser-page-dialog h3 {
+  margin: 0 0 1em;
+  font-size: 1.4em;
+  line-height: 1.4;
+}
+
+.browser-reader-size {
+  display: flex;
+  gap: 4px;
+}
+
 .session-codex-parity-v1 .browser-native-viewport {
   /* 原生网页按剩余高度收缩；最小高度会越过终端边界，父层裁切无法约束原生视图。 */
   background: var(--session-canvas);
@@ -11520,7 +11547,8 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   inline-size: min(620px, calc(100vw - 32px));
   max-block-size: min(720px, calc(100vh - 40px));
   overflow: auto;
-  padding: 24px;
+  --astra-modal-body-inset: 24px;
+  padding: var(--astra-modal-body-inset);
   pointer-events: auto;
 }
 
@@ -11645,7 +11673,7 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .ses
   .macos-ai-app .session-permission-dialog {
     border-radius: 16px;
     gap: 15px;
-    padding: 18px;
+    --astra-modal-body-inset: 18px;
   }
 
   .macos-ai-app .session-permission-dialog-header > strong {
@@ -13641,7 +13669,8 @@ html[data-astra-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   gap: 16px;
   box-sizing: border-box;
   inline-size: min(440px, 100%);
-  padding: 20px;
+  --astra-modal-body-inset: 20px;
+  padding: var(--astra-modal-body-inset);
   position: relative;
   z-index: 1;
 }

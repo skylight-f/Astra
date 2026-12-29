@@ -117,7 +117,7 @@ body[data-surface='system-window'] .astra-system-window-root .task-model-push-he
   display: none;
 }
 body[data-surface='system-window'] .astra-system-window-root .task-model-push-header {
-  padding-block-start: 4px;
+  padding: 4px var(--astra-solid-surface-edge) 8px;
 }
 /* 创建失败保留明确退出入口，不静默退回旧弹窗。 */
 .system-window-error {

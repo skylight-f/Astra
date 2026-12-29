@@ -30,30 +30,6 @@
   flex-wrap: wrap;
 }
 
-.evolution-primary-button,
-.evolution-secondary-button {
-  border: 1px solid var(--astra-control-border, rgba(127, 127, 127, 0.28));
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 13px;
-  line-height: 1.4;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.evolution-primary-button {
-  border-color: transparent;
-  background: var(--astra-accent, #2f6fed);
-  color: #fff;
-}
-
-.evolution-primary-button:disabled,
-.evolution-secondary-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
 .evolution-error {
   margin: 0;
   padding: 10px 12px;
@@ -110,7 +86,35 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+.evolution-settings > summary {
+  cursor: pointer;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.evolution-settings > summary::before {
+  content: '';
+  inline-size: 7px;
+  block-size: 7px;
+  border-block-end: 1.5px solid currentColor;
+  border-inline-end: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.evolution-settings[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.evolution-settings > summary small {
+  margin-inline-start: auto;
+}
+
+.evolution-settings[open] > :not(summary) {
+  margin-block-start: 12px;
 }
 
 .evolution-section-heading strong {
@@ -174,7 +178,9 @@
 
 .evolution-proposal-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  overflow-wrap: anywhere;
   padding: 14px 16px;
   border: 1px solid var(--astra-control-border, rgba(127, 127, 127, 0.22));
   border-radius: 10px;
@@ -243,6 +249,11 @@
 
 .evolution-proposal-details p {
   margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
+.evolution-proposal-details details {
+  margin-block-start: 8px;
 }
 
 .evolution-proposal-details pre {
@@ -325,6 +336,7 @@
 }
 
 .evolution-applied-task {
+  flex: 1 1 150px;
   font-size: 12px;
   opacity: 0.78;
   overflow-wrap: anywhere;

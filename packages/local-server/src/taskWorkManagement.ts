@@ -1,6 +1,7 @@
 import { isManagedAgentKind } from '@astra/ai-runtime';
 import { ConversationGoalRepository, taskWorkSkillReferenceGeneration } from '@astra/storage';
 import { restrictToolPermission } from './conversationToolPolicy.js';
+import { taskPromptContent } from './taskPromptContent.js';
 import { conversationCommandTypes, conversationInputSha256 } from './conversationCommandApplication.js';
 import { EmployeeMemoryProposalRepository } from '@astra/storage';
 import { isProviderStopPendingTurn } from './codexProviderStopRecoveryApplication.js';
@@ -3229,14 +3230,7 @@ function buildTaskWorkPromptPreview(task: AstraTaskRecord, supplementalInfo: str
   return buildTaskPushLayout({
     taskId: task.id,
     taskCode: task.taskCode,
-    taskTitle: task.title,
-    taskType: task.taskType,
-    taskDescription: task.description,
-    defectCurrentState: task.defectCurrentState,
-    defectExpectedOutcome: task.defectExpectedOutcome,
-    defectReproductionSteps: task.defectReproductionSteps,
-    optimizationCurrentState: task.optimizationCurrentState,
-    optimizationExpectedOutcome: task.optimizationExpectedOutcome,
+    ...taskPromptContent(task),
     tags: task.tags,
     supplementalInfo,
     supplementalAttachments,

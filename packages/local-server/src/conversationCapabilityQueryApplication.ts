@@ -16,6 +16,7 @@ import {
 } from '@astra/ai-runtime';
 import { buildTaskBranchName, buildTaskBranchPrefix, type GitRepositoryContext } from '@astra/git-core';
 import { mapWithConcurrency } from './localServerPlatformSupport.js';
+import { taskPromptContent } from './taskPromptContent.js';
 import { readProjectRepositoryDiscovery } from './projectRepositoryDiscovery.js';
 import type {
   ConversationRepository,
@@ -644,16 +645,7 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
 }
 
 function createTaskRuntimePrompt(task: AstraTaskRecord): string {
-  return buildAiRuntimePrompt({
-    taskTitle: task.title,
-    taskType: task.taskType,
-    taskDescription: task.description,
-    defectCurrentState: task.defectCurrentState,
-    defectExpectedOutcome: task.defectExpectedOutcome,
-    defectReproductionSteps: task.defectReproductionSteps,
-    optimizationCurrentState: task.optimizationCurrentState,
-    optimizationExpectedOutcome: task.optimizationExpectedOutcome,
-  });
+  return buildAiRuntimePrompt(taskPromptContent(task));
 }
 
 function repositoryRevision(repositories: AstraProjectRepositoryRecord[]): string {

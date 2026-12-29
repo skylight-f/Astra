@@ -162,7 +162,6 @@
 }
 
 /* 弹窗沿用主视图的留白与卡片层次，只扩展内容布局，头尾和滚动仍由公共弹窗管理。 */
-.macos-ai-app .astra-form-dialog.automation-editor > header,
 .macos-ai-app .astra-form-dialog.automation-editor > footer {
   padding-inline: 24px;
 }

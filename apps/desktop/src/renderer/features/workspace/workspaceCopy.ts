@@ -384,6 +384,7 @@ export const languageCopy = {
         cancelled: '已取消',
       },
       sourceLabels: {
+        evolution: '自进化提案',
         runtime_session: '运行会话',
         conversation: '会话创建',
         template: '任务模板',
@@ -1595,6 +1596,7 @@ export const languageCopy = {
         cancelled: 'Cancelled',
       },
       sourceLabels: {
+        evolution: 'Evolution proposal',
         runtime_session: 'Run',
         conversation: 'Conversation',
         template: 'Task template',

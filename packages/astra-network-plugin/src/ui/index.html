@@ -3,215 +3,302 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Astra Network</title>
+    <title>Astra 网络管理</title>
     <link rel="stylesheet" href="./plugin.css" />
     <script src="./plugin.js" defer></script>
   </head>
   <body>
     <main class="workspace">
-      <section class="runtime-overview" aria-label="Proxy">
-        <section class="runtime-section">
-          <header class="runtime-toolbar">
-            <div class="runtime-heading">
-              <h1 data-i18n="proxyTitle">外网本机代理</h1>
-              <span id="proxy-status" class="badge" role="status">待查询</span>
-              <span id="active-scope" class="badge" hidden></span>
-              <span class="experimental-badge" data-i18n="experimental">预览版</span>
-            </div>
-          </header>
-          <p id="connection" class="notice" role="status">正在连接 Astra 宿主…</p>
-
-          <dl class="runtime-summary">
-            <div>
-              <dt data-i18n="activeNode">实际在用</dt>
-              <dd class="node-identity"><span id="active-node-label">—</span><span class="health-state" id="active-node-health" hidden></span></dd>
-            </div>
-            <div>
-              <dt data-i18n="selectedNode">所选节点</dt>
-              <dd class="node-identity"><span id="selected-node-label">—</span><span class="health-state" id="selected-node-health" hidden></span></dd>
-            </div>
-            <div>
-              <dt data-i18n="listenPort">计划监听端口</dt>
-              <dd id="configured-port-label">—</dd>
-            </div>
-          </dl>
-          <section class="scope-choice" aria-labelledby="scope-heading">
+      <header class="runtime-bar">
+        <div class="runtime-identity">
+          <span class="proxy-icon" data-icon="globe" aria-hidden="true"></span>
+          <div class="stack">
             <div class="control-row">
-              <span class="field-label" id="scope-heading" data-i18n="scopeTitle"></span>
-              <div class="scope-options" role="group" aria-labelledby="scope-heading">
-                <button type="button" data-scope="astra" data-i18n="scopeAstra" disabled></button>
-                <button type="button" data-scope="system" data-i18n="scopeSystem" disabled></button>
-                <button type="button" data-scope="manual" data-i18n="scopeManual" disabled></button>
+              <h1 data-i18n="proxyTitle">本机代理</h1>
+              <span id="proxy-status" role="status">待查询</span>
+              <span id="active-scope" class="badge" hidden></span>
+            </div>
+            <p id="connection" class="hint" role="status">正在连接 Astra 宿主…</p>
+            <p id="runtime-hint" class="hint" hidden></p>
+          </div>
+        </div>
+        <div class="control-row service-actions">
+          <button id="refresh" class="icon-button" type="button" data-icon="refresh" data-label="refresh"></button>
+          <button id="show-diagnostics" type="button" data-icon="pulse" aria-expanded="false" aria-controls="diagnostics"><span data-i18n="diagnostics"></span></button>
+          <button id="stop" type="button" class="danger" data-icon="power" hidden disabled><span data-i18n="stop"></span></button>
+          <button id="setup" type="button" class="primary" hidden></button>
+          <button id="start" type="button" class="primary" data-icon="power" hidden disabled><span data-i18n="start"></span></button>
+          <button id="apply" type="button" class="primary" hidden disabled></button>
+        </div>
+      </header>
+      <section class="runtime-overview" aria-labelledby="proxy-status">
+        <div class="runtime-summary">
+          <div class="node-summary stack">
+            <div id="active-node" class="stack" hidden>
+              <span class="field-label" data-i18n="activeNode"></span>
+              <div class="node-identity">
+                <strong id="active-node-label"></strong>
+                <span class="health-state" id="active-node-health" hidden></span>
               </div>
+            </div>
+            <div id="selected-node" class="stack">
+              <span id="selected-node-title" class="field-label" data-i18n="selectedNode"></span>
+              <div class="node-identity">
+                <strong id="selected-node-label">—</strong>
+                <span class="health-state" id="selected-node-health" hidden></span>
+              </div>
+            </div>
+            <button id="change-node" class="text-action" type="button" hidden><span data-i18n="changeNode"></span></button>
+          </div>
+          <div class="port-summary stack">
+            <span class="field-label" id="port-label" data-i18n="listenPort"></span>
+            <button id="open-port" type="button" class="value-action" aria-labelledby="port-label configured-port-label" disabled>
+              <span id="configured-port-label">—</span><span data-icon="edit"></span>
+            </button>
+            <span id="port-hint" class="hint"></span>
+          </div>
+          <div class="scope-choice stack">
+            <span class="field-label" id="scope-heading" data-i18n="scopeTitle"></span>
+            <div class="scope-options" role="group" aria-labelledby="scope-heading" aria-describedby="scope-hint">
+              <button type="button" data-scope="astra" data-i18n="scopeAstra" disabled></button>
+              <button type="button" data-scope="system" data-i18n="scopeSystem" disabled></button>
+              <button type="button" data-scope="manual" data-i18n="scopeManual" disabled></button>
             </div>
             <p id="scope-hint" class="hint"></p>
-            <button id="scope-rules" type="button" class="text-action" data-i18n="configureRules" hidden></button>
-          </section>
-          <div class="control-row service-actions">
-            <button id="start" type="button" class="primary" data-i18n="start" disabled>启动代理</button>
-            <button id="stop" type="button" data-i18n="stop" disabled>停止</button>
-            <button id="apply" type="button" class="primary" data-i18n="apply" disabled>应用切换</button>
-            <button id="diagnose" type="button" data-i18n="diagnose" disabled>诊断</button>
-            <button id="refresh" type="button" data-i18n="refresh">刷新状态</button>
           </div>
-          <p id="pending-state" class="notice" role="status" hidden></p>
-          <p id="failover-runtime" class="notice" role="status" hidden></p>
-          <p id="runtime-error" class="notice" role="status" hidden></p>
           <div id="port-details" class="port-details" hidden>
-            <span class="field-label" data-i18n="localEndpoint"></span>
             <dl>
-              <div>
-                <dt>HTTP</dt>
-                <dd id="http-address"></dd>
-              </div>
-              <div>
-                <dt>SOCKS5</dt>
-                <dd id="socks-address"></dd>
-              </div>
+              <div><dt>HTTP</dt><dd id="http-address"></dd></div>
+              <div><dt>SOCKS5</dt><dd id="socks-address"></dd></div>
             </dl>
             <p class="hint" data-i18n="portHelp"></p>
           </div>
-          <p id="diagnostic" class="notice" role="status" hidden></p>
-          <p id="operation" class="notice" role="status" hidden></p>
-        </section>
-        <aside class="connection-tools">
-          <section class="connection-check" aria-labelledby="connection-test-title">
-            <h2 id="connection-test-title" data-i18n="testTitle"></h2>
-            <div class="control-row" id="test-controls">
-              <select id="test-target" disabled aria-label="Test target"></select>
+        </div>
+        <p id="failover-runtime" class="notice" role="status" hidden></p>
+        <p id="runtime-error" class="notice" role="alert" hidden></p>
+        <p id="operation" class="notice" role="status" hidden></p>
+        <section class="split-panel" id="diagnostics" aria-labelledby="show-diagnostics" hidden>
+          <div class="stack">
+            <div class="section-heading">
+              <h2 data-i18n="diagnoseTitle"></h2>
+              <button id="diagnose" type="button" data-i18n="diagnose" disabled></button>
+            </div>
+            <p id="diagnose-help" class="hint"></p>
+            <p id="diagnostic" class="notice" role="status" hidden></p>
+          </div>
+          <div class="stack">
+            <h2 data-i18n="testTitle"></h2>
+            <div class="control-row" id="test-controls" hidden>
+              <select id="test-target" disabled></select>
               <button id="test-connection" type="button" data-i18n="testRun" disabled></button>
             </div>
             <p id="test-unavailable" class="hint"></p>
+            <button id="test-rules-link" type="button" class="text-action" hidden></button>
             <p id="test-result" class="notice" role="status" hidden></p>
-            <p class="hint" data-i18n="testHelp"></p>
-            <button id="test-rules-link" type="button" class="text-action" data-i18n="configureRules" hidden></button>
-          </section>
-          <footer class="scope-note"><strong data-i18n="routingTitle"></strong><span data-i18n="scopeText"></span></footer>
-        </aside>
-      </section>
-      <section class="management" aria-label="Network configuration">
-        <nav class="tabs" aria-label="Network configuration">
-          <button type="button" id="subscriptions-tab" aria-controls="subscriptions-panel" data-tab="subscriptions" aria-current="page">
-            <span data-i18n="subscriptionsTitle">订阅</span><span class="tab-count" id="subscription-count">—</span>
-          </button>
-          <button type="button" id="nodes-tab" aria-controls="nodes-panel" data-tab="nodes"><span data-i18n="nodesTitle">节点</span><span class="tab-count" id="node-count">—</span></button>
-          <button type="button" id="rules-tab" aria-controls="rules-panel" data-tab="rules"><span data-i18n="rulesTitle">分流规则</span><span id="rules-tab-dirty" class="dirty-dot" hidden>●</span></button>
-          <button type="button" id="settings-tab" aria-controls="settings-panel" data-tab="settings"><span data-i18n="portTitle">本机监听设置</span></button>
-        </nav>
-        <section id="subscriptions-panel" class="tab-panel subscriptions-layout" aria-labelledby="subscriptions-tab">
-          <section class="subscription-records">
-            <h2 data-i18n="subscriptionsTitle"></h2>
-            <p class="hint" data-i18n="subscriptionsHelp"></p>
-            <div id="subscription-list" class="record-list"></div>
-            <div id="subscription-edit" class="edit-box" hidden>
-              <strong id="subscription-edit-title"></strong><label id="rename-label" for="rename-subscription" data-i18n="subscriptionName"></label><input id="rename-subscription" maxlength="80" autocomplete="off" />
-              <p id="subscription-edit-hint" class="hint"></p>
-              <div class="control-row"><button id="confirm-subscription-edit" type="button" class="primary" data-i18n="confirm"></button><button id="cancel-subscription-edit" type="button" data-i18n="cancel"></button></div>
-            </div>
-          </section>
-          <section class="import-section" aria-labelledby="import-title">
-            <h2 id="import-title" data-i18n="importTitle"></h2>
-            <div class="import-fields">
-              <label><span data-i18n="subscriptionName"></span><input id="subscription-label" maxlength="80" autocomplete="off" disabled /></label>
-              <label
-                ><span data-i18n="subscriptionLabel"></span><input id="subscription" type="password" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" maxlength="4096" disabled
-              /></label>
-              <button id="import" type="button" class="primary" data-i18n="import" disabled>导入</button>
-            </div>
-            <p class="hint" data-i18n="subscriptionHelp"></p>
-            <p id="subscription-import-status" class="notice" role="status" aria-live="polite" hidden></p>
-            <div id="demo-subscription" class="control-row" hidden>
-              <button id="fill-demo-subscription" type="button" data-i18n="fillDemoSubscription" disabled></button>
-              <button id="example" type="button" data-i18n="example" disabled></button>
-              <p class="hint" data-i18n="demoSubscriptionHelp"></p>
-            </div>
-          </section>
-        </section>
-        <section id="nodes-panel" class="tab-panel" aria-labelledby="nodes-tab" hidden>
-          <section class="node-search-module">
-            <div class="node-inspection">
-              <div class="control-row">
-                <h2 data-i18n="nodeHealth"></h2>
-                <span id="health-summary" class="control-row"></span>
-              </div>
-              <div class="control-row">
-                <span id="probe-progress" class="hint" role="status" hidden></span>
-                <button id="probe-nodes" type="button" class="primary" data-i18n="probeAll" disabled></button>
-                <button id="cancel-probes" type="button" data-i18n="cancelProbes" hidden></button>
-              </div>
-            </div>
-            <section class="failover-settings" aria-labelledby="failover-title">
-              <div class="control-row">
-                <button id="failover-switch" type="button" role="switch" aria-checked="false" aria-labelledby="failover-title" disabled></button>
-                <strong id="failover-title" data-i18n="failoverTitle"></strong>
-                <span id="failover-status" class="badge" role="status"></span>
-                <select id="failover-target" aria-label="Health check" disabled></select>
-              </div>
-              <p class="hint" id="failover-hint"></p>
-            </section>
-            <p id="node-operation" class="notice" role="status" hidden></p>
-            <div class="node-filters">
-              <label
-                ><span data-i18n="filterSubscription"></span
-                ><select id="subscription-filter"></select
-              ></label>
-              <label><span data-i18n="searchNodes"></span><input id="node-search" type="search" autocomplete="off" /></label>
-              <label
-                ><span data-i18n="nodeStatus"></span
-                ><select id="node-status">
-                  <option value="" data-i18n="allStatus"></option>
-                  <option value="reachable" data-i18n="reachable"></option>
-                  <option value="failed" data-i18n="unavailable"></option>
-                  <option value="unknown" data-i18n="unchecked"></option></select
-              ></label>
-              <label
-                ><span data-i18n="nodeOrder"></span
-                ><select id="node-order">
-                  <option value="default" data-i18n="originalOrder"></option>
-                  <option value="fastest" data-i18n="fastestFirst"></option>
-                  <option value="failed" data-i18n="failedFirst"></option></select
-              ></label>
-              <span id="node-match-count" class="hint" role="status"></span>
-            </div>
-            <p class="hint" data-i18n="nodesHelp"></p>
-          </section>
-          <div id="node-list" class="node-groups"></div>
-        </section>
-        <section id="rules-panel" class="tab-panel rules-layout" aria-labelledby="rules-tab" hidden>
-          <section class="rules-editor">
-            <h2 data-i18n="rulesTitle"></h2>
-            <div id="rules-status" class="notice" role="status" hidden></div>
-            <div id="rule-list" class="rule-groups"></div>
-            <div class="default-rule"><strong data-i18n="defaultRule"></strong><span class="badge" data-tone="warning" data-i18n="reject"></span></div>
-            <div class="control-row"><button id="save-rules" type="button" class="primary" data-i18n="saveRules" disabled></button><button id="reset-rules" type="button" data-i18n="resetRules" disabled></button></div>
-          </section>
-          <aside class="rules-inspection">
-            <section class="rule-security-module">
-              <p class="hint security-note" data-i18n="rulesHelp"></p>
-              <details id="active-rules-preview" class="edit-box" hidden>
-                <summary data-i18n="activeRules"></summary>
-                <div id="active-rules-list" class="active-rules-list"></div>
-              </details>
-            </section>
-            <section class="rule-explain-module">
-              <h2 data-i18n="explainTitle"></h2>
-              <p class="hint" data-i18n="explainHelp"></p>
-              <div class="control-row">
-                <input id="explain-target" aria-label="Domain or IP" placeholder="example.com" autocomplete="off" spellcheck="false" disabled />
-                <button id="explain" type="button" data-i18n="explain" disabled></button>
-              </div>
-              <p id="explain-result" class="notice" role="status" hidden></p>
-            </section>
-          </aside>
-        </section>
-        <section id="settings-panel" class="tab-panel" aria-labelledby="settings-tab" hidden>
-          <div class="listener-module">
-            <h2 data-i18n="portTitle"></h2>
-            <p class="hint" data-i18n="portSettingsHelp"></p>
-            <div class="port-setting"><span>127.0.0.1 :</span><input id="listen-port" type="number" min="1024" max="65535" inputmode="numeric" disabled /><button id="save-port" type="button" data-i18n="savePort" disabled></button></div>
+            <p id="test-help" class="hint" data-i18n="testHelp"></p>
           </div>
         </section>
       </section>
+
+      <section class="management">
+        <div class="management-bar">
+          <nav class="tabs" role="tablist">
+            <button type="button" role="tab" id="nodes-tab" aria-controls="nodes-panel" data-tab="nodes"><span data-i18n="nodesTitle">节点</span><span class="tab-count" id="node-count">—</span></button>
+            <button type="button" role="tab" id="subscriptions-tab" aria-controls="subscriptions-panel" data-tab="subscriptions">
+              <span data-i18n="subscriptionsTitle">订阅</span><span class="tab-count" id="subscription-count">—</span>
+            </button>
+            <button type="button" role="tab" id="rules-tab" aria-controls="rules-panel" data-tab="rules">
+              <span data-i18n="rulesTitle">分流规则</span><span class="dirty-dot" id="rules-tab-dirty" hidden></span>
+            </button>
+            <button type="button" role="tab" id="settings-tab" aria-controls="settings-panel" data-tab="settings">
+              <span data-i18n="settingsTitle">设置</span><span class="dirty-dot" id="port-dirty" hidden></span>
+            </button>
+          </nav>
+          <button id="new-subscription" type="button" data-icon="plus" aria-controls="import-section" hidden><span data-i18n="importTitle"></span></button>
+          <div class="control-row" id="probe-controls" hidden>
+            <span id="probe-progress" class="hint" role="status" hidden></span>
+            <button id="probe-nodes" type="button" data-i18n="probeAll" disabled></button>
+            <button id="cancel-probes" type="button" data-i18n="cancelProbes" hidden></button>
+          </div>
+          <div class="control-row" id="rule-actions" hidden>
+            <button id="reset-rules" type="button" class="quiet" data-i18n="resetRules" disabled></button>
+            <button id="save-rules" type="button" class="primary" data-i18n="saveRules" disabled></button>
+          </div>
+        </div>
+
+        <section id="subscriptions-panel" class="tab-panel" role="tabpanel" aria-labelledby="subscriptions-tab">
+          <section id="import-section" class="split-panel" aria-labelledby="import-title">
+            <div class="import-fields stack">
+              <h2 id="import-title" data-i18n="importTitle"></h2>
+              <label><span data-i18n="subscriptionLabel"></span><input id="subscription" type="password" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" aria-errormessage="subscription-import-status" maxlength="4096" disabled /></label>
+              <label><span data-i18n="subscriptionName"></span><input id="subscription-label" maxlength="80" autocomplete="off" disabled /></label>
+              <p id="subscription-import-status" class="notice" role="status" hidden></p>
+              <div class="control-row">
+                <button id="import" type="button" class="primary" data-icon="cloud" disabled><span data-i18n="import"></span></button>
+                <button id="cancel-import" type="button" data-i18n="cancel" hidden></button>
+              </div>
+              <div id="demo-subscription" class="control-row" hidden>
+                <button id="fill-demo-subscription" type="button" data-i18n="fillDemoSubscription" disabled></button>
+                <button id="example" type="button" data-i18n="example" disabled></button>
+                <p class="hint" data-i18n="demoSubscriptionHelp"></p>
+              </div>
+            </div>
+            <div class="stack import-notes">
+              <h3 data-i18n="formatTitle"></h3>
+              <p class="hint" data-i18n="subscriptionsHelp"></p>
+              <h3 data-i18n="privacyTitle"></h3>
+              <p class="hint" data-i18n="subscriptionHelp"></p>
+            </div>
+          </section>
+          <p id="subscription-status" class="notice" role="status" hidden></p>
+          <div id="subscription-list" class="record-list"></div>
+        </section>
+
+        <section id="nodes-panel" class="tab-panel" role="tabpanel" aria-labelledby="nodes-tab" hidden>
+          <div class="node-search-module stack">
+            <div class="node-filters">
+              <label class="search" data-icon="search">
+                <input id="node-search" type="search" autocomplete="off" data-label="searchNodes" />
+              </label>
+              <select id="subscription-filter" data-label="filterSubscription"></select>
+              <select id="node-order" data-label="nodeOrder">
+                <option value="default" data-i18n="originalOrder"></option>
+                <option value="fastest" data-i18n="fastestFirst"></option>
+                <option value="failed" data-i18n="failedFirst"></option>
+              </select>
+            </div>
+            <div class="section-heading">
+              <div id="health-summary" class="control-row" role="group" aria-labelledby="node-status-title">
+                <span id="node-status-title" class="sr-only" data-i18n="nodeStatus"></span>
+                <button type="button" data-status="" aria-pressed="true"></button>
+                <button type="button" data-status="reachable" aria-pressed="false"></button>
+                <button type="button" data-status="failed" aria-pressed="false"></button>
+                <button type="button" data-status="unknown" aria-pressed="false"></button>
+                <button type="button" data-status="checking" aria-pressed="false" hidden></button>
+              </div>
+              <span id="node-match-count" class="hint" role="status"></span>
+            </div>
+          </div>
+          <p id="node-operation" class="notice" role="status" hidden></p>
+          <div id="node-list" class="node-groups"></div>
+          <div id="node-empty" class="empty-state stack" hidden>
+            <span data-icon="server"></span>
+            <h3 id="node-empty-text"></h3>
+            <button id="reset-filters" type="button" data-i18n="resetFilters" hidden></button>
+            <button id="get-nodes" type="button" data-i18n="importTitle" hidden></button>
+          </div>
+          <p class="hint" id="nodes-help" data-i18n="nodesHelp"></p>
+        </section>
+
+        <section id="rules-panel" class="tab-panel" role="tabpanel" aria-labelledby="rules-tab" hidden>
+          <div class="rules-layout">
+            <div class="rules-editor stack">
+              <p id="rules-status" class="hint" role="status"></p>
+              <p id="rules-operation" class="notice" role="status" hidden></p>
+              <div id="rule-list" class="rule-groups"></div>
+              <div class="default-rule"><strong data-i18n="defaultRule"></strong><span class="badge" data-tone="warning" data-i18n="reject"></span></div>
+            </div>
+            <aside class="rules-inspection stack">
+              <section class="stack">
+                <h2 data-i18n="explainTitle"></h2>
+                <p class="hint" data-i18n="explainHelp"></p>
+                <div class="control-row">
+                  <input id="explain-target" data-label="explainTitle" placeholder="example.com" autocomplete="off" spellcheck="false" disabled />
+                  <button id="explain" type="button" data-i18n="explain" disabled></button>
+                </div>
+                <p id="explain-result" class="notice" role="status" hidden></p>
+              </section>
+              <details id="active-rules-preview" hidden>
+                <summary data-i18n="activeRules"></summary>
+                <div id="active-rules-list" class="active-rules-list"></div>
+              </details>
+              <section class="stack">
+                <h2 class="control-row" data-icon="rules"><span data-i18n="routingTitle"></span></h2>
+                <p class="hint" data-i18n="scopeText"></p>
+                <p class="hint" data-i18n="rulesHelp"></p>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section id="settings-panel" class="tab-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
+          <section class="setting">
+            <div class="stack">
+              <h2 id="port-title" data-i18n="portTitle"></h2>
+              <p class="hint" data-i18n="portSettingsHelp" id="port-help"></p>
+            </div>
+            <div class="port-setting control-row">
+              <label><span>127.0.0.1</span><input id="listen-port" aria-labelledby="port-title" aria-describedby="port-help" type="number" min="1024" max="65535" inputmode="numeric" disabled /></label>
+              <button id="save-port" type="button" class="primary" data-i18n="savePort" disabled></button>
+            </div>
+            <p id="port-operation" class="notice" role="status" hidden></p>
+          </section>
+          <section class="setting" aria-labelledby="failover-title">
+            <div class="stack">
+              <div class="control-row"><h2 id="failover-title" data-i18n="failoverTitle"></h2><span id="failover-status" class="badge" role="status"></span></div>
+              <p class="hint" id="failover-hint"></p>
+            </div>
+            <div class="control-row failover-options">
+              <select id="failover-target" data-label="failoverMethod" disabled></select>
+              <button id="failover-switch" type="button" role="switch" aria-checked="false" aria-labelledby="failover-title" aria-describedby="failover-hint" disabled></button>
+            </div>
+            <p id="failover-operation" class="notice" role="status" hidden></p>
+          </section>
+        </section>
+      </section>
+
+      <dialog id="subscription-edit" aria-labelledby="subscription-edit-title" aria-describedby="subscription-edit-hint">
+        <div class="stack">
+          <h2 id="subscription-edit-title"></h2>
+          <label id="rename-label" for="rename-subscription" data-i18n="renameLabel"></label>
+          <input id="rename-subscription" maxlength="80" autocomplete="off" />
+          <p id="subscription-edit-hint" class="hint"></p>
+          <p id="subscription-edit-status" class="notice" role="alert" hidden></p>
+          <div class="control-row">
+            <button id="cancel-subscription-edit" type="button" data-i18n="cancel"></button>
+            <button id="confirm-subscription-edit" type="button" class="primary"></button>
+          </div>
+        </div>
+      </dialog>
     </main>
+    <!-- 与桌面端共用 Phosphor Icons 2.1.10 的静态图标，插件内无需加载外部资源。
+MIT License
+
+Copyright (c) 2020 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+    -->
+    <template id="icons">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="globe"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm88,104a87.62,87.62,0,0,1-6.4,32.94l-44.7-27.49a15.92,15.92,0,0,0-6.24-2.23l-22.82-3.08a16.11,16.11,0,0,0-16,7.86h-8.72l-3.8-7.86a15.91,15.91,0,0,0-11-8.67l-8-1.73L96.14,104h16.71a16.06,16.06,0,0,0,7.73-2l12.25-6.76a16.62,16.62,0,0,0,3-2.14l26.91-24.34A15.93,15.93,0,0,0,166,49.1l-.36-.65A88.11,88.11,0,0,1,216,128ZM143.31,41.34,152,56.9,125.09,81.24,112.85,88H96.14a16,16,0,0,0-13.88,8l-8.73,15.23L63.38,84.19,74.32,58.32a87.87,87.87,0,0,1,69-17ZM40,128a87.53,87.53,0,0,1,8.54-37.8l11.34,30.27a16,16,0,0,0,11.62,10l21.43,4.61L96.74,143a16.09,16.09,0,0,0,14.4,9h1.48l-7.23,16.23a16,16,0,0,0,2.86,17.37l.14.14L128,205.94l-1.94,10A88.11,88.11,0,0,1,40,128Zm102.58,86.78,1.13-5.81a16.09,16.09,0,0,0-4-13.9,1.85,1.85,0,0,1-.14-.14L120,174.74,133.7,144l22.82,3.08,45.72,28.12A88.18,88.18,0,0,1,142.58,214.78Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="refresh"><path d="M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="pulse"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="plus"><path d="M228,128a12,12,0,0,1-12,12H140v76a12,12,0,0,1-24,0V140H40a12,12,0,0,1,0-24h76V40a12,12,0,0,1,24,0v76h76A12,12,0,0,1,228,128Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="search"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="remove"><path d="M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="rename"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="check"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="edit"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="link"><path d="M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="cloud"><path d="M248,128a87.34,87.34,0,0,1-17.6,52.81,8,8,0,1,1-12.8-9.62A71.34,71.34,0,0,0,232,128a72,72,0,0,0-144,0,8,8,0,0,1-16,0,88,88,0,0,1,3.29-23.88C74.2,104,73.1,104,72,104a48,48,0,0,0,0,96H96a8,8,0,0,1,0,16H72A64,64,0,1,1,81.29,88.68,88,88,0,0,1,248,128Zm-69.66,42.34L160,188.69V128a8,8,0,0,0-16,0v60.69l-18.34-18.35a8,8,0,0,0-11.32,11.32l32,32a8,8,0,0,0,11.32,0l32-32a8,8,0,0,0-11.32-11.32Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="power"><path d="M120,128V48a8,8,0,0,1,16,0v80a8,8,0,0,1-16,0Zm60.37-78.7a8,8,0,0,0-8.74,13.4C194.74,77.77,208,101.57,208,128a80,80,0,0,1-160,0c0-26.43,13.26-50.23,36.37-65.3a8,8,0,0,0-8.74-13.4C47.9,67.38,32,96.06,32,128a96,96,0,0,0,192,0C224,96.06,208.1,67.38,180.37,49.3Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="server"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"></path></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true" data-name="rules"><path d="M160,112h48a16,16,0,0,0,16-16V48a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16V64H128a24,24,0,0,0-24,24v32H72v-8A16,16,0,0,0,56,96H24A16,16,0,0,0,8,112v32a16,16,0,0,0,16,16H56a16,16,0,0,0,16-16v-8h32v32a24,24,0,0,0,24,24h16v16a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V160a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16v16H128a8,8,0,0,1-8-8V88a8,8,0,0,1,8-8h16V96A16,16,0,0,0,160,112ZM56,144H24V112H56v32Zm104,16h48v48H160Zm0-112h48V96H160Z"></path></svg>
+    </template>
   </body>
 </html>

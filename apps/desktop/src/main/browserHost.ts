@@ -1,4 +1,6 @@
 import { BrowserHistory } from './browserHistory.js';
+import { showBrowserPageMenu } from './browserPageMenu.js';
+import { stopPresentingPage } from './browserPresentation.js';
 import { browserCredentialPromptHtml } from './browserCredentialPrompt.js';
 import { showBrowserPasswordPicker } from './browserPasswordPicker.js';
 import { browserPermissionPromptBounds, showBrowserPermissionPrompt } from './browserPromptWindow.js';
@@ -12,10 +14,12 @@ import {
   MenuItem,
   MessageChannelMain,
   nativeImage,
+  type ContextMenuParams,
   type DownloadItem,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type NativeImage,
+  type Point,
   type Rectangle,
   session,
   shell,
@@ -349,8 +353,13 @@ export class BrowserHost implements BrowserAutomationPort {
   }
 
   registerWindow(window: BrowserWindow): void {
-    if (this.closed || window.isDestroyed()) return;
+    if (this.closed || window.isDestroyed() || this.windows.get(window.id) === window) return;
     this.windows.set(window.id, window);
+    // 工作区整页重载后，原生网页和检查面板仍独立存活，等待新工作区重新提交布局才可继续交互。
+    window.webContents.on('did-navigate', () => {
+      const tabId = this.visibleTabByWindow.get(window.id);
+      if (tabId) this.detachTab(tabId);
+    });
   }
 
   unregisterWindow(window: BrowserWindow): void {
@@ -1212,7 +1221,7 @@ export class BrowserHost implements BrowserAutomationPort {
     return window;
   }
 
-  /** 同一会话中的相同地址复用标签并重新加载，空白页仍允许主动新建。 */
+  /** 常规打开复用同地址标签，右键明确要求的新标签和源码页保留原网页。 */
   private async openTab(
     window: BrowserWindow,
     input: {
@@ -1220,12 +1229,15 @@ export class BrowserHost implements BrowserAutomationPort {
       url?: string;
       userHistory?: boolean;
     },
+    mode: 'reuse' | 'new' | 'source' = 'reuse',
   ): Promise<AstraBrowserConversationSnapshot> {
     if (!this.settings.enabled) throw new Error('The built-in browser is disabled in Settings.');
     /** 沿用统一地址校验与规范化，保留查询参数和锚点的页面语义。 */
-    const url = input.url ? normalizeBrowserUrl(input.url) : 'about:blank';
+    const target = input.url ? normalizeBrowserUrl(input.url) : 'about:blank';
+    // 只有原生菜单能请求查看已校验地址的源码，网页和工具不能直接传入包装协议。
+    const url = mode === 'source' ? `view-source:${target}` : target;
     /** 在首次异步加载前登记标签，连续点击也只会命中同一实例。 */
-    const existing = url === 'about:blank' ? undefined : [...this.tabs.values()].find((candidate) => candidate.snapshot.conversationId === input.conversationId && candidate.snapshot.url === url);
+    const existing = mode !== 'reuse' || url === 'about:blank' ? undefined : [...this.tabs.values()].find((candidate) => candidate.snapshot.conversationId === input.conversationId && candidate.snapshot.url === url);
     /** 已打开标签沿用原身份和批注。 */
     const id = existing?.snapshot.id ?? `browser-tab-${randomUUID()}`;
     /** 新建与刷新共用加载、持久化和界面通知流程。 */
@@ -1362,6 +1374,7 @@ export class BrowserHost implements BrowserAutomationPort {
     void this.cua.hideTabCursor(tabId).catch((error) => console.warn('CUA browser visibility cleanup failed', error));
     const tab = this.tabs.get(tabId);
     tab?.passwordPicker?.abort();
+    if (tab?.view) stopPresentingPage(tab.view.webContents);
     if (tab) {
       this.closePermissionPrompt(tab);
       this.detachDockedDevTools(tab);
@@ -1447,10 +1460,11 @@ export class BrowserHost implements BrowserAutomationPort {
     this.releaseDockedDevTools(tab, tools);
   }
 
-  private openDockedDevTools(window: BrowserWindow, tab: LiveBrowserTab): void {
+  private openDockedDevTools(window: BrowserWindow, tab: LiveBrowserTab, inspectAt?: Point): void {
     const page = this.ensureView(tab).webContents;
     if (tab.devToolsView) {
-      this.closeDockedDevTools(tab);
+      if (inspectAt) page.inspectElement(inspectAt.x, inspectAt.y);
+      else this.closeDockedDevTools(tab);
       return;
     }
     const tools = new WebContentsView({ webPreferences: { partition: 'astra-browser-devtools', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
@@ -1528,6 +1542,8 @@ export class BrowserHost implements BrowserAutomationPort {
       page.setDevToolsWebContents(contents);
       // detach 仅是 Electron 自定义 DevTools 容器模式；真实工具 WebContents 已由右侧子视图接管。
       page.openDevTools({ mode: 'detach', activate: false });
+      // 停靠改变网页宽度之前，按右键时的网页坐标命中元素。
+      if (inspectAt) page.inspectElement(inspectAt.x, inspectAt.y);
       if (tab.layoutBounds && this.visibleTabByWindow.get(window.id) === tab.snapshot.id) {
         void this.setLayout(window, tab.snapshot.conversationId, tab.snapshot.id, tab.layoutBounds, true).catch((error) => this.emitError(tab, error));
       }
@@ -1536,6 +1552,51 @@ export class BrowserHost implements BrowserAutomationPort {
       this.releaseDockedDevTools(tab, tools);
       throw cause;
     }
+  }
+
+  /** 原生菜单可能跨越一次导航或标签切换，点选时重新核对最初的窗口、文档和子框架。 */
+  private showPageMenu(tab: LiveBrowserTab, view: WebContentsView, params: ContextMenuParams): void {
+    const window = tab.ownerWindowId === undefined ? undefined : this.windows.get(tab.ownerWindowId);
+    if (!window) return;
+    const { id, conversationId } = tab.snapshot;
+    const generation = tab.documentGeneration;
+    const page = view.webContents;
+    const pageUrl = page.getURL();
+    const frame = params.frame;
+    const isCurrent = (): boolean =>
+      !this.closed &&
+      this.settings.enabled &&
+      !window.isDestroyed() &&
+      !page.isDestroyed() &&
+      !page.isCrashed() &&
+      page.getURL() === pageUrl &&
+      this.visibleTabByWindow.get(window.id) === id &&
+      this.activeTabByConversation.get(conversationId) === id &&
+      this.tabs.get(id) === tab &&
+      tab.view === view &&
+      tab.ownerWindowId === window.id &&
+      tab.snapshot.conversationId === conversationId &&
+      tab.documentGeneration === generation &&
+      (!frame || (!frame.isDestroyed() && !frame.detached));
+    if (!isCurrent()) return;
+    showBrowserPageMenu({
+      window,
+      view,
+      params,
+      isCurrent,
+      text: (zh, en) => this.text(zh, en),
+      downloadDirectory: this.settings.downloadDirectory,
+      translated: Boolean(tab.snapshot.translation && tab.snapshot.translation.state !== 'error'),
+      webUrl: normalizeExternalWebUrl,
+      command: (command) => this.runManualCommand(window, conversationId, id, command),
+      openTab: (url, mode = 'new') => this.openTab(window, { conversationId, url, userHistory: mode !== 'source' }, mode),
+      openExternal: this.options.openExternal,
+      inspect: () => this.openDockedDevTools(window, tab, { x: params.x, y: params.y }),
+      showPanel: (panel) => {
+        if (isCurrent()) window.webContents.send('astra:browser-event', { type: 'page_panel', conversationId, tabId: id, panel } satisfies AstraBrowserEvent);
+      },
+      onError: (error) => this.emitError(tab, error),
+    });
   }
 
   private ensureView(tab: LiveBrowserTab, loadSnapshotUrl = true): WebContentsView {
@@ -1569,6 +1630,7 @@ export class BrowserHost implements BrowserAutomationPort {
     tab.view = view;
     tab.findText = undefined;
     view.setBackgroundColor('#f8f9fb');
+    view.webContents.on('context-menu', (_event, params) => this.showPageMenu(tab, view, params));
     const update = (): void => {
       if (view.webContents.isDestroyed()) return;
       tab.snapshot = {
@@ -2258,7 +2320,8 @@ export class BrowserHost implements BrowserAutomationPort {
 
   /** 网页直接访问，本地文件沿用会话工作区和 HTML 产物的文件权限。 */
   private assertAgentUrlAllowed(targetUrl: string, localFileScope: BrowserAutomationToolCall['localFileScope']): void {
-    const url = new URL(targetUrl);
+    // 源码页与原文件的访问范围一致。
+    const url = new URL(targetUrl.replace(/^view-source:/iu, ''));
     if (url.protocol === 'file:' && !isConversationBrowserFileAllowed(url, localFileScope)) {
       throw new Error(this.text('本地文件不存在或不在当前会话可访问的范围内。', 'The local file is missing or outside this conversation’s file scope.'));
     }

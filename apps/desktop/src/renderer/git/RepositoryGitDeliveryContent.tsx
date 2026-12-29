@@ -797,6 +797,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
   }
   return (
     <ModalPortal
+      standaloneWindow={standaloneWindow}
       rootClassName="task-git-merge-portal-root"
       backdropClassName="task-git-merge-backdrop"
       dismissDisabled={Boolean(busyAction && busyAction !== 'loading' && busyAction !== 'commit-message')}

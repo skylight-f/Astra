@@ -55,7 +55,8 @@ import {
   type TaskResourcePayload,
   toPersistedTaskAttachment,
 } from './taskAttachments.js';
-import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
+import { formatTaskEventTitle, formatTaskSource, formatTaskType, formatTaskUpdatedAt, isEvolutionTask, type TaskSourceLabels, taskTypes } from './taskWorkspaceModel.js';
+import { useTaskDevelopment } from './useTaskDevelopment.js';
 
 import type { DashboardClient } from '../dashboardClient.js';
 import type { WorkspacePageProps } from '../features/workspace/workspaceContracts.js';
@@ -134,6 +135,7 @@ export interface TaskDetailPaneContentProps {
   /** 聊天打开的详情不显示或维护事项生命周期；默认保留独立事项管理。 */
   showLifecycleControls?: boolean;
   onPushNewConversation: (taskId: string) => void;
+  onDevelop: (task: TaskRecord, signal: AbortSignal) => Promise<boolean>;
   /** 服务端返回的原会话记录，含可阅读的归档会话。 */
   conversations: readonly NativeConversationChoice[];
   conversationsLoading: boolean;
@@ -1139,6 +1141,10 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
   /** 会话按创建顺序展示任务的发展时间线。 */
   const conversations = [...props.conversations].sort(compareConversationCreatedAsc);
   /** 重试仍进入原推送流程，避免产生第二套提交状态。 */
+  const evolution = isEvolutionTask(props.task);
+  const development = useTaskDevelopment(props.language, (signal) => props.onDevelop(props.task, signal));
+  const canResume = conversations.some((conversation) => !conversation.archived && !conversation.readOnly);
+  const developLabel = canResume ? (zh ? '继续开发' : 'Continue development') : zh ? '进入开发' : 'Start development';
   const pushLabel = zh ? '新建会话' : 'New conversation';
   const taskAttachments = parseTaskAttachments(props.task.sourceContextJson);
   /** 任务详情的所有正文与标签字段共用即时预览和场景清理。 */
@@ -1570,12 +1576,12 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
             <Button
               variant="primary"
               size="compact"
-              busy={props.pushState === 'checking'}
+              busy={props.pushState === 'checking' || development.pending}
               disabled={props.busy || props.terminalReadOnly}
               title={props.terminalReadOnly ? (props.showLifecycleControls === false ? (zh ? '当前事项不接受新会话。' : 'This item cannot accept new conversations.') : props.copy.taskActionTerminalHelp) : undefined}
-              onClick={() => props.onPushNewConversation(props.task.id)}
+              onClick={() => (evolution ? development.execute() : props.onPushNewConversation(props.task.id))}
             >
-              {pushLabel}
+              {evolution ? developLabel : pushLabel}
             </Button>
             <Button variant="secondary" size="compact" className="task-detail-more-trigger" popoverTarget={moreActionsId} aria-label={zh ? '更多任务操作' : 'More task actions'} data-icon-tooltip={zh ? '更多任务操作' : 'More task actions'}>
               <DotsThreeIcon size={22} weight="bold" aria-hidden="true" />
@@ -1591,6 +1597,20 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
                 if (event.newState === 'open') moreActionsRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
               }}
             >
+              {evolution ? (
+                <Button
+                  variant="secondary"
+                  size="regular"
+                  disabled={props.busy || props.terminalReadOnly || development.pending}
+                  onClick={() => {
+                    moreActionsRef.current?.hidePopover();
+                    props.onPushNewConversation(props.task.id);
+                  }}
+                >
+                  <PlusIcon size={16} aria-hidden="true" />
+                  {pushLabel}
+                </Button>
+              ) : null}
               {props.onOpenCodeDelivery ? (
                 <Button
                   variant="secondary"
@@ -1676,6 +1696,11 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
       <div className="task-detail-layout">
         {/* 正文依次展示说明、属性和关系，右侧保留完整事件历史。 */}
         <div className="task-detail-body">
+          {development.error ? (
+            <p className="task-inline-edit-feedback is-error" role="alert">
+              {development.error}
+            </p>
+          ) : null}
           <section className="task-detail-requirements" aria-label={zh ? (props.task.taskType === 'requirement' ? '需求说明' : '任务说明') : 'Requirements'}>
             {taskOverview}
           </section>

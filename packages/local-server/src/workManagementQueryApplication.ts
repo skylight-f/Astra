@@ -1,6 +1,7 @@
 import { isTaskDeadlineFilter, type TaskDeadlineFilter, type TaskLifecycleState } from '@astra/shared';
 import type { TaskStatus } from '@astra/shared';
 import type { ProjectRepository, TaskBoardRepository, TaskEventRepository, TaskManagementStatus, TaskRepository, TaskTemplateRepository, AstraTaskRecord } from '@astra/storage';
+import { projectLegacyEvolutionTask } from './evolutionTask.js';
 
 export interface ListWorkManagementTasksQuery {
   /** 服务端在返回列表前执行时间条件。 */
@@ -32,7 +33,7 @@ export class WorkManagementQueryApplication {
   readTask(taskId: string): AstraTaskRecord {
     const task = this.ports.tasks.getById(taskId, { includeNote: true });
     if (!task) throw queryError('ASTRA_TASK_NOT_FOUND', 'Task not found', 404);
-    return task;
+    return projectLegacyEvolutionTask(task);
   }
 
   readTaskBoard(projectId: string): ReturnType<TaskBoardRepository['getSnapshot']> {
@@ -50,7 +51,7 @@ export class WorkManagementQueryApplication {
     if (!projectId) throw queryError('ASTRA_PROJECT_REQUIRED', 'projectId is required', 400);
     if (query.deadlineFilter !== undefined && !isTaskDeadlineFilter(query.deadlineFilter)) throw queryError('ASTRA_TASK_DEADLINE_FILTER_INVALID', '截止时间筛选无效。', 400);
     if (query.lifecycleState !== undefined && !isLifecycleState(query.lifecycleState)) throw queryError('ASTRA_TASK_LIFECYCLE_FILTER_INVALID', '任务生命周期筛选无效。', 400);
-    return this.ports.tasks.listByProject(projectId, {
+    const tasks = this.ports.tasks.listByProject(projectId, {
       lifecycleState: query.lifecycleState,
       deadlineFilter: query.deadlineFilter,
       terminalStatuses: this.ports.terminalStatuses?.(projectId),
@@ -61,6 +62,7 @@ export class WorkManagementQueryApplication {
       sortBy: query.sortBy,
       sortDirection: query.sortDirection,
     });
+    return tasks.map(projectLegacyEvolutionTask);
   }
 
   /** 分页参数在 HTTP 边界显式校验，完整任务查询不被摘要替代。 */

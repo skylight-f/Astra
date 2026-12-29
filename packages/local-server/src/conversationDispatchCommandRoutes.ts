@@ -26,6 +26,7 @@ interface QueueUpdateInput {
 
 interface QueueRerouteInput {
   model?: unknown;
+  contextCapacityTokens?: unknown;
   effort?: unknown;
   serviceTier?: unknown;
   permissionMode?: unknown;

@@ -24,7 +24,7 @@ export function codexHandoffSource(execution: ConversationExecutionRepository, p
       ? current
       : execution
           .listSegments(conversationId)
-          .reverse()
+          .sort((left, right) => (right.sealedAt ?? '').localeCompare(left.sealedAt ?? ''))
           .find((segment) => segment.runtimeKind === 'codex' && segment.state === 'sealed');
   if (!source) return null;
   const from = current?.id ?? source.id;

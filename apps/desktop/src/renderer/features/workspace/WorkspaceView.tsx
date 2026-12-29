@@ -21,7 +21,8 @@ import { SettingsSaveStatus, useSettingsAutosave, type SettingsSaveState } from 
 import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
 import type { UpdateAppShellSettingsRequest } from '../settings/settingsContracts.js';
 import type { ProjectSourceContentMatch, SidebarConversationFilters } from '@astra/shared';
-import { reportApplicationError, setApplicationErrorContext, VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
+import { formatVisibleApplicationError, reportApplicationError, setApplicationErrorContext, VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
+import type { EvolutionTaskTarget } from '../evolution/evolutionContracts.js';
 import { RuntimeXtermPane } from '../runtime/RuntimeXtermPane.js';
 import { handleInlineRailKeyboardNavigation, resolveTaskManagementStatusConfig } from './workspaceSupport.js';
 import { useModelSetup } from '../../settings/useModelSetup.js';
@@ -46,7 +47,7 @@ import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp'
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { SparkleIcon } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { useMessageInbox } from '../message-assistant/useMessageInbox.js';
-import { Activity, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { ProjectBottomPanel } from './ProjectBottomPanel.js';
 import { ProjectToolsWorkspace, ProjectGitPanel } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord } from '../../apiClient.js';
@@ -577,6 +578,28 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   } = operations;
 
   const updateButtonBusy = !automaticUpdateIndicator && releaseUpdateBusy;
+  const receiveEvolutionTask = useEffectEvent(async ({ id, projectId, destination }: EvolutionTaskTarget) => {
+    try {
+      const opened = await domainActions.openTaskDestination({ id, projectId, evolution: true }, destination, AbortSignal.timeout(55_000));
+      return { opened };
+    } catch (error) {
+      return { opened: false, error: formatVisibleApplicationError(error, appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en') };
+    }
+  });
+  useEffect(() => {
+    if (isStandaloneSettingsWindow()) return;
+    return window.astra?.onOpenEvolutionTask?.((target) => receiveEvolutionTask(target));
+  }, []);
+
+  async function openEvolutionTask({ id, projectId }: { id: string; projectId: string }, destination: EvolutionTaskTarget['destination'], signal: AbortSignal) {
+    if (!isStandaloneSettingsWindow()) return domainActions.openTaskDestination({ id, projectId, evolution: true }, destination, signal);
+    if (!window.astra?.openEvolutionTask) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '请重启应用后在主窗口打开任务。' : 'Restart the app to open the task in the main window.');
+    const result = await window.astra.openEvolutionTask({ id, projectId, destination });
+    if (result.error) throw new Error(result.error);
+    if (result.opened) window.close();
+    return result.opened;
+  }
+
   /** 任务详情各展示形态统一用任务编码作为顶栏身份，避免重复展示泛化标题。 */
   const taskDetailPresentationLabel = taskDetailPaneTask
     ? taskDetailPaneTask.taskType === 'requirement'
@@ -928,10 +951,16 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [searchOpen, setSearchOpen] = useState(false);
   /** 更新入口先展示当前版本的更新日志，再由主进程执行既有安全更新动作。 */
   const [automaticUpdateDialogOpen, setAutomaticUpdateDialogOpen] = useState(false);
+  const startupUpdatePrompted = useRef(false);
   useEffect(() => {
-    if (!automaticUpdateDialogOpen) return;
-    if (!automaticUpdateIndicator || automaticUpdateIndicator.phase === 'idle') setAutomaticUpdateDialogOpen(false);
-  }, [automaticUpdateDialogOpen, automaticUpdateIndicator]);
+    if (!automaticUpdateIndicator || automaticUpdateIndicator.phase === 'idle') {
+      setAutomaticUpdateDialogOpen(false);
+    } else if (automaticUpdateIndicator.promptOnStartup && !startupUpdatePrompted.current && !isStandaloneSettingsWindow()) {
+      // 下载进度与就绪状态共用一次提示，选“稍后”后仍可从侧栏主动打开。
+      startupUpdatePrompted.current = true;
+      setAutomaticUpdateDialogOpen(true);
+    }
+  }, [automaticUpdateIndicator]);
   function openAutomaticUpdate(): void {
     if (automaticUpdateIndicator && automaticUpdateIndicator.phase !== 'idle') {
       setAutomaticUpdateDialogOpen(true);
@@ -1155,21 +1184,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     if (!project) return;
     mergeTaskRecord(task);
     void openTaskDetailPane(task.id, 'side_peek', { returnToProjectId: activeProjectId });
-  }
-
-  async function continuePlannedTask(task: TaskRecord): Promise<void> {
-    const choices = await refreshNativeConversationChoices(task.id).catch(() => null);
-    const latest = choices?.choices.filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc)[0];
-    if (latest) {
-      await domainActions.openNativeConversationPage(latest);
-      return;
-    }
-    /** 事项还没有会话时直接在事项下新建普通会话；不再弹推送任务窗。 */
-    if (task.taskType === 'requirement') {
-      startWorkItemConversation(task.id);
-      return;
-    }
-    openPlannedTask(task);
   }
 
   /** 搜索提示与读屏名称共用平台快捷键。 */
@@ -1976,6 +1990,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                     <TaskPlanWorkspace
                       projects={snapshot.projects}
                       activeProjectId={activeProjectId}
+                      taskDetailOpen={Boolean(taskDetailPaneTask)}
                       knownTasks={snapshot.tasks}
                       loadProjectTasks={props.onLoadTasks}
                       statusDefinitions={resolveTaskManagementStatusConfig(appShellSettings).statuses}
@@ -1997,7 +2012,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                       onImportStory={props.commandClient ? (projectId, tasks) => setPlanImport({ kind: 'story', projectId, tasks }) : undefined}
                       onOpenSource={async (url) => (await openThirdPartyTaskExternalInMain({ astra: globalThis.window.astra, url })).opened}
                       onOpen={openPlannedTask}
-                      onContinue={continuePlannedTask}
+                      onContinue={(task, signal) => domainActions.openTaskDestination(task, 'development', signal)}
                       onDeleteTask={(taskId) => deleteTaskWithRelationshipStrategy(taskId, { childStrategy: 'make_roots' })}
                       onUpdateContent={updateTaskContent}
                       onUpdateCellContent={(taskId, input) => updateTaskContent(taskId, input, { strictExpectedVersion: true })}
@@ -3061,6 +3076,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           <EvolutionInsightsPane
                             language={appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en-US'}
                             client={props.commandClient?.evolution ?? null}
+                            activeProjectId={activeProjectId}
+                            onOpenTask={openEvolutionTask}
+                            subscribe={props.onSubscribeRealtimeEvents}
                             projects={orderedProjects.filter((project) => !isManagedWorkspaceId(project.id)).map((project) => ({ id: project.id, name: project.name }))}
                           />
                         </Suspense>

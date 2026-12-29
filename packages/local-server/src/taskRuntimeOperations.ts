@@ -20,6 +20,7 @@ import {
 } from '@astra/shared';
 import { type ConversationSnapshotV2Repository, type AstraConversationRecord, type AstraProjectRecord, type AstraTaskRecord, type AstraTaskWorkspaceRecord } from '@astra/storage';
 import { getNextTaskStatus, type TaskStatus } from './taskCore.js';
+import { taskPromptContent } from './taskPromptContent.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, parse, relative, sep } from 'node:path';
@@ -205,14 +206,7 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
 
   function taskPushPromptContent(task: AstraTaskRecord) {
     return {
-      taskTitle: task.title,
-      taskType: task.taskType,
-      taskDescription: task.description,
-      defectCurrentState: task.defectCurrentState,
-      defectExpectedOutcome: task.defectExpectedOutcome,
-      defectReproductionSteps: task.defectReproductionSteps,
-      optimizationCurrentState: task.optimizationCurrentState,
-      optimizationExpectedOutcome: task.optimizationExpectedOutcome,
+      ...taskPromptContent(task),
       tags: task.tags,
     };
   }

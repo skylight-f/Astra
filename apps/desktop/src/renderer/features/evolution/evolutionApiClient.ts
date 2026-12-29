@@ -6,10 +6,10 @@ export interface EvolutionApiClient {
   loadOverview(proposalOffset?: number): Promise<EvolutionOverview>;
   loadEvents(filters?: EvolutionEventQuery, signal?: AbortSignal): Promise<EvolutionEventPage>;
   recordEvents(events: EvolutionEventDraft[]): Promise<{ accepted: number }>;
-  analyze(): Promise<{ outcome: { eventsExamined: number; clustersUpdated: number; proposalsCreated: number }; overview: EvolutionOverview }>;
+  analyze(): Promise<{ outcome: { eventsExamined: number; clustersUpdated: number; proposalsCreated: number; proposalsUpdated: number }; overview: EvolutionOverview }>;
   updateProposal(id: string, expectedRevision: number, status: EvolutionProposalStatus, note?: string | null): Promise<EvolutionProposal>;
   markProposalImplemented(id: string, expectedRevision: number): Promise<EvolutionProposal>;
-  applyProposalTask(id: string, expectedRevision: number, projectId: string): Promise<{ proposal: EvolutionProposal; task: { id: string; title: string; projectId: string } }>;
+  applyProposalTask(id: string, expectedRevision: number, projectId: string): Promise<{ proposal: EvolutionProposal; task: { id: string; taskCode: string; title: string; projectId: string } }>;
   applyProposalMemory(
     id: string,
     expectedRevision: number,

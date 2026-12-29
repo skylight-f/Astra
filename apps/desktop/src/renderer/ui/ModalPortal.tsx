@@ -11,6 +11,8 @@ import { WindowDocumentContext, useWindowDocument } from './windowDocument.js';
 export interface ModalPortalProps {
   /** 已迁移的工作界面由系统窗口承载，浏览器预览仍使用普通门户。 */
   systemWindow?: SystemWindowKind;
+  /** 已在独立系统窗口内铺满的主面板，由宿主提供拖动、缩放和窗口按钮。 */
+  standaloneWindow?: boolean;
   /** 系统标题栏名称不依赖正文标题的 DOM 标识。 */
   windowTitle?: string;
   /** 入口再次触发时唤回已存在窗口，不重建表单。 */
@@ -105,7 +107,7 @@ function ModalSurface(props: ModalPortalProps) {
         }}
       >
         {props.children}
-        {!native && <ModalWindow />}
+        {!native && !props.standaloneWindow && <ModalWindow />}
       </div>
     </div>
   );

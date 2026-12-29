@@ -32,6 +32,7 @@ import {
 } from '../../apiClient.js';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  compareConversationWorkStartedDesc,
   describeUserFacingError,
   faultReportContext,
   isTaskPriority,
@@ -104,7 +105,7 @@ import {
   updateTaskModelPushRetryProgress,
 } from '../../task/TaskModelPushPendingWorkspace.js';
 import { parseTaskAttachments, type TaskResourceAuthorizationResult, type TaskResourcePayload } from '../../task/taskAttachments.js';
-import { normalizeTaskTableEnumSortOrders, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
+import { isEvolutionTask, normalizeTaskTableEnumSortOrders, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
 import { modelSetupRequestedEvent, reportApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { reportStorageReadOnlyFault } from '../../storageRecoveryError.js';
 import { readSkillWorkflowDefault, workflowSkillSelectionRequest } from '../skills/skillWorkflowPreferences.js';
@@ -1227,26 +1228,28 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   }
 
   /** 详情读取同步共享任务记录，防止后续会话选择用摘要覆盖完整正文。 */
+  /** 计划和自进化可能先于任务分页拿到身份，跳转前按身份读取完整正文。 */
+  async function readTaskDetail(taskId: string): Promise<TaskRecord> {
+    const loading = taskDetailReadsRef.current.get(taskId);
+    if (loading) return loading;
+    const read = props.onLoadTask?.(taskId) ?? props.commandClient?.loadTask(taskId);
+    if (!read) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '任务服务尚未连接。' : 'Task service is unavailable.');
+    taskDetailReadsRef.current.set(taskId, read);
+    try {
+      return await read;
+    } finally {
+      taskDetailReadsRef.current.delete(taskId);
+    }
+  }
+
   async function loadTaskDetail(taskId: string): Promise<void> {
-    setConversationDraftOpen(false);
     const projectId = activeProjectIdRef.current;
-    if (!props.onLoadTask) {
+    if (!props.onLoadTask && !props.commandClient) {
       setTaskDetail(snapshot.tasks.find((task) => task.id === taskId));
       return;
     }
     try {
-      let read = taskDetailReadsRef.current.get(taskId);
-      if (!read) {
-        read = props.onLoadTask(taskId);
-        taskDetailReadsRef.current.set(taskId, read);
-        /** 失败与成功都释放在途身份，下一次明确打开仍可重新校准。 */
-        void read
-          .finally(() => {
-            if (taskDetailReadsRef.current.get(taskId) === read) taskDetailReadsRef.current.delete(taskId);
-          })
-          .catch(() => undefined);
-      }
-      const task = await read;
+      const task = await readTaskDetail(taskId);
       mergeTaskRecord(task);
       if (taskDetailTargetRef.current !== taskId || activeProjectIdRef.current !== projectId) return;
       setTaskDetail((current) => (current?.id === task.id ? mergeTaskProjection(current, task) : task));
@@ -1256,24 +1259,26 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
   }
 
-  async function openTaskDetailPane(taskId: string, presentation: TaskBoardOpenMode = 'side_peek', options?: { returnToProjectId?: string }): Promise<void> {
+  async function openTaskDetailPane(taskId: string, presentation: TaskBoardOpenMode = 'side_peek', options?: { returnToProjectId?: string; loadedTask?: TaskRecord }): Promise<void> {
     // 任务详情只有真正打开时才建立选中态；看板可在右侧抽屉、居中预览和工作区全页之间选择。
     taskDetailTargetRef.current = taskId;
     /** 调用方显式指定时记录返回项目；抽屉内跳转关联事项不覆盖原记录。 */
     if (options) taskDetailReturnProjectIdRef.current = options.returnToProjectId ?? null;
     /** 需求详情可在计划页和会话页跨项目打开，所属项目跟随目标事项以保留关系与会话能力。 */
-    const targetTask = snapshot.tasks.find((task) => task.id === taskId);
+    const loadedTask = options?.loadedTask?.id === taskId ? options.loadedTask : undefined;
+    const targetTask = loadedTask ?? snapshot.tasks.find((task) => task.id === taskId);
     const targetProject = targetTask ? snapshot.projects.find((project) => project.id === targetTask.projectId) : undefined;
     if (targetProject && targetProject.id !== activeProjectIdRef.current) {
       activeProjectIdRef.current = targetProject.id;
       setProjectDetail(targetProject);
     }
     const projectId = activeProjectIdRef.current;
+    setConversationDraftOpen(false);
     setTaskDetailPresentation(presentation);
     setTaskDetailPaneTaskId(taskId);
-    setTaskDetail((current) => (current?.id === taskId ? current : snapshot.tasks.find((task) => task.id === taskId)));
+    setTaskDetail((current) => loadedTask ?? (current?.id === taskId ? current : targetTask));
     setTaskEvents([]);
-    const pending: Promise<void>[] = [loadTaskDetail(taskId)];
+    const pending: Promise<void>[] = loadedTask ? [] : [loadTaskDetail(taskId)];
     // 打开任何一种详情时读取原会话，失败由共享加载状态提供重试入口。
     pending.push(
       refreshNativeConversationChoices(taskId)
@@ -1953,7 +1958,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     startWorkItemConversation(taskId);
   }, [snapshot, taskDetailPaneTaskId, startWorkItemConversation]);
 
-  async function refreshNativeConversationChoices(taskId: string): Promise<NativeConversationChoicesSnapshot | null> {
+  async function refreshNativeConversationChoices(taskId: string, requireCurrent = false): Promise<NativeConversationChoicesSnapshot | null> {
     const client = props.nativeConversationClient;
     if (!client) return null;
     const requestVersion = nativeConversationChoiceLoadCoordinator.begin(taskId);
@@ -1965,7 +1970,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       const choices = await client.loadTaskConversationChoices(taskId);
       if (choices.taskId !== taskId || choices.choices.some((choice) => choice.projectId !== choices.projectId || choice.workItemId !== taskId)) throw new Error('会话目录返回的任务归属不一致。');
       const merged = nativeConversationChoiceLoadCoordinator.commit(taskId, requestVersion, choices);
-      if (!merged) return nativeConversationChoicesByTaskRef.current[taskId] ?? null;
+      if (!merged) return requireCurrent ? null : (nativeConversationChoicesByTaskRef.current[taskId] ?? null);
       for (const choice of choices.choices) nativeConversationChoiceLoadCoordinator.discardAccepted(choice.id);
       setNativeConversationChoicesByTask((current) => {
         const next = {
@@ -1980,7 +1985,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         ...current,
         [taskId]: completeNativeConversationChoiceTaskLoad(current[taskId]),
       }));
-      return nativeConversationChoicesByTaskRef.current[taskId] ?? merged;
+      // 状态更新可能尚未提交，不能用上一轮的空目录决定是否需要新建会话。
+      return mergeTaskConversationProjectScope(nativeConversationChoicesByTaskRef.current[taskId], merged, choices.projectId);
     } catch (error) {
       if (nativeConversationChoiceLoadCoordinator.isCurrent(taskId, requestVersion)) {
         const message = errorToLocalUiMessage(error, appShellSettings.appLanguage);
@@ -2452,6 +2458,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     /** 已打开的会话不因切换展示容器退回历史模式。 */
     const presentation = state.selectedNativeConversation?.projectId === conversation.projectId && state.selectedNativeConversation.id === conversation.id ? state.selectedNativeConversationPresentation : undefined;
     if (!(await selectNativeConversation(conversation, 'page', presentation))) return false;
+    taskDetailTargetRef.current = undefined;
+    taskDetailReturnProjectIdRef.current = null;
     setTaskDetailPaneTaskId(undefined);
     setSessionDrawerTarget(undefined);
     setConversationDrawer(undefined);
@@ -2887,27 +2895,53 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     });
   };
 
-  /**
-   * 在指定工作项（任务/需求/bug）下新建普通会话：选中该工作项并打开草稿，
-   * 由会话页 composer 走原生任务会话入口创建，关联到该工作项。
-   * 不再走「推送任务」弹窗，也不注入任务正文作为首条消息。
-   * 工作项分组显示在当前项目的会话列表中且工作项属于其他项目时，
-   * 保持当前项目，由项目入口创建会话并直接关联该工作项。
-   */
+  /** 显式新建会话保留原来的工作项归属，可选择留在当前执行项目。 */
   function startWorkItemConversation(workItemId: string, options?: { keepCurrentProject?: boolean }): void {
-    const workItem = snapshot.tasks.find((candidate) => candidate.id === workItemId);
-    if (!workItem) return;
-    const keepCurrentProject = Boolean(options?.keepCurrentProject && activeProjectIdRef.current && activeProjectIdRef.current !== workItem.projectId);
-    void runAfterWorkspaceLeave(async () => {
+    const workItem = taskDetail?.id === workItemId ? taskDetail : snapshot.tasks.find((candidate) => candidate.id === workItemId);
+    const keepCurrentProject = Boolean(options?.keepCurrentProject && activeProjectIdRef.current && activeProjectIdRef.current !== workItem?.projectId);
+    void openTaskDestination({ id: workItemId, projectId: workItem?.projectId }, keepCurrentProject ? 'link' : 'new').catch((error: unknown) => recordLocalError('work-item-conversation-start', error));
+  }
+
+  /** 先核对真实任务及所属项目，成功后才离开当前页面。继续开发不能把目录读取失败视为没有历史。 */
+  async function openTaskDestination(target: { id: string; projectId?: string; evolution?: boolean }, destination: 'details' | 'development' | 'new' | 'link', signal?: AbortSignal): Promise<boolean> {
+    const revision = ++nativeConversationSelectionRevision.current;
+    const current = () => !signal?.aborted && revision === nativeConversationSelectionRevision.current;
+    const zh = appShellSettings.appLanguage === 'zh-CN';
+    const workItem = await readTaskDetail(target.id);
+    if (!current()) return false;
+    const workItemProject = snapshot.projects.find((candidate) => candidate.id === workItem.projectId);
+    if (!workItemProject || workItem.id !== target.id || (target.projectId && workItem.projectId !== target.projectId) || (target.evolution && !isEvolutionTask(workItem))) {
+      throw new Error(zh ? '任务所属项目已变更或不可用，请刷新后重试。' : 'The task has moved or its project is unavailable. Refresh and try again.');
+    }
+    mergeTaskRecord(workItem);
+    if (destination === 'development') {
+      const history = await refreshNativeConversationChoices(workItem.id, true);
+      if (!current()) return false;
+      if (!history || history.projectId !== workItem.projectId) throw new Error(zh ? '未能确认任务的关联会话，请重试。' : 'Could not confirm the linked conversations. Try again.');
+      const latest = history.choices
+        .filter((choice) => !isEvolutionTask(workItem) || choice.projectId === workItem.projectId)
+        .filter((choice) => choice.workItemId === workItem.id && !choice.archived && !choice.readOnly && !isInternalConversationChoice(choice))
+        .sort(compareConversationWorkStartedDesc)[0];
+      if (latest) return openNativeConversationPage(latest);
+    }
+    if (destination !== 'details' && workItem.lifecycle?.state !== 'open') throw new Error(zh ? '当前任务不接受新会话，请先在详情中检查任务状态。' : 'This task cannot start a conversation. Check its status in task details.');
+    const keepCurrentProject = destination === 'link';
+    let opened = false;
+    await runAfterWorkspaceLeave(() => {
+      if (!current()) return;
+      opened = true;
+      if (destination === 'details') {
+        return openTaskDetailPane(workItem.id, 'side_peek', { loadedTask: workItem, returnToProjectId: activeProjectId });
+      }
       /** 工作项可能属于其他项目；任务会话在服务端按工作项所属项目创建，这里同步切换当前项目。 */
       if (!keepCurrentProject && activeProjectIdRef.current !== workItem.projectId) {
-        const workItemProject = snapshot.projects.find((candidate) => candidate.id === workItem.projectId);
-        if (workItemProject) {
-          activeProjectIdRef.current = workItemProject.id;
-          setProjectDetail(workItemProject);
-        }
+        activeProjectIdRef.current = workItemProject.id;
+        setProjectDetail(workItemProject);
       }
-      nativeConversationSelectionRevision.current += 1;
+      taskDetailTargetRef.current = undefined;
+      taskDetailReturnProjectIdRef.current = null;
+      setTaskDetailPaneTaskId(undefined);
+      setSessionDrawerTarget(undefined);
       resetProjectCreateDialog();
       setActiveNavTarget('conversations');
       setActiveProjectSection('sessions');
@@ -2923,7 +2957,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         /** composer 走项目入口并在提交时附带该工作项，不切换当前项目。 */
         setNewConversationWorkItemId(workItem.id);
         setTaskDetail(undefined);
-        setTaskDetailPaneTaskId(undefined);
       } else {
         /** composer 草稿据此绑定到该工作项；不展开工作项详情侧栏。 */
         setNewConversationWorkItemId(undefined);
@@ -2933,9 +2966,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         window.history.replaceState(null, '', '#project-sessions');
       }
       workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-    }).catch((error: unknown) => {
-      if (!isLocalNetworkOffline(error)) recordLocalError('work-item-conversation-start', error);
     });
+    return opened;
   }
 
   const selectNewConversationProject = async (projectId: string): Promise<void> => {
@@ -4054,6 +4086,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     openTaskCreateForTeam,
     openTaskCopyModal,
     openTaskDetailPane,
+    openTaskDestination,
     restoreTaskDetailProject,
     openTaskGitDelivery,
     openTaskModelPush,

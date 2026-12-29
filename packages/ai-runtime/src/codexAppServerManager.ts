@@ -114,6 +114,9 @@ export interface CodexThreadGoal {
   updatedAt: number;
 }
 
+/** 用户名只供本机账号目录按需读取，不随通用账号快照序列化。 */
+export const codexAccountUsername = Symbol('codexAccountUsername');
+
 export interface CodexAccountSnapshot {
   generationId: string;
   requiresOpenaiAuth: boolean;
@@ -128,6 +131,7 @@ export interface CodexAccountSnapshot {
   verifiedAccountScopeId?: string;
   /** 仅供设置页区分账号，身份校验始终使用稳定标识。 */
   maskedEmail?: string;
+  [codexAccountUsername]?: string;
   workspaceName?: string;
 }
 
@@ -2850,7 +2854,9 @@ function parseAccountSnapshot(value: unknown, generationId: string, accountFinge
   const account = isRecord(response.account) ? response.account : null;
   const accountType = account && typeof account.type === 'string' ? account.type : null;
   const planType = account && typeof account.planType === 'string' ? account.planType : null;
-  const identity = accountType === 'chatgpt' && account && typeof account.email === 'string' ? account.email.trim().toLowerCase() : (accountType ?? 'signed-out');
+  const email = accountType === 'chatgpt' && account && typeof account.email === 'string' ? account.email.trim() : null;
+  const identity = email?.toLowerCase() ?? accountType ?? 'signed-out';
+  const username = email && email.length <= 254 && /^[^@\s\p{C}]+@[^@\s\p{C}]+$/u.test(email) ? email.slice(0, email.indexOf('@')) : null;
   const workspace = isRecord(response.workspaceRouting) ? response.workspaceRouting : null;
   const boundedIdentity = (value: unknown): value is string =>
     typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value && !Array.from(value).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
@@ -2866,7 +2872,7 @@ function parseAccountSnapshot(value: unknown, generationId: string, accountFinge
     accountType,
     planType,
     identityVerified: strictIdentity !== null,
-    ...(accountType === 'chatgpt' && /^[^@\s\p{C}]+@[^@\s\p{C}]+$/u.test(identity) && identity.length <= 254 ? { maskedEmail: Array.from(identity)[0] + '***' + identity.slice(identity.indexOf('@')) } : {}),
+    ...(username ? { [codexAccountUsername]: username, maskedEmail: Array.from(identity)[0] + '***' + identity.slice(identity.indexOf('@')) } : {}),
     ...(strictIdentity && boundedIdentity(workspace?.workspaceName) && !/[\p{Cc}\p{Cf}]/u.test(workspace.workspaceName) ? { workspaceName: workspace.workspaceName.slice(0, 80) } : {}),
     ...(verifiedAccountScopeId ? { verifiedAccountScopeId } : {}),
     accountScopeId: createHash('sha256')

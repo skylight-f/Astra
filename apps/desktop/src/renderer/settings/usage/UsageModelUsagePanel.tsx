@@ -3,8 +3,9 @@ import type { CodexLocalUsageGroup, UsageProviderAnalytics, UsageProviderHistory
 import { CpuIcon as Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
+import { formatOutputRate, outputRateHint } from '../../outputRate.js';
 import { assignModelColorSlots } from './usageChartModel.js';
-import { addLocalDays, formatOutputRate, formatPercent, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
+import { addLocalDays, formatPercent, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
 
 type ModelPeriod = '24h' | 'today' | '7d' | '30d' | 'all';
 
@@ -33,7 +34,6 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
           : (props.history?.byModel ?? []).flatMap<CodexLocalUsageGroup>((model) => {
               const days = model.days.filter((day) => (period === 'today' ? day.date === todayKey : periodStart ? day.date >= periodStart && day.date <= todayKey : day.date <= todayKey));
               if (days.length === 0) return [];
-              // 单日已有实测时长加权值；跨日缺少权重，不用累计速率或日速率算术平均代替。
               const totals = days.length === 1 ? days[0]! : sumUsageDays(days);
               if (totals.totalTokens <= 0 && totals.turnCount <= 0) return [];
               return [{ id: model.id, label: model.label || model.id || (zh ? '未记录模型' : 'Unrecorded model'), deleted: false, ...totals }];
@@ -105,7 +105,7 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
         <div className="astra-usage-model-usage-table" role="table" aria-label={zh ? '模型用量' : 'Model usage'}>
           <div className="astra-usage-model-usage-row is-header" role="row">
             <span role="columnheader">{zh ? '模型与相对用量' : 'Model & relative usage'}</span>
-            <span role="columnheader">{zh ? '速度' : 'TPS'}</span>
+            <span role="columnheader">{zh ? '输出速率' : 'Output rate'}</span>
             <span role="columnheader">
               <i data-segment="input" aria-hidden="true" />
               {zh ? '未缓存' : 'Unc'}
@@ -132,8 +132,6 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
             rows.map((row) => {
               const split = usageTokenSplit(row);
               const color = { '--usage-model-color': `var(--astra-usage-series-${colorSlots.get(row.id) ?? 1})` } as CSSProperties;
-              const rate = row.outputTokensPerSecond;
-              const hasRate = rate !== null && Number.isFinite(rate) && rate >= 0;
               const hasCost = (row.costs?.length ?? (row.apiEquivalentUsd !== null ? 1 : 0)) > 0 && row.turnCount > 0;
               const relativeUsage = Math.max(0, Math.min(100, (row.totalTokens / maximum) * 100));
               return (
@@ -149,8 +147,8 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
                       <i style={{ inlineSize: `${relativeUsage}%` }} />
                     </span>
                   </span>
-                  <span role="cell" data-field="speed" title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
-                    {hasRate ? formatOutputRate(rate, language) : '—'}
+                  <span role="cell" data-field="speed" title={outputRateHint(language)}>
+                    {formatOutputRate(row.outputTokensPerSecond, language)}
                   </span>
                   <span role="cell" data-field="input">
                     {formatTokens(split.uncached, language, complete)}

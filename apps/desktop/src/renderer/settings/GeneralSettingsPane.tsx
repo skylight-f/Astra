@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { modelProviderOption, modelProviderOptionForRef } from '../modelOptionPresentation.js';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { accentPalette, publishAccentColor } from '../ui/accentColor.js';
-import { appAccentColors, defaultInputSuggestionSettings, isCodexServiceTierId, normalizeTaskBranchPrefix, type InputSuggestionModelOption } from '@astra/shared';
+import { appAccentColors, defaultInputSuggestionSettings, defaultSidebarMenuIds, isCodexServiceTierId, normalizeTaskBranchPrefix, type InputSuggestionModelOption, type SidebarMenuId } from '@astra/shared';
 import { codexCapabilitiesChangedEvent } from '../features/codex/codexApiClient.js';
 import type { AppShellSettings } from '../apiClient.js';
 import type { SettingsApiClient } from '../features/settings/settingsApiClient.js';
 import { NativeControlRow, NativeSettingsPane } from '../features/workspace/workspaceSupport.js';
+import type { SidebarMenuItem } from '../features/workspace/sidebarMenu.js';
 import { notifyMainAppShellSettingsChanged } from '../appShellBridge.js';
 import { Button } from '../ui/Button.js';
 import { platformShortcutLabel } from '../platform.js';
@@ -15,12 +16,14 @@ import { SettingsSaveStatus } from './useSettingsAutosave.js';
 import { selectionFromEffectiveServiceTier, serviceTierOptions, serviceTierPickerValue, serviceTierSelectionValue } from '../session/serviceTierSelection.js';
 
 /** 通用偏好只保存所属字段，避免自动保存顺带覆盖其他页面的配置。 */
-type GeneralPreferences = Pick<AppShellSettings, 'appLanguage' | 'appearance' | 'accentColor' | 'taskBranchPrefix' | 'desktopNotificationsEnabled' | 'inputSuggestions' | 'followUpBehavior'>;
+type GeneralPreferences = Pick<AppShellSettings, 'appLanguage' | 'appearance' | 'accentColor' | 'sidebarMenuIds' | 'taskBranchPrefix' | 'desktopNotificationsEnabled' | 'inputSuggestions' | 'followUpBehavior'>;
 
 /** 通用设置即时应用、顺序保存；失败后保留当前选择并提供重试。 */
 export function GeneralSettingsPane(props: {
   /** 已加载的应用设置。 */
   value: AppShellSettings;
+  menuItems: SidebarMenuItem[];
+  onMenuSaved: (ids: SidebarMenuId[]) => void;
   /** 复用已有设置接口。 */
   client: SettingsApiClient | null;
   /** 同步全局界面语言、主题和偏好。 */
@@ -107,6 +110,7 @@ export function GeneralSettingsPane(props: {
       appLanguage: next.appLanguage,
       appearance: next.appearance,
       accentColor: next.accentColor,
+      sidebarMenuIds: next.sidebarMenuIds,
       taskBranchPrefix: next.taskBranchPrefix,
       desktopNotificationsEnabled: next.desktopNotificationsEnabled,
       inputSuggestions: next.inputSuggestions,
@@ -119,7 +123,10 @@ export function GeneralSettingsPane(props: {
       if (!props.client) throw new Error(zh ? '本地设置服务暂不可用。' : 'Settings service is unavailable.');
       /** 服务端校验后再通知桌面宿主，通知失败也明确报告。 */
       const saved = await props.client.saveAppShellSettings(input);
-      if (currentRevision === revision.current) publishAccentColor(saved.accentColor);
+      if (currentRevision === revision.current) {
+        publishAccentColor(saved.accentColor);
+        if (saved.sidebarMenuIds) props.onMenuSaved(saved.sidebarMenuIds);
+      }
       await notifyMainAppShellSettingsChanged({ astra: window.astra, settings: saved });
       if (currentRevision === revision.current) setStatus('saved');
     } catch {
@@ -130,6 +137,9 @@ export function GeneralSettingsPane(props: {
   }
 
   const accentLabel = zh ? '主题色' : 'Accent color';
+  const menuLabel = zh ? '侧边功能菜单' : 'Sidebar menu';
+  const visible = props.value.sidebarMenuIds ?? defaultSidebarMenuIds;
+  const menuIsDefault = visible.length === defaultSidebarMenuIds.length && defaultSidebarMenuIds.every((id) => visible.includes(id));
   const colorName = zh ? 'zh' : 'en';
   return (
     <section className="settings-product-pane general-settings-pane" aria-label={zh ? '通用' : 'General'}>
@@ -211,6 +221,33 @@ export function GeneralSettingsPane(props: {
               <span className="native-switch-track" aria-hidden="true" />
             </label>
           </NativeControlRow>
+        </NativeSettingsPane>
+      </section>
+      <section className="settings-product-section">
+        <header className="sidebar-menu-heading">
+          <h3>{menuLabel}</h3>
+          <Button size="compact" disabled={menuIsDefault} onClick={() => save({ sidebarMenuIds: [...defaultSidebarMenuIds] })}>
+            {zh ? '恢复默认' : 'Reset to defaults'}
+          </Button>
+        </header>
+        <NativeSettingsPane label={menuLabel}>
+          <div className="sidebar-menu-options">
+            {props.menuItems.map(({ id, icon, label }) => (
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked={visible.includes(id)}
+                  onChange={(event) => {
+                    const current = preferences.current.sidebarMenuIds ?? defaultSidebarMenuIds;
+                    const sidebarMenuIds = event.currentTarget.checked ? [...current, id] : current.filter((item) => item !== id);
+                    void save({ sidebarMenuIds });
+                  }}
+                />
+                <span aria-hidden="true">{icon}</span>
+                {label}
+              </label>
+            ))}
+          </div>
         </NativeSettingsPane>
       </section>
       <section className="settings-product-section">

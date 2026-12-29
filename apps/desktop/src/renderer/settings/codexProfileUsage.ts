@@ -1,5 +1,18 @@
 import type { CodexAccountProfile, CodexProfileUsage } from '../features/codex/codexApiClient.js';
 
+/** 托盘优先显示登录邮箱的用户名，重名时用工作区或账号昵称区分。 */
+export function codexUsageProfiles(profiles: CodexAccountProfile[]) {
+  const visible = profiles.filter((profile) => !profile.removedAt);
+  const name = (profile: CodexAccountProfile) => profile.username || profile.maskedEmail || profile.label;
+  return visible.map((profile, index) => {
+    const displayName = name(profile);
+    const others = visible.filter((entry) => entry.id !== profile.id && name(entry) === displayName);
+    if (!others.length) return { ...profile, displayName };
+    const detail = [profile.workspaceName, profile.label].find((value) => value && value !== displayName && others.every((entry) => entry.workspaceName !== value && entry.label !== value));
+    return { ...profile, displayName: `${displayName} · ${detail ?? index + 1}` };
+  });
+}
+
 /** 仅展示同一登录档、同一已确认官方身份的缓存；匿名或不匹配的旧缓存不显示。 */
 export function verifiedProfileUsage(profile: CodexAccountProfile | null, usage: CodexProfileUsage | null): CodexProfileUsage | null {
   if (profile?.status !== 'ready' || !profile.accountScopeId || !usage || usage.profileId !== profile.id || usage.accountScopeId !== profile.accountScopeId || !Number.isFinite(Date.parse(usage.updatedAt))) return null;

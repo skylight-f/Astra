@@ -181,8 +181,6 @@ export interface UsageModelOutputRateBreakdown {
   serviceTier: string | null;
   /** 全部输出 Token 除以完整耗时的有效吞吐。 */
   outputTokensPerSecond: number;
-  /** 排除推理 Token 后的可见输出吞吐。 */
-  visibleOutputTokensPerSecond: number;
 }
 
 /** 菜单栏概览支持的快捷时间范围。 */
@@ -318,6 +316,12 @@ export interface UsageOverviewSnapshot {
   providerCoverage: 'all-recorded' | 'codex-only-compatibility';
 }
 
+/** 同一批有效请求的计量依据，跨日、跨供应商汇总时只累加有完整计时的输出。 */
+export interface UsageOutputRateBasis {
+  outputTokens: number;
+  durationMs: number;
+}
+
 export interface CodexLocalUsageTotals extends TokenUsageBreakdown {
   /** 按原币汇总的费用。 */
   costs?: import('./modelPricing.js').EstimatedMoney[];
@@ -328,8 +332,8 @@ export interface CodexLocalUsageTotals extends TokenUsageBreakdown {
   cacheHitRate: number | null;
   /** 当前范围内模型调用按全部输出与完整耗时加权的有效吞吐。 */
   outputTokensPerSecond: number | null;
-  /** 排除推理 Token 后的可见输出吞吐。 */
-  visibleOutputTokensPerSecond?: number | null;
+  /** 合并统计范围时使用。旧快照缺少依据时保留原范围速率。 */
+  outputRateBasis?: UsageOutputRateBasis;
   estimatedCredits: number | null;
   apiEquivalentUsd: number | null;
   cacheSavingsUsd: number | null;
@@ -574,6 +578,11 @@ export function emptyTokenUsageBreakdown(): TokenUsageBreakdown {
 
 export function calculateCacheHitRate(usage: Pick<TokenUsageBreakdown, 'inputTokens' | 'cachedInputTokens'>): number | null {
   return usage.inputTokens > 0 ? Math.min(1, Math.max(0, usage.cachedInputTokens / usage.inputTokens)) : null;
+}
+
+/** 按同一批有效请求的全部输出（含推理 Token）和完整耗时计算速率，缺少计时则保持未知。 */
+export function calculateOutputTokensPerSecond(outputTokens: number, durationMs: number): number | null {
+  return durationMs > 0 ? (outputTokens * 1_000) / durationMs : null;
 }
 
 /** 未命中输入包含普通输入，不重复计算已经单列的缓存读取和缓存写入。 */

@@ -1,3 +1,16 @@
+/** 顺序用于尚未拖动排序的侧边功能菜单，底部固定操作不参与配置。 */
+export const builtinSidebarMenuIds = ['sessions', 'messages', 'plan', 'schedule', 'knowledge', 'file-manager', 'douyin', 'remote'] as const;
+export type BuiltinSidebarMenuId = (typeof builtinSidebarMenuIds)[number];
+export type SidebarMenuId = BuiltinSidebarMenuId | `plugin:${string}`;
+export const defaultSidebarMenuIds: readonly SidebarMenuId[] = ['sessions', 'schedule'];
+
+/** 空数组表示全部取消。保留暂未注册的插件偏好，入口是否可用由宿主注册表决定。 */
+export function normalizeSidebarMenuIds(value: unknown): SidebarMenuId[] {
+  if (!Array.isArray(value)) return [...defaultSidebarMenuIds];
+  const ids = value.filter((id): id is SidebarMenuId => typeof id === 'string' && (builtinSidebarMenuIds.some((item) => item === id) || /^plugin:\S{1,120}$/u.test(id)));
+  return [...new Set(ids)];
+}
+
 /** 宿主只将签名包已获授权的工作区映射到本地页面，清单不能指定 URL 或命令。 */
 const navigationIcons = { 'project.git': 'git-branch', 'project.source': 'code' } as const;
 export type ProjectNavigationContribution = {

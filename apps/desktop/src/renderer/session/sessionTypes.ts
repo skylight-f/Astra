@@ -236,7 +236,6 @@ export interface NativeRuntimeDetailsSnapshot {
   };
   performance: {
     latestOutputTokensPerSecond: NativeRuntimeFact<number>;
-    visibleOutputTokensPerSecond: NativeRuntimeFact<number>;
     latestFirstVisibleResponseMs: NativeRuntimeFact<number>;
     cumulativeProcessedDurationMs: NativeRuntimeFact<number>;
   };
@@ -523,7 +522,6 @@ export interface NativeSessionMetricsSnapshot {
   };
   performance: {
     latestOutputTokensPerSecond: number | null;
-    visibleOutputTokensPerSecond?: number | null;
     latestFirstVisibleResponseMs: number | null;
     cumulativeProcessedDurationMs: number | null;
     complete: boolean;

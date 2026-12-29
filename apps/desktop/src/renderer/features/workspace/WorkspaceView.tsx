@@ -3,6 +3,7 @@ import { WorkspaceBrowserProvider, WorkspaceBrowserPanel } from './WorkspaceBrow
 import { WorkspaceHeaderProvider, WorkspaceHeaderTabs } from './WorkspaceHeaderTabs.js';
 import { SettingsTransferDialog } from '../../settings/SettingsTransferDialog.js';
 import { gitToolDisabled, useOfficialWorkbench } from '../git/officialWorkbench.js';
+import { sidebarMenuItems } from './sidebarMenu.js';
 import { ProjectLocationContext, ProjectLocationNotice, useProjectLocation } from './ProjectLocationNotice.js';
 import { ProjectSourceWorktreeSelect, SourceTreeVisibility } from '../../code/ProjectSourceWorktreeSelect.js';
 import { WorkspaceTerminal } from '../runtime/WorkspaceTerminal.js';
@@ -825,6 +826,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const selectedArchiveIdSet = useMemo(() => new Set(selectedArchiveIds), [selectedArchiveIds]);
   const selectedArchiveConversations = useMemo(() => filteredArchives.filter(({ conversation }) => selectedArchiveIdSet.has(conversation.id)).map(({ conversation }) => conversation), [filteredArchives, selectedArchiveIdSet]);
   const normalizedSettingsQuery = settingsSearchQuery.trim().toLocaleLowerCase();
+  const { navigation, ready: pluginsReady, source: sourcePlugin } = useOfficialWorkbench();
+  const menuItems = useMemo(() => sidebarMenuItems(appShellSettings.appLanguage === 'zh-CN', navigation), [appShellSettings.appLanguage, navigation]);
   /** 每个设置入口绑定语义图标，复用既有线性图标库与导航结构。 */
   const settingsGroups = [
     {
@@ -872,18 +875,20 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       ],
     },
   ] as Array<{ group: string; items: Array<[SettingsCategory, string, Icon]> }>;
+  const settingsKeywords: Partial<Record<SettingsCategory, string>> = {
+    general: `侧边功能菜单 侧边栏 侧边菜单 侧栏 sidebar menu ${menuItems.map((item) => item.label).join(' ')}`,
+    projects: '删除项目 重命名 delete rename',
+    agents: 'AGENTS.md 全局规则 global rules',
+  };
   const visibleSettingsGroups = settingsGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter(([id, label]) =>
-        `${group.group} ${label} ${id} ${id === 'projects' ? '删除项目 重命名 delete rename' : ''} ${id === 'agents' ? 'AGENTS.md 全局规则 global rules' : ''}`.toLocaleLowerCase().includes(normalizedSettingsQuery),
-      ),
+      items: group.items.filter(([id, label]) => !normalizedSettingsQuery || `${group.group} ${label} ${id} ${settingsKeywords[id] ?? ''}`.toLocaleLowerCase().includes(normalizedSettingsQuery)),
     }))
     .filter((group) => group.items.length > 0);
   const visibleSettingsItems = visibleSettingsGroups.flatMap((group) => group.items);
   const CreateTaskDialog = activeNavTarget === 'plan' ? PlanTaskCreateModal : TaskCreateModal;
   const settingsNavigationTabStop = visibleSettingsItems.some(([id]) => id === settingsCategory) ? settingsCategory : visibleSettingsItems[0]?.[0];
-  const { navigation, ready: pluginsReady, source: sourcePlugin } = useOfficialWorkbench();
   const sourceUrl = sourcePlugin?.entry;
   const ProjectSourceWorkspace = useMemo(() => (sourceUrl ? lazy(() => import('../../code/sourcePluginHost.js').then((module) => module.activateSource(sourceUrl))) : null), [sourceUrl]);
   const gitEntry = navigation?.find((item) => item.surface === 'project.git');
@@ -1024,7 +1029,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     <nav className="project-workspace-tool-rail" hidden={!projectViewActive || !projectToolsVisible} data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
       {projectToolsVisible && selectedProject ? (
         <>
-          {!gitDisabled && (
+          {!gitDisabled && gitEntry?.placement !== 'left' && (
             <Button
               unstyled
               type="button"
@@ -1568,6 +1573,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       </MotionPresence>
       {activeNavTarget !== 'settings' || !isStandaloneSettingsWindow() ? (
         <ProjectWorkspaceNavigation
+          menuItems={menuItems}
+          sidebarMenuIds={appShellSettings.sidebarMenuIds}
+          pluginsReady={pluginsReady}
           search={workspaceSearchTrigger}
           tools={projectToolRail}
           notifications={
@@ -2735,7 +2743,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   <section key={settingsCategory} id={settingsPanelId} role="tabpanel" tabIndex={0} className="settings-detail-pane" aria-labelledby={`${settingsPanelId}-${settingsCategory}`}>
                     <div className="settings-content-column">
                       {settingsCategory === 'menu-bar' ? <MenuBarUsageSettingsPane value={appShellSettings} client={props.nativeConversationClient ?? null} onChange={setAppShellSettings} /> : null}
-                      {settingsCategory === 'general' ? <GeneralSettingsPane value={appShellSettings} client={props.nativeConversationClient?.settings ?? null} onChange={setAppShellSettings} /> : null}
+                      {settingsCategory === 'general' ? (
+                        <GeneralSettingsPane value={appShellSettings} menuItems={menuItems} onMenuSaved={state.publishSidebarMenu} client={props.nativeConversationClient?.settings ?? null} onChange={setAppShellSettings} />
+                      ) : null}
                       {settingsCategory === 'projects' ? (
                         <Suspense fallback={null}>
                           <LazyProjectSettingsPane

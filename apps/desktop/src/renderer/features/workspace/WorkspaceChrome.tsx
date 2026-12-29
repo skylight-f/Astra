@@ -5,14 +5,24 @@ import { CornersInIcon } from '@phosphor-icons/react/dist/csr/CornersIn';
 import { WorkspaceBrowserButton } from './WorkspaceBrowser.js';
 import { WorkspaceHeaderSlot } from './WorkspaceHeaderTabs.js';
 import { SidebarSimpleIcon } from '@phosphor-icons/react/dist/csr/SidebarSimple';
-import { useOfficialWorkbench } from '../git/officialWorkbench.js';
+import { sidebarMenuLabels, type SidebarMenuItem } from './sidebarMenu.js';
 /** 删除确认依赖 tl-design 气泡组件，仅在打开项目菜单时加载。 */
 const LazyConfirmPopconfirm = lazy(() => import('../../ui/ConfirmPopconfirm.js').then((module) => ({ default: module.ConfirmPopconfirm })));
 import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, horizontalListSortingStrategy, SortableContext, useSortable } from '@dnd-kit/sortable';
 import { MotionPresence } from '../../ui/MotionPresence.js';
 import { isMacOSPlatform, platformShortcutLabel } from '../../platform.js';
-import { automationWorkspaceId, isManagedWorkspaceId, temporaryWorkspaceId, normalizeSidebarConversationFilters, sidebarConversationRunStatusGroup, sidebarConversationRunStatusGroups, type SidebarConversationFilters } from '@astra/shared';
+import {
+  automationWorkspaceId,
+  defaultSidebarMenuIds,
+  isManagedWorkspaceId,
+  temporaryWorkspaceId,
+  normalizeSidebarConversationFilters,
+  sidebarConversationRunStatusGroup,
+  sidebarConversationRunStatusGroups,
+  type SidebarConversationFilters,
+  type SidebarMenuId,
+} from '@astra/shared';
 import { Collapsible } from '../../ui/Collapsible.js';
 import { WorkspaceIcon } from '../../ui/WorkspaceIcon.js';
 import { FileTypeIcon } from '../../code/FileTypeIcon.js';
@@ -35,13 +45,9 @@ import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/C
 import { DownloadSimpleIcon as DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
 import { SpinnerGapIcon as SpinnerGap } from '@phosphor-icons/react/dist/csr/SpinnerGap';
 import { ListChecksIcon as WorkspaceTasksIcon } from '@phosphor-icons/react/dist/csr/ListChecks';
-import { KanbanIcon } from '@phosphor-icons/react/dist/csr/Kanban';
-import { TiktokLogoIcon } from '@phosphor-icons/react/dist/csr/TiktokLogo';
 import { TrayIcon } from '@phosphor-icons/react/dist/csr/Tray';
 import '../message-assistant/messageAssistant.css';
 import { CalendarDotsIcon } from '@phosphor-icons/react/dist/csr/CalendarDots';
-import { BooksIcon } from '@phosphor-icons/react/dist/csr/Books';
-import { GitForkIcon } from '@phosphor-icons/react/dist/csr/GitFork';
 import { ChatCircleDotsIcon as ChatCircleDots } from '@phosphor-icons/react/dist/csr/ChatCircleDots';
 import { CodeIcon as Code } from '@phosphor-icons/react/dist/csr/Code';
 import { LightningIcon as Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
@@ -378,6 +384,9 @@ export function ProjectRenameDialog(props: {
 }
 
 type ProjectWorkspaceNavigationProps = {
+  menuItems: SidebarMenuItem[];
+  sidebarMenuIds?: SidebarMenuId[];
+  pluginsReady?: boolean;
   search: ReactNode;
   notifications: ReactNode;
   tools: ReactNode;
@@ -781,15 +790,13 @@ function NavigationButton({ item, move, hint }: { item: RailItem; move: (offset:
   );
 }
 
-/** 项目切换器固定在左上角，左侧活动栏保留会话、任务与全局入口。 */
+/** 项目切换器固定在左上角，左侧功能菜单按设置展示，底部操作始终可用。 */
 export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProps) {
   /** 导航文案跟随当前应用语言。 */
   const zh = props.language === 'zh-CN';
   /** 会话入口支持 Option 点击创建新会话。 */
-  const conversationLabel = zh ? '会话' : 'Conversations';
   const modifier = isMacOSPlatform() ? 'Option' : 'Alt';
   const conversationTitle = zh ? `按住 ${modifier} 点击可新建会话` : `${modifier}-click to start a conversation`;
-  const installed = useOfficialWorkbench();
   const [order, setOrder] = useState(savedNavigationOrder);
   const [expanded, setExpanded] = useState(() => {
     try {
@@ -810,69 +817,65 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   const local = props.project && !isManagedWorkspaceId(props.project.id);
   const target = props.activeNavTarget;
   const active = target === 'projects' || target === 'conversations';
-  const globalEntry = (id: 'messages' | 'plan' | 'schedule' | 'knowledge' | 'douyin' | 'file-manager', label: string, icon: ReactNode): RailItem => ({
-    id,
-    label,
-    icon,
-    active: props.activeNavTarget === id,
-    open: () => {
-      props.closeGit();
-      props.onNavigate(id);
-    },
-  });
-  const entries: RailItem[] = [
-    {
-      id: 'sessions',
-      label: conversationLabel,
-      tooltip: props.project ? conversationLabel + ' · ' + conversationTitle : conversationLabel,
-      icon: <WorkspaceIcon name="chat" size={20} weight="duotone" />,
-      active: active && props.section === 'sessions',
-      open: (alt) => {
-        props.closeGit();
-        if (alt && props.project) props.onCreateConversation();
-        else props.onOpen('sessions');
-      },
-    },
-    { ...globalEntry('messages', zh ? '消息助理' : 'Message assistant', <TrayIcon size={20} weight="duotone" />), badge: props.pendingMessages },
-    globalEntry('plan', zh ? '计划' : 'Plan', <KanbanIcon size={20} weight="duotone" />),
-    globalEntry('schedule', zh ? '日程' : 'Schedule', <CalendarDotsIcon size={20} weight="duotone" />),
-    globalEntry('knowledge', zh ? '知识库' : 'Knowledge base', <BooksIcon size={20} weight="duotone" />),
-    globalEntry('file-manager', zh ? '文件管理' : 'File manager', <FolderOpen size={20} weight="duotone" />),
-    globalEntry('douyin', zh ? '抖音' : 'Douyin', <TiktokLogoIcon size={20} weight="duotone" />),
-  ];
-  if (local) {
-    entries.push({
-      id: 'remote',
-      label: zh ? '远程仓库' : 'Remote repositories',
-      icon: <GitForkIcon size={20} weight="duotone" />,
-      active: active && props.section === 'remote',
-      open: () => {
-        props.closeGit();
-        props.onOpen('remote');
-      },
-    });
-  }
-  if (props.project)
-    for (const item of installed.navigation ?? []) {
-      if (item.placement !== 'left' || item.surface !== 'project.source') continue;
+  const visible = props.sidebarMenuIds ?? defaultSidebarMenuIds;
+  const entries: RailItem[] = [];
+  for (const item of props.menuItems) {
+    if (!visible.includes(item.id)) continue;
+    if ('surface' in item) {
+      const git = item.surface === 'project.git';
+      if (!props.project || (git && !local)) continue;
+      const shortcut = git ? '⌘2' : '⌘3';
       entries.push({
-        id: 'plugin:' + item.id,
-        label: item.surface === 'project.source' && !zh ? 'Source' : item.title,
-        tooltip: item.surface === 'project.source' ? platformShortcutLabel(zh ? '源码（⌘3）' : 'Source (⌘3)') : undefined,
-        icon: <WorkspaceIcon name={'source'} size={20} weight="duotone" />,
-        active: active && props.section === 'code',
-        open: () => props.onOpen('code', 'source'),
+        ...item,
+        tooltip: platformShortcutLabel(zh ? `${item.label}（${shortcut}）` : `${item.label} (${shortcut})`),
+        active: git ? props.gitOpen : active && props.section === 'code',
+        open: () => props.onOpen('code', git ? 'git' : 'source'),
+      });
+    } else if (item.id === 'sessions') {
+      entries.push({
+        ...item,
+        tooltip: props.project ? item.label + ' · ' + conversationTitle : item.label,
+        active: active && props.section === 'sessions',
+        open: (alt) => {
+          props.closeGit();
+          if (alt && props.project) props.onCreateConversation();
+          else props.onOpen('sessions');
+        },
+      });
+    } else if (item.id === 'remote') {
+      if (!local) continue;
+      entries.push({
+        ...item,
+        active: active && props.section === 'remote',
+        open: () => {
+          props.closeGit();
+          props.onOpen('remote');
+        },
+      });
+    } else {
+      const destination = item.id;
+      entries.push({
+        ...item,
+        active: target === destination,
+        badge: destination === 'messages' ? props.pendingMessages : undefined,
+        open: () => {
+          props.closeGit();
+          props.onNavigate(destination);
+        },
       });
     }
-  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
-  entries.sort((a, b) => rank(a.id) - rank(b.id));
+  }
+  // 拖动只交换已展示入口的槽位，隐藏、暂不可用和停用的插件入口保留原位。
+  const orderedIds = [...new Set([...order, ...props.menuItems.map((item) => item.id)])];
+  entries.sort((a, b) => orderedIds.indexOf(a.id) - orderedIds.indexOf(b.id));
   const move = (from: number, to: number) => {
     if (from < 0 || to < 0 || to >= entries.length || from === to) return;
-    const next = arrayMove(
-      entries.map((item) => item.id),
-      from,
-      to,
-    );
+    const ids = entries.map((item) => item.id);
+    const moved = arrayMove(ids, from, to);
+    const next = orderedIds.map((id) => {
+      const index = ids.indexOf(id);
+      return index === -1 ? id : moved[index];
+    });
     setOrder(next);
     try {
       localStorage.setItem(orderKey, JSON.stringify(next));
@@ -909,12 +912,7 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
     else props.onNavigate(destination);
   }
   const titles = {
-    messages: zh ? '消息助理' : 'Message assistant',
-    plan: zh ? '计划' : 'Plan',
-    schedule: zh ? '日程' : 'Schedule',
-    knowledge: zh ? '知识库' : 'Knowledge base',
-    douyin: zh ? '抖音' : 'Douyin',
-    'file-manager': zh ? '文件管理' : 'File manager',
+    ...sidebarMenuLabels(zh),
     automations: zh ? '自动化' : 'Automations',
     skills: zh ? '扩展管理' : 'Extensions',
     'digital-collaboration': zh ? '数字协作' : 'Digital collaboration',
@@ -924,13 +922,13 @@ export function ProjectWorkspaceNavigation(props: ProjectWorkspaceNavigationProp
   };
   const title = active ? (props.project?.name ?? (zh ? '项目' : 'Projects')) : titles[target];
   useEffect(() => {
-    if (!installed.ready || !props.project) return;
+    if (!props.pluginsReady || !props.project) return;
     if (initialized.current) return;
     initialized.current = true;
     if (!local || !active || props.section !== 'sessions' || props.gitOpen) return;
     const first = entries[0];
     if (first && first.id !== 'sessions') first.open(false);
-  }, [installed.ready, props.project, props.section, props.gitOpen, local, active, entries]);
+  }, [props.pluginsReady, props.project, props.section, props.gitOpen, local, active, entries]);
   return (
     <>
       <header className="workspace-global-bar" data-focused={focused} aria-label={zh ? '全局工具栏' : 'Global toolbar'}>

@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomId } from './randomId.js';
 import type { ArtifactRef } from './artifactStore.js';
 import type { AstraDatabasePort } from './databasePort.js';
-import { conversationProcessProviderItemId, splitEstimatedUsageCosts, sumEstimatedCosts, type CodexUsageEstimate, type ConversationTurnUsage, type TokenUsageBreakdown } from '@astra/shared';
+import { calculateOutputTokensPerSecond, conversationProcessProviderItemId, splitEstimatedUsageCosts, sumEstimatedCosts, type CodexUsageEstimate, type ConversationTurnUsage, type TokenUsageBreakdown } from '@astra/shared';
 import { ConversationTranscriptRepository, hashConversationTranscriptContent, modelHistoryVisibleInTranscriptSql, providerEntryId } from './conversationTranscriptStore.js';
 
 /** 菜单栏与会话共用的有效吞吐样本条件：完整模型调用、有输出且耗时足够。 */
@@ -178,8 +178,6 @@ export interface ConversationOutputRateMeasurement {
   modelId: string;
   /** 全部输出 Token，包含推理输出。 */
   outputTokens: number;
-  /** 排除推理后的可见输出 Token。 */
-  visibleOutputTokens: number;
   /** 从请求开始边界到完成的完整耗时（毫秒）。 */
   durationMs: number;
 }
@@ -283,8 +281,6 @@ export interface ConversationSessionMetricsSnapshot {
   performance: {
     /** 本会话全部有效请求的有效吞吐（全部输出 Token ÷ 完整耗时）；属性名沿用现有跨层协议。 */
     latestOutputTokensPerSecond: number | null;
-    /** 排除推理 Token 后的可见输出吞吐。 */
-    visibleOutputTokensPerSecond: number | null;
     latestFirstVisibleResponseMs: number | null;
     cumulativeProcessedDurationMs: number | null;
     complete: boolean;
@@ -1763,31 +1759,16 @@ export class ConversationExecutionRepository {
 
   /** 读取具备完整文本计时且未混入交互等待的请求，保留原始 Token 与费用记录。 */
   listOutputRateMeasurements(): ConversationOutputRateMeasurement[] {
-    const rows = this.db.select<{
-      conversation_id: string;
-      provider_thread_id: string;
-      provider_turn_id: string;
-      request_id: string;
-      provider_request_id: string | null;
-      model_id: string;
-      output_tokens: number;
-      reasoning_output_tokens: number | null;
-      duration_ms: number;
-    }>(
-      `SELECT r.conversation_id, t.provider_thread_id, t.provider_turn_id, r.id AS request_id, r.provider_request_id, r.model_id,
-              r.output_tokens, r.reasoning_output_tokens, r.duration_ms
+    return this.db.select<ConversationOutputRateMeasurement>(
+      `SELECT r.conversation_id AS conversationId, t.provider_thread_id AS providerThreadId, t.provider_turn_id AS providerTurnId,
+              r.id AS requestId, r.provider_request_id AS providerRequestId, r.model_id AS modelId,
+              r.output_tokens AS outputTokens, r.duration_ms AS durationMs
          FROM conversation_model_requests r
          JOIN conversation_turns t ON t.id = r.turn_id
         WHERE ${outputRateMeasurementCondition}
           AND t.provider_thread_id IS NOT NULL AND t.provider_turn_id IS NOT NULL
         ORDER BY r.request_sequence`,
     );
-    return rows.flatMap((row) => {
-      const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.duration_ms);
-      return sample
-        ? [{ conversationId: row.conversation_id, providerThreadId: row.provider_thread_id, providerTurnId: row.provider_turn_id, requestId: row.request_id, providerRequestId: row.provider_request_id, modelId: row.model_id, ...sample }]
-        : [];
-    });
   }
 
   private requireOpenSwitch(operationId: string): ConversationSwitchOperationRecord {
@@ -2819,35 +2800,14 @@ function stringOrNull(value: unknown): string | null {
 export function readConversationSessionMetrics(db: AstraDatabasePort, conversationId: string, turnId?: string | null): ConversationSessionMetricsSnapshot {
   const usage = readConversationUsageSnapshot(db, conversationId, turnId);
   const providerUsage = readProviderUsageMetrics(db, conversationId);
-  /** 本会话全部可测速请求共用菜单栏的筛选与请求级样本口径，再按总间隔和总时长聚合。 */
-  const outputRateTotals = db
-    .select<{
-      output_tokens: number;
-      reasoning_output_tokens: number | null;
-      duration_ms: number;
-    }>(
-      `SELECT r.output_tokens, r.reasoning_output_tokens, r.duration_ms
-         FROM conversation_model_requests r
-        WHERE r.conversation_id = ? AND ${outputRateMeasurementCondition}
-        ORDER BY r.request_sequence`,
-      [conversationId],
-    )
-    .reduce(
-      (totals, row) => {
-        /** 单个样本统一使用全部输出和可见输出分别累积。 */
-        const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.duration_ms);
-        if (sample) {
-          totals.outputTokens += sample.outputTokens;
-          totals.visibleOutputTokens += sample.visibleOutputTokens;
-          totals.durationMs += sample.durationMs;
-        }
-        return totals;
-      },
-      { outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 },
-    );
-  /** 会话速率按总输出除以总生成时长计算，不直接平均各请求速率。 */
-  const outputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokens * 1_000) / outputRateTotals.durationMs : null;
-  const visibleOutputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.visibleOutputTokens * 1_000) / outputRateTotals.durationMs : null;
+  /** 会话与用量概览共用有效请求筛选条件，按总输出和总耗时计算速率。 */
+  const outputRateTotals = db.get<{ outputTokens: number; durationMs: number }>(
+    `SELECT TOTAL(r.output_tokens) AS outputTokens, TOTAL(r.duration_ms) AS durationMs
+       FROM conversation_model_requests r
+      WHERE r.conversation_id = ? AND ${outputRateMeasurementCondition}`,
+    [conversationId],
+  );
+  const outputTokensPerSecond = outputRateTotals ? calculateOutputTokensPerSecond(outputRateTotals.outputTokens, outputRateTotals.durationMs) : null;
   const latestTurn = db.get<{ id: string; started_at: string | null }>(`SELECT id, started_at FROM conversation_turns WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, [conversationId]);
   const latestFirstVisibleAt = latestTurn
     ? (db.get<{ first_visible_output_at: string | null }>(
@@ -2901,7 +2861,6 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
     cost: providerUsage,
     performance: {
       latestOutputTokensPerSecond: outputTokensPerSecond,
-      visibleOutputTokensPerSecond,
       latestFirstVisibleResponseMs,
       cumulativeProcessedDurationMs,
       complete: outputTokensPerSecond !== null && latestFirstVisibleResponseMs !== null && cumulativeProcessedDurationMs !== null,
@@ -3000,13 +2959,6 @@ export function readConversationTurnUsage(db: Pick<AstraDatabasePort, 'select'>,
     usageByTurn[row.provider_turn_id] = usage;
   }
   return usageByTurn;
-}
-
-/** 有效吞吐样本：全部输出除以完整耗时，推理 Token 仍计入有效吞吐。 */
-function outputRateSample(outputTokens: number, reasoningOutputTokens: number | null, durationMs: number | null): Pick<ConversationOutputRateMeasurement, 'outputTokens' | 'visibleOutputTokens' | 'durationMs'> | null {
-  if (outputTokens <= 0 || durationMs === null || durationMs < 100) return null;
-  const reasoning = Math.min(Math.max(reasoningOutputTokens ?? 0, 0), outputTokens);
-  return { outputTokens, visibleOutputTokens: Math.max(0, outputTokens - reasoning), durationMs };
 }
 
 function readProviderUsageMetrics(db: AstraDatabasePort, conversationId: string): ConversationSessionMetricsSnapshot['cost'] {

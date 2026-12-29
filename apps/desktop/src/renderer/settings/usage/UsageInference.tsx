@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { CodexLocalUsageGroup, CodexLocalUsageTotals, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
+import type { CodexLocalUsageGroup, CodexLocalUsageTotals, UsageModelOutputRateBreakdown, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
 import { GaugeIcon as Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
-import { formatOutputRate, sumUsageTotals, type UsageLanguage } from './usageFormat.js';
+import { formatOutputRate, isMeasuredOutputRate, outputRateHint } from '../../outputRate.js';
+import { sumUsageTotals, type UsageLanguage } from './usageFormat.js';
 
 type InferencePeriod = 'today' | '7d' | '30d' | 'all';
-type OutputRateEntry = { model: string; serviceTier: string | null; outputTokensPerSecond: number; visibleOutputTokensPerSecond?: number | null; providerId?: string; providerName?: string };
+type OutputRateEntry = UsageModelOutputRateBreakdown & { providerId?: string; providerName?: string };
 
 export type InferencePerformanceData = {
   periods: Record<InferencePeriod, OutputRateEntry[]>;
@@ -22,7 +23,6 @@ export function buildInferenceData(analytics: UsageProviderAnalytics): Inference
       model: entry.model,
       serviceTier: entry.serviceTier,
       outputTokensPerSecond: entry.outputTokensPerSecond,
-      visibleOutputTokensPerSecond: entry.visibleOutputTokensPerSecond,
     }));
   return {
     periods: { today: mapRange('today'), '7d': mapRange('7d'), '30d': mapRange('30d'), all: mapRange('all') },
@@ -39,7 +39,6 @@ export function mergeInferenceData(providers: UsageProviderAnalytics[], mergedMo
         model: breakdown.model,
         serviceTier: breakdown.serviceTier,
         outputTokensPerSecond: breakdown.outputTokensPerSecond,
-        visibleOutputTokensPerSecond: breakdown.visibleOutputTokensPerSecond,
         providerId: entry.provider.providerId,
         providerName: entry.provider.name,
       })),
@@ -68,13 +67,8 @@ function periodLabel(period: InferencePeriod, zh: boolean) {
   return period === 'today' ? (zh ? '今日' : 'Today') : period === '7d' ? (zh ? '近 7 天' : 'Last 7 days') : period === '30d' ? (zh ? '近 30 天' : 'Last 30 days') : zh ? '累计' : 'All';
 }
 
-/** 只显示有观测的值，真实零速率不是缺失值。 */
-function measuredRate(value: number | null | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
 function measuredEntries(entries: readonly OutputRateEntry[]): OutputRateEntry[] {
-  return entries.filter((entry) => measuredRate(entry.outputTokensPerSecond) !== null);
+  return entries.filter((entry) => isMeasuredOutputRate(entry.outputTokensPerSecond));
 }
 
 /** 优先当日有效样本，其次最近历史。每个组合只保留最新有数据的周期。 */
@@ -103,8 +97,8 @@ export function UsageInferencePulse(props: { data: InferencePerformanceData; his
   const selected = combos.find((combo) => combo.key === selectedKey) ?? combos[0];
   if (!selected) return null;
   return (
-    <section className="astra-usage-inference-pulse" aria-label={zh ? '实测推理表现' : 'Observed inference'}>
-      <span className="astra-usage-inference-pulse-status">{zh ? '实测吞吐' : 'Measured TPS'}</span>
+    <section className="astra-usage-inference-pulse" aria-label={zh ? '实测输出速率' : 'Measured output rate'}>
+      <span className="astra-usage-inference-pulse-status">{zh ? '输出速率' : 'Output rate'}</span>
       <span className="astra-usage-inference-pulse-model">
         <select className="astra-usage-inference-combo-select" aria-label={zh ? '选择模型与速度档位' : 'Select model and speed tier'} value={selected.key} onChange={(event) => setSelectedKey(event.target.value)}>
           {combos.map((combo) => (
@@ -117,14 +111,9 @@ export function UsageInferencePulse(props: { data: InferencePerformanceData; his
           {periodLabel(selected.period, zh)} · {zh ? '模型 × 请求速度档位' : 'Model × request speed tier'}
         </small>
       </span>
-      <span className="astra-usage-inference-pulse-metric">
-        <small>{zh ? '全部输出' : 'Total output'}</small>
-        <strong>{formatOutputRate(measuredRate(selected.entry.outputTokensPerSecond), language)}</strong>
-      </span>
-      <span className="astra-usage-inference-pulse-metric">
-        <small>{zh ? '可见输出' : 'Visible output'}</small>
-        <strong>{formatOutputRate(measuredRate(selected.entry.visibleOutputTokensPerSecond), language)}</strong>
-      </span>
+      <strong className="astra-usage-inference-pulse-metric" title={outputRateHint(language)}>
+        {formatOutputRate(selected.entry.outputTokensPerSecond, language)}
+      </strong>
       <button
         type="button"
         className="astra-usage-inference-pulse-detail astra-usage-card-button"
@@ -180,10 +169,10 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
           </span>
         </div>
       </header>
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '实测有效吞吐' : 'Measured effective throughput'}>
+      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '实测输出速率' : 'Measured output rate'}>
         <header className="astra-usage-card-header">
           <span className="astra-usage-card-title">
-            <strong>{zh ? '实测有效吞吐' : 'Measured effective throughput'}</strong>
+            <strong>{zh ? '输出速率' : 'Output rate'}</strong>
           </span>
           {entries.length > 0 ? (
             <select
@@ -213,20 +202,14 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
                 <span className="astra-usage-inference-row-bar" aria-hidden="true">
                   <i style={{ inlineSize: String((entry.outputTokensPerSecond / maxSpeed) * 100) + '%' }} />
                 </span>
-                <strong>
-                  {formatOutputRate(measuredRate(entry.outputTokensPerSecond), language)}
-                  <small className="astra-usage-inference-visible-rate">
-                    {zh ? '可见' : 'Visible'} {formatOutputRate(measuredRate(entry.visibleOutputTokensPerSecond), language)}
-                  </small>
-                </strong>
+                <strong>{formatOutputRate(entry.outputTokensPerSecond, language)}</strong>
               </div>
             ))}
           </div>
         )}
         <p className="astra-usage-wool-foot">
-          {zh
-            ? '按实际模型 × 请求速度档位统计：全部输出（含思考 Token）÷ 完整耗时，包含首字等待与工具调用请求；可见输出排除思考 Token。速度档位不等于推理强度，结果不是逐 Token 解码流速。'
-            : 'Grouped by actual model × request speed tier: total output (including reasoning tokens) ÷ full duration, including first-token waiting and tool-calling requests. Visible output excludes reasoning tokens. Speed tier is not reasoning effort; this is not decoding speed.'}
+          {zh ? '按实际模型和请求速度档位分组。' : 'Grouped by model and request speed tier. '}
+          {outputRateHint(language)}
         </p>
       </section>
       <details className="astra-usage-card astra-usage-inference-card">

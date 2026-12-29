@@ -1,6 +1,7 @@
 import { codexPricingUrl } from './codexUsagePricing.js';
 import {
   calculateCacheHitRate,
+  calculateOutputTokensPerSecond,
   emptyTokenUsageBreakdown,
   normalizeCodexPricingServiceTier,
   sumEstimatedCosts,
@@ -14,6 +15,7 @@ import {
   type UsageModelOutputRateBreakdown,
   type UsageModelPricePeriod,
   type UsageModelRate,
+  type UsageOutputRateBasis,
   type UsageOverviewSnapshot,
   type UsageOverviewRange,
   type UsageOverviewRangeSummary,
@@ -50,16 +52,6 @@ interface CreateUsageOverviewServiceOptions {
   execution: ConversationExecutionRepository;
   now?: () => Date;
   readStableDatabaseRevision?: () => string | null;
-}
-
-/** 一组模型调用的有效吞吐加权计算依据。 */
-interface OutputRateTotals {
-  /** 全部输出 Token 总数，包含推理输出。 */
-  outputTokens: number;
-  /** 排除推理后的可见输出 Token 总数。 */
-  visibleOutputTokens: number;
-  /** 完整请求耗时总和。 */
-  durationMs: number;
 }
 
 /** 每个原生轮次保留请求级模型身份，供总览和按模型明细共用。 */
@@ -535,12 +527,11 @@ function indexOutputRateMeasurements(measurements: readonly ConversationOutputRa
 }
 
 /** 汇总选中轮次的请求级有效吞吐证据。 */
-function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): OutputRateTotals {
-  const totals = { outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 };
+function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): UsageOutputRateBasis {
+  const totals = { outputTokens: 0, durationMs: 0 };
   for (const row of rows) {
     for (const measurement of outputRateByTurn.get(outputRateKey(row.conversationId, row.providerThreadId, row.providerTurnId)) ?? []) {
       totals.outputTokens += measurement.outputTokens;
-      totals.visibleOutputTokens += measurement.visibleOutputTokens;
       totals.durationMs += measurement.durationMs;
     }
   }
@@ -549,8 +540,8 @@ function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outp
 
 /** 按实际模型和请求速度档位汇总有效吞吐与耗时。 */
 function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): UsageModelOutputRateBreakdown[] {
-  /** 每个组合分别累积全部输出、可见输出和毫秒数。 */
-  const groups = new Map<string, Pick<UsageModelOutputRateBreakdown, 'model' | 'serviceTier'> & OutputRateTotals>();
+  /** 每个组合分别累积输出 Token 和请求耗时。 */
+  const groups = new Map<string, Pick<UsageModelOutputRateBreakdown, 'model' | 'serviceTier'> & UsageOutputRateBasis>();
   for (const row of rows) {
     /** 只处理已匹配到该账本轮次的可测速请求。 */
     const measurements = outputRateByTurn.get(outputRateKey(row.conversationId, row.providerThreadId, row.providerTurnId));
@@ -571,20 +562,17 @@ function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], o
       const serviceTier = tiersByRequest.get(measurement.requestId) ?? (measurement.providerRequestId === null ? null : (tiersByRequest.get(measurement.providerRequestId) ?? null));
       /** 组合键区分同模型的各档位，也保留没有档位证据的样本。 */
       const key = JSON.stringify([measurement.modelId, serviceTier]);
-      const totals = groups.get(key) ?? { model: measurement.modelId, serviceTier, outputTokens: 0, visibleOutputTokens: 0, durationMs: 0 };
+      const totals = groups.get(key) ?? { model: measurement.modelId, serviceTier, outputTokens: 0, durationMs: 0 };
       totals.outputTokens += measurement.outputTokens;
-      totals.visibleOutputTokens += measurement.visibleOutputTokens;
       totals.durationMs += measurement.durationMs;
       groups.set(key, totals);
     }
   }
   return [...groups.values()]
-    .map(({ model, serviceTier, outputTokens, visibleOutputTokens, durationMs }) => ({
-      model,
-      serviceTier,
-      outputTokensPerSecond: (outputTokens * 1_000) / durationMs,
-      visibleOutputTokensPerSecond: (visibleOutputTokens * 1_000) / durationMs,
-    }))
+    .flatMap(({ model, serviceTier, outputTokens, durationMs }) => {
+      const outputTokensPerSecond = calculateOutputTokensPerSecond(outputTokens, durationMs);
+      return outputTokensPerSecond === null ? [] : [{ model, serviceTier, outputTokensPerSecond }];
+    })
     .sort((left, right) => left.model.localeCompare(right.model) || Number(left.serviceTier === null) - Number(right.serviceTier === null) || (left.serviceTier ?? '').localeCompare(right.serviceTier ?? ''));
 }
 
@@ -605,8 +593,8 @@ function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn
     conversationCount: new Set(rows.map((row) => row.conversationId)).size,
     turnCount: rows.length,
     cacheHitRate: calculateCacheHitRate(usage),
-    outputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokens * 1_000) / outputRateTotals.durationMs : null,
-    visibleOutputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.visibleOutputTokens * 1_000) / outputRateTotals.durationMs : null,
+    outputTokensPerSecond: calculateOutputTokensPerSecond(outputRateTotals.outputTokens, outputRateTotals.durationMs),
+    outputRateBasis: outputRateTotals,
     estimatedCredits: creditValues.length > 0 ? creditValues.reduce((sum, value) => sum + value, 0) : null,
     apiEquivalentUsd: usdValues.length > 0 ? usdValues.reduce((sum, value) => sum + value, 0) : null,
     cacheSavingsUsd: savingsValues.length > 0 ? savingsValues.reduce((sum, value) => sum + value, 0) : null,

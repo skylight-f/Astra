@@ -129,6 +129,7 @@ export interface CodexAccountProfile {
   accountScopeId: string | null;
   draft?: boolean;
   needsLogout?: boolean;
+  username?: string;
   maskedEmail?: string;
   workspaceName?: string;
   pendingLogin?: Pick<CodexChatGptLogin, 'generationId' | 'loginId'>;
@@ -146,7 +147,7 @@ export interface CodexProfileUsage {
 }
 
 export interface CodexApiClient {
-  loadCodexAccountProfiles: () => Promise<CodexAccountProfiles>;
+  loadCodexAccountProfiles: (options?: { includeUsername?: boolean }) => Promise<CodexAccountProfiles>;
   createCodexAccountProfile: (label: string) => Promise<CodexAccountProfiles & { createdProfileId: string }>;
   checkCodexAccountProfile: (id: string) => Promise<CodexAccountProfiles>;
   renameCodexAccountProfile: (id: string, label: string) => Promise<CodexAccountProfiles>;
@@ -352,7 +353,7 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
     return receipt.result;
   };
   return {
-    loadCodexAccountProfiles: () => transport.request<CodexAccountProfiles>(profilePath()),
+    loadCodexAccountProfiles: (options) => transport.request<CodexAccountProfiles>(profilePath() + (options?.includeUsername ? '?includeUsername=true' : '')),
     createCodexAccountProfile: (label) => profileMutation(undefined, '', 'POST', codexPublicClientCommandTypes.profileCreate, { label }),
     renameCodexAccountProfile: (id, label) => profileMutation(id, '', 'PATCH', codexPublicClientCommandTypes.profileRename, { label }),
     removeCodexAccountProfile: (id) => profileMutation(id, '', 'DELETE', codexPublicClientCommandTypes.profileRemove, {}),

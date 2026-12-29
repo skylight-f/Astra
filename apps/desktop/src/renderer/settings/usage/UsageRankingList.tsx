@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react';
 import { formatEstimatedCosts, type CodexLocalUsageGroup, type UsageProviderAnalytics, type UsageProviderProjectHistory } from '@astra/shared';
 import { FolderOpenIcon as FolderOpenIcon } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { ModelProviderBadge } from '../../modelProviderAppearance.js';
+import { formatOutputRate, outputRateHint } from '../../outputRate.js';
 import { SettingsPagination, settingsPage, settingsPageSize } from '../SettingsPagination.js';
-import { addLocalDays, formatOutputRate, formatPercent, formatShortDate, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageCostLabel, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
+import { addLocalDays, formatPercent, formatShortDate, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageCostLabel, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
 
 /** 模型与项目排行共用 AgentDesk 列表结构：名称、相对条、主数值、次数值。 */
 export function UsageRankingList(props: { kind: 'model' | 'project'; rows: CodexLocalUsageGroup[]; provider: UsageProviderAnalytics['provider']; language: UsageLanguage; projectHistory?: UsageProviderProjectHistory[] }) {
@@ -110,8 +111,8 @@ export function UsageRankingList(props: { kind: 'model' | 'project'; rows: Codex
                 <strong title={`${formatTokens(row.totalTokens, language)} Token`}>{formatTokens(row.totalTokens, language)}</strong>
                 <small>{zh ? 'Token' : 'tokens'}</small>
                 <span title={formatEstimatedCosts(row.costs, row.apiEquivalentUsd)}>{formatUsageCost(row, language)}</span>
-                <small title={zh ? '有效吞吐：全部输出 ÷ 完整耗时' : 'Effective throughput: all output ÷ full duration'}>
-                  {zh ? '速率' : 'Speed'} {formatOutputRate(row.outputTokensPerSecond, language)}
+                <small title={outputRateHint(language)}>
+                  {zh ? '输出速率' : 'Output rate'} {formatOutputRate(row.outputTokensPerSecond, language)}
                 </small>
               </div>
             </li>
@@ -259,8 +260,8 @@ export function ProviderComparisonList(props: { providers: UsageProviderAnalytic
                     <span>
                       {zh ? '缓存' : 'Cache'} {provider.cacheUsageAvailable && totals.cacheHitRate !== null ? formatPercent(totals.cacheHitRate, language) : '—'}
                     </span>
-                    <span>
-                      {zh ? '速率' : 'Rate'} {formatOutputRate(totals.outputTokensPerSecond, language)}
+                    <span title={outputRateHint(language)}>
+                      {zh ? '输出速率' : 'Output rate'} {formatOutputRate(totals.outputTokensPerSecond, language)}
                     </span>
                     {!complete ? <span className="astra-usage-incomplete-note">{zh ? '统计不完整' : 'Incomplete usage'}</span> : null}
                   </span>

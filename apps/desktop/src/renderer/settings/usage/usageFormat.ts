@@ -1,6 +1,27 @@
-import { calculateCacheHitRate, calculateUncachedInputTokens, formatAstraDateTime, isCodexSubscriptionUsage, type CodexLocalUsageDay, type CodexLocalUsageGroup, type CodexLocalUsageTotals, type UsageProviderAnalytics } from '@astra/shared';
+import {
+  calculateCacheHitRate,
+  calculateOutputTokensPerSecond,
+  calculateUncachedInputTokens,
+  formatAstraDateTime,
+  isCodexSubscriptionUsage,
+  type CodexLocalUsageDay,
+  type CodexLocalUsageGroup,
+  type CodexLocalUsageTotals,
+  type UsageProviderAnalytics,
+} from '@astra/shared';
 
 export type UsageLanguage = 'zh-CN' | 'en-US';
+
+/** 只合并同一批请求的输出与耗时。旧快照没有权重时只能展示单条原值。 */
+function mergeOutputRate(items: readonly CodexLocalUsageTotals[]) {
+  const outputRateBasis = { outputTokens: 0, durationMs: 0 };
+  for (const item of items) {
+    if (!item.outputRateBasis) return { outputRateBasis: undefined, outputTokensPerSecond: items.length === 1 ? item.outputTokensPerSecond : null };
+    outputRateBasis.outputTokens += item.outputRateBasis.outputTokens;
+    outputRateBasis.durationMs += item.outputRateBasis.durationMs;
+  }
+  return { outputRateBasis, outputTokensPerSecond: calculateOutputTokensPerSecond(outputRateBasis.outputTokens, outputRateBasis.durationMs) };
+}
 
 /** 费用标签沿用订阅与 API 两种口径。 */
 export function usageCostLabel(provider: UsageProviderAnalytics['provider'], language: UsageLanguage): string {
@@ -13,11 +34,6 @@ export function formatUsageCost(totals: CodexLocalUsageTotals, language: UsageLa
   const amounts = totals.costs ?? (totals.apiEquivalentUsd === null ? [] : [{ currency: 'USD', amount: totals.apiEquivalentUsd }]);
   if (amounts.length === 0) return language === 'zh-CN' ? '暂无价格' : 'No price';
   return amounts.map(({ currency, amount }) => `${currency} ${amount > 0 && amount < 0.0001 ? '<0.0001' : new Intl.NumberFormat(language, { maximumFractionDigits: amount > 0 && amount < 0.01 ? 4 : 2 }).format(amount)}`).join(' + ');
-}
-
-/** 速率沿用后台按完整耗时加权的有效吞吐，缺少样本时保持未知。 */
-export function formatOutputRate(value: number | null, language: UsageLanguage): string {
-  return value === null ? '—' : `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(value)} tok/s`;
 }
 
 /** 用量不完整时正数表示已知下限，缺少已知值时保持未知。 */
@@ -128,6 +144,7 @@ export function indexUsageDays(days: readonly CodexLocalUsageDay[]): Map<string,
     }
     index.set(day.date, {
       ...existing,
+      ...mergeOutputRate([existing, day]),
       totalTokens: existing.totalTokens + day.totalTokens,
       inputTokens: existing.inputTokens + day.inputTokens,
       cachedInputTokens: existing.cachedInputTokens + day.cachedInputTokens,
@@ -176,8 +193,7 @@ export function sumUsageDays(days: readonly CodexLocalUsageDay[]): CodexLocalUsa
     costs: [...costs].map(([currency, amount]) => ({ currency, amount })),
     hasBackfilledPricing: false,
     cacheHitRate: calculateCacheHitRate(totals),
-    outputTokensPerSecond: null,
-    visibleOutputTokensPerSecond: null,
+    ...mergeOutputRate(days),
     estimatedCredits: null,
     apiEquivalentUsd,
     cacheSavingsUsd,
@@ -218,8 +234,7 @@ export function sumUsageTotals(items: readonly (CodexLocalUsageTotals | CodexLoc
     costs: [...costs].map(([currency, amount]) => ({ currency, amount })),
     hasBackfilledPricing: items.some((item) => item.hasBackfilledPricing === true),
     cacheHitRate: calculateCacheHitRate(totals),
-    outputTokensPerSecond: null,
-    visibleOutputTokensPerSecond: null,
+    ...mergeOutputRate(items),
     estimatedCredits: null,
     apiEquivalentUsd,
     cacheSavingsUsd,

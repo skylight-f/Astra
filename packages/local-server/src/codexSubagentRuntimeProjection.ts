@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 import type { CodexThreadSnapshot } from '@astra/ai-runtime';
-import { calculateCacheHitRate, estimateCodexUsageWithRateSnapshot, unavailableRateSnapshot, type TokenUsageBreakdown } from '@astra/shared';
+import { calculateCacheHitRate, calculateOutputTokensPerSecond, estimateCodexUsageWithRateSnapshot, unavailableRateSnapshot, type TokenUsageBreakdown } from '@astra/shared';
 
 export const codexSubagentRuntimeMaximumJsonlBytes = 512 * 1024 * 1024;
 export const codexSubagentRuntimeMaximumJsonlLineBytes = 16 * 1024 * 1024;
@@ -30,7 +30,6 @@ export interface SubagentRuntimeDetails {
   };
   performance: {
     latestOutputTokensPerSecond: SubagentRuntimeFact<number>;
-    visibleOutputTokensPerSecond: SubagentRuntimeFact<number>;
     latestFirstVisibleResponseMs: SubagentRuntimeFact<number>;
     cumulativeProcessedDurationMs: SubagentRuntimeFact<number>;
   };
@@ -117,9 +116,7 @@ interface RuntimeScanState {
   throughputStartedAt: number | null;
   throughputOutputObserved: boolean;
   throughputOutputTokens: number;
-  throughputVisibleOutputTokens: number;
   throughputDurationMs: number;
-  throughputSampleCount: number;
 }
 
 interface RuntimeScanResult {
@@ -298,9 +295,7 @@ export function createCodexSubagentRuntimeReader(options: CreateCodexSubagentRun
       const durationMs = completedAt - state.throughputStartedAt;
       if (durationMs >= 100) {
         state.throughputOutputTokens += tokenUsage.last.outputTokens;
-        state.throughputVisibleOutputTokens += Math.max(0, tokenUsage.last.outputTokens - Math.min(Math.max(tokenUsage.last.reasoningOutputTokens, 0), tokenUsage.last.outputTokens));
         state.throughputDurationMs += durationMs;
-        state.throughputSampleCount += 1;
       }
     }
     state.throughputStartedAt = completedAt ?? state.throughputStartedAt;
@@ -329,8 +324,7 @@ function toRuntimeDetails(thread: CodexThreadSnapshot, ownedTurns: Record<string
   const cwd = context?.cwd ?? (typeof thread.cwd === 'string' && thread.cwd.trim() ? thread.cwd : null);
   const nativeSessionPath = state?.firstLineValidated ? state.realPath : null;
   const noRequestTiming = '子线程历史没有完整的模型请求时序边界。';
-  const effectiveRate = state && state.throughputSampleCount > 0 && state.throughputDurationMs > 0 ? (state.throughputOutputTokens * 1_000) / state.throughputDurationMs : null;
-  const visibleRate = state && state.throughputSampleCount > 0 && state.throughputDurationMs > 0 ? (state.throughputVisibleOutputTokens * 1_000) / state.throughputDurationMs : null;
+  const effectiveRate = state ? calculateOutputTokensPerSecond(state.throughputOutputTokens, state.throughputDurationMs) : null;
   return {
     model,
     effort,
@@ -352,7 +346,6 @@ function toRuntimeDetails(thread: CodexThreadSnapshot, ownedTurns: Record<string
     },
     performance: {
       latestOutputTokensPerSecond: usageFact(effectiveRate, noRequestTiming),
-      visibleOutputTokensPerSecond: usageFact(visibleRate, noRequestTiming),
       latestFirstVisibleResponseMs: unavailable(noRequestTiming),
       cumulativeProcessedDurationMs: unavailable('子线程历史没有审批与用户等待区间，不使用轮次总耗时冒充处理耗时。'),
     },
@@ -515,9 +508,7 @@ function initialScanState(threadId: string, requestedPath: string, realPath: str
     throughputStartedAt: null,
     throughputOutputObserved: false,
     throughputOutputTokens: 0,
-    throughputVisibleOutputTokens: 0,
     throughputDurationMs: 0,
-    throughputSampleCount: 0,
   };
 }
 

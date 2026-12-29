@@ -459,6 +459,37 @@
   .settings-content-column label:has(> input[type='checkbox']) {
     align-items: center;
   }
+  .sidebar-menu-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .sidebar-menu-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+    gap: 4px 12px;
+    padding-block: 12px;
+  }
+  .sidebar-menu-options label {
+    display: flex;
+    min-inline-size: 0;
+    min-block-size: 36px;
+    gap: 8px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .sidebar-menu-options input {
+    margin: 0;
+    cursor: inherit;
+  }
+  .sidebar-menu-options span {
+    display: flex;
+    color: var(--astra-product-muted);
+  }
+  .sidebar-menu-options input:checked + span {
+    color: var(--astra-brand-text);
+  }
   .settings-content-column button[aria-pressed='true']:not(.astra-usage-segmented-button):not(.astra-usage-provider-switch) {
     color: var(--astra-brand-text);
     border-color: var(--astra-product-accent);
@@ -3391,87 +3422,146 @@
   gap: 8px;
 }
 
-/* 第三方接入实例页压缩纵向与横向留白；空列表不再保留侧栏占位。 */
+/* 第三方接入按实例展开，随设置正文宽度调整表单，不依赖整个窗口的宽度。 */
 .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane {
-  gap: 14px;
+  container: third-party-settings / inline-size;
+  gap: 20px;
   max-inline-size: 1120px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .settings-page-title {
-  font-size: var(--astra-text-display-sm);
-  line-height: 1.25;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-instance-section {
-  display: grid;
-  gap: 6px;
-  min-inline-size: 0;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-instance-section > .model-connections-heading {
-  align-items: center;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-heading strong {
-  font-size: var(--astra-text-body);
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-layout {
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 10px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-layout.is-empty {
-  grid-template-columns: minmax(0, 1fr);
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-list {
-  gap: 2px;
-  max-block-size: 460px;
-  padding: 0;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-list > button {
-  min-block-size: 52px;
-  gap: 2px;
-  padding: 6px 8px;
-  justify-items: stretch;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-list > button small {
-  padding-inline-start: 0;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-editor {
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 12px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-field-grid {
-  gap: 8px 12px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-field-grid > label {
-  gap: 3px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-field-grid small {
-  font-size: var(--astra-text-micro);
-  line-height: 1.35;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-instance-empty {
-  margin: 0;
-  color: var(--astra-product-muted);
-  font-size: var(--astra-text-small);
-  line-height: 1.4;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-actions {
-  align-items: center;
-  gap: 6px;
-  padding-block-start: 10px;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-save-hint {
-  color: var(--astra-product-muted);
-  font-size: var(--astra-text-micro);
-  line-height: 1.35;
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-save-hint[data-state='saved'] {
-  color: var(--astra-status-success-text);
-}
-.macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connection-message {
-  padding: 6px 10px;
-}
-@media (max-width: 780px) {
-  .macos-ai-app.astra-shell .settings-reference-shell .third-party-settings-pane .model-connections-layout {
+
+  .settings-page-title {
+    font-size: var(--astra-text-display-sm);
+    line-height: 1.25;
+  }
+  .third-party-instance-section {
+    display: grid;
+    gap: 8px;
+    min-inline-size: 0;
+  }
+  .model-connections-heading {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-inline-end: 0;
+  }
+  .model-connections-heading strong {
+    font-size: var(--astra-text-body);
+  }
+  .third-party-instance-list {
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--astra-card-border);
+    border-radius: 12px;
+    background: var(--astra-card-background);
+    list-style: none;
+  }
+  .third-party-instance-list > li {
+    min-inline-size: 0;
+    padding: 12px 14px;
+  }
+  .third-party-instance-list > li + li {
+    border-block-start: 1px solid var(--astra-product-line-soft);
+  }
+  .third-party-instance-row,
+  .third-party-instance-footer,
+  .third-party-instance-actions,
+  .third-party-instance-identity > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-inline-size: 0;
+  }
+  .third-party-instance-identity {
+    display: grid;
+    flex: 1 1 240px;
+    min-inline-size: 0;
+    gap: 3px;
+    overflow-wrap: anywhere;
+  }
+  .third-party-instance-identity strong {
+    color: var(--astra-product-text);
+    font-size: var(--astra-text-ui);
+    font-weight: 600;
+    line-height: 1.45;
+  }
+  .third-party-instance-status {
+    border-radius: 6px;
+    padding: 2px 7px;
+    background: var(--astra-product-panel-muted);
+    color: var(--astra-product-muted);
+    font-size: var(--astra-text-micro);
+    font-weight: 550;
+    line-height: 1.45;
+  }
+  .third-party-instance-status[data-configured='true'] {
+    color: var(--astra-status-success-text);
+    background: color-mix(in srgb, var(--astra-status-success-text) 10%, transparent);
+  }
+  .third-party-instance-help,
+  .third-party-instance-identity small {
+    margin: 0;
+    color: var(--astra-product-muted);
+    font-size: var(--astra-text-small);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .model-connection-editor {
+    gap: 12px;
+    padding: 14px;
+    border-radius: 12px;
+  }
+  .third-party-instance-list .model-connection-editor {
+    margin-block-start: 12px;
+    padding: 12px 0 0;
+    border: 0;
+    border-block-start: 1px solid var(--astra-product-line-soft);
+    border-radius: 0;
+    background: transparent;
+  }
+  .model-connection-field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+  }
+  .model-connection-field-grid > label {
+    gap: 4px;
+  }
+  .model-connection-field-grid small,
+  .third-party-save-hint {
+    color: var(--astra-product-muted);
+    font-size: var(--astra-text-micro);
+    line-height: 1.45;
+  }
+  .third-party-instance-footer > :last-child {
+    margin-inline-start: auto;
+  }
+  .model-connection-message {
+    padding: 6px 10px;
+    overflow-wrap: anywhere;
+  }
+  .third-party-instance-row + .model-connection-message {
+    margin-block-start: 8px;
+  }
+
+  @container third-party-settings (min-width: 760px) {
+    .third-party-connection-fields {
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.85fr) minmax(0, 1.15fr);
+    }
+    .third-party-connection-fields .model-connection-wide-field {
+      grid-column: auto;
+    }
+  }
+  @container third-party-settings (max-width: 540px) {
+    .model-connection-field-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .third-party-instance-identity {
+      flex-basis: 100%;
+    }
+    .third-party-instance-row > .third-party-instance-actions {
+      margin-inline-start: auto;
+    }
   }
 }
 

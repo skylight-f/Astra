@@ -1190,7 +1190,8 @@ export function mergeAppShellSettingsSaveResponse(input: { currentSettings: AppS
   // 普通 AppShell 保存可能比字段偏好保存更晚返回；合并时固定保留当前最新字段列，避免旧 payload 把任务表配置回滚。
   return {
     ...savedSettings,
-    // 漏斗单独排队保存；其他设置的较早响应不能回滚用户刚改的筛选。
+    // 较早的保存响应不能回滚独立更新的侧栏偏好。
+    sidebarMenuIds: currentSettings.sidebarMenuIds,
     sidebarConversationFilters: currentSettings.sidebarConversationFilters,
     modelSetupStatus: currentSettings.modelSetupStatus,
     taskTableColumns: currentSettings.taskTableColumns,

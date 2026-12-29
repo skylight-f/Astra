@@ -1161,7 +1161,7 @@
 /* 推理脉搏条与推理性能页 */
 .macos-ai-app .astra-usage-inference-pulse {
   display: grid;
-  grid-template-columns: auto minmax(116px, 1fr) repeat(2, minmax(60px, auto)) auto;
+  grid-template-columns: auto minmax(116px, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   min-inline-size: 0;
@@ -1209,10 +1209,6 @@
   cursor: pointer;
 }
 
-.macos-ai-app .astra-usage-inference-visible-rate {
-  display: block;
-}
-
 .macos-ai-app .astra-usage-inference-pulse-status[data-tone='good'] {
   background: color-mix(in srgb, var(--astra-status-success-text) 13%, transparent);
   color: var(--astra-status-success-text);
@@ -1223,8 +1219,7 @@
   color: var(--astra-status-warning-text, var(--astra-warning, #b7791f));
 }
 
-.macos-ai-app .astra-usage-inference-pulse-model,
-.macos-ai-app .astra-usage-inference-pulse-metric {
+.macos-ai-app .astra-usage-inference-pulse-model {
   display: grid;
   gap: 1px;
   min-inline-size: 0;
@@ -1238,14 +1233,13 @@
   white-space: nowrap;
 }
 
-.macos-ai-app .astra-usage-inference-pulse-model small,
-.macos-ai-app .astra-usage-inference-pulse-metric small {
+.macos-ai-app .astra-usage-inference-pulse-model small {
   color: var(--astra-product-muted);
   font-size: 9px;
   white-space: nowrap;
 }
 
-.macos-ai-app .astra-usage-inference-pulse-metric strong {
+.macos-ai-app .astra-usage-inference-pulse-metric {
   font-size: var(--astra-text-caption);
   font-weight: 650;
   font-variant-numeric: tabular-nums;

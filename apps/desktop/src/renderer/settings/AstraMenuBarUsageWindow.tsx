@@ -9,7 +9,7 @@ import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { menuBarRateLimitWindows, renderClassicTray } from './menuBarClassicTray.js';
 import { ModelProviderBadge } from '../modelProviderAppearance.js';
-import { profileUsageMetrics, verifiedProfileUsage } from './codexProfileUsage.js';
+import { codexUsageProfiles, profileUsageMetrics, verifiedProfileUsage } from './codexProfileUsage.js';
 import type { CodexAccountProfiles, CodexProfileUsage } from '../features/codex/codexApiClient.js';
 import './AstraMenuBarUsageWindow.css';
 
@@ -141,6 +141,7 @@ const copy = {
 export function MenuBarUsageWindow(props: { client: UsageClient; language: Language; appearance: Appearance; preferences?: MenuBarUsagePreferences }) {
   const [surfaceSettings, setSurfaceSettings] = useState<{ language: Language; appearance: Appearance }>({ language: props.language, appearance: props.appearance });
   const [preferences, setPreferences] = useState(() => normalizeMenuBarUsagePreferences(props.preferences));
+  const codexVisible = isMenuBarProviderVisible(preferences, 'codex');
   const preferencesRevision = useRef(0);
   const text = copy[surfaceSettings.language];
   const [snapshot, setSnapshot] = useState<UsageOverviewSnapshot | null>(() => readStoredSnapshot());
@@ -196,7 +197,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const loadCodexAccounts = useCallback(async () => {
     const at = ++codexRevision.current;
     try {
-      const result = await props.client.loadCodexAccountProfiles();
+      const result = await props.client.loadCodexAccountProfiles({ includeUsername: codexVisible && preferences.showAccountDetails });
       if (codexRevision.current === at) {
         setCodexAccounts(result);
         setCodexProfileError(false);
@@ -207,7 +208,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         setCodexProfileError(true);
       }
     }
-  }, [props.client]);
+  }, [props.client, codexVisible, preferences.showAccountDetails]);
 
   const load = useCallback(
     (refresh?: 'if-stale' | 'force') => {
@@ -369,7 +370,6 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const providers = availableProviders.filter((provider) => isMenuBarProviderVisible(preferences, provider.providerId) && (!isCodeBuddyProvider(provider) || isMenuBarProviderVisible(preferences, 'codebuddy')));
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
   const trayProvider = resolveMenuBarTrayProvider(preferences, providers, selection);
-  const codexVisible = isMenuBarProviderVisible(preferences, 'codex');
   const workBuddyVisible = isMenuBarProviderVisible(preferences, 'codebuddy') && (!availableProviders.some(isCodeBuddyProvider) || providers.some(isCodeBuddyProvider));
   useEffect(() => {
     if (!nativePopover || !window.astra?.updateMenuBarUsageTray) return;
@@ -395,7 +395,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const freshness = updatedAt ? formatUpdatedAt(updatedAt, surfaceSettings.language, stale ? text.stale : '') : loading ? text.loading : error ? text.failed : text.loading;
   // 只改变展示对象，账号数据只能来自对应账号自身的快照。
   const viewedWorkBuddyAccount = findViewedWorkBuddyAccount(workBuddy, preferences.allowAccountSwitch ? viewedWorkBuddyAccountId : null);
-  const codexProfiles = codexAccounts?.profiles.filter((entry) => !entry.removedAt) ?? [];
+  const codexProfiles = codexUsageProfiles(codexAccounts?.profiles ?? []);
   const codexProfile = codexProfiles.find((entry) => preferences.allowAccountSwitch && entry.id === viewedCodexAccount) ?? codexProfiles.find((entry) => entry.id === codexAccounts?.activeProfileId) ?? null;
   const codexProfileId = codexProfile?.id;
   const codexScope = codexProfile?.accountScopeId;
@@ -424,10 +424,15 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
             <label className="menu-bar-usage-workbuddy-switch">
               <span>{text.accountUsage}</span>
               <span className="menu-bar-usage-workbuddy-switch-control">
-                <select aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号' : 'View Codex account'} value={codexProfile.id} onChange={(event) => setViewedCodexAccount(event.currentTarget.value)}>
+                <select
+                  aria-label={surfaceSettings.language === 'zh-CN' ? '查看 Codex 账号' : 'View Codex account'}
+                  title={codexProfile.displayName}
+                  value={codexProfile.id}
+                  onChange={(event) => setViewedCodexAccount(event.currentTarget.value)}
+                >
                   {codexProfiles.map((profile) => (
                     <option key={profile.id} value={profile.id}>
-                      {profile.label}
+                      {profile.displayName}
                     </option>
                   ))}
                 </select>
@@ -437,7 +442,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
           ) : (
             <div className="menu-bar-usage-workbuddy-single">
               <span>{text.accountUsage}</span>
-              <strong>{codexProfile.label}</strong>
+              <strong>{codexProfile.displayName}</strong>
             </div>
           )}
           {accountUsage ? (

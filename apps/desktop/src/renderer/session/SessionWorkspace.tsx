@@ -27,6 +27,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -3058,6 +3059,44 @@ const newConversationGreetings = [
   { 'zh-CN': '有什么我能帮忙的？', 'en-US': 'How can I help?' },
 ];
 
+/** 中文按字、英文按词依次显现，读屏仍按完整问句朗读。 */
+const NewConversationHeading = memo(function NewConversationHeading({ text, language }: { text: string; language: SessionUiLanguage }) {
+  const markRef = useRef<HTMLImageElement>(null);
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const parts = language === 'zh-CN' ? Array.from(text) : text.split(/(?= )/u);
+
+  // 只在新对话挂载时播放一次，工作区刷新或重新显示不会重启逐字动效。
+  useLayoutEffect(() => {
+    const mark = markRef.current;
+    const title = titleRef.current;
+    if (!mark || !title || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const segments = Array.from(title.children);
+    const animations = [
+      mark.animate([{ opacity: 0, transform: 'scale(0.8) rotate(-12deg)' }, { opacity: 1, transform: 'none' }], { duration: 560, easing: 'cubic-bezier(0.19, 1, 0.22, 1)' }),
+      ...segments.map((segment, index) =>
+        segment.animate([{ opacity: 0, filter: 'blur(6px)' }, { opacity: 1, filter: 'blur(0)' }], {
+          delay: 60 + (420 * index) / Math.max(1, segments.length - 1),
+          duration: 460,
+          fill: 'backwards',
+          easing: 'cubic-bezier(0.25, 0.6, 0.3, 1)',
+        }),
+      ),
+    ];
+    return () => animations.forEach((animation) => animation.cancel());
+  }, []);
+
+  return (
+    <h1 className="session-new-conversation-heading" aria-label={text}>
+      <img ref={markRef} src={new URL('../../../assets/startup-mark.png', import.meta.url).href} alt="" draggable={false} />
+      <span ref={titleRef} aria-hidden="true">
+        {parts.map((part, index) => (
+          <span key={index}>{part}</span>
+        ))}
+      </span>
+    </h1>
+  );
+});
+
 export function NewConversationComposer(props: {
   /** 新建项目、临时和任务会话使用同一专用模型设置。 */
   inputSuggestionSettings?: ConversationComposerProps['inputSuggestionSettings'];
@@ -4122,12 +4161,7 @@ export function NewConversationComposer(props: {
               composer
             ) : (
               <section className="session-new-conversation">
-                {showWelcome ? (
-                  <h1 className="session-new-conversation-heading">
-                    <img src={new URL('../../../assets/icon.png', import.meta.url).href} alt="" draggable={false} />
-                    {greeting[props.language]}
-                  </h1>
-                ) : null}
+                {showWelcome ? <NewConversationHeading text={greeting[props.language]} language={props.language} /> : null}
                 {composer}
               </section>
             )}
@@ -4347,7 +4381,6 @@ function SessionRuntimeDetails(props: {
     },
     performance: {
       latestOutputTokensPerSecond: runtimeFact(performance?.latestOutputTokensPerSecond ?? null, props.language === 'zh-CN' ? '本会话没有可测速的完整模型调用记录。' : 'No complete model call timing is available for this session.'),
-      visibleOutputTokensPerSecond: runtimeFact(performance?.visibleOutputTokensPerSecond ?? null, props.language === 'zh-CN' ? '本会话没有可计算可见输出速率的记录。' : 'Visible output throughput is unavailable for this session.'),
       latestFirstVisibleResponseMs: runtimeFact(performance?.latestFirstVisibleResponseMs ?? null, props.language === 'zh-CN' ? '最近请求没有首段回复的计时记录。' : 'Time to first visible response is unavailable.'),
       cumulativeProcessedDurationMs: runtimeFact(performance?.cumulativeProcessedDurationMs ?? null, props.language === 'zh-CN' ? '暂无累计处理时间。' : 'Total processing time is unavailable.'),
     },

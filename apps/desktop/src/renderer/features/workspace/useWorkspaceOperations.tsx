@@ -945,7 +945,11 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           },
         };
       }
-      if (props.onLoadAppShellSettings) setAppShellSettings(normalizeRendererAppShellSettings(await props.onLoadAppShellSettings()));
+      if (props.onLoadAppShellSettings) {
+        const settings = normalizeRendererAppShellSettings(await props.onLoadAppShellSettings());
+        setAppShellSettings(settings);
+        if (settings.sidebarMenuIds) state.publishSidebarMenu(settings.sidebarMenuIds);
+      }
       if (props.onLoadRuntimeSettings) setRuntimeSettings(normalizeRuntimeSettings(await props.onLoadRuntimeSettings()));
       const counts = result.counts;
       const changedSettings = counts
@@ -1372,13 +1376,19 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     }
     if (section === 'code' && codeMode === 'git') {
       if (gitToolDisabled() || isManagedWorkspaceId(project.id)) return;
-      /** 同项目保留底层页面；跨项目更新身份前保护原草稿。 */
+      /** 从全局页面进入左侧插件时先回到项目。留在同一项目时保留底层页面。 */
+      const enterProject = activeNavTarget !== 'projects' && activeNavTarget !== 'conversations';
       const openGit = () => {
         activeProjectIdRef.current = project.id;
         setProjectDetail(project);
+        if (enterProject) {
+          setActiveNavTarget('conversations');
+          setActiveProjectSection('sessions');
+          window.history.replaceState(null, '', '#project-sessions');
+        }
         setProjectGitOpen(true);
       };
-      if (project.id === activeProjectId) openGit();
+      if (!enterProject && project.id === activeProjectId) openGit();
       else requestWorkspaceLeave(openGit);
       return;
     }

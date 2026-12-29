@@ -163,7 +163,6 @@ export class CodexSubagentQueryApplication {
       },
       performance: {
         latestOutputTokensPerSecond: fact(metrics.performance.latestOutputTokensPerSecond),
-        visibleOutputTokensPerSecond: fact(metrics.performance.visibleOutputTokensPerSecond),
         latestFirstVisibleResponseMs: fact(metrics.performance.latestFirstVisibleResponseMs),
         cumulativeProcessedDurationMs: fact(metrics.performance.cumulativeProcessedDurationMs),
       },

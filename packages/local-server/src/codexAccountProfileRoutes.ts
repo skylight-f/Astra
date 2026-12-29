@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { codexAccountUsername } from '@astra/ai-runtime';
 import type { CodexAccountSnapshot, CodexAccountRateLimitsSnapshot, CodexAccountUsageSnapshot, CodexChatGptLogin, CodexChatGptLoginStatus, CodexRuntimeActivationInput, CodexCapabilitiesSnapshot } from '@astra/ai-runtime';
 import { CodexAccountProfileRegistry, CodexAccountProfileError, normalizeProfileLabel, validProfileId } from './codexAccountProfiles.js';
 import { CodexPublicCommandApplicationService, codexPublicCommandHttpError, codexPublicCommandTypes, type CodexPublicCommandType } from './codexPublicCommandApplication.js';
@@ -107,7 +108,7 @@ export function registerCodexAccountProfileRoutes(options: {
       throw runtimeFailure();
     }
   }
-  async function list() {
+  async function list(includeUsername = false) {
     const profiles = await Promise.all(
       registry
         .list()
@@ -131,13 +132,14 @@ export function registerCodexAccountProfileRoutes(options: {
           }
           const scopeMatches = account?.signedIn && (profile.isDefault || (verifiedIdentity(account) && expectedAccountScopeId !== null && expectedAccountScopeId === account.accountScopeId));
           if (status === 'ready' && !scopeMatches) status = 'unavailable';
+          const username = scopeMatches && includeUsername ? account?.[codexAccountUsername] : undefined;
           const login = !options.readOnly ? openLogin(profile.id) : undefined;
           return {
             ...profile,
             status,
             draft: !profile.isDefault && !expectedAccountScopeId,
             needsLogout: logoutRequired,
-            ...(scopeMatches && account?.maskedEmail ? { maskedEmail: account.maskedEmail } : {}),
+            ...(username ? { username } : scopeMatches && account?.maskedEmail ? { maskedEmail: account.maskedEmail } : {}),
             ...(scopeMatches && account?.workspaceName ? { workspaceName: account.workspaceName } : {}),
             planType: scopeMatches ? (account?.planType ?? null) : null,
             accountScopeId: scopeMatches ? (account?.accountScopeId ?? null) : null,
@@ -211,9 +213,11 @@ export function registerCodexAccountProfileRoutes(options: {
     }
   }
 
-  server.get('/api/codex/account-profiles', async (_request, reply) => {
+  server.get<{ Querystring: { includeUsername?: string } }>('/api/codex/account-profiles', async (request, reply) => {
     try {
-      return await list();
+      // 仅按需读取用户名，账号操作的持久化回执保持原有脱敏格式。
+      reply.header('Cache-Control', 'no-store');
+      return await list(request.query.includeUsername === 'true');
     } catch (error) {
       return sendError(reply, error);
     }

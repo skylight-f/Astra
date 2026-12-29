@@ -4,10 +4,10 @@ import { EyeSlashIcon } from '@phosphor-icons/react/dist/csr/EyeSlash';
 import { isRobotWebhookPlatform, robotWebhookPlatformLabel, robotWebhookPlatformSupportsSigning, robotWebhookPlatforms, type RobotInstanceRecord, type RobotWebhookPlatform, type SaveRobotInstanceRequest } from '@astra/shared';
 import type { DashboardClient } from '../apiClient.js';
 import { AstraSelect } from '../AstraSelect.js';
+import { ThirdPartyInstanceSection, useInstanceEditor } from './ThirdPartyInstanceSection.js';
 import { Button } from '../ui/Button.js';
 import { ConfirmPopconfirm } from '../ui/ConfirmPopconfirm.js';
 import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
-import type { SettingsSaveState } from './useSettingsAutosave.js';
 
 interface RobotInstanceDraft {
   id: string | null;
@@ -27,11 +27,11 @@ export type RobotClient = Pick<
 export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; client: RobotClient | null }) {
   const zh = props.language === 'zh-CN';
   const [instances, setInstances] = useState<RobotInstanceRecord[]>([]);
-  const [draft, setDraft] = useState<RobotInstanceDraft>(() => emptyDraft());
-  const [status, setStatus] = useState<'loading' | 'idle' | 'saving' | 'deleting' | 'testing' | 'revealing' | 'clearing'>('loading');
-  const [message, setMessage] = useState<string | null>(null);
-  const [saveState, setSaveState] = useState<SettingsSaveState>('idle');
-  const savedDraft = useRef('');
+  const editor = useInstanceEditor(emptyDraft, () => {
+    hideWebhook();
+    hideSecret();
+  });
+  const { draft, setDraft, status, setStatus, busy, creating, draftDirty, setSaveState, setMessage } = editor;
   const savingRef = useRef(false);
   const [revealedWebhook, setRevealedWebhook] = useState<string | null>(null);
   const [webhookVisible, setWebhookVisible] = useState(false);
@@ -53,7 +53,6 @@ export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; clie
       .then((items) => {
         if (!active) return;
         setInstances(items);
-        if (items[0]) selectInstance(items[0]);
         setStatus('idle');
       })
       .catch((error: unknown) => {
@@ -68,35 +67,12 @@ export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; clie
     };
   }, [props.client]);
 
-  const busy = status !== 'idle';
   const current = draft.id ? (instances.find((instance) => instance.id === draft.id) ?? null) : null;
-  const creating = draft.id === null;
   const signingSupported = robotWebhookPlatformSupportsSigning(draft.platform);
-  const draftDirty = !creating && JSON.stringify(draft) !== savedDraft.current;
-  const canSave = Boolean(draft.name.trim() && (draft.webhookUrl.trim() || '' || current?.webhookConfigured));
+  const canSave = Boolean(draft.name.trim() && (draft.webhookUrl.trim() || current?.webhookConfigured));
 
   function selectInstance(instance: RobotInstanceRecord): void {
-    hideWebhook();
-    hideSecret();
-    const next: RobotInstanceDraft = { id: instance.id, name: instance.name, platform: instance.platform, webhookUrl: '', signingSecret: '' };
-    savedDraft.current = JSON.stringify(next);
-    setDraft(next);
-    setSaveState('idle');
-    setMessage(null);
-  }
-
-  function startNew(): void {
-    hideWebhook();
-    hideSecret();
-    savedDraft.current = '';
-    setDraft(emptyDraft());
-    setSaveState('idle');
-    setMessage(null);
-  }
-
-  function cancelNew(): void {
-    const first = instances[0];
-    if (first) selectInstance(first);
+    editor.edit({ id: instance.id, name: instance.name, platform: instance.platform, webhookUrl: '', signingSecret: '' });
   }
 
   function hideWebhook(): void {
@@ -200,12 +176,12 @@ export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; clie
     }
   }
 
-  async function sendTest(): Promise<void> {
-    if (!props.client || !draft.id || busy || draftDirty) return;
-    setStatus('testing');
+  async function sendTest(id: string): Promise<void> {
+    if (!props.client || busy || draftDirty) return;
+    setStatus('checking');
     setMessage(null);
     try {
-      await props.client.testRobotInstance(draft.id);
+      await props.client.testRobotInstance(id);
       setMessage(zh ? '测试消息已发送到该机器人 Webhook。' : 'Test message sent to the bot Webhook.');
     } catch (error) {
       setMessage(formatVisibleApplicationError(error, zh ? 'zh-CN' : 'en'));
@@ -235,14 +211,7 @@ export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; clie
       await props.client.deleteRobotInstance(draft.id);
       const items = await props.client.loadRobotInstances();
       setInstances(items);
-      hideWebhook();
-      hideSecret();
-      if (items[0]) selectInstance(items[0]);
-      else {
-        savedDraft.current = '';
-        setDraft(emptyDraft());
-        setSaveState('idle');
-      }
+      editor.close();
       setMessage(zh ? '机器人实例已删除。' : 'Bot instance deleted.');
     } catch (error) {
       setMessage(formatVisibleApplicationError(error, zh ? 'zh-CN' : 'en'));
@@ -252,226 +221,150 @@ export function RobotInstancesSection(props: { language: 'zh-CN' | 'en-US'; clie
   }
 
   return (
-    <section className="third-party-instance-section" aria-label={zh ? '机器人实例' : 'Bot instances'}>
-      <header className="settings-section-heading model-connections-heading">
-        <span>
-          <strong>{zh ? '机器人实例' : 'Bot instances'}</strong>
-        </span>
-        {status !== 'loading' && instances.length > 0 ? (
-          <Button variant="secondary" size="compact" onClick={() => (creating ? cancelNew() : startNew())} disabled={busy}>
-            {creating ? (zh ? '取消新建' : 'Cancel') : zh ? '新建机器人' : 'New bot'}
-          </Button>
-        ) : null}
-      </header>
-      <p className="third-party-instance-empty">
-        {zh ? '在机器本地保存机器人 Webhook 与签名密钥；自动化执行时可通过 astra_robot 工具发送消息。' : 'Save the bot Webhook and signing secret locally on this machine so automations can send messages through the astra_robot tool.'}
-      </p>
-
-      <div className={instances.length === 0 ? 'model-connections-layout is-empty' : 'model-connections-layout'}>
-        {instances.length === 0 ? null : (
-          <nav className="model-connection-list" aria-label={zh ? '机器人实例列表' : 'Bot instance list'}>
-            {instances.map((instance) => (
-              <Button unstyled key={instance.id} type="button" className={draft.id === instance.id ? 'selected' : ''} aria-current={draft.id === instance.id ? 'true' : undefined} disabled={busy} onClick={() => selectInstance(instance)}>
-                <span>
-                  <strong>{instance.name}</strong>
-                  <small>
-                    {zh ? robotWebhookPlatformLabel(instance.platform) : instance.platform}
-                    {instance.webhookOrigin ? ` · ${instance.webhookOrigin}` : ''}
-                  </small>
-                </span>
-                <em data-configured={instance.webhookConfigured || undefined}>
-                  {instance.webhookConfigured ? (instance.signingSecretConfigured ? (zh ? '已配置 · 已签名' : 'Configured · signed') : zh ? '已配置 · 未签名' : 'Configured · unsigned') : zh ? '未配置 Webhook' : 'Webhook missing'}
-                </em>
-              </Button>
-            ))}
-          </nav>
-        )}
-
-        <fieldset
-          onInput={() => {
-            setSaveState('idle');
-            setMessage(null);
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return;
-            event.preventDefault();
-            void save();
-          }}
-          disabled={busy}
-          className="model-connection-editor"
-          aria-label={zh ? '机器人实例编辑器' : 'Bot instance editor'}
-        >
-          {instances.length === 0 ? (
-            <p className="third-party-instance-empty">
-              {status === 'loading'
-                ? zh
-                  ? '正在读取机器人实例…'
-                  : 'Loading bot instances…'
-                : zh
-                  ? '还没有机器人实例，填写名称、平台和 Webhook 地址创建第一个实例。'
-                  : 'No bot instances yet. Fill in the name, platform, and Webhook URL to create one.'}
-            </p>
+    <ThirdPartyInstanceSection
+      zh={zh}
+      title={zh ? '机器人实例' : 'Bot instances'}
+      newLabel={zh ? '新建机器人' : 'New bot'}
+      description={zh ? 'Webhook 与签名密钥保存在本机钥匙串，自动化可通过 astra_robot 发送消息。' : 'The Webhook and signing secret stay in your local Keychain. Automations can send messages with astra_robot.'}
+      checkConfirmation={{
+        title: zh ? '发送测试消息？' : 'Send a test message?',
+        description: zh ? '将向该机器人 Webhook 真实发送一条测试消息。' : 'A real test message will be sent to this bot Webhook.',
+        okText: zh ? '发送' : 'Send',
+      }}
+      emptyText={zh ? '还没有机器人实例。' : 'No bot instances yet.'}
+      checkLabel={zh ? '发送测试消息' : 'Send test message'}
+      rows={instances.map((instance) => ({
+        id: instance.id,
+        name: instance.name,
+        detail: [zh ? robotWebhookPlatformLabel(instance.platform) : instance.platform, instance.webhookOrigin].filter(Boolean).join(' · '),
+        configured: instance.webhookConfigured,
+        status: instance.webhookConfigured ? (instance.signingSecretConfigured ? (zh ? '已配置 · 已签名' : 'Configured · signed') : zh ? '已配置 · 未签名' : 'Configured · unsigned') : zh ? '未配置 Webhook' : 'Webhook missing',
+        onEdit: () => selectInstance(instance),
+        onCheck: instance.webhookConfigured ? () => sendTest(instance.id) : undefined,
+      }))}
+      editor={editor}
+      canSave={canSave}
+      onSave={save}
+      manageActions={
+        <>
+          {current?.signingSecretConfigured ? (
+            <Button variant="secondary" size="compact" onClick={() => void clearSigningSecret()} disabled={busy}>
+              {zh ? '清除签名密钥' : 'Clear signing secret'}
+            </Button>
           ) : null}
-          <div className="model-connection-field-grid">
-            <label>
-              <span>{zh ? '实例名称' : 'Instance name'}</span>
+          <ConfirmPopconfirm
+            title={zh ? '删除机器人实例？' : 'Delete bot instance?'}
+            description={zh ? '删除后会移除该实例配置和保存的 Webhook 地址、签名密钥，自动化执行将无法再使用它。' : 'Deleting removes this instance configuration, Webhook URL, and signing secret; automations can no longer use it.'}
+            okText={zh ? '删除' : 'Delete'}
+            cancelText={zh ? '取消' : 'Cancel'}
+            disabled={busy}
+            onConfirm={() => void removeInstance()}
+          >
+            <Button variant="danger" size="compact" disabled={busy}>
+              {zh ? '删除实例' : 'Delete instance'}
+            </Button>
+          </ConfirmPopconfirm>
+        </>
+      }
+    >
+      <div className="model-connection-field-grid">
+        <label>
+          <span>{zh ? '实例名称' : 'Instance name'}</span>
+          <input
+            autoComplete="off"
+            maxLength={120}
+            value={draft.name}
+            onChange={(event) => {
+              const name = event.currentTarget.value;
+              setDraft((value) => ({ ...value, name }));
+            }}
+          />
+        </label>
+        <label>
+          <span>{zh ? '机器人平台' : 'Bot platform'}</span>
+          <AstraSelect
+            size="regular"
+            ariaLabel={zh ? '机器人平台' : 'Bot platform'}
+            value={draft.platform}
+            options={robotWebhookPlatforms.map((platform) => ({ value: platform, label: zh ? robotWebhookPlatformLabel(platform) : platform }))}
+            searchable={false}
+            onChange={(value) => {
+              if (!isRobotWebhookPlatform(value)) return;
+              hideSecret();
+              editor.resetFeedback();
+              setDraft((currentDraft) => ({ ...currentDraft, platform: value }));
+            }}
+          />
+        </label>
+        <label className={signingSupported ? undefined : 'model-connection-wide-field'}>
+          <span>{current?.webhookConfigured ? (zh ? '替换 Webhook 地址' : 'Replace Webhook URL') : zh ? 'Webhook 地址' : 'Webhook URL'}</span>
+          <span className="settings-secret-control">
+            <input
+              type={webhookVisible ? 'text' : 'password'}
+              autoComplete="off"
+              value={webhookVisible ? (revealedWebhook ?? draft.webhookUrl) : draft.webhookUrl}
+              placeholder={current?.webhookConfigured ? '••••••••' : 'https://oapi.dingtalk.com/robot/send?access_token=...'}
+              onChange={(event) => {
+                const webhookUrl = event.currentTarget.value;
+                setRevealedWebhook(null);
+                setDraft((value) => ({ ...value, webhookUrl }));
+              }}
+            />
+            <Button
+              data-icon-tooltip={webhookVisible ? (zh ? '隐藏 Webhook 地址' : 'Hide Webhook URL') : zh ? '查看 Webhook 地址' : 'Show Webhook URL'}
+              size="compact"
+              aria-label={webhookVisible ? (zh ? '隐藏 Webhook 地址' : 'Hide Webhook URL') : zh ? '查看 Webhook 地址' : 'Show Webhook URL'}
+              aria-pressed={webhookVisible}
+              disabled={busy}
+              busy={status === 'revealing'}
+              onClick={() => void toggleWebhook()}
+            >
+              {webhookVisible ? <EyeSlashIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+            </Button>
+          </span>
+          {current?.webhookConfigured ? (
+            <small>{zh ? '已存入钥匙串，留空保留当前地址。' : 'Saved in Keychain. Leave blank to keep the current URL.'}</small>
+          ) : (
+            <small>{zh ? '从机器人设置中复制完整的 Webhook 地址。' : 'Copy the full Webhook URL from the bot settings.'}</small>
+          )}
+          {!signingSupported ? <small>{zh ? '企业微信机器人不需要签名密钥。' : 'WeCom bots do not use a signing secret.'}</small> : null}
+        </label>
+        {signingSupported ? (
+          <label>
+            <span>{current?.signingSecretConfigured ? (zh ? '替换签名密钥' : 'Replace signing secret') : zh ? '签名密钥' : 'Signing secret'}</span>
+            <span className="settings-secret-control">
               <input
+                type={secretVisible ? 'text' : 'password'}
                 autoComplete="off"
-                maxLength={120}
-                value={draft.name}
+                value={secretVisible ? (revealedSecret ?? draft.signingSecret) : draft.signingSecret}
+                placeholder={current?.signingSecretConfigured ? '••••••••' : undefined}
                 onChange={(event) => {
-                  const name = event.currentTarget.value;
-                  setDraft((value) => ({ ...value, name }));
+                  const signingSecret = event.currentTarget.value;
+                  setRevealedSecret(null);
+                  setDraft((value) => ({ ...value, signingSecret }));
                 }}
               />
-            </label>
-            <label>
-              <span>{zh ? '机器人平台' : 'Bot platform'}</span>
-              <AstraSelect
-                size="regular"
-                ariaLabel={zh ? '机器人平台' : 'Bot platform'}
-                value={draft.platform}
-                options={robotWebhookPlatforms.map((platform) => ({ value: platform, label: zh ? robotWebhookPlatformLabel(platform) : platform }))}
-                searchable={false}
-                onChange={(value) => {
-                  if (!isRobotWebhookPlatform(value)) return;
-                  hideSecret();
-                  setDraft((currentDraft) => ({ ...currentDraft, platform: value }));
-                }}
-              />
-            </label>
-            <label className="model-connection-wide-field">
-              <span>{current?.webhookConfigured ? (zh ? '替换 Webhook 地址' : 'Replace Webhook URL') : zh ? 'Webhook 地址' : 'Webhook URL'}</span>
-              <span className="settings-secret-control">
-                <input
-                  type={webhookVisible ? 'text' : 'password'}
-                  autoComplete="off"
-                  value={webhookVisible ? (revealedWebhook ?? draft.webhookUrl) : draft.webhookUrl}
-                  placeholder={current?.webhookConfigured ? '••••••••' : 'https://oapi.dingtalk.com/robot/send?access_token=...'}
-                  onChange={(event) => {
-                    const webhookUrl = event.currentTarget.value;
-                    setRevealedWebhook(null);
-                    setDraft((value) => ({ ...value, webhookUrl }));
-                  }}
-                />
-                <Button
-                  data-icon-tooltip={webhookVisible ? (zh ? '隐藏 Webhook 地址' : 'Hide Webhook URL') : zh ? '查看 Webhook 地址' : 'Show Webhook URL'}
-                  size="compact"
-                  aria-label={webhookVisible ? (zh ? '隐藏 Webhook 地址' : 'Hide Webhook URL') : zh ? '查看 Webhook 地址' : 'Show Webhook URL'}
-                  aria-pressed={webhookVisible}
-                  disabled={busy}
-                  busy={status === 'revealing'}
-                  onClick={() => void toggleWebhook()}
-                >
-                  {webhookVisible ? <EyeSlashIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                </Button>
-              </span>
-              {current?.webhookConfigured ? (
-                <small>{zh ? '已保存在钥匙串；留空保留当前地址，输入新地址可替换。' : 'Saved in Keychain; leave blank to keep the current URL or enter a new one to replace it.'}</small>
-              ) : (
-                <small>{zh ? '从机器人设置中复制完整 Webhook 地址；地址和密钥只保存在本机钥匙串。' : 'Copy the complete Webhook URL from the bot settings; the URL and secret stay in the local Keychain.'}</small>
-              )}
-            </label>
-            {signingSupported ? (
-              <label>
-                <span>{current?.signingSecretConfigured ? (zh ? '替换签名密钥' : 'Replace signing secret') : zh ? '签名密钥' : 'Signing secret'}</span>
-                <span className="settings-secret-control">
-                  <input
-                    type={secretVisible ? 'text' : 'password'}
-                    autoComplete="off"
-                    value={secretVisible ? (revealedSecret ?? draft.signingSecret) : draft.signingSecret}
-                    placeholder={current?.signingSecretConfigured ? '••••••••' : undefined}
-                    onChange={(event) => {
-                      const signingSecret = event.currentTarget.value;
-                      setRevealedSecret(null);
-                      setDraft((value) => ({ ...value, signingSecret }));
-                    }}
-                  />
-                  <Button
-                    data-icon-tooltip={secretVisible ? (zh ? '隐藏签名密钥' : 'Hide signing secret') : zh ? '查看签名密钥' : 'Show signing secret'}
-                    size="compact"
-                    aria-label={secretVisible ? (zh ? '隐藏签名密钥' : 'Hide signing secret') : zh ? '查看签名密钥' : 'Show signing secret'}
-                    aria-pressed={secretVisible}
-                    disabled={busy}
-                    busy={status === 'revealing'}
-                    onClick={() => void toggleSecret()}
-                  >
-                    {secretVisible ? <EyeSlashIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                  </Button>
-                </span>
-                {current?.signingSecretConfigured ? (
-                  <small>{zh ? '已保存在钥匙串；留空保留当前密钥，输入新密钥可替换。' : 'Saved in Keychain; leave blank to keep the current secret or enter a new one to replace it.'}</small>
-                ) : (
-                  <small>{zh ? '机器人开启「加签」时填写；留空则发送时不附加签名。' : 'Enter when signing is enabled on the bot; leave blank to send unsigned messages.'}</small>
-                )}
-              </label>
-            ) : (
-              <p className="third-party-instance-empty">{zh ? '企业微信机器人不需要签名密钥。' : 'WeCom bots do not use a signing secret.'}</p>
-            )}
-          </div>
-
-          <footer className="model-connection-actions">
-            {draftDirty ? (
-              <span className="third-party-save-hint" data-state="dirty" role="status">
-                {zh ? '有未保存修改' : 'Unsaved changes'}
-              </span>
-            ) : saveState === 'saved' ? (
-              <span className="third-party-save-hint" data-state="saved" role="status">
-                {zh ? '已保存' : 'Saved'}
-              </span>
-            ) : null}
-            {creating ? (
-              <Button variant="primary" size="compact" onClick={() => void save()} disabled={busy || !canSave}>
-                {saveState === 'failed' ? (zh ? '重试创建' : 'Retry create') : zh ? '创建实例' : 'Create instance'}
-              </Button>
-            ) : (
-              <Button variant="primary" size="compact" onClick={() => void save()} disabled={busy || !draftDirty || !canSave}>
-                {saveState === 'failed' ? (zh ? '重试保存' : 'Retry save') : zh ? '保存修改' : 'Save changes'}
-              </Button>
-            )}
-            {draft.id && current?.webhookConfigured ? (
-              <ConfirmPopconfirm
-                title={zh ? '发送测试消息？' : 'Send a test message?'}
-                description={zh ? '将向该机器人 Webhook 真实发送一条测试消息。' : 'A real test message will be sent to this bot Webhook.'}
-                okText={zh ? '发送' : 'Send'}
-                cancelText={zh ? '取消' : 'Cancel'}
-                disabled={busy || draftDirty}
-                onConfirm={() => void sendTest()}
-              >
-                <Button variant="secondary" size="compact" disabled={busy || draftDirty} busy={status === 'testing'}>
-                  {zh ? '发送测试消息' : 'Send test message'}
-                </Button>
-              </ConfirmPopconfirm>
-            ) : null}
-            {draft.id && current?.signingSecretConfigured ? (
-              <Button variant="secondary" size="compact" onClick={() => void clearSigningSecret()} disabled={busy}>
-                {zh ? '清除签名密钥' : 'Clear signing secret'}
-              </Button>
-            ) : null}
-            {draft.id ? (
-              <ConfirmPopconfirm
-                title={zh ? '删除机器人实例？' : 'Delete bot instance?'}
-                description={zh ? '删除后会移除该实例配置和保存的 Webhook 地址、签名密钥，自动化执行将无法再使用它。' : 'Deleting removes this instance configuration, Webhook URL, and signing secret; automations can no longer use it.'}
-                okText={zh ? '删除' : 'Delete'}
-                cancelText={zh ? '取消' : 'Cancel'}
+              <Button
+                data-icon-tooltip={secretVisible ? (zh ? '隐藏签名密钥' : 'Hide signing secret') : zh ? '查看签名密钥' : 'Show signing secret'}
+                size="compact"
+                aria-label={secretVisible ? (zh ? '隐藏签名密钥' : 'Hide signing secret') : zh ? '查看签名密钥' : 'Show signing secret'}
+                aria-pressed={secretVisible}
                 disabled={busy}
-                onConfirm={() => void removeInstance()}
+                busy={status === 'revealing'}
+                onClick={() => void toggleSecret()}
               >
-                <Button variant="secondary" size="compact" disabled={busy}>
-                  {zh ? '删除实例' : 'Delete instance'}
-                </Button>
-              </ConfirmPopconfirm>
-            ) : null}
-          </footer>
-
-          {message ? (
-            <p className="model-connection-message" role="status">
-              {message}
-            </p>
-          ) : null}
-        </fieldset>
+                {secretVisible ? <EyeSlashIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+              </Button>
+            </span>
+            {current?.signingSecretConfigured ? (
+              <small>{zh ? '已存入钥匙串，留空保留当前密钥。' : 'Saved in Keychain. Leave blank to keep the current secret.'}</small>
+            ) : (
+              <small>{zh ? '开启「加签」时填写，留空将不附加签名。' : 'Leave blank to send unsigned messages.'}</small>
+            )}
+          </label>
+        ) : null}
       </div>
-    </section>
+    </ThirdPartyInstanceSection>
   );
 }
 

@@ -1,6 +1,7 @@
 import { mergeTaskConversationProjectScope, taskIdsInConversationProject } from './conversationProjectScope.js';
 import { taskLifecycleConfig, taskLifecycleState } from '../../task/taskLifecycleUi.js';
 import { applyAccentColor, subscribeAccentColor } from '../../ui/accentColor.js';
+import { useSidebarMenuSync } from './sidebarMenu.js';
 import type { FilePreviewSourceWorkspace } from '@astra/shared';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
 import {
@@ -578,6 +579,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     initialValue: initialAppShellSettings,
   });
   const appShellSettings = settingsQuery.value;
+  const publishSidebarMenu = useSidebarMenuSync(setAppShellSettings);
   const appShellSettingsRef = useRef(appShellSettings);
   const codeWorkspacePreferenceTimerRef = useRef<number | null>(null);
   appShellSettingsRef.current = appShellSettings;
@@ -1979,6 +1981,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setActiveNavTarget,
     setActiveProjectSection,
     setAppShellSettings,
+    publishSidebarMenu,
     setArchivedConversationLoadState,
     setArchivedConversations,
     loadArchivedConversations,

@@ -2,7 +2,7 @@ import type { AppAccentColor, CommandDefinition, ProjectCodeWorkspacePreference,
 import type { ProjectRecord } from '../projects/projectContracts.js';
 import type { RuntimeSettings } from '../runtime/runtimeContracts.js';
 import type { TaskEventRecord, TaskRecord, TaskTableColumnPreferences, TaskTableEnumSortOrders, TaskTemplateRecord } from '../tasks/taskContracts.js';
-import type { MenuBarUsagePreferences, InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters } from '@astra/shared';
+import type { MenuBarUsagePreferences, InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters, SidebarMenuId } from '@astra/shared';
 
 export interface AppShellSettings {
   menuBarUsagePreferences?: MenuBarUsagePreferences;
@@ -15,6 +15,8 @@ export interface AppShellSettings {
   appLanguage: 'zh-CN' | 'en-US';
   appearance: 'system' | 'light' | 'dark';
   accentColor: AppAccentColor;
+  /** 侧边功能菜单的可见入口，缺省时只显示会话、日程。 */
+  sidebarMenuIds?: SidebarMenuId[];
   /** 新建任务与会话工作树使用的分支命名空间，不包含结尾斜杠。 */
   taskBranchPrefix: string;
   webviewDebugEnabled: boolean;
@@ -66,6 +68,7 @@ export type UpdateAppShellSettingsRequest = Partial<
     | 'appLanguage'
     | 'appearance'
     | 'accentColor'
+    | 'sidebarMenuIds'
     | 'taskBranchPrefix'
     | 'webviewDebugEnabled'
     | 'developerModeEnabled'

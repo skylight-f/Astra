@@ -11,12 +11,14 @@ import {
   type AppAccentColor,
   normalizeAutomationModelSettings,
   normalizeSidebarConversationFilters,
+  normalizeSidebarMenuIds,
   normalizeTaskBranchPrefix,
   normalizeTaskManagementStatusConfig,
   taskManagementStatusOrder,
   type NetworkProxySettings,
   type ProjectCodeWorkspacePreference,
   type SidebarConversationFilters,
+  type SidebarMenuId,
   type TaskManagementStatusConfig,
   type TaskPageViewMode,
   type TaskStatusFilter,
@@ -336,6 +338,7 @@ export interface AppShellSettingsSnapshot {
   appLanguage: AppLanguage;
   appearance: AppAppearance;
   accentColor: AppAccentColor;
+  sidebarMenuIds: SidebarMenuId[];
   /** 新建任务与会话工作树使用的分支命名空间，不包含结尾斜杠。 */
   taskBranchPrefix: string;
   webviewDebugEnabled: boolean;
@@ -391,6 +394,7 @@ export interface UpdateAppShellSettingsBody {
   appLanguage?: AppLanguage;
   appearance?: AppAppearance;
   accentColor?: AppAccentColor;
+  sidebarMenuIds?: SidebarMenuId[];
   /** 新建任务与会话工作树使用的分支命名空间，不包含结尾斜杠。 */
   taskBranchPrefix?: string;
   webviewDebugEnabled?: boolean;
@@ -546,6 +550,7 @@ export function normalizeAppShellSettings(value: AppShellSettingsSnapshot | unde
     appLanguage,
     appearance,
     accentColor: normalizeAppAccentColor(value?.accentColor),
+    sidebarMenuIds: normalizeSidebarMenuIds(value?.sidebarMenuIds),
     taskBranchPrefix: normalizeTaskBranchPrefix(value?.taskBranchPrefix) ?? defaultTaskBranchPrefix,
     webviewDebugEnabled: value?.webviewDebugEnabled === true,
     developerModeEnabled: value?.developerModeEnabled === true,
@@ -604,6 +609,7 @@ export function patchAppShellSettings(current: AppShellSettingsSnapshot, input: 
       appLanguage: input.appLanguage === 'en-US' || input.appLanguage === 'zh-CN' ? input.appLanguage : current.appLanguage,
       appearance: input.appearance ?? current.appearance,
       accentColor: normalizeAppAccentColor(input.accentColor, current.accentColor),
+      sidebarMenuIds: Array.isArray(input.sidebarMenuIds) ? input.sidebarMenuIds : current.sidebarMenuIds,
       taskBranchPrefix,
       webviewDebugEnabled: typeof input.webviewDebugEnabled === 'boolean' ? input.webviewDebugEnabled : current.webviewDebugEnabled,
       developerModeEnabled: typeof input.developerModeEnabled === 'boolean' ? input.developerModeEnabled : current.developerModeEnabled,

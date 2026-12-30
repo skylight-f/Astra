@@ -1193,6 +1193,7 @@ export function mergeAppShellSettingsSaveResponse(input: { currentSettings: AppS
     // 较早的保存响应不能回滚独立更新的侧栏偏好。
     sidebarMenuIds: currentSettings.sidebarMenuIds,
     sidebarConversationFilters: currentSettings.sidebarConversationFilters,
+    sidebarConversationGroups: currentSettings.sidebarConversationGroups,
     modelSetupStatus: currentSettings.modelSetupStatus,
     taskTableColumns: currentSettings.taskTableColumns,
     taskTableEnumSortOrders: currentSettings.taskTableEnumSortOrders,

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { longGenerationTokenThreshold } from '@astra/shared';
 import type { CodexLocalUsageGroup, CodexLocalUsageTotals, UsageModelOutputRateBreakdown, UsageProviderAnalytics, UsageProviderHistory } from '@astra/shared';
 import { GaugeIcon as Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
-import { formatOutputRate, isMeasuredOutputRate, outputRateHint } from '../../outputRate.js';
+import { endToEndRateHint, formatOutputRate, generationRate, generationRateHint, isMeasuredOutputRate } from '../../outputRate.js';
 import { sumUsageTotals, type UsageLanguage } from './usageFormat.js';
 
 type InferencePeriod = 'today' | '7d' | '30d' | 'all';
@@ -20,9 +21,7 @@ export function buildInferenceData(analytics: UsageProviderAnalytics): Inference
   const mapRange = (range: 'today' | '7d' | '30d' | 'all') =>
     analytics.provider.overviewRanges[range].outputRateBreakdown.map((entry) => ({
       providerId: analytics.provider.providerId,
-      model: entry.model,
-      serviceTier: entry.serviceTier,
-      outputTokensPerSecond: entry.outputTokensPerSecond,
+      ...entry,
     }));
   return {
     periods: { today: mapRange('today'), '7d': mapRange('7d'), '30d': mapRange('30d'), all: mapRange('all') },
@@ -36,9 +35,7 @@ export function mergeInferenceData(providers: UsageProviderAnalytics[], mergedMo
   const mapRange = (range: 'today' | '7d' | '30d' | 'all') =>
     providers.flatMap((entry) =>
       entry.provider.overviewRanges[range].outputRateBreakdown.map((breakdown) => ({
-        model: breakdown.model,
-        serviceTier: breakdown.serviceTier,
-        outputTokensPerSecond: breakdown.outputTokensPerSecond,
+        ...breakdown,
         providerId: entry.provider.providerId,
         providerName: entry.provider.name,
       })),
@@ -94,11 +91,11 @@ export function UsageInferencePulse(props: { data: InferencePerformanceData; his
   const zh = language === 'zh-CN';
   const combos = recentInferenceCombos(props.data);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const selected = combos.find((combo) => combo.key === selectedKey) ?? combos[0];
+  const selected = combos.find((combo) => combo.key === selectedKey) ?? combos.find((combo) => combo.period === combos[0]?.period && combo.entry.generation?.sampleCount) ?? combos[0];
   if (!selected) return null;
   return (
-    <section className="astra-usage-inference-pulse" aria-label={zh ? '实测输出速率' : 'Measured output rate'}>
-      <span className="astra-usage-inference-pulse-status">{zh ? '输出速率' : 'Output rate'}</span>
+    <section className="astra-usage-inference-pulse" aria-label={zh ? '生成速率' : 'Generation rate'}>
+      <span className="astra-usage-inference-pulse-status">{zh ? '生成速率' : 'Generation'}</span>
       <span className="astra-usage-inference-pulse-model">
         <select className="astra-usage-inference-combo-select" aria-label={zh ? '选择模型与速度档位' : 'Select model and speed tier'} value={selected.key} onChange={(event) => setSelectedKey(event.target.value)}>
           {combos.map((combo) => (
@@ -111,9 +108,12 @@ export function UsageInferencePulse(props: { data: InferencePerformanceData; his
           {periodLabel(selected.period, zh)} · {zh ? '模型 × 请求速度档位' : 'Model × request speed tier'}
         </small>
       </span>
-      <strong className="astra-usage-inference-pulse-metric" title={outputRateHint(language)}>
-        {formatOutputRate(selected.entry.outputTokensPerSecond, language)}
-      </strong>
+      <span className="astra-usage-inference-pulse-metric">
+        <strong title={generationRateHint(language, selected.entry)}>{formatOutputRate(generationRate(selected.entry.generation), language)}</strong>
+        <small title={endToEndRateHint(language)}>
+          {zh ? '端到端' : 'End-to-end'} {formatOutputRate(selected.entry.outputTokensPerSecond, language)}
+        </small>
+      </span>
       <button
         type="button"
         className="astra-usage-inference-pulse-detail astra-usage-card-button"
@@ -145,9 +145,9 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
   }, []);
   const periodEntries = measuredEntries(data.periods[period]);
   const focusedEntry = periodEntries.find((entry) => combinationKey(entry) === focusedKey);
-  const entries = [...periodEntries].sort((left, right) => right.outputTokensPerSecond - left.outputTokensPerSecond || combinationKey(left).localeCompare(combinationKey(right)));
+  const entries = [...periodEntries].sort((left, right) => (generationRate(right.generation) ?? 0) - (generationRate(left.generation) ?? 0) || combinationKey(left).localeCompare(combinationKey(right)));
   const visibleEntries = focusedEntry ? [focusedEntry] : entries;
-  const maxSpeed = Math.max(1, ...visibleEntries.map((entry) => entry.outputTokensPerSecond));
+  const maxSpeed = Math.max(1, ...visibleEntries.map((entry) => generationRate(entry.generation) ?? 0));
 
   return (
     <div className="astra-usage-inference-panel">
@@ -169,10 +169,10 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
           </span>
         </div>
       </header>
-      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '实测输出速率' : 'Measured output rate'}>
+      <section className="astra-usage-card astra-usage-inference-card" aria-label={zh ? '生成速率' : 'Generation rate'}>
         <header className="astra-usage-card-header">
           <span className="astra-usage-card-title">
-            <strong>{zh ? '输出速率' : 'Output rate'}</strong>
+            <strong>{zh ? '生成速率' : 'Generation rate'}</strong>
           </span>
           {entries.length > 0 ? (
             <select
@@ -191,25 +191,60 @@ export function UsageInferencePerformancePanel(props: { data: InferencePerforman
           ) : null}
         </header>
         {visibleEntries.length === 0 ? (
-          <p className="astra-usage-state">{zh ? '当前周期暂无实测输出速率样本。' : 'No measured output-rate samples in this period.'}</p>
+          <p className="astra-usage-state">{zh ? '当前周期暂无请求计时。' : 'No request timing in this period.'}</p>
         ) : (
           <div className="astra-usage-inference-rows">
-            {visibleEntries.map((entry) => (
-              <div className="astra-usage-inference-row" key={combinationKey(entry)}>
-                <span className="astra-usage-inference-row-label" title={combinationLabel(entry, zh)}>
-                  {combinationLabel(entry, zh)}
-                </span>
-                <span className="astra-usage-inference-row-bar" aria-hidden="true">
-                  <i style={{ inlineSize: String((entry.outputTokensPerSecond / maxSpeed) * 100) + '%' }} />
-                </span>
-                <strong>{formatOutputRate(entry.outputTokensPerSecond, language)}</strong>
-              </div>
-            ))}
+            {visibleEntries.map((entry) => {
+              const { generation } = entry;
+              const speed = generationRate(generation);
+              const latency = generation?.meanFirstTextMs;
+              return (
+                <div className="astra-usage-inference-row" key={combinationKey(entry)}>
+                  <span className="astra-usage-inference-row-label" title={combinationLabel(entry, zh)}>
+                    {combinationLabel(entry, zh)}
+                  </span>
+                  <span className="astra-usage-inference-row-bar" aria-hidden="true">
+                    {speed !== null && <i style={{ inlineSize: String((speed / maxSpeed) * 100) + '%' }} />}
+                  </span>
+                  <strong title={generationRateHint(language, entry)}>{formatOutputRate(speed, language)}</strong>
+                  <div className="astra-usage-inference-stats">
+                    {generation && generation.sampleCount > 0 ? (
+                      <>
+                        <span>
+                          {zh ? '有效样本' : 'Samples'} <b>{generation.sampleCount}</b>
+                        </span>
+                        <span title={zh ? '从请求开始到首段正文的平均等待时间，含正文前的思考。' : 'Mean wait for first text, including prior reasoning.'}>
+                          {zh ? '首字延迟' : 'First text'} <b>{latency == null ? '—' : `${(latency / 1000).toFixed(2)} s`}</b>
+                        </span>
+                        <span>
+                          P50 <b>{formatOutputRate(generation.p50, language)}</b>
+                        </span>
+                        <span>
+                          P90 <b>{formatOutputRate(generation.p90, language)}</b>
+                        </span>
+                        <span>
+                          &lt; {longGenerationTokenThreshold} tok <b>{formatOutputRate(generationRate(generation.short), language)}</b>
+                        </span>
+                        <span>
+                          ≥ {longGenerationTokenThreshold} tok <b>{formatOutputRate(generationRate(generation.long), language)}</b>
+                        </span>
+                      </>
+                    ) : (
+                      <span>{zh ? '暂无完整的正文流计时' : 'No complete text stream timing'}</span>
+                    )}
+                    <span title={endToEndRateHint(language)}>
+                      {zh ? '端到端速率' : 'End-to-end'} <b>{formatOutputRate(entry.outputTokensPerSecond, language)}</b>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
         <p className="astra-usage-wool-foot">
           {zh ? '按实际模型和请求速度档位分组。' : 'Grouped by model and request speed tier. '}
-          {outputRateHint(language)}
+          {generationRateHint(language)}
+          {zh ? '只计入正文生成至少 100 毫秒的请求。P50 和 P90 按单次请求计算。' : 'Includes text streams lasting at least 100 ms. P50 and P90 use per-request rates.'}
         </p>
       </section>
       <details className="astra-usage-card astra-usage-inference-card">

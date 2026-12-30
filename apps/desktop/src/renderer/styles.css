@@ -27437,6 +27437,11 @@ html[data-astra-theme='dark'] body > .macos-ai-app {
   color: light-dark(#dc2626, #ff8a8a);
 }
 
+/* 手动创建的会话分组复用需求分组样式，仅用标签色区分归属来源。 */
+.macos-ai-app .session-requirement-kind[data-kind='custom'] {
+  color: light-dark(#7c3aed, #b99bff);
+}
+
 .macos-ai-app .session-requirement-title {
   flex: 0 1 auto;
   min-inline-size: 0;

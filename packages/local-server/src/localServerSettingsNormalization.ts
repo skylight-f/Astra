@@ -11,6 +11,7 @@ import {
   type AppAccentColor,
   normalizeAutomationModelSettings,
   normalizeSidebarConversationFilters,
+  normalizeSidebarConversationGroups,
   normalizeSidebarMenuIds,
   normalizeTaskBranchPrefix,
   normalizeTaskManagementStatusConfig,
@@ -18,6 +19,7 @@ import {
   type NetworkProxySettings,
   type ProjectCodeWorkspacePreference,
   type SidebarConversationFilters,
+  type SidebarConversationGroup,
   type SidebarMenuId,
   type TaskManagementStatusConfig,
   type TaskPageViewMode,
@@ -357,6 +359,8 @@ export interface AppShellSettingsSnapshot {
   lastActiveProjectId: string | null;
   /** 未保存时省略，供界面一次性接收旧本地偏好。 */
   sidebarConversationFilters?: SidebarConversationFilters;
+  /** 用户手动创建的会话分组，省略时保持无分组。 */
+  sidebarConversationGroups?: SidebarConversationGroup[];
   defaultModel: string | null;
   defaultTaskTemplateId: string | null;
   taskTableColumns: TaskTableColumnPreferences;
@@ -413,6 +417,8 @@ export interface UpdateAppShellSettingsBody {
   lastActiveProjectId?: string | null;
   /** 仅显式提交时更新侧边栏漏斗，其他设置保存保留原选择。 */
   sidebarConversationFilters?: SidebarConversationFilters;
+  /** 仅显式提交时更新手动会话分组，其他设置保存保留原分组。 */
+  sidebarConversationGroups?: SidebarConversationGroup[];
   defaultModel?: string | null;
   defaultTaskTemplateId?: string | null;
   taskTableColumns?: Partial<TaskTableColumnPreferences>;
@@ -565,6 +571,7 @@ export function normalizeAppShellSettings(value: AppShellSettingsSnapshot | unde
     openProjectSlotIds: normalizeProjectPreferenceIds(value?.openProjectSlotIds),
     lastActiveProjectId: normalizeDefaultProjectId(value?.lastActiveProjectId, identities),
     sidebarConversationFilters: value?.sidebarConversationFilters === undefined ? undefined : normalizeSidebarConversationFilters(value.sidebarConversationFilters),
+    sidebarConversationGroups: value?.sidebarConversationGroups === undefined ? undefined : normalizeSidebarConversationGroups(value.sidebarConversationGroups),
     defaultModel: normalizeAppShellDefaultModel(value?.defaultModel),
     modelSetupStatus: value?.modelSetupStatus === 'pending' || value?.modelSetupStatus === 'skipped' || value?.modelSetupStatus === 'completed' ? value.modelSetupStatus : null,
     defaultTaskTemplateId: normalizeDefaultTaskTemplateId(value?.defaultTaskTemplateId, identities),
@@ -624,6 +631,7 @@ export function patchAppShellSettings(current: AppShellSettingsSnapshot, input: 
       openProjectSlotIds: Array.isArray(input.openProjectSlotIds) ? normalizeProjectPreferenceIds(input.openProjectSlotIds) : current.openProjectSlotIds,
       lastActiveProjectId: input.lastActiveProjectId === null ? null : typeof input.lastActiveProjectId === 'string' ? input.lastActiveProjectId : current.lastActiveProjectId,
       sidebarConversationFilters: input.sidebarConversationFilters === undefined ? current.sidebarConversationFilters : normalizeSidebarConversationFilters(input.sidebarConversationFilters),
+      sidebarConversationGroups: input.sidebarConversationGroups === undefined ? current.sidebarConversationGroups : normalizeSidebarConversationGroups(input.sidebarConversationGroups),
       modelSetupStatus: input.modelSetupStatus === undefined ? current.modelSetupStatus : input.modelSetupStatus,
       defaultModel: input.defaultModel === null ? null : typeof input.defaultModel === 'string' ? input.defaultModel : current.defaultModel,
       defaultTaskTemplateId: input.defaultTaskTemplateId === null ? null : typeof input.defaultTaskTemplateId === 'string' ? input.defaultTaskTemplateId : current.defaultTaskTemplateId,

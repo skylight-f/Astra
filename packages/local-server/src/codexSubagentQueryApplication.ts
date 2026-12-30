@@ -162,6 +162,7 @@ export class CodexSubagentQueryApplication {
         historyComplete: unavailable,
       },
       performance: {
+        generationTokensPerSecond: fact(metrics.performance.generationTokensPerSecond),
         latestOutputTokensPerSecond: fact(metrics.performance.latestOutputTokensPerSecond),
         latestFirstVisibleResponseMs: fact(metrics.performance.latestFirstVisibleResponseMs),
         cumulativeProcessedDurationMs: fact(metrics.performance.cumulativeProcessedDurationMs),

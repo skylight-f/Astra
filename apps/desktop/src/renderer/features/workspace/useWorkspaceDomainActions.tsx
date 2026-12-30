@@ -459,6 +459,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               // 源码偏好的较早回执不能覆盖之后选择的侧栏偏好。
               sidebarMenuIds: latest.sidebarMenuIds,
               sidebarConversationFilters: latest.sidebarConversationFilters,
+              sidebarConversationGroups: latest.sidebarConversationGroups,
               codeWorkspaceByProject: latest.codeWorkspaceByProject,
               taskTableColumns: latest.taskTableColumns,
               taskTableEnumSortOrders: latest.taskTableEnumSortOrders,

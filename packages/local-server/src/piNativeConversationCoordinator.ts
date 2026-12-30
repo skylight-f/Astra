@@ -163,6 +163,7 @@ interface PiRunContext {
     providerRequestId: string | null;
     firstVisibleOutputAt: string | null;
     firstTextOutputAt: string | null;
+    lastTextOutputAt: string | null;
     /** 当前 Assistant 响应已经收到的可见文字，增量与完成事件共用同一正文身份。 */
     textContent: string;
   } | null;
@@ -2263,6 +2264,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           providerRequestId: typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : null,
           firstVisibleOutputAt: null,
           firstTextOutputAt: null,
+          lastTextOutputAt: null,
           textContent: '',
         };
       }
@@ -2278,6 +2280,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           providerRequestId: typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : null,
           firstVisibleOutputAt: null,
           firstTextOutputAt: null,
+          lastTextOutputAt: null,
           textContent: '',
         };
         if (messageEvent.type === 'thinking_delta' && typeof messageEvent.delta === 'string' && messageEvent.delta.trim()) {
@@ -2291,6 +2294,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             }
             pending.firstVisibleOutputAt ??= event.createdAt;
             pending.firstTextOutputAt ??= event.createdAt;
+            pending.lastTextOutputAt = event.createdAt;
           }
           /** 文字一到达就写入 Provider 条目；工具交接只决定最终 phase，不再阻塞正文显示。 */
           if (segment && protocolFamily && run.currentStageId && pending.textContent.trim()) {
@@ -2538,7 +2542,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               const pending = pendingModelRequest;
               const providerRequestId = typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : (pending?.providerRequestId ?? null);
               /** 有效吞吐按请求开始边界到响应完成的完整耗时计算，工具调用响应同样计入。 */
-              const requestStartedAt = pending?.startedAt ?? null;
+              // Pi 的 message_start 可能晚于实际发出请求，优先使用写前回执以覆盖首字等待。
+              const requestStartedAt = requestPrice?.startedAt ?? pending?.startedAt ?? null;
               const elapsed = requestStartedAt ? Date.parse(event.createdAt) - Date.parse(requestStartedAt) : NaN;
               const durationMs = Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : null;
               const measurementComplete = requestStartedAt !== null && durationMs !== null && durationMs >= 100 && rawUsage.outputTokens !== null && rawUsage.outputTokens > 0;
@@ -2556,6 +2561,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 providerRequestId,
                 firstVisibleOutputAt: pending?.firstVisibleOutputAt ?? null,
                 firstTextOutputAt: pending?.firstTextOutputAt ?? null,
+                lastTextOutputAt: !failed && stopReason !== 'toolUse' && content.every((part) => part.type === 'text' || part.type === 'thinking') ? pending?.lastTextOutputAt : null,
                 completedAt: event.createdAt,
                 startedAt: requestStartedAt,
                 durationMs,

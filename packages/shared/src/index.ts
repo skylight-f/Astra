@@ -303,6 +303,42 @@ export function normalizeSidebarConversationFilters(value: unknown): SidebarConv
   };
 }
 
+/** 手动创建的会话分组名称上限，与会话标题编辑保持轻量约束。 */
+export const sidebarConversationGroupNameMaxLength = 60;
+
+/** 用户手动创建的会话分组；每个会话按项目维度最多归入一个分组。 */
+export interface SidebarConversationGroup {
+  id: string;
+  /** 分组所属项目，仅在该项目的会话树中展示。 */
+  projectId: string;
+  name: string;
+  /** 归入该分组的会话导航身份。 */
+  conversationIds: string[];
+}
+
+/** 启动、保存和导入共用校验，只接纳结构完整的分组，不做静默丢弃之外的推断。 */
+export function normalizeSidebarConversationGroups(value: unknown): SidebarConversationGroup[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const groups: SidebarConversationGroup[] = [];
+  for (const candidate of value.slice(0, 200)) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+    const item = candidate as Record<string, unknown>;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    const projectId = typeof item.projectId === 'string' ? item.projectId.trim() : '';
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, sidebarConversationGroupNameMaxLength) : '';
+    if (!id || !projectId || !name || seen.has(id)) continue;
+    seen.add(id);
+    groups.push({
+      id,
+      projectId,
+      name,
+      conversationIds: Array.isArray(item.conversationIds) ? [...new Set(item.conversationIds.filter((entry): entry is string => typeof entry === 'string' && Boolean(entry.trim())).map((entry) => entry.trim()))].slice(0, 2000) : [],
+    });
+  }
+  return groups;
+}
+
 /** 设置导入和服务端保存共用同一归一化规则，避免项目状态集合在不同入口发生漂移。 */
 export function normalizeTaskManagementStatusConfig(value: unknown, fallback: TaskManagementStatusConfig = defaultTaskManagementStatusConfig): TaskManagementStatusConfig {
   const normalizedFallback = cloneTaskManagementStatusConfig(fallback);

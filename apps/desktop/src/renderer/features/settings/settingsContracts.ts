@@ -2,7 +2,7 @@ import type { AppAccentColor, CommandDefinition, ProjectCodeWorkspacePreference,
 import type { ProjectRecord } from '../projects/projectContracts.js';
 import type { RuntimeSettings } from '../runtime/runtimeContracts.js';
 import type { TaskEventRecord, TaskRecord, TaskTableColumnPreferences, TaskTableEnumSortOrders, TaskTemplateRecord } from '../tasks/taskContracts.js';
-import type { MenuBarUsagePreferences, InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters, SidebarMenuId } from '@astra/shared';
+import type { MenuBarUsagePreferences, InputSuggestionSettings, NetworkProxySettings, SidebarConversationFilters, SidebarConversationGroup, SidebarMenuId } from '@astra/shared';
 
 export interface AppShellSettings {
   menuBarUsagePreferences?: MenuBarUsagePreferences;
@@ -39,6 +39,8 @@ export interface AppShellSettings {
   lastActiveProjectId?: string | null;
   /** 侧边栏漏斗随本机设置恢复；缺省时接收旧本地偏好。 */
   sidebarConversationFilters?: SidebarConversationFilters;
+  /** 用户手动创建的会话分组，随本机设置恢复。 */
+  sidebarConversationGroups?: SidebarConversationGroup[];
   defaultModel: string | null;
   defaultTaskTemplateId: string | null;
   taskTableColumns?: TaskTableColumnPreferences;
@@ -97,6 +99,8 @@ export type UpdateAppShellSettingsRequest = Partial<
   lastActiveProjectId?: string | null;
   /** 只提交侧边栏拥有的筛选，避免通用设置的旧快照覆盖新选择。 */
   sidebarConversationFilters?: SidebarConversationFilters;
+  /** 只提交手动会话分组，避免通用设置的旧快照覆盖新分组。 */
+  sidebarConversationGroups?: SidebarConversationGroup[];
   defaultModel?: string | null;
   defaultTaskTemplateId?: string | null;
   taskTableColumns?: Partial<TaskTableColumnPreferences>;

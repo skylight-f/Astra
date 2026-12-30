@@ -18,9 +18,11 @@ import {
   isManagedWorkspaceId,
   temporaryWorkspaceId,
   normalizeSidebarConversationFilters,
+  sidebarConversationGroupNameMaxLength,
   sidebarConversationRunStatusGroup,
   sidebarConversationRunStatusGroups,
   type SidebarConversationFilters,
+  type SidebarConversationGroup,
   type SidebarMenuId,
 } from '@astra/shared';
 import { Collapsible } from '../../ui/Collapsible.js';
@@ -62,6 +64,7 @@ import {
   resolveConversationTreeRuntimeState,
   taskRunStatusFromConversationTreeState,
 } from '../../session/ProjectConversationTree.js';
+import { ConversationGroupNameDialog } from '../../session/ConversationContextMenu.js';
 import type { NativeConversationChoice } from '../../session/sessionTypes.js';
 import { buildWorkItemContext, conversationNavigationId, filterSidebarConversationGroups } from '../../session/conversationTreeProjection.js';
 import { type AppLanguage } from './workspaceCopy.js';
@@ -1101,6 +1104,9 @@ export function SidebarNav(props: {
   conversationFilters?: SidebarConversationFilters;
   /** 用户操作与旧偏好接收共用本机设置保存入口。 */
   onConversationFiltersChange: (filters: SidebarConversationFilters) => void;
+  /** 用户手动创建的会话分组，随本机设置恢复。 */
+  sidebarConversationGroups?: SidebarConversationGroup[];
+  onSidebarConversationGroupsChange: (groups: SidebarConversationGroup[]) => void;
   conversationGroups: ProjectConversationGroup[];
   selectedConversationId?: string | null;
   conversationStates: Record<string, ConversationTreeRuntimeState>;
@@ -1173,6 +1179,42 @@ export function SidebarNav(props: {
   const [visibleConversationCountByProject, setVisibleConversationCountByProject] = useState<Record<string, number>>({});
   /** 会话标题关键词只影响当前侧栏筛选，不写入持久设置。 */
   const [conversationSearchQuery, setConversationSearchQuery] = useState('');
+  /** 手动会话分组的命名弹窗状态；分组本身随本机设置持久保存。 */
+  const [createGroupDialogOpen, setCreateGroupDialogOpen] = useState(false);
+  const [createGroupName, setCreateGroupName] = useState('');
+  const currentProjectCustomGroups = useMemo(() => (props.sidebarConversationGroups ?? []).filter((group) => group.projectId === props.activeProjectId), [props.sidebarConversationGroups, props.activeProjectId]);
+  /** 只替换当前项目的分组定义，其他项目的分组保持不变。 */
+  function saveCurrentProjectCustomGroups(groups: SidebarConversationGroup[]): void {
+    const all = props.sidebarConversationGroups ?? [];
+    props.onSidebarConversationGroupsChange([...all.filter((group) => group.projectId !== props.activeProjectId), ...groups]);
+  }
+  function createCustomGroup(name: string, initialConversationIds?: readonly string[]): void {
+    const projectId = props.activeProjectId;
+    const trimmed = name.trim().slice(0, sidebarConversationGroupNameMaxLength);
+    if (!projectId || !trimmed) return;
+    const ids = new Set(initialConversationIds ?? []);
+    /** 每个会话只属于一个分组，新建时先从旧分组移出初始会话。 */
+    const existing = currentProjectCustomGroups.map((group) => ({ ...group, conversationIds: group.conversationIds.filter((id) => !ids.has(id)) }));
+    saveCurrentProjectCustomGroups([...existing, { id: crypto.randomUUID(), projectId, name: trimmed, conversationIds: [...ids] }]);
+  }
+  function renameCustomGroup(groupId: string, name: string): void {
+    const trimmed = name.trim().slice(0, sidebarConversationGroupNameMaxLength);
+    if (!trimmed) return;
+    saveCurrentProjectCustomGroups(currentProjectCustomGroups.map((group) => (group.id === groupId ? { ...group, name: trimmed } : group)));
+  }
+  function deleteCustomGroup(groupId: string): void {
+    saveCurrentProjectCustomGroups(currentProjectCustomGroups.filter((group) => group.id !== groupId));
+  }
+  function assignCustomGroup(conversation: NativeConversationChoice, groupId: string | null): void {
+    const navigationId = conversationNavigationId(conversation);
+    const identities = [navigationId, conversation.id];
+    /** 切换归属先从所有分组移除，再加入目标分组，保证单归属。 */
+    const existing = currentProjectCustomGroups.map((group) => ({
+      ...group,
+      conversationIds: group.id === groupId ? [...new Set([...group.conversationIds.filter((id) => !identities.includes(id)), navigationId])] : group.conversationIds.filter((id) => !identities.includes(id)),
+    }));
+    saveCurrentProjectCustomGroups(existing);
+  }
   const [projectRenameTarget, setProjectRenameTarget] = useState<ProjectRecord | undefined>();
   const [projectRenameDraft, setProjectRenameDraft] = useState('');
   const [projectRenameBusy, setProjectRenameBusy] = useState(false);
@@ -1197,6 +1239,7 @@ export function SidebarNav(props: {
     previousActiveProjectIdRef.current = props.activeProjectId;
     setVisibleConversationCountByProject({});
     setConversationSearchQuery('');
+    setCreateGroupDialogOpen(false);
   }, [props.activeProjectId]);
   useEffect(() => {
     return () => {
@@ -1552,6 +1595,11 @@ export function SidebarNav(props: {
         onRenameConversation={onRenameConversation}
         onAssignWorkItem={onAssignWorkItem}
         onMoveConversationToProject={onMoveConversationToProject}
+        customGroups={group.projectId === props.activeProjectId ? currentProjectCustomGroups : undefined}
+        onCreateCustomGroup={createCustomGroup}
+        onRenameCustomGroup={renameCustomGroup}
+        onDeleteCustomGroup={deleteCustomGroup}
+        onAssignCustomGroup={assignCustomGroup}
         projects={projectOptions}
         onDeleteConversation={onDeleteConversation}
         language={props.appLanguage}
@@ -1584,6 +1632,20 @@ export function SidebarNav(props: {
         ) : null}
         {scopeToCurrentProject ? (
           <span className="project-sidebar-heading-actions">
+            <Button
+              unstyled
+              type="button"
+              className="project-conversation-search-button"
+              aria-label={zh ? '新建会话分组' : 'New conversation group'}
+              data-icon-tooltip={zh ? '新建会话分组' : 'New conversation group'}
+              aria-haspopup="dialog"
+              onClick={() => {
+                setCreateGroupName('');
+                setCreateGroupDialogOpen(true);
+              }}
+            >
+              <FolderPlus size={18} aria-hidden="true" />
+            </Button>
             {conversationFilter}
             <Button unstyled type="button" className="project-conversation-search-button" aria-label={copy.searchMyMessages} data-icon-tooltip={copy.searchMyMessages} aria-haspopup="dialog" onClick={props.onOpenMessageSearch}>
               <WorkspaceIcon name="search" size={18} />
@@ -1824,6 +1886,24 @@ export function SidebarNav(props: {
           />
         ) : null}
       </MotionPresence>
+      {createGroupDialogOpen && (
+        <ConversationGroupNameDialog
+          title={zh ? '新建会话分组' : 'New conversation group'}
+          label={zh ? '分组名称' : 'Group name'}
+          placeholder={zh ? '输入分组名称' : 'Enter group name'}
+          cancelLabel={zh ? '取消' : 'Cancel'}
+          submitLabel={zh ? '创建分组' : 'Create group'}
+          name={createGroupName}
+          onNameChange={setCreateGroupName}
+          onClose={() => setCreateGroupDialogOpen(false)}
+          onSubmit={(event) => {
+            event.preventDefault();
+            createCustomGroup(createGroupName);
+            setCreateGroupDialogOpen(false);
+            setCreateGroupName('');
+          }}
+        />
+      )}
     </aside>
   );
 }

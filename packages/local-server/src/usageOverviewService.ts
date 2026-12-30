@@ -1,8 +1,11 @@
 import { codexPricingUrl } from './codexUsagePricing.js';
 import {
+  addGenerationBasis,
   calculateCacheHitRate,
   calculateOutputTokensPerSecond,
+  emptyGenerationBasis,
   emptyTokenUsageBreakdown,
+  longGenerationTokenThreshold,
   normalizeCodexPricingServiceTier,
   sumEstimatedCosts,
   type CodexLocalUsageDay,
@@ -15,7 +18,6 @@ import {
   type UsageModelOutputRateBreakdown,
   type UsageModelPricePeriod,
   type UsageModelRate,
-  type UsageOutputRateBasis,
   type UsageOverviewSnapshot,
   type UsageOverviewRange,
   type UsageOverviewRangeSummary,
@@ -526,22 +528,39 @@ function indexOutputRateMeasurements(measurements: readonly ConversationOutputRa
   return result;
 }
 
-/** 汇总选中轮次的请求级有效吞吐证据。 */
-function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): UsageOutputRateBasis {
-  const totals = { outputTokens: 0, durationMs: 0 };
+function emptyRateTotals() {
+  return { outputTokens: 0, durationMs: 0, generation: emptyGenerationBasis() };
+}
+
+/** 端到端速率覆盖所有完整计时；生成速率只累加可分离出正文的请求。 */
+function addRateMeasurement(totals: ReturnType<typeof emptyRateTotals>, measurement: ConversationOutputRateMeasurement) {
+  totals.outputTokens += measurement.outputTokens;
+  totals.durationMs += measurement.durationMs;
+  const { generationTokens, generationDurationMs } = measurement;
+  if (generationTokens === null || generationDurationMs === null) return null;
+  const sample = { outputTokens: generationTokens, durationMs: generationDurationMs, sampleCount: 1 };
+  addGenerationBasis(totals.generation, sample);
+  return sample;
+}
+
+function aggregateOutputRateTotals(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex) {
+  const totals = emptyRateTotals();
   for (const row of rows) {
     for (const measurement of outputRateByTurn.get(outputRateKey(row.conversationId, row.providerThreadId, row.providerTurnId)) ?? []) {
-      totals.outputTokens += measurement.outputTokens;
-      totals.durationMs += measurement.durationMs;
+      addRateMeasurement(totals, measurement);
     }
   }
   return totals;
 }
 
+function createRateGroup(model: string, serviceTier: string | null) {
+  return { model, serviceTier, ...emptyRateTotals(), rates: [] as number[], firstTextMs: 0, firstTextCount: 0, short: emptyGenerationBasis(), long: emptyGenerationBasis() };
+}
+
 /** 按实际模型和请求速度档位汇总有效吞吐与耗时。 */
 function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn: OutputRateIndex): UsageModelOutputRateBreakdown[] {
   /** 每个组合分别累积输出 Token 和请求耗时。 */
-  const groups = new Map<string, Pick<UsageModelOutputRateBreakdown, 'model' | 'serviceTier'> & UsageOutputRateBasis>();
+  const groups = new Map<string, ReturnType<typeof createRateGroup>>();
   for (const row of rows) {
     /** 只处理已匹配到该账本轮次的可测速请求。 */
     const measurements = outputRateByTurn.get(outputRateKey(row.conversationId, row.providerThreadId, row.providerTurnId));
@@ -562,16 +581,28 @@ function aggregateOutputRateBreakdown(rows: readonly CodexUsageLedgerRecord[], o
       const serviceTier = tiersByRequest.get(measurement.requestId) ?? (measurement.providerRequestId === null ? null : (tiersByRequest.get(measurement.providerRequestId) ?? null));
       /** 组合键区分同模型的各档位，也保留没有档位证据的样本。 */
       const key = JSON.stringify([measurement.modelId, serviceTier]);
-      const totals = groups.get(key) ?? { model: measurement.modelId, serviceTier, outputTokens: 0, durationMs: 0 };
-      totals.outputTokens += measurement.outputTokens;
-      totals.durationMs += measurement.durationMs;
+      const totals = groups.get(key) ?? createRateGroup(measurement.modelId, serviceTier);
+      const sample = addRateMeasurement(totals, measurement);
+      if (sample) {
+        // 长短按完整正文长度划分，生成速率的分子已扣除首个 Token。
+        addGenerationBasis(sample.outputTokens + 1 >= longGenerationTokenThreshold ? totals.long : totals.short, sample);
+        totals.rates.push((sample.outputTokens * 1000) / sample.durationMs);
+        if (measurement.firstTextLatencyMs !== null) {
+          totals.firstTextMs += measurement.firstTextLatencyMs;
+          totals.firstTextCount++;
+        }
+      }
       groups.set(key, totals);
     }
   }
   return [...groups.values()]
-    .flatMap(({ model, serviceTier, outputTokens, durationMs }) => {
+    .flatMap(({ model, serviceTier, outputTokens, durationMs, generation, rates, firstTextMs, firstTextCount, short, long }) => {
       const outputTokensPerSecond = calculateOutputTokensPerSecond(outputTokens, durationMs);
-      return outputTokensPerSecond === null ? [] : [{ model, serviceTier, outputTokensPerSecond }];
+      if (outputTokensPerSecond === null) return [];
+      rates.sort((a, b) => a - b);
+      // 每个请求一票，按最近秩取分位数，主速率仍按时长加权。
+      const percentile = (p: number) => rates[Math.ceil(rates.length * p) - 1] ?? null;
+      return [{ model, serviceTier, outputTokensPerSecond, generation: { ...generation, p50: percentile(0.5), p90: percentile(0.9), meanFirstTextMs: firstTextCount ? firstTextMs / firstTextCount : null, short, long } }];
     })
     .sort((left, right) => left.model.localeCompare(right.model) || Number(left.serviceTier === null) - Number(right.serviceTier === null) || (left.serviceTier ?? '').localeCompare(right.serviceTier ?? ''));
 }
@@ -594,7 +625,8 @@ function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn
     turnCount: rows.length,
     cacheHitRate: calculateCacheHitRate(usage),
     outputTokensPerSecond: calculateOutputTokensPerSecond(outputRateTotals.outputTokens, outputRateTotals.durationMs),
-    outputRateBasis: outputRateTotals,
+    outputRateBasis: { outputTokens: outputRateTotals.outputTokens, durationMs: outputRateTotals.durationMs },
+    generation: outputRateTotals.generation,
     estimatedCredits: creditValues.length > 0 ? creditValues.reduce((sum, value) => sum + value, 0) : null,
     apiEquivalentUsd: usdValues.length > 0 ? usdValues.reduce((sum, value) => sum + value, 0) : null,
     cacheSavingsUsd: savingsValues.length > 0 ? savingsValues.reduce((sum, value) => sum + value, 0) : null,

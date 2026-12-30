@@ -1,4 +1,4 @@
-import type { CopilotClient, CopilotSession, ModelInfo, ResumeSessionConfig, RuntimeConnection, SessionConfig, SessionEvent } from '@github/copilot-sdk';
+import type { CopilotClient, CopilotSession, ModelInfo, ResumeSessionConfig, RuntimeConnection, SessionConfig, SessionConfigBase, SessionEvent, SystemMessageConfig } from '@github/copilot-sdk';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,43 @@ function packagedCopilotConnection(sdk: CopilotSdkModule): RuntimeConnection | u
   /** 整个平台包已经解包，程序及相邻原生库必须使用同一个物理目录。 */
   const runtimeDirectory = dirname(createRequire(sdkEntry).resolve(`@github/copilot-sdk-${platform}/package.json`)).replace(/\.asar(?=[\\/])/u, '.asar.unpacked');
   return sdk.RuntimeConnection.forStdio({ path: join(runtimeDirectory, 'prebuilds', platform, process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime') });
+}
+
+/**
+ * SDK 的 empty 模式会强制设置 COPILOT_DISABLE_KEYTAR=1，导致 OAuth 令牌无法写入系统钥匙串，
+ * 并触发 needs-plaintext-consent。这里改为显式关闭 CLI 环境特性，以保留安全凭据存储。
+ */
+const SAFE_SESSION_DEFAULTS = {
+  enableSessionTelemetry: false,
+  mcpOAuthTokenStorage: 'in-memory',
+  skipEmbeddingRetrieval: true,
+  embeddingCacheStorage: 'in-memory',
+  enableOnDemandInstructionDiscovery: false,
+  enableFileHooks: false,
+  enableHostGitOperations: false,
+  enableSessionStore: false,
+  enableSkills: false,
+  memory: { enabled: false },
+  customAgentsLocalOnly: true,
+  skipCustomInstructions: true,
+  coauthorEnabled: false,
+  manageScheduleEnabled: false,
+  includedBuiltinSkills: [],
+  enableExperimentalMode: false,
+} satisfies Partial<SessionConfigBase>;
+
+/** 与 SDK empty 模式一致地移除 environment_context，避免把宿主环境注入模型提示词。 */
+function withoutEnvironmentContext(systemMessage: SystemMessageConfig | undefined): SystemMessageConfig {
+  const sections = { environment_context: { action: 'remove' as const } };
+  if (!systemMessage) return { mode: 'customize', sections };
+  if (systemMessage.mode === 'replace') return systemMessage;
+  if (systemMessage.mode === 'customize') return { ...systemMessage, sections: { ...systemMessage.sections, ...sections } };
+  return { mode: 'customize', content: systemMessage.content, sections };
+}
+
+/** 每个会话显式应用 empty 模式的安全默认值。 */
+function safeSessionConfig(config: SessionConfig | ResumeSessionConfig): SessionConfig & ResumeSessionConfig {
+  return { ...SAFE_SESSION_DEFAULTS, ...config, systemMessage: withoutEnvironmentContext(config.systemMessage) };
 }
 
 /** 模型目录字段由 GitHub 官方 SDK 定义，Core 不维护静态模型副本。 */
@@ -117,7 +154,7 @@ export class CopilotRuntimeManager {
     if (this.starting) return this.starting;
     /** 只有显式使用 Copilot 时才加载官方 SDK，避免执行宿主启动承担其解析成本。 */
     const sdk = await import('@github/copilot-sdk');
-    const client = new sdk.CopilotClient({ connection: packagedCopilotConnection(sdk), baseDirectory: this.baseDirectory, workingDirectory: this.workingDirectory, mode: 'empty', logLevel: 'warning' });
+    const client = new sdk.CopilotClient({ connection: packagedCopilotConnection(sdk), baseDirectory: this.baseDirectory, workingDirectory: this.workingDirectory, logLevel: 'warning' });
     const starting = client
       .start()
       .then(() => {
@@ -269,12 +306,12 @@ export class CopilotRuntimeManager {
 
   /** 会话配置由 Core 提供工具、权限和工作目录，管理器不扩大授权。 */
   async createSession(config: SessionConfig): Promise<CopilotSession> {
-    return (await this.ensureReady()).createSession(config);
+    return (await this.ensureReady()).createSession(safeSessionConfig(config));
   }
 
   /** 恢复原生会话时重新提供工具及权限配置，不以默认 CLI 权限接管。 */
   async resumeSession(sessionId: string, config: ResumeSessionConfig): Promise<CopilotSession> {
-    return (await this.ensureReady()).resumeSession(sessionId, { ...config, continuePendingWork: false });
+    return (await this.ensureReady()).resumeSession(sessionId, safeSessionConfig({ ...config, continuePendingWork: false }));
   }
 
   /** 宿主关闭时停止授权 flow 和 SDK 进程；持久会话由 SDK 留在专属数据根。 */
@@ -308,11 +345,13 @@ export class CopilotRuntimeManager {
     if (this.startingLoginSession) return this.startingLoginSession;
     const starting = this.ensureReady()
       .then((client) =>
-        client.createSession({
-          sessionId: `astra-copilot-login-${randomUUID()}`,
-          workingDirectory: this.workingDirectory,
-          availableTools: [],
-        }),
+        client.createSession(
+          safeSessionConfig({
+            sessionId: `astra-copilot-login-${randomUUID()}`,
+            workingDirectory: this.workingDirectory,
+            availableTools: [],
+          }),
+        ),
       )
       .then((session) => {
         this.loginSession = session;

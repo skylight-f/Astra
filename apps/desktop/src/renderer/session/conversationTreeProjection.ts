@@ -1,4 +1,4 @@
-import { compareConversationWorkStartedDesc } from '@astra/shared';
+import { compareConversationWorkStartedDesc, type SidebarConversationGroup } from '@astra/shared';
 import type { NativeConversationChoice } from './sessionTypes.js';
 import type { ProjectConversationGroup, ProjectConversationTaskGroup } from './ProjectConversationTree.js';
 import type { ConversationWorkItemOption } from './ConversationContextMenu.js';
@@ -72,6 +72,12 @@ export function buildWorkItemConversationLayout(conversations: FlattenedConversa
 
 export function conversationNavigationId(conversation: NativeConversationChoice): string {
   return conversation.navigationId ?? conversation.id;
+}
+
+/** 会话最多归入一个手动分组；手动分组展示时优先于工作项分组。 */
+export function findConversationCustomGroup(groups: readonly SidebarConversationGroup[], conversation: NativeConversationChoice): SidebarConversationGroup | undefined {
+  const navigationId = conversationNavigationId(conversation);
+  return groups.find((group) => group.conversationIds.includes(navigationId) || group.conversationIds.includes(conversation.id));
 }
 
 export interface ConversationSelection {

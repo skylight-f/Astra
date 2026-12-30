@@ -1240,10 +1240,18 @@
 }
 
 .macos-ai-app .astra-usage-inference-pulse-metric {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
   font-size: var(--astra-text-caption);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.macos-ai-app .astra-usage-inference-pulse-metric small {
+  color: var(--astra-product-muted);
+  font-weight: 400;
 }
 
 .macos-ai-app .astra-usage-inference-pulse-bars-wrap {
@@ -1327,12 +1335,33 @@
 
 .macos-ai-app .astra-usage-inference-row {
   display: grid;
-  grid-template-columns: minmax(140px, 190px) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   min-inline-size: 0;
   color: var(--astra-product-muted);
   font-size: var(--astra-text-caption);
+}
+
+.macos-ai-app .astra-usage-inference-row + .astra-usage-inference-row {
+  border-block-start: 1px solid var(--astra-usage-card-line);
+  padding-block-start: 10px;
+}
+
+.macos-ai-app .astra-usage-inference-stats {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding-block-end: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.macos-ai-app .astra-usage-inference-stats b {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--astra-product-text);
+  font-weight: 550;
 }
 
 .macos-ai-app .astra-usage-inference-row-label {

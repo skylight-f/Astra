@@ -4,7 +4,7 @@ import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { CopyIcon as Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { formatOutputRate, outputRateHint } from '../outputRate.js';
+import { endToEndRateHint, formatOutputRate, generationRateHint } from '../outputRate.js';
 import { PopoverSurface } from '../ui/MotionPresence.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { NativeRuntimeDetailsSnapshot, NativeRuntimeFact } from './sessionTypes.js';
@@ -94,6 +94,7 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
           ? 'Loading cost details…'
           : 'Cost details unavailable';
   const outputRate = numberFact(props.runtime.performance.latestOutputTokensPerSecond);
+  const generation = props.runtime.performance.generationTokensPerSecond;
   return (
     <>
       <Button unstyled type="button" className="session-information-trigger" aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} data-icon-tooltip={title} popoverTarget={id} style={{ anchorName: anchor }}>
@@ -118,7 +119,8 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         <dl className="session-information-metrics">
           <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
           <RuntimeUsageRow label={zh ? '费用' : 'Cost'} value={costs.length ? `${formatRuntimeCosts(costs, props.language)}${complete ? '' : zh ? ' · 部分' : ' · partial'}` : '—'} hint={costHint} />
-          <RuntimeUsageRow label={zh ? '输出速率' : 'Output rate'} value={formatOutputRate(outputRate, props.language)} hint={outputRate === null ? undefined : outputRateHint(props.language)} />
+          <RuntimeUsageRow label={zh ? '生成速率' : 'Generation rate'} value={formatOutputRate(generation ? numberFact(generation) : null, props.language)} hint={generationRateHint(props.language)} />
+          <RuntimeUsageRow label={zh ? '端到端速率' : 'End-to-end rate'} value={formatOutputRate(outputRate, props.language)} hint={endToEndRateHint(props.language)} />
           <RuntimeUsageRow
             label={zh ? '缓存命中率' : 'Cache hit rate'}
             value={numberFact(props.runtime.usage.cacheHitRate) === null ? '—' : new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(numberFact(props.runtime.usage.cacheHitRate)!)}

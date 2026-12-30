@@ -4,7 +4,7 @@ import { CheckSquareIcon as CheckSquare } from '@phosphor-icons/react/dist/csr/C
 import { SquareIcon as Square } from '@phosphor-icons/react/dist/csr/Square';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { GitBranchIcon as GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
-import { type AnimationEvent, Fragment, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type AnimationEvent, Fragment, lazy, Suspense, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveIcon as Archive } from '@phosphor-icons/react/dist/csr/Archive';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
@@ -15,6 +15,7 @@ import { FolderIcon as Folder } from '@phosphor-icons/react/dist/csr/Folder';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { PauseCircleIcon as PauseCircle } from '@phosphor-icons/react/dist/csr/PauseCircle';
+import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShieldCheckIcon as ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { WarningIcon as Warning } from '@phosphor-icons/react/dist/csr/Warning';
@@ -22,13 +23,14 @@ import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/c
 import type { NativeConversationChoice, NativeSessionState } from './sessionTypes.js';
 import { hasUnfinishedConversationTurn } from './conversationQueuePresentation.js';
 import { selectConversationQueueIssue } from './sessionSelectors.js';
-import { parseModelRef } from '@astra/shared';
+import { parseModelRef, sidebarConversationGroupNameMaxLength, type SidebarConversationGroup } from '@astra/shared';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import {
   buildWorkItemContext,
   buildWorkItemConversationLayout,
   changeConversationSelection,
   conversationNavigationId,
+  findConversationCustomGroup,
   flattenProjectConversations,
   type ConversationSelection,
   type FlattenedConversation,
@@ -40,11 +42,13 @@ import { useNewItemMotionIds } from '../ui/useNewItemMotion.js';
 import type { TaskAgentRunStatus } from '../apiClient.js';
 import { taskAgentRunStatusLabels } from '../task/TaskRunStatusChip.js';
 import { beginConversationNavigationTrace } from '../performanceTraceContext.js';
-import { ConversationContextMenu, type ConversationContextMenuLanguage, type ConversationProjectOption } from './ConversationContextMenu.js';
+import { ConversationContextMenu, ConversationGroupNameDialog, type ConversationContextMenuLanguage, type ConversationProjectOption } from './ConversationContextMenu.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
 import type { AppShellSettings } from '../features/settings/settingsContracts.js';
 import { builtinModelProviderName, ModelProviderBadge, useModelProviderAppearances } from '../modelProviderAppearance.js';
+
+const LazyConfirmPopconfirm = lazy(() => import('../ui/ConfirmPopconfirm.js').then((module) => ({ default: module.ConfirmPopconfirm })));
 
 export interface ProjectConversationTaskGroup {
   taskId: string;
@@ -88,6 +92,16 @@ export interface ProjectConversationTreeProps {
   onAssignWorkItem?: (conversation: NativeConversationChoice, workItemId: string | null) => Promise<void> | void;
   /** 切换会话所属项目。 */
   onMoveConversationToProject?: (conversation: NativeConversationChoice, projectId: string) => Promise<void> | void;
+  /** 当前项目的手动会话分组，按定义顺序展示在需求分组之前。 */
+  customGroups?: readonly SidebarConversationGroup[];
+  /** 新建手动分组；提供初始会话身份时同时归入。 */
+  onCreateCustomGroup?: (name: string, initialConversationIds?: readonly string[]) => void;
+  /** 重命名手动分组。 */
+  onRenameCustomGroup?: (groupId: string, name: string) => void;
+  /** 解散手动分组，组内会话保留。 */
+  onDeleteCustomGroup?: (groupId: string) => void;
+  /** 调整会话所属手动分组；null 表示移出分组。 */
+  onAssignCustomGroup?: (conversation: NativeConversationChoice, groupId: string | null) => void;
   /** 可切换的业务项目列表。 */
   projects?: readonly ConversationProjectOption[];
   /** 彻底删除会话 */
@@ -219,22 +233,54 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   );
   const workItemGroups = props.workItemGroups?.length ? props.workItemGroups : props.groups;
   const workItemContext = useMemo(() => props.workItemContext ?? buildWorkItemContext(workItemGroups), [props.workItemContext, workItemGroups]);
+  /** 手动分组与需求分组同样只在浏览态展示；已归入分组的会话从需求分组和平铺列表中移出，避免重复显示。 */
+  const customLayouts = useMemo(() => {
+    const groups = props.customGroups;
+    if (!groups?.length || !props.compactProjectLabel || normalizedQuery) return null;
+    return new Map(
+      flattenedGroups.map(({ project, visibleConversations }) => {
+        const claimed = new Set<string>();
+        const items = groups
+          .filter((group) => group.projectId === project.projectId)
+          .map((group) => {
+            const conversations = visibleConversations.filter((entry) => {
+              const id = conversationNavigationId(entry.conversation);
+              if (claimed.has(id)) return false;
+              if (group.conversationIds.includes(id) || group.conversationIds.includes(entry.conversation.id)) {
+                claimed.add(id);
+                return true;
+              }
+              return false;
+            });
+            return { group, conversations };
+          });
+        return [project.projectId, { groups: items, remaining: visibleConversations.filter((entry) => !claimed.has(conversationNavigationId(entry.conversation))) }] as const;
+      }),
+    );
+  }, [props.customGroups, props.compactProjectLabel, normalizedQuery, flattenedGroups]);
   const workItemLayouts = useMemo(
-    () => (props.compactProjectLabel && !normalizedQuery ? new Map(flattenedGroups.map((group) => [group.project.projectId, buildWorkItemConversationLayout(group.visibleConversations, workItemContext.workItems)])) : null),
-    [flattenedGroups, workItemContext, props.compactProjectLabel, normalizedQuery],
+    () =>
+      props.compactProjectLabel && !normalizedQuery
+        ? new Map(flattenedGroups.map(({ project, visibleConversations }) => [project.projectId, buildWorkItemConversationLayout(customLayouts?.get(project.projectId)?.remaining ?? visibleConversations, workItemContext.workItems)]))
+        : null,
+    [flattenedGroups, customLayouts, workItemContext, props.compactProjectLabel, normalizedQuery],
   );
-  /** 工作项会把时间不连续的会话排在一起，范围选择和焦点都按展开后的行序计算。 */
+  /** 工作项与手动分组会把时间不连续的会话排在一起，范围选择和焦点都按展开后的行序计算。 */
   const visibleConversations = useMemo(
     () =>
       flattenedGroups.flatMap(({ project, visibleConversations }) => {
+        const custom = customLayouts?.get(project.projectId);
+        const customEntries = custom ? custom.groups.flatMap(({ group, conversations }) => (collapsedRequirements.has(`custom:${group.id}`) ? [] : conversations)) : [];
         const layout = workItemLayouts?.get(project.projectId);
-        if (!layout) return visibleConversations;
-        return layout.flatMap((item) => {
-          if (item.kind === 'conversation') return [item.entry];
-          return collapsedRequirements.has(item.group.id) ? [] : item.group.conversations;
-        });
+        const remaining = layout
+          ? layout.flatMap((item) => {
+              if (item.kind === 'conversation') return [item.entry];
+              return collapsedRequirements.has(item.group.id) ? [] : item.group.conversations;
+            })
+          : (custom?.remaining ?? visibleConversations);
+        return [...customEntries, ...remaining];
       }),
-    [flattenedGroups, workItemLayouts, collapsedRequirements],
+    [flattenedGroups, customLayouts, workItemLayouts, collapsedRequirements],
   );
   const conversationIds = useMemo(() => visibleConversations.map((entry) => conversationNavigationId(entry.conversation)), [visibleConversations]);
   /** 仅在可见成员或顺序变化时平移原有行，状态图标刷新不重启动效。 */
@@ -355,6 +401,37 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
 
   function handleCloseContextMenu(): void {
     setContextMenuState(null);
+  }
+
+  /** 分组重命名弹窗状态。 */
+  const [renameGroupTarget, setRenameGroupTarget] = useState<SidebarConversationGroup | undefined>();
+  const [renameGroupDraft, setRenameGroupDraft] = useState('');
+  /** 从右键菜单「新建分组并归入」打开的命名弹窗。 */
+  const [newGroupConversation, setNewGroupConversation] = useState<NativeConversationChoice | null>(null);
+  const [newGroupName, setNewGroupName] = useState('');
+
+  function openRenameGroupDialog(group: SidebarConversationGroup): void {
+    setRenameGroupTarget(group);
+    setRenameGroupDraft(group.name);
+  }
+
+  function submitRenameGroup(event: React.FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const name = renameGroupDraft.trim().slice(0, sidebarConversationGroupNameMaxLength);
+    if (!name || !renameGroupTarget) return;
+    if (name !== renameGroupTarget.name) props.onRenameCustomGroup?.(renameGroupTarget.id, name);
+    setRenameGroupTarget(undefined);
+    setRenameGroupDraft('');
+  }
+
+  /** 创建分组并可选同时归入触发右键菜单的会话。 */
+  function submitNewGroup(event: React.FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const name = newGroupName.trim().slice(0, sidebarConversationGroupNameMaxLength);
+    if (!name) return;
+    props.onCreateCustomGroup?.(name, newGroupConversation ? [conversationNavigationId(newGroupConversation)] : undefined);
+    setNewGroupConversation(null);
+    setNewGroupName('');
   }
 
   /** 渲染平铺会话及其运行状态和快捷入口；浏览态按最近活动日期插入分栏标题。 */
@@ -489,6 +566,9 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   }
 
   const contextMenuWorkItemId = contextMenuState ? contextMenuState.conversation.workItemId : null;
+  /** 右键菜单只列出当前会话所属项目的手动分组。 */
+  const contextMenuCustomGroups = contextMenuState ? (props.customGroups ?? []).filter((group) => group.projectId === contextMenuState.conversation.projectId) : [];
+  const contextMenuCustomGroup = contextMenuState ? findConversationCustomGroup(contextMenuCustomGroups, contextMenuState.conversation) : undefined;
 
   return (
     <>
@@ -511,11 +591,79 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
           </div>
         )}
         {flattenedGroups.map(({ project, conversations, visibleConversations }) => {
-          /** 当前项目视图把已关联工作项的会话按工作项成组，其余会话按时间平铺，两类按最近活跃混排。 */
+          /** 手动分组优先展示；其余会话沿用需求分组与时间混排。 */
+          const custom = customLayouts?.get(project.projectId);
+          const remainingConversations = custom?.remaining ?? visibleConversations;
           const workItemLayout = workItemLayouts?.get(project.projectId) ?? null;
           return (
             <section className="session-conversation-project-group" key={project.projectId} aria-label={project.projectName}>
               {!props.compactProjectLabel && props.onStartConversation ? <ProjectConversationHeader project={project} language={props.language} onStartConversation={props.onStartConversation} /> : null}
+              {custom && custom.groups.length > 0 ? (
+                <ul className="session-conversation-project-items session-requirement-groups session-custom-groups">
+                  {custom.groups.map(({ group, conversations: groupConversations }) => {
+                    const collapsedKey = `custom:${group.id}`;
+                    const collapsed = collapsedRequirements.has(collapsedKey);
+                    const toggleLabel = collapsed ? (zh ? `展开分组：${group.name}` : `Expand group: ${group.name}`) : zh ? `折叠分组：${group.name}` : `Collapse group: ${group.name}`;
+                    return (
+                      <li key={group.id} className="session-requirement-group" data-custom-group="true">
+                        <div className="session-requirement-group-header">
+                          <Button
+                            unstyled
+                            type="button"
+                            className="session-requirement-toggle"
+                            aria-expanded={!collapsed}
+                            aria-label={toggleLabel}
+                            onClick={() =>
+                              setCollapsedRequirements((current) => {
+                                const next = new Set(current);
+                                if (!next.delete(collapsedKey)) next.add(collapsedKey);
+                                return next;
+                              })
+                            }
+                          >
+                            {collapsed ? <CaretRight aria-hidden="true" /> : <CaretDown aria-hidden="true" />}
+                            <span className="session-requirement-kind" data-kind="custom">
+                              {zh ? '分组' : 'Group'}
+                            </span>
+                            <span className="session-requirement-title" data-icon-tooltip={group.name}>
+                              {group.name}
+                            </span>
+                            <span className="session-requirement-count">{groupConversations.length}</span>
+                          </Button>
+                          {props.onRenameCustomGroup ? (
+                            <Button
+                              unstyled
+                              type="button"
+                              className="session-requirement-new"
+                              aria-label={zh ? `重命名分组：${group.name}` : `Rename group: ${group.name}`}
+                              data-icon-tooltip={zh ? '重命名分组' : 'Rename group'}
+                              onClick={() => openRenameGroupDialog(group)}
+                            >
+                              <PencilSimple aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                          {props.onDeleteCustomGroup ? (
+                            <Suspense fallback={null}>
+                              <LazyConfirmPopconfirm
+                                title={zh ? `删除分组“${group.name}”？` : `Delete group “${group.name}”?`}
+                                description={zh ? '仅解散该分组，组内会话会恢复按需求或时间显示，不会被删除。' : 'Only the group is removed; its conversations remain and return to the regular list.'}
+                                okText={zh ? '删除分组' : 'Delete group'}
+                                cancelText={zh ? '取消' : 'Cancel'}
+                                onConfirm={() => props.onDeleteCustomGroup?.(group.id)}
+                              >
+                                <Button unstyled type="button" className="session-requirement-new" aria-label={zh ? `删除分组：${group.name}` : `Delete group: ${group.name}`} data-icon-tooltip={zh ? '删除分组' : 'Delete group'}>
+                                  <Trash aria-hidden="true" />
+                                </Button>
+                              </LazyConfirmPopconfirm>
+                            </Suspense>
+                          ) : null}
+                        </div>
+                        {!collapsed ? <ul className="session-requirement-conversations">{renderConversationItems(groupConversations, { showDateGroups: false, preferConversationTitle: true })}</ul> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
               {workItemLayout && workItemLayout.length > 0 ? (
                 <ul className="session-conversation-project-items session-requirement-groups">
                   {workItemLayout.map((item) => {
@@ -577,10 +725,10 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
                   })}
                 </ul>
               ) : (
-                <ul className="session-conversation-project-items">{renderConversationItems(visibleConversations)}</ul>
+                <ul className="session-conversation-project-items">{renderConversationItems(remainingConversations)}</ul>
               )}
-              {visibleConversations.length === 0 && props.showEmptyState !== false ? <p className="session-conversation-project-empty">{props.emptyState ?? copy.empty}</p> : null}
-              {!normalizedQuery && props.onShowMore && visibleConversations.length < conversations.length ? (
+              {remainingConversations.length === 0 && !custom?.groups.length && props.showEmptyState !== false ? <p className="session-conversation-project-empty">{props.emptyState ?? copy.empty}</p> : null}
+              {!normalizedQuery && props.onShowMore && remainingConversations.length < conversations.length ? (
                 <Button unstyled type="button" className="session-conversation-show-more" onClick={props.onShowMore}>
                   {copy.showMore}
                 </Button>
@@ -627,9 +775,45 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
         onAssignWorkItem={props.onAssignWorkItem}
         workItems={workItemContext.options}
         currentWorkItemId={contextMenuWorkItemId}
+        customGroups={contextMenuCustomGroups}
+        currentCustomGroupId={contextMenuCustomGroup?.id ?? null}
+        onAssignCustomGroup={props.onAssignCustomGroup}
+        onCreateCustomGroupWithConversation={props.onCreateCustomGroup ? (conversation, name) => props.onCreateCustomGroup?.(name, [conversationNavigationId(conversation)]) : undefined}
         onMoveConversationToProject={props.onMoveConversationToProject}
         projects={props.projects}
       />
+      {renameGroupTarget && (
+        <ConversationGroupNameDialog
+          title={zh ? '重命名分组' : 'Rename group'}
+          label={zh ? '分组名称' : 'Group name'}
+          placeholder={zh ? '输入分组名称' : 'Enter group name'}
+          cancelLabel={zh ? '取消' : 'Cancel'}
+          submitLabel={zh ? '保存' : 'Save'}
+          name={renameGroupDraft}
+          onNameChange={setRenameGroupDraft}
+          onClose={() => {
+            setRenameGroupTarget(undefined);
+            setRenameGroupDraft('');
+          }}
+          onSubmit={submitRenameGroup}
+        />
+      )}
+      {newGroupConversation && (
+        <ConversationGroupNameDialog
+          title={zh ? '新建会话分组' : 'New conversation group'}
+          label={zh ? '分组名称' : 'Group name'}
+          placeholder={zh ? '输入分组名称' : 'Enter group name'}
+          cancelLabel={zh ? '取消' : 'Cancel'}
+          submitLabel={zh ? '保存' : 'Save'}
+          name={newGroupName}
+          onNameChange={setNewGroupName}
+          onClose={() => {
+            setNewGroupConversation(null);
+            setNewGroupName('');
+          }}
+          onSubmit={submitNewGroup}
+        />
+      )}
     </>
   );
 }

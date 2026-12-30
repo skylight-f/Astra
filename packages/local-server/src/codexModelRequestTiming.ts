@@ -3,6 +3,7 @@ export interface CodexModelRequestTimingSnapshot {
   startedAt: string | null;
   firstVisibleOutputAt: string | null;
   firstTextOutputAt: string | null;
+  lastTextOutputAt: string | null;
   hasNonTextOutput: boolean;
 }
 
@@ -18,24 +19,27 @@ export interface CodexModelRequestTimingTracker {
 export function createCodexModelRequestTimingTracker(onFirstText?: (conversationId: string, turnId: string, timestamp: string) => void): CodexModelRequestTimingTracker {
   const timings = new Map<string, CodexModelRequestTimingSnapshot>();
   const keyOf = (conversationId: string, turnId: string) => `${conversationId}\0${turnId}`;
-  const empty = (): CodexModelRequestTimingSnapshot => ({ startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null, hasNonTextOutput: false });
+  const empty = (): CodexModelRequestTimingSnapshot => ({ startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null, lastTextOutputAt: null, hasNonTextOutput: false });
   const latest = (current: string | null, candidate: string): string => (current === null || Date.parse(candidate) > Date.parse(current) ? candidate : current);
   return {
     boundary(conversationId, turnId, timestamp) {
       const key = keyOf(conversationId, turnId);
       const current = timings.get(key) ?? empty();
-      current.startedAt = latest(current.startedAt, timestamp);
-      timings.set(key, current);
+      // 工具完成后的请求不能沿用上一次输出的时间或工具标记。
+      if (current.startedAt === null || Date.parse(timestamp) > Date.parse(current.startedAt)) {
+        timings.set(key, { ...empty(), startedAt: timestamp });
+      }
     },
     observe(conversationId, turnId, timestamp, kind) {
       const key = keyOf(conversationId, turnId);
       const current = timings.get(key) ?? empty();
       if (kind !== 'non_text' && current.firstVisibleOutputAt === null) current.firstVisibleOutputAt = timestamp;
+      if (kind === 'visible_text') current.lastTextOutputAt = latest(current.lastTextOutputAt, timestamp);
       if (kind === 'visible_text' && current.firstTextOutputAt === null) {
         current.firstTextOutputAt = timestamp;
         onFirstText?.(conversationId, turnId, timestamp);
       }
-      if (kind === 'non_text') current.hasNonTextOutput = true;
+      if (kind === 'non_text' || (kind === 'visible_non_text' && current.firstTextOutputAt !== null)) current.hasNonTextOutput = true;
       timings.set(key, current);
     },
     complete(conversationId, turnId, completedAt) {

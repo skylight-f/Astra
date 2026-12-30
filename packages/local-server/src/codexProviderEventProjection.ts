@@ -1031,7 +1031,12 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
     const providerItemId = providerItemIdFrom(params);
     const turn = providerTurnId ? options.turns.listByConversation(conversation.id).find((candidate) => candidate.providerTurnId === providerTurnId) : undefined;
     if (!providerTurnId || !providerItemId || !turn || typeof params.delta !== 'string') return;
-    if (params.delta.trim()) modelRequestTiming.observe(conversation.id, turn.id, firstVisibleReceiptAt(receiptEvents, event.receivedAt), 'visible_text');
+    // 合并写入的正文仍使用原始分片的收取时间，避免把整批记在最后一片上。
+    for (const receipt of receiptEvents) {
+      if (isRecord(receipt.params) && typeof receipt.params.delta === 'string' && receipt.params.delta.trim()) {
+        modelRequestTiming.observe(conversation.id, turn.id, receipt.receivedAt, 'visible_text');
+      }
+    }
     // 增量本身不声明正文阶段，沿用已知分类；缺少开始事件时等待完成事件确认。
     const existing = options.providerItems.getByProvider(threadId, providerItemId);
     const existingPayload = existing ? parseJsonRecord(existing.payloadJson) : {};
@@ -1364,9 +1369,9 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
     const matchingFallback = recordedRequests.find((request) => request.providerRequestId === providerRequestId || (canonicalRequestId !== null && request.id === conversationModelRequestId(conversation.id, observationIdentity)));
     /** 迟到的另一类通知只补身份，不能清空已经开始的下一请求时序。 */
     const timing = matchingFallback
-      ? { startedAt: matchingFallback.startedAt, firstVisibleOutputAt: matchingFallback.firstVisibleOutputAt, firstTextOutputAt: matchingFallback.firstTextOutputAt }
+      ? { startedAt: matchingFallback.startedAt, firstVisibleOutputAt: matchingFallback.firstVisibleOutputAt, firstTextOutputAt: matchingFallback.firstTextOutputAt, lastTextOutputAt: null, hasNonTextOutput: true }
       : canonicalRequestId === null
-        ? { startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null }
+        ? { startedAt: null, firstVisibleOutputAt: null, firstTextOutputAt: null, lastTextOutputAt: null, hasNonTextOutput: true }
         : modelRequestTiming.complete(conversation.id, turn.id, event.receivedAt);
     /** 已观测请求保留其完成时间，重放不改变性能统计。 */
     const completedAt = matchingFallback?.completedAt ?? event.receivedAt;
@@ -1407,6 +1412,7 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         providerRequestId,
         firstVisibleOutputAt: timing.firstVisibleOutputAt,
         firstTextOutputAt: timing.firstTextOutputAt,
+        lastTextOutputAt: !timing.hasNonTextOutput && isRecord(params.usage) && typeof params.usage.reasoningOutputTokens === 'number' ? timing.lastTextOutputAt : null,
         completedAt,
         startedAt,
         durationMs,
@@ -1418,7 +1424,8 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
   } else if (event.method === 'thread/tokenUsage/updated' && conversation) {
     const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : params;
     const total = tokenUsageBreakdown(isRecord(tokenUsage.total) ? tokenUsage.total : tokenUsage);
-    const last = tokenUsageBreakdown(isRecord(tokenUsage.last) ? tokenUsage.last : tokenUsage);
+    const lastUsage = isRecord(tokenUsage.last) ? tokenUsage.last : tokenUsage;
+    const last = tokenUsageBreakdown(lastUsage);
     const providerTurnId = requireString(providerTurnIdFrom(params), 'provider turn id');
     const turn = options.turns.listByConversation(conversation.id).find((candidate) => candidate.providerTurnId === providerTurnId);
     const submission = turn?.clientSubmissionId ? options.submissions.getById(turn.clientSubmissionId) : undefined;
@@ -1547,6 +1554,7 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
           providerRequestId: null,
           firstVisibleOutputAt: timing.firstVisibleOutputAt,
           firstTextOutputAt: timing.firstTextOutputAt,
+          lastTextOutputAt: !timing.hasNonTextOutput && typeof lastUsage.reasoningOutputTokens === 'number' ? timing.lastTextOutputAt : null,
           completedAt,
           startedAt: timing.startedAt,
           durationMs,

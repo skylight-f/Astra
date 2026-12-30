@@ -13,6 +13,18 @@ const outputRateMeasurementCondition = `r.measurement_complete = 1
   AND r.output_tokens IS NOT NULL AND r.output_tokens > 0
   AND r.duration_ms IS NOT NULL AND r.duration_ms >= 100`;
 
+/** 只对有完整正文流的请求扣掉推理和首个 Token。首包合并多个 Token 时该值是近似值。 */
+const generationTokensSql = 'CASE WHEN r.generation_duration_ms IS NOT NULL THEN r.output_tokens - r.reasoning_output_tokens - 1 END';
+
+/** 正文生成窗口只取同一次请求的首末正文增量，缺少末段时间的旧记录不能用完成时间代替。 */
+function generationDurationMs(request: Omit<ConversationModelRequestUsageRecord, 'id' | 'requestSequence'>, lastTextOutputAt?: string | null): number | null {
+  if (!request.measurementComplete || !request.startedAt || !request.firstTextOutputAt || !lastTextOutputAt || !request.completedAt) return null;
+  if (request.requestKind === 'context_compaction' || request.outputTokens === null || request.reasoningOutputTokens === null || request.outputTokens - request.reasoningOutputTokens < 2) return null;
+  const first = Date.parse(request.firstTextOutputAt);
+  const last = Date.parse(lastTextOutputAt);
+  return first >= Date.parse(request.startedAt) && last <= Date.parse(request.completedAt) && last - first >= 100 ? last - first : null;
+}
+
 export const conversationSchemaGeneration = '2026-08-16-unified-conversation-segments';
 
 /** 读取历史时按同一会话、工具配对和句柄还原结果预览，兼容仍内嵌预览的历史。 */
@@ -180,6 +192,9 @@ export interface ConversationOutputRateMeasurement {
   outputTokens: number;
   /** 从请求开始边界到完成的完整耗时（毫秒）。 */
   durationMs: number;
+  generationTokens: number | null;
+  generationDurationMs: number | null;
+  firstTextLatencyMs: number | null;
 }
 
 export interface ConversationProcessItemRecord {
@@ -281,6 +296,7 @@ export interface ConversationSessionMetricsSnapshot {
   performance: {
     /** 本会话全部有效请求的有效吞吐（全部输出 Token ÷ 完整耗时）；属性名沿用现有跨层协议。 */
     latestOutputTokensPerSecond: number | null;
+    generationTokensPerSecond: number | null;
     latestFirstVisibleResponseMs: number | null;
     cumulativeProcessedDurationMs: number | null;
     complete: boolean;
@@ -548,6 +564,7 @@ export function migrateUnifiedConversationStoreSchema(db: AstraDatabasePort): vo
     ['completed_at', 'TEXT'],
     ['started_at', 'TEXT'],
     ['duration_ms', 'INTEGER'],
+    ['generation_duration_ms', 'INTEGER'],
     ['measurement_complete', 'INTEGER NOT NULL DEFAULT 0'],
   ] as const) {
     addColumn(db, 'conversation_model_requests', column, definition);
@@ -1614,7 +1631,7 @@ export class ConversationExecutionRepository {
     return row ? mapToolResult(row) : undefined;
   }
 
-  observeModelRequest(input: Omit<ConversationModelRequestUsageRecord, 'id' | 'requestSequence'> & { observationIdentity?: string }): ConversationModelRequestUsageRecord {
+  observeModelRequest(input: Omit<ConversationModelRequestUsageRecord, 'id' | 'requestSequence'> & { observationIdentity?: string; lastTextOutputAt?: string | null }): ConversationModelRequestUsageRecord {
     const id = input.observationIdentity ? conversationModelRequestId(input.conversationId, input.observationIdentity) : `conversation_model_request_${randomId(12)}`;
     const existing = this.modelRequestById(id);
     if (existing) return existing;
@@ -1624,8 +1641,8 @@ export class ConversationExecutionRepository {
        (id, conversation_id, turn_id, segment_id, request_kind, request_sequence, model_id,
         context_window, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens,
         reasoning_output_tokens, total_tokens, estimated_usd, usage_complete, provider_request_id,
-        first_visible_output_at, first_text_output_at, completed_at, started_at, duration_ms, measurement_complete, occurred_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        first_visible_output_at, first_text_output_at, completed_at, started_at, duration_ms, generation_duration_ms, measurement_complete, occurred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.conversationId,
@@ -1649,6 +1666,7 @@ export class ConversationExecutionRepository {
         input.completedAt,
         input.startedAt,
         input.durationMs,
+        generationDurationMs(input, input.lastTextOutputAt),
         input.measurementComplete ? 1 : 0,
         input.occurredAt,
       ],
@@ -1914,7 +1932,9 @@ export class ConversationExecutionRepository {
     return this.db.select<ConversationOutputRateMeasurement>(
       `SELECT r.conversation_id AS conversationId, t.provider_thread_id AS providerThreadId, t.provider_turn_id AS providerTurnId,
               r.id AS requestId, r.provider_request_id AS providerRequestId, r.model_id AS modelId,
-              r.output_tokens AS outputTokens, r.duration_ms AS durationMs
+              r.output_tokens AS outputTokens, r.duration_ms AS durationMs,
+              ${generationTokensSql} AS generationTokens, r.generation_duration_ms AS generationDurationMs,
+              CASE WHEN r.generation_duration_ms IS NOT NULL THEN ROUND((julianday(r.first_text_output_at) - julianday(r.started_at)) * 86400000) END AS firstTextLatencyMs
          FROM conversation_model_requests r
          JOIN conversation_turns t ON t.id = r.turn_id
         WHERE ${outputRateMeasurementCondition}
@@ -2954,8 +2974,9 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
   const usage = readConversationUsageSnapshot(db, conversationId, turnId);
   const providerUsage = readProviderUsageMetrics(db, conversationId);
   /** 会话与用量概览共用有效请求筛选条件，按总输出和总耗时计算速率。 */
-  const outputRateTotals = db.get<{ outputTokens: number; durationMs: number }>(
-    `SELECT TOTAL(r.output_tokens) AS outputTokens, TOTAL(r.duration_ms) AS durationMs
+  const outputRateTotals = db.get<{ outputTokens: number; durationMs: number; generationTokens: number; generationDurationMs: number }>(
+    `SELECT TOTAL(r.output_tokens) AS outputTokens, TOTAL(r.duration_ms) AS durationMs,
+            TOTAL(${generationTokensSql}) AS generationTokens, TOTAL(r.generation_duration_ms) AS generationDurationMs
        FROM conversation_model_requests r
       WHERE r.conversation_id = ? AND ${outputRateMeasurementCondition}`,
     [conversationId],
@@ -3014,6 +3035,7 @@ export function readConversationSessionMetrics(db: AstraDatabasePort, conversati
     cost: providerUsage,
     performance: {
       latestOutputTokensPerSecond: outputTokensPerSecond,
+      generationTokensPerSecond: outputRateTotals ? calculateOutputTokensPerSecond(outputRateTotals.generationTokens, outputRateTotals.generationDurationMs) : null,
       latestFirstVisibleResponseMs,
       cumulativeProcessedDurationMs,
       complete: outputTokensPerSecond !== null && latestFirstVisibleResponseMs !== null && cumulativeProcessedDurationMs !== null,

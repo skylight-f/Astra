@@ -29,6 +29,7 @@ export interface SubagentRuntimeDetails {
     historyComplete: SubagentRuntimeFact<boolean>;
   };
   performance: {
+    generationTokensPerSecond: SubagentRuntimeFact<number>;
     latestOutputTokensPerSecond: SubagentRuntimeFact<number>;
     latestFirstVisibleResponseMs: SubagentRuntimeFact<number>;
     cumulativeProcessedDurationMs: SubagentRuntimeFact<number>;
@@ -345,6 +346,7 @@ function toRuntimeDetails(thread: CodexThreadSnapshot, ownedTurns: Record<string
       historyComplete: usage ? available(true) : unavailable(usageReason ?? scanReason),
     },
     performance: {
+      generationTokensPerSecond: unavailable(noRequestTiming),
       latestOutputTokensPerSecond: usageFact(effectiveRate, noRequestTiming),
       latestFirstVisibleResponseMs: unavailable(noRequestTiming),
       cumulativeProcessedDurationMs: unavailable('子线程历史没有审批与用户等待区间，不使用轮次总耗时冒充处理耗时。'),

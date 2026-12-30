@@ -3,7 +3,7 @@ import type { CodexLocalUsageGroup, UsageProviderAnalytics, UsageProviderHistory
 import { CpuIcon as Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
-import { formatOutputRate, outputRateHint } from '../../outputRate.js';
+import { formatOutputRate, generationRate, generationRateHint } from '../../outputRate.js';
 import { assignModelColorSlots } from './usageChartModel.js';
 import { addLocalDays, formatPercent, formatTokens, formatUsageCost, localDateKey, sumUsageDays, usageTokenSplit, type UsageLanguage } from './usageFormat.js';
 
@@ -105,7 +105,9 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
         <div className="astra-usage-model-usage-table" role="table" aria-label={zh ? '模型用量' : 'Model usage'}>
           <div className="astra-usage-model-usage-row is-header" role="row">
             <span role="columnheader">{zh ? '模型与相对用量' : 'Model & relative usage'}</span>
-            <span role="columnheader">{zh ? '输出速率' : 'Output rate'}</span>
+            <span role="columnheader" title={generationRateHint(language)}>
+              {zh ? '生成速率' : 'Generation'}
+            </span>
             <span role="columnheader">
               <i data-segment="input" aria-hidden="true" />
               {zh ? '未缓存' : 'Unc'}
@@ -147,8 +149,8 @@ export function UsageModelUsagePanel(props: { history?: UsageProviderHistory; li
                       <i style={{ inlineSize: `${relativeUsage}%` }} />
                     </span>
                   </span>
-                  <span role="cell" data-field="speed" title={outputRateHint(language)}>
-                    {formatOutputRate(row.outputTokensPerSecond, language)}
+                  <span role="cell" data-field="speed" title={generationRateHint(language, row)}>
+                    {formatOutputRate(generationRate(row.generation), language)}
                   </span>
                   <span role="cell" data-field="input">
                     {formatTokens(split.uncached, language, complete)}

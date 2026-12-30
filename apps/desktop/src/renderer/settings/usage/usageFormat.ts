@@ -1,7 +1,9 @@
 import {
+  addGenerationBasis,
   calculateCacheHitRate,
   calculateOutputTokensPerSecond,
   calculateUncachedInputTokens,
+  emptyGenerationBasis,
   formatAstraDateTime,
   isCodexSubscriptionUsage,
   type CodexLocalUsageDay,
@@ -14,13 +16,15 @@ export type UsageLanguage = 'zh-CN' | 'en-US';
 
 /** 只合并同一批请求的输出与耗时。旧快照没有权重时只能展示单条原值。 */
 function mergeOutputRate(items: readonly CodexLocalUsageTotals[]) {
+  const generation = emptyGenerationBasis();
+  for (const item of items) addGenerationBasis(generation, item.generation);
   const outputRateBasis = { outputTokens: 0, durationMs: 0 };
   for (const item of items) {
-    if (!item.outputRateBasis) return { outputRateBasis: undefined, outputTokensPerSecond: items.length === 1 ? item.outputTokensPerSecond : null };
+    if (!item.outputRateBasis) return { generation, outputRateBasis: undefined, outputTokensPerSecond: items.length === 1 ? item.outputTokensPerSecond : null };
     outputRateBasis.outputTokens += item.outputRateBasis.outputTokens;
     outputRateBasis.durationMs += item.outputRateBasis.durationMs;
   }
-  return { outputRateBasis, outputTokensPerSecond: calculateOutputTokensPerSecond(outputRateBasis.outputTokens, outputRateBasis.durationMs) };
+  return { generation, outputRateBasis, outputTokensPerSecond: calculateOutputTokensPerSecond(outputRateBasis.outputTokens, outputRateBasis.durationMs) };
 }
 
 /** 费用标签沿用订阅与 API 两种口径。 */

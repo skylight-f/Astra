@@ -20,7 +20,7 @@ import { MotionPresence } from '../../ui/MotionPresence.js';
 import { SettingsSaveStatus, useSettingsAutosave, type SettingsSaveState } from '../../settings/useSettingsAutosave.js';
 import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
 import type { UpdateAppShellSettingsRequest } from '../settings/settingsContracts.js';
-import type { ProjectSourceContentMatch, SidebarConversationFilters } from '@astra/shared';
+import type { ProjectSourceContentMatch, SidebarConversationFilters, SidebarConversationGroup } from '@astra/shared';
 import { formatVisibleApplicationError, reportApplicationError, setApplicationErrorContext, VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import type { EvolutionTaskTarget } from '../evolution/evolutionContracts.js';
 import { RuntimeXtermPane } from '../runtime/RuntimeXtermPane.js';
@@ -764,6 +764,15 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     const client = props.nativeConversationClient?.settings;
     if (!client) return;
     void client.saveAppShellSettings({ sidebarConversationFilters: filters }).catch((error: unknown) => {
+      reportApplicationError(error, { language: appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en' });
+    });
+  }
+  /** 手动会话分组同样独立局部保存，避免通用设置保存回滚最新分组。 */
+  function saveSidebarConversationGroups(groups: SidebarConversationGroup[]): void {
+    setAppShellSettings((current) => ({ ...current, sidebarConversationGroups: groups }));
+    const client = props.nativeConversationClient?.settings;
+    if (!client) return;
+    void client.saveAppShellSettings({ sidebarConversationGroups: groups }).catch((error: unknown) => {
       reportApplicationError(error, { language: appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en' });
     });
   }
@@ -1643,6 +1652,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           collapsedProjectIds={appShellSettings.collapsedProjectIds}
           conversationFilters={appShellSettings.sidebarConversationFilters}
           onConversationFiltersChange={saveSidebarConversationFilters}
+          sidebarConversationGroups={appShellSettings.sidebarConversationGroups}
+          onSidebarConversationGroupsChange={saveSidebarConversationGroups}
           conversationGroups={nativeConversationGroups}
           selectedConversationId={selectedNativeConversationId}
           conversationStates={nativeConversationRuntimeStates}

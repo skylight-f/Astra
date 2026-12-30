@@ -5,14 +5,17 @@ import { platformShortcutLabel } from '../platform.js';
  *
  * 提供会话列表项的上下文菜单，包含多选入口及单条操作。
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { sidebarConversationGroupNameMaxLength, type SidebarConversationGroup } from '@astra/shared';
 import { createPortal } from 'react-dom';
 import { ArchiveIcon as Archive } from '@phosphor-icons/react/dist/csr/Archive';
 import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { FolderIcon as Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { FolderPlusIcon as FolderPlus } from '@phosphor-icons/react/dist/csr/FolderPlus';
 import { FoldersIcon as Folders } from '@phosphor-icons/react/dist/csr/Folders';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { MenuSurface, type MenuSubmenuAnchor } from '../ui/MenuSurface.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
@@ -67,6 +70,14 @@ export interface ConversationContextMenuProps {
   workItems?: readonly ConversationWorkItemOption[];
   /** 会话当前关联的工作项；未关联时为 null。 */
   currentWorkItemId?: string | null;
+  /** 手动归入会话分组；null 表示移出分组。 */
+  onAssignCustomGroup?: (conversation: NativeConversationChoice, groupId: string | null) => void | Promise<void>;
+  /** 当前项目可选的手动会话分组。 */
+  customGroups?: readonly SidebarConversationGroup[];
+  /** 会话当前所属手动分组；未归入时为 null。 */
+  currentCustomGroupId?: string | null;
+  /** 新建手动分组并归入当前会话。 */
+  onCreateCustomGroupWithConversation?: (conversation: NativeConversationChoice, name: string) => void | Promise<void>;
   /** 切换会话所属项目；目标项目必须为业务项目。 */
   onMoveConversationToProject?: (conversation: NativeConversationChoice, projectId: string) => void | Promise<void>;
   /** 可切换的项目列表。 */
@@ -89,6 +100,13 @@ const labels = {
     assignNoneHint: '按时间平铺显示',
     assignNoMatches: '没有匹配的工作项',
     assignEmpty: '还没有可关联的工作项',
+    assignCustomGroup: '归入分组',
+    customGroupNone: '不归入分组',
+    customGroupCreate: '新建分组并归入…',
+    customGroupEmpty: '还没有会话分组',
+    groupDialogTitle: '新建会话分组',
+    groupNameLabel: '分组名称',
+    groupNamePlaceholder: '输入分组名称',
     switchProject: '切换项目',
     switchProjectEmpty: '没有可用的项目',
     switchProjectCurrent: '当前项目',
@@ -119,6 +137,13 @@ const labels = {
     assignNoneHint: 'List by time',
     assignNoMatches: 'No matching work items',
     assignEmpty: 'No work items to associate yet',
+    assignCustomGroup: 'Move to group',
+    customGroupNone: 'No group',
+    customGroupCreate: 'New group and move…',
+    customGroupEmpty: 'No conversation groups yet',
+    groupDialogTitle: 'New conversation group',
+    groupNameLabel: 'Group name',
+    groupNamePlaceholder: 'Enter group name',
     switchProject: 'Switch project',
     switchProjectEmpty: 'No projects available',
     switchProjectCurrent: 'Current project',
@@ -144,7 +169,7 @@ const labels = {
  * 会话右键菜单
  */
 export function ConversationContextMenu(props: ConversationContextMenuProps) {
-  const { conversation, open, position, onClose, language, onArchive, onRestore, onRename, onAssignWorkItem, onMoveConversationToProject, onDelete } = props;
+  const { conversation, open, position, onClose, language, onArchive, onRestore, onRename, onAssignWorkItem, onAssignCustomGroup, onCreateCustomGroupWithConversation, onMoveConversationToProject, onDelete } = props;
 
   /** 当前语言下的菜单文案。 */
   const copy = labels[language];
@@ -173,8 +198,16 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
   /** 切换项目级联子菜单状态。 */
   const [projectSubmenu, setProjectSubmenu] = useState<MenuSubmenuAnchor | null>(null);
   const projectPending = useRef(false);
+  /** 归入分组级联子菜单状态。 */
+  const [groupSubmenu, setGroupSubmenu] = useState<MenuSubmenuAnchor | null>(null);
+  const groupPending = useRef(false);
+  /** 新建分组并归入的命名弹窗状态。 */
+  const [newGroupDialogOpen, setNewGroupDialogOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const newGroupPending = useRef(false);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const projectOptions = props.projects ?? [];
+  const customGroupOptions = props.customGroups ?? [];
 
   // 打开重命名对话框时聚焦输入框
   useEffect(() => {
@@ -208,6 +241,11 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
       assignPending.current = false;
       setProjectSubmenu(null);
       projectPending.current = false;
+      setGroupSubmenu(null);
+      groupPending.current = false;
+      setNewGroupDialogOpen(false);
+      setNewGroupName('');
+      newGroupPending.current = false;
     }
   }, [open, conversation.title]);
 
@@ -294,6 +332,7 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
   function openProjectSubmenu(row: HTMLElement): void {
     const parent = contextMenuRef.current;
     if (!parent || !onMoveConversationToProject) return;
+    setGroupSubmenu(null);
     setProjectSubmenu((current) => (current?.row === row ? current : { row, parent }));
   }
 
@@ -314,6 +353,60 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
       })
       .finally(() => {
         projectPending.current = false;
+      });
+  }
+
+  /** 打开归入分组子菜单；与项目子菜单互斥，避免两个浮层重叠。 */
+  function openGroupSubmenu(row: HTMLElement): void {
+    if (!onAssignCustomGroup && !onCreateCustomGroupWithConversation) return;
+    const parent = contextMenuRef.current;
+    setProjectSubmenu(null);
+    setGroupSubmenu((current) => (current?.row === row ? current : { row, parent: parent ?? row }));
+  }
+
+  /** 切换会话的手动分组归属；点击当前分组即移出。 */
+  function handleCustomGroupSelect(groupId: string | null): void {
+    if (groupPending.current || !onAssignCustomGroup) return;
+    if (groupId === (props.currentCustomGroupId ?? null)) {
+      setGroupSubmenu(null);
+      onClose();
+      return;
+    }
+    groupPending.current = true;
+    setGroupSubmenu(null);
+    onClose();
+    void Promise.resolve(onAssignCustomGroup(conversation, groupId))
+      .catch((error: unknown) => {
+        reportApplicationError(error, { language: language === 'zh-CN' ? 'zh-CN' : 'en' });
+      })
+      .finally(() => {
+        groupPending.current = false;
+      });
+  }
+
+  /** 打开新建分组并归入的命名弹窗。 */
+  function openNewGroupDialog(): void {
+    setGroupSubmenu(null);
+    setNewGroupName('');
+    setNewGroupDialogOpen(true);
+  }
+
+  /** 创建新分组并归入当前会话；失败时保留输入供重试。 */
+  function handleNewGroupSubmit(event: FormEvent<HTMLFormElement>): void | Promise<void> {
+    event.preventDefault();
+    const name = newGroupName.trim().slice(0, sidebarConversationGroupNameMaxLength);
+    if (newGroupPending.current || !name || !onCreateCustomGroupWithConversation) return;
+    newGroupPending.current = true;
+    return Promise.resolve(onCreateCustomGroupWithConversation(conversation, name))
+      .then(() => {
+        setNewGroupDialogOpen(false);
+        onClose();
+      })
+      .catch((error: unknown) => {
+        reportApplicationError(error, { language: language === 'zh-CN' ? 'zh-CN' : 'en' });
+      })
+      .finally(() => {
+        newGroupPending.current = false;
       });
   }
 
@@ -355,7 +448,16 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
         <MenuSurface ref={contextMenuRef} onClose={onClose} style={{ left: position.x, top: position.y }} className="astra-context-menu conversation-context-menu" aria-label={language === 'zh-CN' ? '会话操作' : 'Conversation actions'}>
           {/* 重命名 */}
           {onRename ? (
-            <Button unstyled type="button" role="menuitem" onMouseEnter={() => setProjectSubmenu(null)} onClick={handleRename}>
+            <Button
+              unstyled
+              type="button"
+              role="menuitem"
+              onMouseEnter={() => {
+                setProjectSubmenu(null);
+                setGroupSubmenu(null);
+              }}
+              onClick={handleRename}
+            >
               <PencilSimple aria-hidden="true" />
               <span>{copy.rename}</span>
               <kbd>{copy.renameShortcut}</kbd>
@@ -389,16 +491,58 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
           ) : null}
 
           {/* 归属到需求 */}
-          <Button unstyled type="button" role="menuitem" onMouseEnter={() => setProjectSubmenu(null)} onClick={handleAssignOpen}>
+          <Button
+            unstyled
+            type="button"
+            role="menuitem"
+            onMouseEnter={() => {
+              setProjectSubmenu(null);
+              setGroupSubmenu(null);
+            }}
+            onClick={handleAssignOpen}
+          >
             <Folder aria-hidden="true" />
             <span>{copy.assign}</span>
           </Button>
+
+          {/* 归入手动会话分组：级联子菜单 */}
+          {onAssignCustomGroup || onCreateCustomGroupWithConversation ? (
+            <Button
+              unstyled
+              type="button"
+              role="menuitem"
+              className="conversation-context-menu-submenu"
+              aria-haspopup="menu"
+              aria-expanded={groupSubmenu !== null}
+              onMouseEnter={(event) => openGroupSubmenu(event.currentTarget)}
+              onClick={(event) => openGroupSubmenu(event.currentTarget)}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowRight' || event.defaultPrevented) return;
+                event.preventDefault();
+                event.stopPropagation();
+                openGroupSubmenu(event.currentTarget);
+              }}
+            >
+              <FolderPlus aria-hidden="true" />
+              <span>{copy.assignCustomGroup}</span>
+              <CaretRight aria-hidden="true" />
+            </Button>
+          ) : null}
 
           <hr />
 
           {/* 归档/取消归档 */}
           {(onArchive || onRestore) && (
-            <Button unstyled type="button" role="menuitem" onMouseEnter={() => setProjectSubmenu(null)} onClick={handleArchive}>
+            <Button
+              unstyled
+              type="button"
+              role="menuitem"
+              onMouseEnter={() => {
+                setProjectSubmenu(null);
+                setGroupSubmenu(null);
+              }}
+              onClick={handleArchive}
+            >
               <Archive aria-hidden="true" />
               <span>{conversation.archived ? copy.archive.replace('归档', '取消归档').replace('Archive', 'Restore') : copy.archive}</span>
               <kbd>{copy.archiveShortcut}</kbd>
@@ -410,7 +554,10 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
               unstyled
               type="button"
               role="menuitem"
-              onMouseEnter={() => setProjectSubmenu(null)}
+              onMouseEnter={() => {
+                setProjectSubmenu(null);
+                setGroupSubmenu(null);
+              }}
               onClick={() => {
                 props.onBatch?.();
                 onClose();
@@ -425,7 +572,17 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
           {onDelete ? (
             <>
               <hr />
-              <Button unstyled type="button" role="menuitem" className="conversation-context-menu-danger" onMouseEnter={() => setProjectSubmenu(null)} onClick={handleDelete}>
+              <Button
+                unstyled
+                type="button"
+                role="menuitem"
+                className="conversation-context-menu-danger"
+                onMouseEnter={() => {
+                  setProjectSubmenu(null);
+                  setGroupSubmenu(null);
+                }}
+                onClick={handleDelete}
+              >
                 <Trash aria-hidden="true" />
                 <span>{copy.delete}</span>
               </Button>
@@ -472,6 +629,62 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
             menuPortalHost,
           )
         : null}
+
+      {/* 归入分组子菜单 */}
+      {groupSubmenu && (onAssignCustomGroup || onCreateCustomGroupWithConversation)
+        ? createPortal(
+            <MenuSurface
+              onClose={() => setGroupSubmenu(null)}
+              submenuAnchor={groupSubmenu}
+              style={{ left: 0, top: 0 }}
+              className="astra-context-menu conversation-context-menu conversation-project-submenu"
+              aria-label={copy.assignCustomGroup}
+            >
+              {props.currentCustomGroupId && onAssignCustomGroup ? (
+                <Button unstyled type="button" role="menuitem" onClick={() => handleCustomGroupSelect(null)}>
+                  <span>{copy.customGroupNone}</span>
+                </Button>
+              ) : null}
+              {customGroupOptions.map((group) => {
+                const current = group.id === props.currentCustomGroupId;
+                return (
+                  <Button key={group.id} unstyled type="button" role="menuitem" aria-current={current ? 'true' : undefined} onClick={() => handleCustomGroupSelect(current ? null : group.id)}>
+                    {current ? <Checks aria-hidden="true" /> : <Folder aria-hidden="true" />}
+                    <span>{group.name}</span>
+                  </Button>
+                );
+              })}
+              {customGroupOptions.length === 0 ? <p className="conversation-project-submenu-empty">{copy.customGroupEmpty}</p> : null}
+              {onCreateCustomGroupWithConversation ? (
+                <>
+                  <hr />
+                  <Button unstyled type="button" role="menuitem" onClick={openNewGroupDialog}>
+                    <Plus aria-hidden="true" />
+                    <span>{copy.customGroupCreate}</span>
+                  </Button>
+                </>
+              ) : null}
+            </MenuSurface>,
+            menuPortalHost,
+          )
+        : null}
+
+      {/* 新建分组并归入对话框 */}
+      {newGroupDialogOpen && onCreateCustomGroupWithConversation && (
+        <ConversationGroupNameDialog
+          title={copy.groupDialogTitle}
+          label={copy.groupNameLabel}
+          placeholder={copy.groupNamePlaceholder}
+          cancelLabel={copy.renameCancel}
+          submitLabel={copy.renameSave}
+          name={newGroupName}
+          onNameChange={setNewGroupName}
+          onClose={() => {
+            if (!newGroupPending.current) setNewGroupDialogOpen(false);
+          }}
+          onSubmit={handleNewGroupSubmit}
+        />
+      )}
 
       {/* 重命名对话框 */}
       {renameDialogOpen && (
@@ -587,5 +800,48 @@ export function ConversationContextMenu(props: ConversationContextMenuProps) {
         </ModalPortal>
       )}
     </>
+  );
+}
+
+/** 新建或重命名会话分组的命名弹窗，沿用会话重命名弹窗样式。 */
+export function ConversationGroupNameDialog(props: {
+  title: string;
+  label: string;
+  placeholder: string;
+  cancelLabel: string;
+  submitLabel: string;
+  name: string;
+  onNameChange: (name: string) => void;
+  onClose: () => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}): ReactNode {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <ModalPortal rootClassName="conversation-rename-dialog-portal-root" backdropClassName="conversation-rename-dialog-backdrop" onDismiss={props.onClose} role="dialog" aria-labelledby="conversation-group-name-dialog-title">
+      <Form className="conversation-rename-dialog astra-solid-form-surface" onSubmit={props.onSubmit}>
+        <header className="conversation-rename-dialog-header">
+          <strong id="conversation-group-name-dialog-title">{props.title}</strong>
+        </header>
+        <div className="conversation-rename-dialog-body">
+          <label htmlFor="conversation-group-name-input">{props.label}</label>
+          <input ref={inputRef} id="conversation-group-name-input" value={props.name} maxLength={sidebarConversationGroupNameMaxLength} placeholder={props.placeholder} onChange={(event) => props.onNameChange(event.currentTarget.value)} />
+        </div>
+        <footer className="conversation-rename-dialog-footer">
+          <Button variant="secondary" size="regular" onClick={props.onClose}>
+            {props.cancelLabel}
+          </Button>
+          <Button type="submit" variant="primary" size="regular" disabled={!props.name.trim()}>
+            {props.submitLabel}
+          </Button>
+        </footer>
+      </Form>
+    </ModalPortal>
   );
 }

@@ -181,6 +181,14 @@ export interface UsageModelOutputRateBreakdown {
   serviceTier: string | null;
   /** 全部输出 Token 除以完整耗时的有效吞吐。 */
   outputTokensPerSecond: number;
+  /** 仅按实际请求分组计算分位数，不跨组平均分位数。 */
+  generation?: UsageGenerationBasis & {
+    p50: number | null;
+    p90: number | null;
+    meanFirstTextMs: number | null;
+    short: UsageGenerationBasis;
+    long: UsageGenerationBasis;
+  };
 }
 
 /** 菜单栏概览支持的快捷时间范围。 */
@@ -322,6 +330,25 @@ export interface UsageOutputRateBasis {
   durationMs: number;
 }
 
+/** 首段正文之后的 Token 和首末段间隔，只在同一请求内配对。 */
+export interface UsageGenerationBasis extends UsageOutputRateBasis {
+  sampleCount: number;
+}
+
+/** 仅用于拆分展示长短回答，不作为样本有效性条件。 */
+export const longGenerationTokenThreshold = 128;
+
+export function emptyGenerationBasis(): UsageGenerationBasis {
+  return { outputTokens: 0, durationMs: 0, sampleCount: 0 };
+}
+
+export function addGenerationBasis(total: UsageGenerationBasis, sample: UsageGenerationBasis | undefined): void {
+  if (!sample) return;
+  total.outputTokens += sample.outputTokens;
+  total.durationMs += sample.durationMs;
+  total.sampleCount += sample.sampleCount;
+}
+
 export interface CodexLocalUsageTotals extends TokenUsageBreakdown {
   /** 按原币汇总的费用。 */
   costs?: import('./modelPricing.js').EstimatedMoney[];
@@ -334,6 +361,8 @@ export interface CodexLocalUsageTotals extends TokenUsageBreakdown {
   outputTokensPerSecond: number | null;
   /** 合并统计范围时使用。旧快照缺少依据时保留原范围速率。 */
   outputRateBasis?: UsageOutputRateBasis;
+  /** 按生成耗时加权的正文速率依据，旧快照缺失时保持未知。 */
+  generation?: UsageGenerationBasis;
   estimatedCredits: number | null;
   apiEquivalentUsd: number | null;
   cacheSavingsUsd: number | null;

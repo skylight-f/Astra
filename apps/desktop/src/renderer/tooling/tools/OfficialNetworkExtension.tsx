@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { GlobeIcon } from '@phosphor-icons/react/dist/csr/Globe';
 import { Button, FormDialog } from '../toolPageHost.js';
 import { ChannelTag } from './OfficialWorkbenches.js';
 import './officialNetworkExtension.css';
@@ -202,10 +203,23 @@ export function useOfficialNetworkCatalog(open: boolean, state?: OfficialNetwork
 export function officialNetworkEntry(state?: OfficialNetworkState): string | undefined {
   return state?.supported && (state.channel === 'experimental' || state.demo) && state.version && state.enabled && !state.broken && state.entry && trustedEntry.test(state.entry) ? state.entry : undefined;
 }
-export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh: boolean; market: boolean; network?: OfficialNetworkStatus; catalog: OfficialNetworkCatalog }) {
+export function OfficialNetworkExtension({
+  zh,
+  market,
+  network,
+  catalog,
+  onOpenSettings,
+  detail,
+}: {
+  zh: boolean;
+  market: boolean;
+  network: OfficialNetworkStatus;
+  catalog: OfficialNetworkCatalog;
+  onOpenSettings(): void;
+  detail?: boolean;
+}) {
   const bridge = window.officialNetworkExtension;
-  const shared = useOfficialNetworkExtension();
-  const { state, loading } = network ?? shared;
+  const { state, loading } = network;
   const { release, checking } = catalog;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -213,6 +227,19 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
   if (!bridge || !state || !state.supported || (!market && !state.version && !state.broken)) return null;
   const canOperate = state.channel === 'experimental' || state.demo;
   const available = canOperate && !loading;
+  const configured = Boolean(officialNetworkEntry(state));
+  const canInstall = market && release && release.version !== state.version && !state.broken;
+  const installLabel = state.version ? (zh ? '更新' : 'Update') : zh ? '安装' : 'Install';
+  const installedLabel = state.broken ? (zh ? '校验失败' : 'Invalid package') : configured ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled';
+  const releaseLabel = release
+    ? [release.version, 'Mihomo ' + release.coreVersion, (release.bytes / 1024 ** 2).toFixed(1) + ' MiB'].join(' · ')
+    : checking
+      ? zh
+        ? '正在核验版本…'
+        : 'Verifying release…'
+      : zh
+        ? '暂未取得可核验版本'
+        : 'No verified release available';
 
   async function discover() {
     if (!available || busy || checking) return;
@@ -228,13 +255,13 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
     }
   }
   async function confirm() {
-    if (!action || !available || busy || (action === 'install' && (!release || state!.broken))) return;
+    if (!action || !available || busy || (action === 'install' && !canInstall)) return;
     const operation = action;
     setBusy(true);
     setError('');
     try {
       await bridge!.request(operation, operation === 'install' ? release?.sequence : undefined);
-      (network ?? shared).refresh();
+      network.refresh();
       if (operation === 'install') {
         catalog.clear();
         void catalog.refresh();
@@ -242,7 +269,7 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
       setAction(undefined);
     } catch {
       setAction(undefined);
-      (network ?? shared).refresh();
+      network.refresh();
       catalog.clear();
       setError(
         operation === 'install'
@@ -261,8 +288,8 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
   const title =
     action === 'install'
       ? zh
-        ? '安装官方网络插件预览版？'
-        : 'Install the official preview network extension?'
+        ? `${installLabel}网络管理预览版 ${release?.version ?? ''}？`
+        : `${installLabel} Network Management preview ${release?.version ?? ''}?`
       : action === 'remove'
         ? zh
           ? '卸载网络管理？'
@@ -275,63 +302,69 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
             ? '启用网络管理？'
             : 'Enable Network Management?';
   return (
-    <article className="extension-marketplace-source">
+    <article className={detail ? 'network-extension network-extension-detail' : 'network-extension'} aria-label={name}>
       <header>
-        <span>
-          <strong>
-            {name}
-            <ChannelTag channel="preview" zh={zh} />
-          </strong>
-          <small>{zh ? 'Apple 芯片 Mac 本机 HTTP/SOCKS 代理、订阅和分流' : 'Local HTTP/SOCKS proxy, subscriptions and routing for Apple silicon Macs'}</small>
-          <small>
-            {market
-              ? [zh ? '官方' : 'Official', release?.version ?? (checking ? (zh ? '正在核验…' : 'Verifying…') : zh ? '待核验' : 'Pending verification')].join(' · ')
-              : state.broken
-                ? zh
-                  ? '校验失败'
-                  : 'Invalid package'
-                : [state.version, officialNetworkEntry(state) ? (zh ? '已启用' : 'Enabled') : zh ? '已停用' : 'Disabled'].filter(Boolean).join(' · ')}
-          </small>
-        </span>
-        {market ? (
-          <Button size="compact" disabled={busy || checking || !available} onClick={discover}>
-            {zh ? '查看可安装版本' : 'Find available version'}
-          </Button>
-        ) : null}
-      </header>
-      {state.demo ? <p className="skills-inline-note">{zh ? '当前是隔离演示版，不读取真实订阅或外网。' : 'Isolated demo; no real subscriptions or internet access.'}</p> : null}
-      <p className="skills-inline-note">
-        {zh
-          ? '代理需手动启动。支持系统共享的版本会在更改自动代理设置前请求确认，不接管 TUN 或企业 VPN。'
-          : 'Start the proxy manually. Versions with system sharing ask before changing automatic proxy settings. TUN and enterprise VPNs are not managed.'}
-      </p>
-      {state.broken || (state.enabled && !officialNetworkEntry(state)) ? (
-        <p role="alert" className="skills-inline-error">
-          {zh ? '安装记录或入口无法核验，目前不可运行。请卸载后重新安装。' : 'Installation or entry could not be verified and cannot run. Uninstall and try again.'}
-        </p>
-      ) : null}
-      {market && release ? (
-        <div className="extension-component-row">
-          <small>
-            {release.version} · {Math.ceil(release.bytes / 1024)} KiB · Mihomo {release.coreVersion}
-          </small>
-          <Button size="compact" variant="primary" disabled={busy || !available || release.version === state.version || state.broken} onClick={() => setAction('install')}>
-            {release.version === state.version ? (zh ? '已安装' : 'Installed') : state.version ? (zh ? '更新' : 'Update') : zh ? '安装' : 'Install'}
-          </Button>
+        <div className="network-extension-title">
+          <GlobeIcon size={detail ? 36 : 28} weight="duotone" aria-hidden="true" />
+          <div>
+            <h2>
+              {name} <ChannelTag channel="preview" zh={zh} />
+            </h2>
+            <small role="status">
+              {market ? [zh ? '官方' : 'Official', releaseLabel].join(' · ') : [state.version, installedLabel].filter(Boolean).join(' · ')}
+              {market && state.version ? ` · ${zh ? '已安装' : 'Installed'}${state.version === release?.version ? '' : ' ' + state.version} · ${installedLabel}` : null}
+            </small>
+          </div>
         </div>
-      ) : null}
-      {!market && state.version && !state.broken ? <p className="skills-inline-note">{zh ? '在右上角「插件设置」中管理订阅和分流规则。' : 'Use Plugin settings in the upper-right to manage subscriptions and routing rules.'}</p> : null}
-      {!market && (state.version || state.broken) ? (
-        <div className="extension-component-row">
-          {state.version && !state.broken ? (
+        <div className="network-extension-actions">
+          {market ? (
+            <Button size="compact" disabled={busy || checking || !available} onClick={discover}>
+              {checking ? (zh ? '正在核验…' : 'Verifying…') : release ? (zh ? '重新核验' : 'Check again') : zh ? '重试' : 'Retry'}
+            </Button>
+          ) : (
+            <Button size="compact" disabled={busy || !available} onClick={() => setAction('remove')}>
+              {zh ? '卸载' : 'Uninstall'}
+            </Button>
+          )}
+          {state.version && !state.broken && (!market || !state.enabled) ? (
             <Button size="compact" disabled={busy || !available} onClick={() => setAction(state.enabled ? 'disable' : 'enable')}>
               {state.enabled ? (zh ? '停用' : 'Disable') : zh ? '启用' : 'Enable'}
             </Button>
           ) : null}
-          <Button size="compact" disabled={busy || !available} onClick={() => setAction('remove')}>
-            {zh ? '卸载' : 'Uninstall'}
-          </Button>
+          {configured ? (
+            <Button size="compact" variant={canInstall ? 'secondary' : 'primary'} disabled={busy || loading} onClick={onOpenSettings}>
+              {zh ? '打开设置' : 'Open settings'}
+            </Button>
+          ) : null}
+          {canInstall ? (
+            <Button size="compact" variant="primary" disabled={busy || checking || !available} onClick={() => setAction('install')}>
+              {installLabel}
+            </Button>
+          ) : null}
         </div>
+      </header>
+      {state.demo ? <p className="skills-inline-note">{zh ? '当前是隔离演示版，不读取真实订阅或外网。' : 'Isolated demo. No real subscriptions or internet access.'}</p> : null}
+      {state.broken || (state.enabled && !configured) ? (
+        <p role="alert" className="skills-inline-error">
+          {zh ? '安装记录或入口无法核验，目前不可运行。请卸载后重新安装。' : 'Installation or entry could not be verified. Uninstall and reinstall the plugin.'}
+        </p>
+      ) : null}
+      <p className="network-extension-intro">
+        {zh
+          ? '适用于 Apple 芯片 Mac 的本机 HTTP/SOCKS 代理。代理需手动启动，共享给系统前会请求确认。不会接管 TUN 或企业 VPN。'
+          : 'Local HTTP/SOCKS proxy for Apple silicon Macs. Start manually and confirm before sharing with macOS. TUN and enterprise VPNs stay unchanged.'}
+      </p>
+      {detail ? (
+        <details className="network-extension-guide">
+          <summary>{zh ? '如何配置代理' : 'How to set up the proxy'}</summary>
+          <ol>
+            <li>{zh ? '安装并启用插件后，打开设置，在「订阅」中导入提供方的 HTTPS 订阅地址。' : 'Install and enable the plugin. Open settings and import your provider’s HTTPS URL in Subscriptions.'}</li>
+            <li>{zh ? '在「节点」中选择一个节点，在「分流规则」中添加并保存允许代理的公网域名。' : 'Choose a node. Under Routing rules, add and save the public domains allowed through the proxy.'}</li>
+            <li>
+              {zh ? '确认使用范围和端口，点击「启动代理」。运行中切换节点或修改规则后，点击「应用更改」。' : 'Check the scope and port, then choose Start proxy. Use Apply changes after switching nodes or editing rules while running.'}
+            </li>
+          </ol>
+        </details>
       ) : null}
       {error ? (
         <p className="skills-inline-error" role="alert">
@@ -344,20 +377,28 @@ export function OfficialNetworkExtension({ zh, market, network, catalog }: { zh:
           zh={zh}
           busy={busy}
           danger={action === 'remove'}
-          submitLabel={action === 'install' ? (zh ? '安装预览版' : 'Install preview version') : zh ? '确认' : 'Confirm'}
-          submitDisabled={!available || (action === 'install' && !release)}
+          submitLabel={action === 'install' ? installLabel : action === 'remove' ? (zh ? '卸载并清除配置' : 'Uninstall and clear settings') : zh ? '确认' : 'Confirm'}
+          submitDisabled={!available || (action === 'install' && !canInstall)}
           description={
             action === 'install'
-              ? zh
-                ? '这是单独下载并验签的官方预览插件。代理需手动启动。新版支持仅 Astra 使用，也可确认后临时共享给系统。仅放行明确公开且获准的目标。'
-                : 'This optional preview is downloaded and verified separately. Start it manually. New versions can route Astra traffic or temporarily share with macOS after confirmation. Allow only authorized public targets.'
+              ? state.version
+                ? zh
+                  ? '更新会停止当前代理并撤销本次系统共享，保留订阅和规则。更新后需手动启动代理。'
+                  : 'Updating stops the current proxy and ends system sharing. Subscriptions and rules are retained. Restart the proxy manually after updating.'
+                : zh
+                  ? 'Astra 将单独下载并验证插件和 Mihomo 核心。安装后会启用插件，代理仍需手动启动。'
+                  : 'Astra downloads and verifies the plugin and Mihomo core separately. Installation enables the plugin. Start the proxy manually when ready.'
               : action === 'enable'
                 ? zh
                   ? '启用只开放插件设置，不会自动启动代理。'
-                  : 'Enabling opens plugin settings without automatically starting the proxy.'
-                : zh
-                  ? '停用或卸载会停止本机代理并撤销本次共享。'
-                  : 'Disabling or uninstalling stops the local proxy and ends any current sharing.'
+                  : 'Enabling makes settings available. The proxy stays off until started manually.'
+                : action === 'remove'
+                  ? zh
+                    ? '卸载会停止本机代理、撤销本次系统共享，并删除本机保存的订阅、节点和分流规则。若要保留配置，请改用「停用」。'
+                    : 'Uninstalling stops the proxy, ends system sharing and removes local subscriptions, nodes and routing rules. Choose Disable to keep your settings.'
+                  : zh
+                    ? '停用会停止本机代理并撤销本次系统共享，保留订阅和分流规则。'
+                    : 'Disabling stops the local proxy and ends system sharing. Subscriptions and rules are retained.'
           }
           onClose={() => setAction(undefined)}
           onSubmit={confirm}

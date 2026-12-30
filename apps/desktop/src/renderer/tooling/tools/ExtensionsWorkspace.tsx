@@ -276,7 +276,31 @@ export function ExtensionsWorkspace(props: {
 
   function renderPluginSettings(item: PluginSettingsItem) {
     if (item.id === 'official:network') {
-      if (netState?.broken) return <p className="plugin-settings-notice">{zh ? '安装记录未通过校验。请在插件目录卸载并重新安装。' : 'The installation could not be verified. Uninstall and reinstall it from the catalog.'}</p>;
+      if (!network.loading && netState && !officialNetworkEntry(netState)) {
+        return (
+          <div className="plugin-settings-notice">
+            <p>
+              {netState.broken || netState.enabled
+                ? zh
+                  ? '无法核验插件入口，请在已安装插件中检查安装状态。'
+                  : 'The plugin entry could not be verified. Check its installation status.'
+                : zh
+                  ? '网络管理已停用，启用后即可配置代理。'
+                  : 'Enable Network Management to configure the proxy.'}
+            </p>
+            <Button
+              size="compact"
+              onClick={() => {
+                catalogScroll.current = 0;
+                setTab('plugins');
+                setSelected({ group: 'plugins', id: item.id });
+              }}
+            >
+              {zh ? '管理网络插件' : 'Manage network plugin'}
+            </Button>
+          </div>
+        );
+      }
       return <OfficialNetworkSettings zh={zh} state={netState} />;
     }
     if (item.id === 'official:git') {
@@ -420,6 +444,7 @@ export function ExtensionsWorkspace(props: {
             active={active}
             network={network}
             networkCatalog={networkMarket}
+            onNetworkSettings={() => showSettings('official:network')}
             plugins={active ? plugins.filter(({ plugin }) => plugin.id === active.pluginId) : plugins}
             zh={zh}
             busyKey={busyKey}
@@ -436,6 +461,7 @@ export function ExtensionsWorkspace(props: {
             official={officialMarket.catalog}
             network={network}
             networkCatalog={networkMarket}
+            onNetworkSettings={() => showSettings('official:network')}
             active={active}
             marketplaces={active ? marketplaces.filter((catalog) => catalog.marketplace.id === active.catalogId).map((catalog) => ({ ...catalog, entries: catalog.entries.filter((entry) => entry.name === active.entryName) })) : marketplaces}
             plugins={plugins}
@@ -480,6 +506,7 @@ function PluginCatalog(props: {
   active?: ExtensionItem;
   network: OfficialNetworkStatus;
   networkCatalog: OfficialNetworkCatalog;
+  onNetworkSettings(): void;
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
   zh: boolean;
@@ -493,6 +520,7 @@ function PluginCatalog(props: {
   /** 用户选中的卸载对象，确认前保留安装记录。 */
   const official = useOfficialWorkbench();
   const [pendingRemoval, setPendingRemoval] = useState<PluginDescriptor | null>(null);
+  if (props.active?.officialNetwork) return <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} catalog={props.networkCatalog} onOpenSettings={props.onNetworkSettings} detail />;
   return (
     <section className="skills-catalog extension-catalog" aria-label={props.zh ? '插件目录' : 'Plugin catalog'}>
       <div className="skills-section-heading">
@@ -505,7 +533,7 @@ function PluginCatalog(props: {
         </Button>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} only={props.active?.workbench} /> : null}
-      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} catalog={props.networkCatalog} /> : null}
+      {!props.active ? <OfficialNetworkExtension zh={props.zh} market={false} network={props.network} catalog={props.networkCatalog} onOpenSettings={props.onNetworkSettings} /> : null}
       {!props.active &&
       !props.network.loading &&
       official.ready &&
@@ -867,6 +895,7 @@ function MarketplaceCatalog(props: {
   active?: ExtensionItem;
   network: OfficialNetworkStatus;
   networkCatalog: OfficialNetworkCatalog;
+  onNetworkSettings(): void;
   marketplaces: PluginMarketplaceCatalog[];
   plugins: PluginDescriptor[];
   client: ExtensionsClient | null;
@@ -876,6 +905,7 @@ function MarketplaceCatalog(props: {
 }) {
   /** 删除市场只移除目录来源，保留已安装插件。 */
   const [pendingRemoval, setPendingRemoval] = useState<PluginMarketplaceCatalog | null>(null);
+  if (props.active?.officialNetwork) return <OfficialNetworkExtension zh={props.zh} market network={props.network} catalog={props.networkCatalog} onOpenSettings={props.onNetworkSettings} detail />;
   return (
     <section className="skills-catalog extension-catalog">
       <div className="skills-section-heading">
@@ -885,7 +915,7 @@ function MarketplaceCatalog(props: {
         </div>
       </div>
       {!props.active || props.active.workbench ? <OfficialWorkbenches zh={props.zh} catalog={props.official} only={props.active?.workbench} /> : null}
-      {!props.active || props.active.officialNetwork ? <OfficialNetworkExtension zh={props.zh} market network={props.network} catalog={props.networkCatalog} /> : null}
+      {!props.active ? <OfficialNetworkExtension zh={props.zh} market network={props.network} catalog={props.networkCatalog} onOpenSettings={props.onNetworkSettings} /> : null}
       {!props.active && props.network.error ? (
         <p role="alert" className="skills-inline-error">
           {props.zh ? '暂时无法读取官方网络预览插件状态。' : 'Could not read the official preview network extension status.'}

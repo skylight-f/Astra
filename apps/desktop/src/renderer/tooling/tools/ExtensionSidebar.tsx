@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { officialNetworkEntry, type OfficialNetworkCatalog, type OfficialNetworkState } from './OfficialNetworkExtension.js';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
+import { GlobeIcon } from '@phosphor-icons/react/dist/csr/Globe';
 import { FileCodeIcon } from '@phosphor-icons/react/dist/csr/FileCode';
 import { PuzzlePieceIcon } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
@@ -122,7 +123,7 @@ export function ExtensionSidebar({
               <div className="extension-results">
                 {items.length === 0 && <p>{term ? (zh ? '没有匹配的插件' : 'No matching plugins') : zh ? '暂无插件' : 'No plugins'}</p>}
                 {items.map((item) => {
-                  const Icon = item.workbench === 'git' ? GitBranchIcon : item.workbench === 'source' ? FileCodeIcon : PuzzlePieceIcon;
+                  const Icon = item.officialNetwork ? GlobeIcon : item.workbench === 'git' ? GitBranchIcon : item.workbench === 'source' ? FileCodeIcon : PuzzlePieceIcon;
                   return (
                     <Button unstyled key={item.id} aria-current={active === item ? 'true' : undefined} title={[item.name, item.description, item.info].join('\n')} onClick={() => select(group, item)}>
                       <Icon size={28} weight="duotone" />

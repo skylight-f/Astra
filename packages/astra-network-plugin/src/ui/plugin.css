@@ -650,6 +650,14 @@ dialog .control-row {
 .node-search-module {
   gap: 12px;
 }
+.node-navigation {
+  gap: 6px 12px;
+}
+#probe-meter {
+  inline-size: clamp(50px, 8vw, 92px);
+  block-size: 7px;
+  accent-color: var(--accent);
+}
 .node-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(150px, 23%) minmax(136px, 18%);
@@ -741,6 +749,16 @@ dialog .control-row {
 .node-row[data-selected='true'] {
   background: var(--accent-soft);
 }
+.node-row:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.node-source {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .node-row .record-copy strong {
   font-size: 13px;
   font-weight: 550;
@@ -813,6 +831,14 @@ dialog .control-row {
 .active-rules-list {
   display: grid;
 }
+.rule-instructions {
+  gap: 3px;
+}
+.rule-issue {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--danger-text);
+}
 .rule-group {
   padding-block: 14px;
   border-block-start: 1px solid var(--separator);
@@ -872,7 +898,7 @@ summary {
 }
 .setting {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(265px, 36%);
+  grid-template-columns: minmax(0, 1fr) minmax(355px, 38%);
   align-items: center;
   gap: 14px 28px;
   padding-block: 22px;
@@ -932,9 +958,19 @@ summary {
 }
 
 /* 高度有限时保留文档滚动，避免操作栏挡住输入框。 */
+@media (min-height: 560px) {
+  :root {
+    scroll-padding-block-start: calc(var(--bar-offset, 0px) + var(--management-height, 48px) + 12px);
+  }
+  .management-bar {
+    position: sticky;
+    top: var(--bar-offset, 0px);
+    z-index: 1;
+  }
+}
 @media (min-width: 761px) and (min-height: 560px) {
   :root {
-    scroll-padding-block-start: 118px;
+    --bar-offset: var(--runtime-height, 84px);
   }
   .runtime-bar {
     position: sticky;
@@ -1065,6 +1101,7 @@ summary {
   }
   .management-bar > :not(nav) {
     margin-inline-start: auto;
+    margin-block-end: 8px;
   }
   .node-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));

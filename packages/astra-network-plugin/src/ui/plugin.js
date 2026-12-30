@@ -97,7 +97,10 @@
       backupActive: '正在使用备用节点',
       noBackup: '当前订阅没有其他节点可用作备用。',
       filterSubscription: '订阅来源',
-      searchNodes: '搜索节点名称或协议',
+      searchNodes: '搜索节点、协议或订阅',
+      locateSelected: '定位所选',
+      locateActive: '定位在用',
+      checksCancelled: '已取消检测，保留已完成的结果。',
       allSubscriptions: '全部订阅',
       otherNodes: '其他 / 演示节点',
       testTitle: 'HTTPS 检查',
@@ -118,6 +121,7 @@
       portTitle: '本机监听端口',
       portSettingsHelp: '仅监听 127.0.0.1，端口范围 1024–65535。运行中修改端口需要停止后重新启动。',
       savePort: '保存端口',
+      resetPort: '还原',
       rulesTitle: '分流规则',
       rulesHelp: '企业域名和直接访问的企业网段 IP 优先拒绝。上游 DNS 仍可能将已放行的域名解析到企业地址，请避免放行包含内网服务的域名后缀。',
       enterpriseDomains: '企业域名',
@@ -225,6 +229,11 @@
       unsavedRules: '有未保存修改',
       noRules: '未添加规则',
       requiredRule: '请输入域名或 CIDR。',
+      ruleEntryHelp: '可一次粘贴多条规则，每行一条。按 Enter 继续添加，⌘ / Ctrl + Enter 保存。',
+      ruleLimit: '每组最多 512 条、32,768 个字符。请减少规则后重试。',
+      rulePasted: '已填入 {count} 条规则，请核对后保存。',
+      invalidDomain: '请输入完整域名，例如 example.com 或 .example.com，不含协议、端口或路径。',
+      invalidCidr: '请输入带前缀长度的 IPv4 或 IPv6 网段，例如 10.0.0.0/8。',
       explainMissing: '请输入域名或 IP。',
       explainResult: '命中解释',
       reasonEnterpriseDomain: '企业域名优先拒绝',
@@ -258,6 +267,9 @@
       readyHint: '已保存 {count} 条公网域名规则，启动后生效。',
       runningHint: '当前使用 {count} 条公网域名规则，其他请求沿用原有网络设置。',
       draftHint: '有未保存的修改。代理只会使用已保存的配置。',
+      startSaved: '按已保存配置启动',
+      applySaved: '应用已保存配置',
+      pendingChanges: '{changes}已更改，应用后生效。',
       unconfirmedHint: '请刷新状态，确认本机代理是否在运行。',
       scopeUnknown: '连接 Astra 后可查看和更改使用范围。',
       publicHint: 'example.com 仅匹配该域名，.example.com 同时匹配其子域名。',
@@ -336,7 +348,10 @@
       backupActive: 'Using backup',
       noBackup: 'This subscription has no other nodes for failover.',
       filterSubscription: 'Subscription source',
-      searchNodes: 'Search by node name or protocol',
+      searchNodes: 'Search nodes, protocols or subscriptions',
+      locateSelected: 'Find selected',
+      locateActive: 'Find active',
+      checksCancelled: 'Checks cancelled. Completed results have been kept.',
       allSubscriptions: 'All subscriptions',
       otherNodes: 'Other / demo nodes',
       testTitle: 'HTTPS check',
@@ -357,6 +372,7 @@
       portTitle: 'Local listener port',
       portSettingsHelp: 'Listens on 127.0.0.1 only. Choose a port from 1024 to 65535. Restart the proxy to apply a port change.',
       savePort: 'Save port',
+      resetPort: 'Reset',
       rulesTitle: 'Routing rules',
       rulesHelp:
         'Enterprise domains and literal IPs in enterprise ranges are denied first. Upstream DNS may still resolve an allowed name to a private address. Allow only approved public domains and avoid suffixes shared with internal services.',
@@ -465,6 +481,11 @@
       unsavedRules: 'Unsaved changes',
       noRules: 'No rules added',
       requiredRule: 'Enter a domain or CIDR.',
+      ruleEntryHelp: 'Paste one rule per line. Press Enter to add another, or ⌘ / Ctrl + Enter to save.',
+      ruleLimit: 'Each group allows up to 512 rules and 32,768 characters. Reduce the list and try again.',
+      rulePasted: 'Added {count} rules. Review before saving.',
+      invalidDomain: 'Enter a full domain such as example.com or .example.com without a protocol, port or path.',
+      invalidCidr: 'Enter an IPv4 or IPv6 network with a prefix length, such as 10.0.0.0/8.',
       explainMissing: 'Enter a domain or IP.',
       explainResult: 'Match explanation',
       reasonEnterpriseDomain: 'Enterprise domain denied first',
@@ -498,6 +519,9 @@
       readyHint: 'Saved public domain rules will take effect on start ({count}).',
       runningHint: 'Active public domain rules ({count}). Other requests keep their existing route.',
       draftHint: 'You have unsaved changes. The proxy will only use saved settings.',
+      startSaved: 'Start with saved settings',
+      applySaved: 'Apply saved settings',
+      pendingChanges: 'Pending changes to {changes}. Apply to switch.',
       unconfirmedHint: 'Refresh the status to see whether the proxy is running.',
       scopeUnknown: 'Connect to Astra to see and change the scope.',
       publicHint: 'example.com matches the exact name. Use .example.com to include its subdomains.',
@@ -934,9 +958,15 @@
     $('node-search').focus();
   }
   function matchingNodes() {
-    const query = $('node-search').value.trim().toLocaleLowerCase();
     if (!stateVerified) return [];
-    return state.nodes.filter((n) => (!filter || (filter === 'other' ? !n.subscriptionId : n.subscriptionId === filter)) && (!query || `${n.name} ${n.type}`.toLocaleLowerCase().includes(query)));
+    const terms = $('node-search').value.toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+    const sources = new Map(state.subscriptions.map((sub) => [sub.id, sub.label]));
+    return state.nodes.filter((node) => {
+      if (filter && (node.subscriptionId ?? 'other') !== filter) return false;
+      if (!terms.length) return true;
+      const text = `${node.name} ${node.type} ${sources.get(node.subscriptionId) || t('otherNodes')}`.toLocaleLowerCase();
+      return terms.every((term) => text.includes(term));
+    });
   }
   function visibleNodes(candidates = matchingNodes()) {
     const nodes = nodeStatus ? candidates.filter((n) => groupStatus(n) === nodeStatus) : candidates;
@@ -959,7 +989,11 @@
     }
     const progress = stateVerified && state?.probes;
     $('probe-progress').hidden = !progress;
-    $('probe-progress').textContent = progress ? `${t('checking')} ${progress.completed} / ${progress.total}` : '';
+    if (progress) {
+      $('probe-meter').max = progress.total;
+      $('probe-meter').value = progress.completed;
+      $('probe-count').textContent = `${t('checking')} ${progress.completed} / ${progress.total}`;
+    }
     $('probe-nodes').hidden = Boolean(progress);
     $('probe-nodes').disabled = demo || !unlocked() || !matches.length;
     $('probe-nodes').textContent = !stateVerified || matches.length === state.nodes.length ? t('probeAll') : t('probeFiltered') + ' · ' + matches.length;
@@ -969,6 +1003,13 @@
   // 轮询期间保留未变化的节点行和焦点。分组、筛选或排序变化时再重建列表结构。
   const nodeRows = new Map();
   let displayedNodes = '';
+  function locateNode(id) {
+    if (!stateVerified || !state.nodes.some((node) => node.id === id)) return;
+    if (!nodeRows.has(id)) showNodes();
+    const row = nodeRows.get(id)?.row;
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'center' });
+  }
   function renderNodes() {
     if (tab !== 'nodes') return;
     const filterField = $('subscription-filter');
@@ -986,33 +1027,47 @@
     $('node-empty').hidden = matches.length > 0;
     renderInspection(candidates, matches);
     $('node-match-count').textContent = stateVerified ? `${t('matchingNodes')} ${matches.length} / ${state.nodes.length}` : '';
+    $('reset-filters').hidden = !filter && !nodeStatus && !$('node-search').value.trim();
+    $('locate-selected').hidden = !hasNodes || !state.selectedNodeId;
+    $('locate-active').hidden = !hasNodes || state.phase !== 'running' || state.activeNodeId === state.selectedNodeId || !state.nodes.some((node) => node.id === state.activeNodeId);
     if (!matches.length) {
       displayedNodes = '';
       nodeRows.clear();
       list.replaceChildren();
       $('node-empty-text').textContent = t(!stateVerified ? 'stateUnverified' : hasNodes ? 'noMatchingNodes' : 'noNodes');
-      $('reset-filters').hidden = !hasNodes;
       $('get-nodes').hidden = hasNodes || !stateVerified;
       $('get-nodes').disabled = !unlocked();
       return;
     }
-    const focused = list.contains(document.activeElement) ? document.activeElement?.dataset.nodeAction : null;
-    const layout = JSON.stringify([language, options, matches.map((node) => node.id)]);
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const focusedId = focused?.closest('.node-row')?.dataset.nodeId;
+    const order = $('node-order').value;
+    const sorted = order !== 'default';
+    const sources = new Map(options);
+    // 自定义排序跨订阅比较，来源改放在节点旁，避免重新分组打乱顺序。
+    const layout = JSON.stringify([language, options, order, matches.map((node) => [node.id, node.subscriptionId])]);
     const rebuild = layout !== displayedNodes;
-    if (rebuild) nodeRows.clear();
+    if (rebuild) {
+      const visible = new Set(matches.map((node) => node.id));
+      for (const id of nodeRows.keys()) if (!visible.has(id)) nodeRows.delete(id);
+    }
     const fragment = document.createDocumentFragment();
     const groups = new Map();
     for (const node of matches) {
-      const group = node.subscriptionId ?? 'other';
+      const group = sorted ? '' : (node.subscriptionId ?? 'other');
       if (!groups.has(group)) groups.set(group, []);
       groups.get(group).push(node);
     }
     for (const [id, nodes] of groups) {
-      const section = element('section', undefined, 'node-group');
-      const headings = element('header', undefined, 'node-columns node-head');
-      headings.append(element('h3', `${state?.subscriptions.find((sub) => sub.id === id)?.label || t('otherNodes')} · ${nodes.length}`));
-      for (const key of ['nodeStatus', 'tcpLatency', 'lastChecked', 'actions']) headings.append(element('span', t(key)));
-      section.append(headings);
+      const section = rebuild ? element('section', undefined, 'node-group') : null;
+      if (section) {
+        const title = sorted ? $('node-order').selectedOptions[0].textContent : sources.get(id) || t('otherNodes');
+        const headings = element('header', undefined, 'node-columns node-head');
+        headings.append(element('h3', `${title} · ${nodes.length}`));
+        for (const key of ['nodeStatus', 'tcpLatency', 'lastChecked', 'actions']) headings.append(element('span', t(key)));
+        section.append(headings);
+        fragment.append(section);
+      }
       for (const node of nodes) {
         const selected = node.id === state.selectedNodeId;
         const active = stateVerified && state.phase === 'running' && node.id === state.activeNodeId;
@@ -1020,19 +1075,24 @@
         const disableProbe = demo || !unlocked() || Boolean(state.probes) || reading.status === 'checking';
         const disableSelect = !unlocked() || selected;
         const previous = nodeRows.get(node.id);
-        const signature = JSON.stringify([node.name, node.type, selected, active, reading]);
+        const source = sorted ? sources.get(node.subscriptionId) || t('otherNodes') : '';
+        const signature = JSON.stringify([language, node.name, node.type, source, selected, active, reading]);
         if (previous?.signature === signature) {
           previous.probe.disabled = disableProbe;
           previous.choose.disabled = disableSelect;
+          section?.append(previous.row);
           continue;
         }
         const row = element('article', undefined, 'node-columns node-row');
+        row.tabIndex = -1;
+        row.dataset.nodeId = node.id;
         row.dataset.selected = String(selected);
         const description = element('div', undefined, 'record-copy');
         const identity = element('div', undefined, 'node-identity');
         identity.append(element('strong', node.name || t('unknownNode')));
         description.append(identity);
         identity.append(element('small', node.type.toUpperCase()));
+        if (source) description.append(element('small', source, 'node-source'));
         const badges = element('div', undefined, 'row-actions');
         if (active) {
           const badge = element('span', t('active'), 'badge');
@@ -1055,19 +1115,20 @@
         badges.append(probe, choose);
         row.append(description, status, latency, time, badges);
         nodeRows.set(node.id, { signature, row, probe, choose });
-        if (previous) previous.row.replaceWith(row);
-        else section.append(row);
+        if (section) section.append(row);
+        else previous.row.replaceWith(row);
       }
-      if (rebuild) fragment.append(section);
     }
     if (rebuild) {
       list.replaceChildren(fragment);
       displayedNodes = layout;
     }
-    if (focused && !list.contains(document.activeElement))
-      Array.from(list.querySelectorAll('button'))
-        .find((b) => b.dataset.nodeAction === focused)
-        ?.focus({ preventScroll: true });
+    if (focusedId && !list.contains(document.activeElement)) {
+      const entry = nodeRows.get(focusedId);
+      const action = focused.dataset.nodeAction;
+      const control = entry && [entry.probe, entry.choose].find((item) => item.dataset.nodeAction === action && !item.disabled);
+      (control || entry?.row || $('node-search')).focus({ preventScroll: true });
+    }
   }
   function rulesInput() {
     return Object.fromEntries(
@@ -1081,25 +1142,106 @@
     );
   }
   function updateRuleDirty() {
+    clearRuleIssue();
     const input = rulesInput();
     rulesDirty = ruleKeys.some((key) => input[key] !== splitRules(ruleSnapshot?.[key] ?? '').join('\n') || ruleRows[key].some((value) => !value.trim()));
     setNotice('rules-operation', '');
-    updateControls();
+    renderService();
+    updateRuleControls();
     renderRuleStatus();
   }
   function syncRules(rules) {
     ruleSnapshot = rules;
     if (!rulesDirty) ruleRows = Object.fromEntries(ruleKeys.map((key) => [key, splitRules(rules[key])]));
   }
+  // 和运行时接受的分隔符保持一致，避免粘贴到单行输入框时浏览器直接删掉换行。
+  const ruleTokens = (text) => text.split(/[\s,;]+/u).filter(Boolean);
+  const ruleFields = (key) => $('rule-list').querySelectorAll(`[data-rule-key="${key}"] input`);
+  function ruleLimitExceeded(rows) {
+    return rows.length > 512 || rows.join('\n').length > 32_768;
+  }
+  function pasteRules(event, key, index) {
+    const text = event.clipboardData?.getData('text/plain');
+    if (!text || !v2Editable() || !/[\r\n,;\t]/u.test(text)) return;
+    event.preventDefault();
+    const field = event.currentTarget;
+    const tokens = ruleTokens(text);
+    if (!tokens.length) return;
+    if (tokens.length === 1) {
+      field.setRangeText(tokens[0], field.selectionStart, field.selectionEnd, 'end');
+      ruleRows[key][index] = field.value;
+      updateRuleDirty();
+      return;
+    }
+    // 已有输入只有在整行被选中时才被替换，否则在其后插入，保留原规则。
+    const replace = !field.value.trim() || (field.selectionStart === 0 && field.selectionEnd === field.value.length);
+    const start = replace ? index : index + 1;
+    const rows = ruleRows[key].slice();
+    if (tokens.length > 512) {
+      setNotice('rules-operation', t('ruleLimit'), 'warning');
+      return;
+    }
+    rows.splice(start, replace ? 1 : 0, ...tokens);
+    if (ruleLimitExceeded(rows)) {
+      setNotice('rules-operation', t('ruleLimit'), 'warning');
+      return;
+    }
+    ruleRows[key] = rows;
+    renderRuleRows();
+    updateRuleDirty();
+    setNotice('rules-operation', t('rulePasted').replace('{count}', String(tokens.length)), 'active');
+    ruleFields(key)[start].focus();
+  }
+  function ruleIssue(key, value) {
+    const tokens = ruleTokens(value);
+    if (!tokens.length) return 'requiredRule';
+    // 只提示输入格式。实际放行范围和企业规则优先级始终由运行时核验。
+    for (const token of tokens) {
+      if (key === 'enterpriseCidrs') {
+        const match = /^([\da-f:.]+)\/(0|[1-9]\d{0,2})$/iu.exec(token);
+        if (!match) return 'invalidCidr';
+        const [, address, prefix] = match;
+        if (address.includes(':')) {
+          if (Number(prefix) > 128 || !URL.canParse('http://[' + address + ']')) return 'invalidCidr';
+        } else if (Number(prefix) > 32 || address.split('.').length !== 4 || address.split('.').some((part) => !/^(0|[1-9]\d{0,2})$/u.test(part) || Number(part) > 255)) return 'invalidCidr';
+      } else {
+        const domain = token.replace(/^\*?\./u, '').replace(/\.$/u, '');
+        if (/[/@:?#%\\*]/u.test(domain) || !URL.canParse('https://' + domain)) return 'invalidDomain';
+        const host = new URL('https://' + domain).hostname;
+        if (!host.includes('.') || host.length > 253 || /^\d+$/u.test(host.split('.').at(-1)) || host.split('.').some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part))) return 'invalidDomain';
+      }
+    }
+    return '';
+  }
+  function reportRuleIssue(field, issue) {
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-describedby', 'rule-issue');
+    const message = element('p', t(issue), 'rule-issue');
+    message.id = 'rule-issue';
+    message.setAttribute('role', 'alert');
+    field.parentElement.append(message);
+    field.focus();
+    field.parentElement.scrollIntoView({ block: 'nearest' });
+  }
+  function clearRuleIssue() {
+    const field = $('rule-list').querySelector('[aria-invalid]');
+    field?.removeAttribute('aria-invalid');
+    field?.removeAttribute('aria-describedby');
+    $('rule-issue')?.remove();
+  }
   function addRule(key) {
     if (!v2Editable()) return;
     const empty = ruleRows[key].findIndex((item) => !item.trim());
     if (empty < 0) {
+      if (ruleRows[key].length >= 512) {
+        setNotice('rules-operation', t('ruleLimit'), 'warning');
+        return;
+      }
       ruleRows[key].push('');
       renderRuleRows();
       updateRuleDirty();
     }
-    $('rule-list').querySelectorAll(`[data-rule-key="${key}"] input`)[empty < 0 ? ruleRows[key].length - 1 : empty]?.focus();
+    ruleFields(key)[empty < 0 ? ruleRows[key].length - 1 : empty]?.focus();
   }
   function openPublicRules() {
     setTab('rules');
@@ -1113,7 +1255,7 @@
     for (const key of ruleKeys) {
       const group = element('section', undefined, 'rule-group');
       const header = element('header');
-      header.append(element('strong', t(key)));
+      header.append(element('strong', t(key)), element('span', String(ruleRows[key].length), 'tab-count'));
       const badge = element('span', t(key === 'publicDomains' ? 'proxy' : 'reject'), 'badge');
       badge.dataset.tone = key === 'publicDomains' ? 'active' : 'warning';
       const add = button(t('addRule'), () => addRule(key), !v2Editable(), 'rule-add text-action');
@@ -1137,6 +1279,7 @@
           ruleRows[key][index] = field.value;
           updateRuleDirty();
         });
+        field.addEventListener('paste', (event) => pasteRules(event, key, index));
         const remove = actionButton(
           'remove',
           t('removeRule'),
@@ -1145,17 +1288,40 @@
             ruleRows[key].splice(index, 1);
             renderRuleRows();
             updateRuleDirty();
-            const fields = root.querySelectorAll(`[data-rule-key="${key}"] input`);
+            const fields = ruleFields(key);
             (fields[Math.min(index, fields.length - 1)] || root.querySelectorAll('.rule-add')[ruleKeys.indexOf(key)])?.focus();
           },
           !v2Editable(),
         );
         remove.classList.add('danger');
+        field.addEventListener('keydown', (event) => {
+          if (event.isComposing || event.repeat || !v2Editable()) return;
+          if (event.key === 'Escape' && !field.value.trim()) {
+            event.preventDefault();
+            remove.click();
+          } else if (event.key === 'Enter') {
+            event.preventDefault();
+            if (event.metaKey || event.ctrlKey) $('save-rules').click();
+            else {
+              clearRuleIssue();
+              const issue = ruleIssue(key, field.value);
+              if (issue) reportRuleIssue(field, issue);
+              else if (index < ruleRows[key].length - 1) ruleFields(key)[index + 1].focus();
+              else addRule(key);
+            }
+          }
+        });
         row.append(field, remove);
         group.append(row);
       }
       root.append(group);
     }
+  }
+  function updateRuleControls() {
+    const disabled = !v2Editable() || !rulesDirty;
+    $('rule-actions').hidden = tab !== 'rules' || !rulesDirty;
+    $('save-rules').disabled = disabled;
+    $('reset-rules').disabled = disabled;
   }
   function renderRuleStatus() {
     const saved = stateVerified && state ? ruleKeys.reduce((sum, key) => sum + splitRules(state.rules[key]).length, 0) : '—';
@@ -1213,6 +1379,13 @@
     $('test-connection').disabled = !unlocked() || !testTarget || !domains.includes(testTarget);
   }
   // 与宿主启动、应用的前置条件保持一致。缺少配置时，把用户带到对应的编辑位置。
+  function pendingHint() {
+    const changes = [];
+    if (!state.usingBackup && state.selectedNodeId !== state.activeNodeId) changes.push(t('selectedNode'));
+    if (state.scope !== state.activeScope) changes.push(t('scopeTitle'));
+    if (state.activeRules && ruleKeys.some((key) => state.rules[key] !== state.activeRules[key])) changes.push(t('rulesTitle'));
+    return changes.length ? t('pendingChanges').replace('{changes}', changes.join(language === 'zh-CN' ? '、' : ', ')) : t('pending');
+  }
   function renderService() {
     const phase = stateVerified ? state.phase : null;
     const running = phase === 'running';
@@ -1252,9 +1425,10 @@
     else if (phase === 'ready') hint = 'readyHint';
 
     const transition = starting || stopping || switching;
+    const hasDraft = rulesDirty || portDirty;
     $('runtime-hint').hidden = !hint || transition;
     const rules = running ? state.activeRules : state?.rules;
-    $('runtime-hint').textContent = hint ? t(hint).replace('{count}', rules ? String(splitRules(rules.publicDomains).length) : '—') : '';
+    $('runtime-hint').textContent = hint === 'pending' ? pendingHint() : hint ? t(hint).replace('{count}', rules ? String(splitRules(rules.publicDomains).length) : '—') : '';
     $('runtime-hint').dataset.tone = pending || hint === 'draftHint' ? 'warning' : 'neutral';
     const editingTarget = (setup === 'importTitle' && tab === 'subscriptions' && !$('import-section').hidden) || (['configureRules', 'viewRules'].includes(setup) && tab === 'rules' && ruleRows.publicDomains.length);
     $('setup').hidden = !setup || transition || editingTarget;
@@ -1262,9 +1436,10 @@
     $('setup').dataset.step = setup;
     $('setup').disabled = !unlocked();
     $('start').hidden = Boolean(setup) || transition || !['ready', 'error'].includes(phase);
+    $('start-label').textContent = t(hasDraft ? 'startSaved' : 'start');
     $('start').disabled = $('start').hidden || !unlocked();
     $('apply').hidden = Boolean(setup) || transition || !canApply;
-    $('apply').textContent = t(state?.usingBackup && !pending ? 'returnPreferred' : 'apply');
+    $('apply').textContent = t(state?.usingBackup && !pending ? 'returnPreferred' : hasDraft ? 'applySaved' : 'apply');
     $('apply').disabled = $('apply').hidden || !v2Editable();
     // 启动、切换和连接检测允许中断。状态读取失败时保留停止上一次运行的入口。
     $('stop').hidden = !ready || (!canInterrupt() && !['running', 'starting', 'stopping', 'error'].includes(state?.phase));
@@ -1284,12 +1459,12 @@
     $('refresh').setAttribute('aria-busy', String(refreshing));
     $('open-port').disabled = !stateVerified || !state.v2;
     $('listen-port').disabled = !v2;
+    $('reset-port').hidden = !portDirty;
+    $('reset-port').disabled = !v2;
     $('save-port').disabled = !v2 || !portDirty;
     $('port-dirty').hidden = !portDirty;
     $('port-dirty').setAttribute('aria-label', t('unsavedRules'));
-    $('rule-actions').hidden = tab !== 'rules' || !rulesDirty;
-    $('save-rules').disabled = !v2 || !rulesDirty;
-    $('reset-rules').disabled = !v2 || !rulesDirty;
+    updateRuleControls();
     $('explain').disabled = !v2 || !$('explain-target').value.trim();
     $('explain-target').disabled = !v2;
     $('confirm-subscription-edit').disabled = !v2;
@@ -1349,6 +1524,7 @@
     updateControls();
   }
   function setTab(value, chosen = true) {
+    const returnToBar = value !== tab && document.querySelector('.management').getBoundingClientRect().top < 0;
     tab = value;
     tabChosen = chosen;
     for (const button of document.querySelectorAll('[data-tab]')) {
@@ -1364,6 +1540,7 @@
     if (tab === 'subscriptions') renderSubscriptions();
     renderOverview();
     renderService();
+    if (returnToBar) $(tab + '-panel').scrollIntoView({ block: 'start' });
   }
   function scheduleTransition() {
     window.clearTimeout(transitionTimer);
@@ -1669,6 +1846,29 @@
     });
   }
   $('reset-filters').addEventListener('click', () => showNodes());
+  $('locate-selected').addEventListener('click', () => locateNode(state?.selectedNodeId));
+  $('locate-active').addEventListener('click', () => locateNode(state?.activeNodeId));
+  $('node-search').addEventListener('keydown', (event) => {
+    if (event.isComposing || event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    $('node-list').querySelector('.node-row')?.focus();
+  });
+  $('node-list').addEventListener('keydown', (event) => {
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const row = event.target.closest('.node-row');
+    if (!row) return;
+    if (event.key === 'Enter' && event.target === row) {
+      event.preventDefault();
+      if (!event.repeat) nodeRows.get(row.dataset.nodeId)?.choose.click();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape'].includes(event.key)) return;
+    event.preventDefault();
+    const rows = [...$('node-list').querySelectorAll('.node-row')];
+    const index = rows.indexOf(row);
+    const next = { ArrowUp: index - 1, ArrowDown: Math.min(index + 1, rows.length - 1), Home: 0, End: rows.length - 1, Escape: -1 };
+    (rows[next[event.key]] || $('node-search')).focus();
+  });
   $('change-node').addEventListener('click', () => showNodes());
   $('get-nodes').addEventListener('click', openImport);
   $('node-order').addEventListener('change', renderNodes);
@@ -1676,7 +1876,7 @@
     const ids = visibleNodes().map((node) => node.id);
     if (ids.length) void run('probeNodes', { ids });
   });
-  $('cancel-probes').addEventListener('click', () => void run('cancelProbes'));
+  $('cancel-probes').addEventListener('click', () => void run('cancelProbes', undefined, 'checksCancelled'));
   $('failover-switch').addEventListener('click', () => {
     if (state?.failover) void run('setFailover', { enabled: !state.failover.enabled, target: state.failover.target });
   });
@@ -1685,14 +1885,30 @@
   });
   $('listen-port').addEventListener('input', () => {
     portDirty = Number($('listen-port').value) !== state?.listenPort;
+    $('listen-port').removeAttribute('aria-invalid');
     setNotice('port-operation', '');
     updateControls();
+  });
+  $('reset-port').addEventListener('click', () => {
+    portDirty = false;
+    $('listen-port').value = String(state.listenPort);
+    $('listen-port').removeAttribute('aria-invalid');
+    setNotice('port-operation', '');
+    updateControls();
+    $('listen-port').select();
+  });
+  $('listen-port').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.isComposing && portDirty) {
+      event.preventDefault();
+      $('reset-port').click();
+    }
   });
   $('save-port').addEventListener('click', () => {
     if ($('save-port').disabled) return;
     const port = Number($('listen-port').value);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       setNotice('port-operation', t('badPort'), 'warning');
+      $('listen-port').setAttribute('aria-invalid', 'true');
       $('listen-port').focus();
       return;
     }
@@ -1700,12 +1916,18 @@
   });
   $('save-rules').addEventListener('click', () => {
     if ($('save-rules').disabled) return;
-    if (ruleKeys.some((key) => ruleRows[key].some((value) => !value.trim() || /[\r\n]/u.test(value)))) {
-      setNotice('rules-operation', t('requiredRule'), 'warning');
-      [...$('rule-list').querySelectorAll('input')].find((field) => !field.value.trim())?.focus();
-      return;
+    clearRuleIssue();
+    setNotice('rules-operation', '');
+    const input = rulesInput();
+    for (const key of ruleKeys) {
+      const fields = ruleFields(key);
+      for (const [index, value] of ruleRows[key].entries()) {
+        const issue = ruleIssue(key, value);
+        if (issue) return reportRuleIssue(fields[index], issue);
+      }
+      if (input[key].length > 32_768 || ruleTokens(input[key]).length > 512) return reportRuleIssue(fields[fields.length - 1], 'ruleLimit');
     }
-    void run('setRules', rulesInput(), 'rulesSaved');
+    void run('setRules', input, 'rulesSaved');
   });
   $('reset-rules').addEventListener('click', () => {
     rulesDirty = false;
@@ -1763,6 +1985,13 @@
     $('subscription').value = '';
   });
   ruleRows = Object.fromEntries(ruleKeys.map((key) => [key, []]));
+  // 文案折行、诊断状态和操作按钮都可能改变吸顶栏高度，焦点滚动需留出相应空间。
+  for (const name of ['runtime', 'management']) {
+    const bar = document.querySelector('.' + name + '-bar');
+    new window.ResizeObserver(() => {
+      document.documentElement.style.setProperty('--' + name + '-height', bar.offsetHeight + 'px');
+    }).observe(bar);
+  }
   for (const e of document.querySelectorAll('[data-icon]')) e.prepend(icon(e.dataset.icon));
   setTab(tab, false);
   render();

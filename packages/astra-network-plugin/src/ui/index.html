@@ -27,7 +27,7 @@
           <button id="show-diagnostics" type="button" data-icon="pulse" aria-expanded="false" aria-controls="diagnostics"><span data-i18n="diagnostics"></span></button>
           <button id="stop" type="button" class="danger" data-icon="power" hidden disabled><span data-i18n="stop"></span></button>
           <button id="setup" type="button" class="primary" hidden></button>
-          <button id="start" type="button" class="primary" data-icon="power" hidden disabled><span data-i18n="start"></span></button>
+          <button id="start" type="button" class="primary" data-icon="power" hidden disabled><span id="start-label"></span></button>
           <button id="apply" type="button" class="primary" hidden disabled></button>
         </div>
       </header>
@@ -116,7 +116,10 @@
           </nav>
           <button id="new-subscription" type="button" data-icon="plus" aria-controls="import-section" hidden><span data-i18n="importTitle"></span></button>
           <div class="control-row" id="probe-controls" hidden>
-            <span id="probe-progress" class="hint" role="status" hidden></span>
+            <div id="probe-progress" class="control-row hint" role="status" hidden>
+              <progress id="probe-meter" aria-labelledby="probe-count"></progress>
+              <span id="probe-count"></span>
+            </div>
             <button id="probe-nodes" type="button" data-i18n="probeAll" disabled></button>
             <button id="cancel-probes" type="button" data-i18n="cancelProbes" hidden></button>
           </div>
@@ -176,7 +179,12 @@
                 <button type="button" data-status="unknown" aria-pressed="false"></button>
                 <button type="button" data-status="checking" aria-pressed="false" hidden></button>
               </div>
-              <span id="node-match-count" class="hint" role="status"></span>
+              <div class="control-row node-navigation">
+                <span id="node-match-count" class="hint" role="status"></span>
+                <button id="reset-filters" type="button" class="text-action" data-i18n="resetFilters" hidden></button>
+                <button id="locate-active" type="button" class="text-action" data-i18n="locateActive" hidden></button>
+                <button id="locate-selected" type="button" class="text-action" data-i18n="locateSelected" hidden></button>
+              </div>
             </div>
           </div>
           <p id="node-operation" class="notice" role="status" hidden></p>
@@ -184,7 +192,6 @@
           <div id="node-empty" class="empty-state stack" hidden>
             <span data-icon="server"></span>
             <h3 id="node-empty-text"></h3>
-            <button id="reset-filters" type="button" data-i18n="resetFilters" hidden></button>
             <button id="get-nodes" type="button" data-i18n="importTitle" hidden></button>
           </div>
           <p class="hint" id="nodes-help" data-i18n="nodesHelp"></p>
@@ -193,7 +200,10 @@
         <section id="rules-panel" class="tab-panel" role="tabpanel" aria-labelledby="rules-tab" hidden>
           <div class="rules-layout">
             <div class="rules-editor stack">
-              <p id="rules-status" class="hint" role="status"></p>
+              <div class="stack rule-instructions">
+                <p id="rules-status" class="hint" role="status"></p>
+                <p class="hint" data-i18n="ruleEntryHelp"></p>
+              </div>
               <p id="rules-operation" class="notice" role="status" hidden></p>
               <div id="rule-list" class="rule-groups"></div>
               <div class="default-rule"><strong data-i18n="defaultRule"></strong><span class="badge" data-tone="warning" data-i18n="reject"></span></div>
@@ -228,7 +238,8 @@
               <p class="hint" data-i18n="portSettingsHelp" id="port-help"></p>
             </div>
             <div class="port-setting control-row">
-              <label><span>127.0.0.1</span><input id="listen-port" aria-labelledby="port-title" aria-describedby="port-help" type="number" min="1024" max="65535" inputmode="numeric" disabled /></label>
+              <label><span>127.0.0.1</span><input id="listen-port" aria-labelledby="port-title" aria-describedby="port-help" aria-errormessage="port-operation" type="number" min="1024" max="65535" inputmode="numeric" disabled /></label>
+              <button id="reset-port" type="button" class="quiet" data-i18n="resetPort" hidden></button>
               <button id="save-port" type="button" class="primary" data-i18n="savePort" disabled></button>
             </div>
             <p id="port-operation" class="notice" role="status" hidden></p>
